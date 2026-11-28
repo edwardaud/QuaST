@@ -1,20 +1,21 @@
-<p align="right"><a href="../en/README.md">English</a> · <a href="../zh/README.md">中文</a></p>
+<p align="right"><a href="README.md">English</a> · <a href="../zh/README.md">中文</a></p>
 
 # English documentation
 
-The five user pages in English. The Chinese set covers the same five subjects and is
-written for a Chinese reader rather than translated from these pages.
+The five English user pages. Each has a Chinese counterpart with the same
+section structure and the same facts; the Chinese pages are written for a
+Chinese reader, not translated word-for-word.
 
-| Page | What it answers |
+| Page | Question it answers |
 |---|---|
-| [Quick start](quickstart.md) | How do I install the solver, run the ten-step smoke test, start a real run, and stop or resume it? |
-| [Guide](guide.md) | What are the equations, the discretization, the adaptive policy and the linear solvers, and what does each parameter, output format and restart rule mean? |
-| [Examples](examples.md) | Which cases ship, what command runs each one, and what should it print? |
-| [Validation](validation.md) | What has been measured against published benchmarks and against ASPECT, and how far does that evidence reach? |
-| [FAQ](faq.md) | How do I make a specific change once the quick start is behind me? |
+| [Quick start](quickstart.md) | How do I install QuaST, run the smoke test, read the output, and stop or resume a run? |
+| [Guide](guide.md) | What are the equations, discretization, adaptation policy, linear solvers and boundary conditions; what does each parameter, output and restart rule mean? |
+| [Examples](examples.md) | Which cases ship, what command runs each, and what should it print? |
+| [Validation](validation.md) | What has been measured against published and cross-code references, and how far does the evidence reach? |
+| [FAQ](faq.md) | How do I make a specific change after the first run? |
 
-The map of the whole documentation set, with two reading orders, is
-[../README.md](../README.md). How the code is organized is
+The full map, including architecture, validation records and contributing
+pages, is [../README.md](../README.md). The code layout is
 [../architecture.md](../architecture.md).
 
-**Next:** [Quick start](quickstart.md).
+**Next:** [Quick start](quickstart.md) · [中文文档](../zh/README.md)
