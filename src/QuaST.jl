@@ -174,7 +174,9 @@ include("driver/run_diagnostics.jl")
 # function.  It calls `semquad_amr_passes!`, `transfer_semquad`, `snapshot!`
 # and the MG tree-cache drop, so it comes after `run_diagnostics.jl`.
 include("driver/amr_step.jl")
+include("driver/buoyancy.jl")
 include("driver/step_control.jl")
+include("driver/api.jl")
 include("driver/run.jl")
 include("driver/mass.jl")
 
