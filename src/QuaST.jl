@@ -139,6 +139,7 @@ include("stokes/operators.jl")
 
 # -- mg: hierarchy, caches, V-cycle, pressure blocks, saddle Krylov ----------
 include("mg/hierarchy.jl")
+include("mg/transfer.jl")
 include("mg/levelcache.jl")
 include("mg/build.jl")
 include("mg/vcycle.jl")
