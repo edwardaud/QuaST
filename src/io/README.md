@@ -1,16 +1,40 @@
-# I/O
+# io
 
-Checkpoint and restart. `save_semquad_state` and `load_semquad_state` write and
-read the complete quadtree state as one deterministic HDF5 file: the quadtree
-(leaves and `maxlevel`), both BDF2 temperature levels, velocity and pressure,
-the elementwise entropy-viscosity field used by the last energy assembly, the
-optional AMR cooldown, and the scalars `t, dt, dt_prev, step, p`. Everything
-needed for a bit-identical resume is here; visualisation frames and
-`history.csv` are written by the case scripts, not by this directory.
+HDF5 checkpoint and restart. `save_semquad_state`/`load_semquad_state` write and
+read the complete quadtree state as one deterministic file so a run resumes
+bit-identically: the tree, the two BDF2 temperature levels, velocity and
+pressure, the entropy-viscosity field, the optional weakening and Maxwell
+fields, the AMR cooldown, the scalars and the run configuration. Visualisation
+frames and `history.csv` are written by the case scripts, not here.
 
-| File | What it is |
-|---|---|
-| `checkpoint.jl` | HDF5 checkpoint/restart of the full quadtree SEM state. |
-| `checkpoint_cooldown.jl` | The optional `:balanced` AMR cooldown datasets. |
-| `checkpoint_config.jl` | The `key=value` configuration codec of a checkpoint. |
-| `checkpoint_tree.jl` | Rebuilding the quadtree a checkpoint describes, including its `seam` topology. |
+## Files
+
+| File | Lines | Responsibility |
+|---|---:|---|
+| `checkpoint.jl` | 323 | `save_semquad_state`/`load_semquad_state`: the full HDF5 state and its reader. |
+| `checkpoint_config.jl` | 24 | Canonical `key=value` spelling of run settings and the parser of the stored `config` string. |
+| `checkpoint_cooldown.jl` | 63 | Deterministic (sorted `4 x n` Int64 matrix) datasets for the balanced-cycle cooldown, and their validating reader. |
+| `checkpoint_tree.jl` | 58 | Validates the stored leaf table and rebuilds the `Quadtree` a checkpoint describes. |
+
+## Notes
+
+- One file holds the leaf table, the state arrays and the scalars as HDF5
+  datasets/attributes. The tree is stored as the `leaves` dataset plus
+  `maxlevel`/`nx0`/`ny0`/`Lx`/`seam` attributes, not as an object;
+  `checkpoint_tree.jl` rebuilds and validates it.
+- Optional state (EV field, weakening, Maxwell stress, cooldown) is written only
+  when present, so old files and `shear_modulus = 0` runs stay byte-identical,
+  and the reader accepts the absence. A present but wrong-shaped dataset is
+  refused with a named `ArgumentError`.
+- Writer and reader are one contract: change a dataset name, shape or attribute
+  in `checkpoint.jl` and its reader in the same edit. `checkpoint_cooldown.jl`
+  and `checkpoint_tree.jl` are the two independent pieces of that reading.
+- `config` is the canonical configuration string built by `checkpoint_config.jl`;
+  the driver's restart guard parses it back with `parse_config_string`.
+- The EV field is stored rather than recomputed: the next energy assembly and
+  the consistent-boundary-flux diagnostic need the exact elementwise values the
+  last energy step used.
+- Where to change: a new state array in `checkpoint.jl` (writer, reader and the
+  `load_semquad_state` named tuple); a new configuration key in `run_config`
+  (spelling is generic) and, if its meaning is behaviour, in the restart guard;
+  the cooldown encoding in `checkpoint_cooldown.jl`.

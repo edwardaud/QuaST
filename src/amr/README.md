@@ -1,69 +1,42 @@
-# AMR
+# amr
 
-The balanced AMR policy and the loop that drives it: the gradient-jump
-indicator marks leaves, the quartet gate and plan decide what may merge,
-cooldown hysteresis and the leaf budget control the exchange, `leaf_ops.jl`
-holds the pair primitives and the hard budget, and `hooks.jl` holds the AMR
-pass and wall refinement that the driver calls. The quadtree itself is in
-`core/`; this layer assembles nothing.
+The gradient-jump error indicator and the balanced adaptivity policy. A pass
+marks leaves from the SEM field, refines, then runs the balanced cycle:
+coarsening gate/plan, hard leaf budget, wall rule and 2:1 balance, with the
+carried fields transferred. The quadtree itself is in `core/`; this layer
+assembles no operator, and the in-loop entry point `_amr_step!` lives in
+`driver/`.
 
-| File | What it is |
-|---|---|
-| `amr_pass.jl` | One adaptive pass: indicator, marking, coarsening, balance, transfer. |
-| `wall_refine.jl` | Refining the wall strips to a minimum level before a run. |
-| `coarsen_gate.jl` | The 2:1-aware `coarsening_allowed` gate (deal.II port). |
-| `coarsen_plan.jl` | Quartet geometry, the coarsening plan and the live-gated funding merge. |
-| `cooldown.jl` | Hysteresis state of the balanced cycle (`AmrCooldown`). |
-| `cycle.jl` | The balanced cycle: thresholds, plan execution, budget exchange and report. |
-| `hooks.jl` | The AMR pass (`semquad_amr_passes!`) and wall refinement that the driver calls. |
-| `indicator.jl` | The gradient-jump error indicator of the continuous SEM field. |
-| `leaf_ops.jl` | Leaf refine/coarsen primitives, wall refinement, the hard leaf budget and the cut-6 physical wall-strip / protect predicates. |
+## Files
 
-`coarsen_gate.jl` and `coarsen_plan.jl` are two halves of one policy and call
-each other: the plan asks the gate whether a pair may merge, and the gate reads
-the plan's ledger to decide.  They are separate files because the gate is the
-part that can be switched off from the card (`amr_coarsen_gate`), not because
-they are independent.
+| File | Lines | Responsibility |
+|---|---:|---|
+| `amr_pass.jl` | 341 | `semquad_amr_passes!`: one adaptive pass (indicator, Dörfler marking, coarsening/wall rule/balance, transfer) and the `LAST_AMR_STATS` record. |
+| `budget.jl` | 261 | `semquad_enforce_leaf_budget!`: merges legal low-error quartets down to `max_leaves` and records `LAST_BUDGET_PASS`. |
+| `cap_fallback.jl` | 123 | Opt-in max-level Dörfler fallback: a pure marking transform for when the marked prefix sits entirely at the level cap. |
+| `coarsen_gate.jl` | 89 | The 2:1-aware merge gate (`_coarsening_allowed`, `_merge_allowed`). |
+| `coarsen_plan.jl` | 257 | Quartet geometry and the coarsening plan, including the live-gated funding merge. |
+| `cooldown.jl` | 58 | `AmrCooldown`, the hysteresis state of the balanced cycle, and its aging. |
+| `cycle.jl` | 543 | `amr_cycle_balanced!`: thresholds, plan execution, budget exchange and the wall rule; writes `LAST_AMR_BALANCED`. |
+| `indicator.jl` | 437 | Gradient-jump indicator of the continuous SEM field for `:theta`, `:velocity` and `:both`, box and mapped. |
+| `leaf_ops.jl` | 76 | The pair-strict refine/coarsen primitives the cycle and the budget pass build on. |
+| `wall_refine.jl` | 79 | `refine_wall_to_min!`: refines wall-strip leaves to a minimum level before a run. |
 
-Stage 0 cut 6 routes the adaptive layer through the geometry.  The
-**gradient-jump indicator** (`indicator.jl`) dispatches on the space's geometry:
-the box body is the historical arithmetic verbatim; a mapped body computes the
-**physical** estimator `eta(leaf) = sum_faces (h/2) int_face [du/dn_phys]^2 ds`
-with the true one-sided physical normal derivative, the cached physical face
-metric (`_mapped_face_metric`) and the physical normal leaf size
-(`leaf_normal_size`), and the coarse side of a hanging face is evaluated at the
-fine node's logical position on the coarse face (no physical-coordinate test).
-The design's §6.8 physical-vs-logical decision is measured in G272 (c).  The
-**wall strip** of the balanced cycle, the AMR pass's wall protect set and
-`refine_wall_to_min!` are physical-height criteria on a mapped geometry
-(`_amr_in_wall_strip` / `_amr_wall_leaf` in `leaf_ops.jl`, using `height` and
-`nu_wall_sides`; the box methods are the historical Cartesian-`y` predicates).
-They consume the physical indicator, so the strip and the protect set are where
-the estimator's units matter.  The cycle and wall refinement **require** the
-geometry (stage-0.5 fix campaign, audit defect D5): their old
-`geom=CartesianBox(qt)` default silently applied the logical-`y` criterion to a
-caller holding a mapped tree — on an annulus ring that refines the periodic
-seam, not the circles (measured in the audit: 16 refined leaves on the seam
-against 32 on the circles) — and the tree stores no geometry, so no default can
-be right.  Box call sites pass `CartesianBox(qt)` (the driver passes its
-currently concrete geometry object, so no default object is constructed and the
-box branch keeps its allocation); a caller that omits the keyword gets an
-`ArgumentError` naming the geometry.  `wall_graded_tree` still takes an
-optional `geom` (default the box) because it is a tree *builder* whose callers
-own the geometry they are about to attach.  The box call sites are the
-historical ones, so the box path is bitwise and allocates exactly what it did
-before the cut (G272 (e), G279, the dump, the A/B).
+## Notes
 
-Stage 0.5c1 (the periodic ring) matters to the adaptive layer in two places.
-The **gradient-jump indicator** iterates the logical pair list, which on a ring
-contains the cross-seam pairs; a cross-seam pair has the fine face one logical
-period away from the coarse leaf, so the coarse side's abscissa is wrapped into
-the coarse leaf before the reference-space evaluation (a bounded tree never
-takes that branch).  The **balanced cycle** needs no policy change: the wrap is
-a property of the flat face table, so `balance!`, the coarsening gate, the
-budget pass and `max_face_level_jump` all see the seam and enforce 2:1 across
-it; a refinement applied to one side is mirrored by the balance exactly as an
-interior refinement would be.  G276 (b3) pins that a one-sided refinement is
-detected as a 2-level cross-seam jump and repaired by the balance, and G276 (e)
-pins that an AMR ring run keeps the tree periodic, balanced and the
-transferred temperature periodic.
+- `cycle.jl` is the only adaptive policy the driver runs. `coarsen_gate.jl` and
+  `coarsen_plan.jl` are two halves of one merge rule and call each other; a
+  change to merge legality belongs in both.
+- The cap-aware fallback is opt-in (`amr_cap_aware`) and never mutates the tree:
+  it only replaces the marking when the standard candidate set is empty. Keep it
+  a pure transform.
+- `indicator.jl` and the wall-strip predicates (`core/wall_strip.jl`) have box
+  and mapped bodies; the box bodies are the historical arithmetic. The indicator
+  is the only discretization file in this folder.
+- Include order: `leaf_ops.jl` and `budget.jl` precede the physics laws, the
+  policy files follow them, and `wall_refine.jl`/`amr_pass.jl` come after
+  `stokes/` because the pass names `SemStokes`.
+- Where to change: marking policy in `cycle.jl`; coarsening legality in
+  `coarsen_gate.jl`/`coarsen_plan.jl`; the error estimator in `indicator.jl`; the
+  leaf limit in `budget.jl`; the wall rule in `wall_refine.jl` together with
+  `core/wall_strip.jl`.

@@ -1,21 +1,45 @@
-# Source
+# src
 
-The QuaST package itself. `QuaST.jl` is the only entry point: it fixes the
-include order (only definition-time references constrain it) and the exported
-surface, and every other file here is loaded by it. Nothing under `src/` runs on
-its own. The directories are layers of one module, not separate packages, and
-the calls between them run one way: `stokes/` and `physics/` use `core/`,
-`mg/` and `driver/` use `stokes/`, and the driver composes the rest. Gates live
-in `test/`, runnable cases in `examples/`, timings in `benchmarks/`.
+One Julia module. `QuaST.jl` fixes the include order and the export list, every
+other file is loaded by it, and nothing under `src/` runs on its own. The tree
+is eight folders holding 112 files plus `QuaST.jl` (288 lines): 113 files and
+32 429 lines. The six layers below say what may call what; the folders group
+the files by the object they act on. Read
+[architecture](../docs/architecture.md) for the include order, the dependency
+rules and the path of one time step.
 
-| File or directory | What it holds |
-|---|---|
-| `QuaST.jl` | Module entry point: the include order and the exported surface. |
-| `core/` | Quadrature, reference element, the quadtree, the Q_p space and constraints. |
-| `physics/` | Material laws, the parameter card and the energy equation. |
-| `stokes/` | Taylor–Hood Stokes assembly and the linear solves. |
-| `mg/` | Geometric multigrid and Krylov for the Stokes saddle. |
-| `amr/` | The balanced AMR policy, the indicator and the AMR pass. |
-| `driver/` | The time loop, Picard/Newton and the steady entries. |
-| `io/` | HDF5 checkpoint and restart. |
-| `diagnostics/` | Nusselt numbers, Vrms, CBF and entropy viscosity. |
+## Layers
+
+| Layer | Owns | Lives in |
+|---|---|---|
+| 1 Data and mathematical primitives | GLL/quadrature, `FEData`, guards, the quadtree and its face table, the `Q_p` space and constraints, evaluation, transfer, threading | `core/` except the geometry group, `core/wall_strip.jl` and `core/poisson.jl` |
+| 2 Geometry and mapping | the four geometry types, maps/metrics/measures/topology, wall strips, the annular base state | `core/geometry_*.jl`, `core/wall_strip.jl`, `physics/annulus_base.jl` |
+| 3 Discretization | Stokes assembly and operators, energy operators, latent JVP, the AMR indicator, the Poisson verification operator | `stokes/`, `physics/energy*.jl`, `physics/entropy_viscosity.jl`, `amr/indicator.jl`, `core/poisson.jl` |
+| 4 Linear solvers | `:auto` selector, direct solve, Krylov, multigrid hierarchy, pressure blocks, saddle solve | `stokes/`, `mg/` |
+| 5 Physics | parameter card, EOS/reference state, viscosity/plastic/weak-zone laws, phases and latent heat, the Maxwell update, weakening | `physics/` (except the energy discretization and `annulus_base.jl`) |
+| 6 Driver and services | time loop and nonlinear solves, AMR policy, checkpoints, diagnostics, public API | `driver/`, `amr/` policy, `io/`, `diagnostics/` |
+
+## Folders
+
+| Folder | Files | Lines | Read it for |
+|---|---:|---:|---|
+| [core/](core/README.md) | 19 | 5 678 | quadrature, quadtree, geometry, the `Q_p` space and constraints |
+| [physics/](physics/README.md) | 30 | 5 639 | parameter card, material laws, energy operators, the Maxwell update |
+| [stokes/](stokes/README.md) | 18 | 7 937 | Taylor–Hood assembly, matrix-free operator, boundary rows, solves |
+| [mg/](mg/README.md) | 9 | 3 334 | multigrid hierarchy, V-cycle, pressure preconditioner, saddle Krylov |
+| [amr/](amr/README.md) | 10 | 2 264 | gradient-jump indicator and the balanced adaptivity policy |
+| [driver/](driver/README.md) | 16 | 5 222 | time loop, Picard/Newton, restart guard, public API |
+| [io/](io/README.md) | 4 | 468 | HDF5 checkpoint and restart |
+| [diagnostics/](diagnostics/README.md) | 6 | 1 599 | Nusselt, flow/volume, energy budget, exact residual, boundary flux |
+
+## Notes
+
+- `QuaST.jl` is the only place that orders includes: definition-time references
+  constrain it, while function bodies may call files included later. `physics/`
+  is included in two blocks for that reason.
+- Calls run down the layers. The accepted exceptions are the matrix-free
+  operator/multigrid cycle (`stokes/` and `mg/`, confined to
+  `stokes/solve_var_core.jl`), the three quadtree files that describe one
+  object, and the coarsening gate/plan pair in `amr/`.
+- Gates live in `test/`, runnable cards in `examples/`, timings in
+  `benchmarks/`; none of them is loaded by the module.
