@@ -1,34 +1,3 @@
-# Per-step wall-clock profile collected by
-# `run_semquad_simulation(...; profile_steps=true)`: a vector of named tuples
-# `(step, t, leaves, N, stokes, work, energy, diag, amr, callback, total)` in
-# seconds.  `nothing` unless profiling was requested; the driver/bench scripts
-# read it to attribute a production run's wall clock without re-running it.
-const SEMQUAD_STEP_PROFILE = Ref{Any}(nothing)
-
-# Per-step nonlinear-solve record collected by
-# `run_semquad_simulation(...; pic_diag=true)`: one named tuple per step with
-# `(step, mode, iters, changes, rejects, relax, clamp_frac, stokes_res,
-#  newton_res, fallback)` — `iters` is the number of nonlinear iterations that
-# changed the state (Picard sweeps or Newton iterations), `changes` their
-# relative theta update, `clamp_frac` the fraction of eta evaluations that hit
-# `eta_min`/`eta_max` in the last Stokes assembly, `stokes_res` the Stokes
-# relative residual, `fallback` whether the Newton failed and Picard took over.
-# `nothing` unless diagnostics were requested.
-const SEMQUAD_PIC_DIAG = Ref{Any}(nothing)
-
-# Counters used by the `:composite` viscosity closure when `pic_diag` is on:
-# `_SEMQUAD_ETA_CALLS` counts the eta evaluations of the last Stokes assembly
-# (+ the work/dissipation evaluation) and `_SEMQUAD_ETA_CLAMP` how many of them
-# hit `eta_min`/`eta_max`.  They are scratch state of the driver, reset at the
-# start of every nonlinear iteration; they never enter an arithmetic expression.
-const _SEMQUAD_ETA_CLAMP = Ref(0)
-const _SEMQUAD_ETA_CALLS = Ref(0)
-
-@inline function _count_eta_clamp(clipped::Bool)
-    clipped && (_SEMQUAD_ETA_CLAMP[] += 1)
-    _SEMQUAD_ETA_CALLS[] += 1
-    return nothing
-end
 
 # ---------------------------------------------------------------------------
 # Stage 0.5b1: the buoyancy load, `+Ra rho alpha theta grad h` (two components)
@@ -119,38 +88,6 @@ function _semquad_buoyancy_load(pr::Params, geom::G, Tfun::F,
     return fx, fz
 end
 
-"""
-    semquad_steady_step(change_t, dnu, dvr, nu, vr, tol; include_vrms=false) -> Bool
-
-One step of the driver's steady-state criterion, as arithmetic that can be
-tested without a run (gate G277).  A step is *settled* when all of
-
-    change_t  < tol                          (relative theta change of the step)
-    |dnu|     < tol * max(1, |Nu|)           (absolute Nu change per step)
-    |dvr|     < tol * max(1, |Vrms|)         (absolute Vrms change per step,
-                                              only when `include_vrms`)
-
-hold.  The driver counts consecutive settled steps after `t > tmin` and stops
-after `steady_window` of them; this is the criterion every run through
-`run_semquad_simulation(...; steady_tol=..., steady_window=...)` uses, with
-`include_vrms = false` by default (the historical behaviour, bit for bit:
-`dvr` is ignored and every pre-0.5c2 card is unchanged).  The annulus
-benchmark card sets `steady_vrms = true`, so its stop condition is the one the
-validation page states: **both Nu_T and V_RMS stop moving, per step, for a
-window of steps**.
-
-The `max(1, |·|)` normalisation is the historical one: for a quantity of order
-one it is a relative test, and for one that decays to zero it stays an absolute
-test instead of dividing by zero.  The comparisons are strict (`<`).
-"""
-function semquad_steady_step(change_t::Float64, dnu::Float64, dvr::Float64,
-                             nu::Float64, vr::Float64, tol::Float64;
-                             include_vrms::Bool=false)
-    change_t < tol || return false
-    dnu < tol * max(1.0, abs(nu)) || return false
-    include_vrms || return true
-    return dvr < tol * max(1.0, abs(vr))
-end
 
 """
 

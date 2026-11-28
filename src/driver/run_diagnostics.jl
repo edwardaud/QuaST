@@ -90,3 +90,39 @@ function snapshot!(d::RunDiagnostics)
     d.amr_balanced = LAST_AMR_BALANCED[]
     return d
 end
+
+# --- profiling / nonlinear-diagnostic observability -------------------------
+# `SEMQUAD_STEP_PROFILE`, `SEMQUAD_PIC_DIAG` and the eta-clamp counters are the
+# driver's out-of-band diagnostics; they live with the RunDiagnostics snapshot
+# rather than in the time-loop file (moved verbatim from run.jl).
+# Per-step wall-clock profile collected by
+# `run_semquad_simulation(...; profile_steps=true)`: a vector of named tuples
+# `(step, t, leaves, N, stokes, work, energy, diag, amr, callback, total)` in
+# seconds.  `nothing` unless profiling was requested; the driver/bench scripts
+# read it to attribute a production run's wall clock without re-running it.
+const SEMQUAD_STEP_PROFILE = Ref{Any}(nothing)
+
+# Per-step nonlinear-solve record collected by
+# `run_semquad_simulation(...; pic_diag=true)`: one named tuple per step with
+# `(step, mode, iters, changes, rejects, relax, clamp_frac, stokes_res,
+#  newton_res, fallback)` — `iters` is the number of nonlinear iterations that
+# changed the state (Picard sweeps or Newton iterations), `changes` their
+# relative theta update, `clamp_frac` the fraction of eta evaluations that hit
+# `eta_min`/`eta_max` in the last Stokes assembly, `stokes_res` the Stokes
+# relative residual, `fallback` whether the Newton failed and Picard took over.
+# `nothing` unless diagnostics were requested.
+const SEMQUAD_PIC_DIAG = Ref{Any}(nothing)
+
+# Counters used by the `:composite` viscosity closure when `pic_diag` is on:
+# `_SEMQUAD_ETA_CALLS` counts the eta evaluations of the last Stokes assembly
+# (+ the work/dissipation evaluation) and `_SEMQUAD_ETA_CLAMP` how many of them
+# hit `eta_min`/`eta_max`.  They are scratch state of the driver, reset at the
+# start of every nonlinear iteration; they never enter an arithmetic expression.
+const _SEMQUAD_ETA_CLAMP = Ref(0)
+const _SEMQUAD_ETA_CALLS = Ref(0)
+
+@inline function _count_eta_clamp(clipped::Bool)
+    clipped && (_SEMQUAD_ETA_CLAMP[] += 1)
+    _SEMQUAD_ETA_CALLS[] += 1
+    return nothing
+end
