@@ -688,6 +688,14 @@ function _logical_face_pair_key(qt::Quadtree)
             qt.Lx, qt.seam)
 end
 
+"""
+    face_pairs_logical(qt::Quadtree) -> Vector{FacePair}
+
+Return the cached interior face-pair list of `qt` computed purely from logical
+quadtree neighbour indices (supporting periodic seams and mapped geometries
+without testing physical coordinate intervals).  Used by
+`face_pairs(qt, geom)` for all non-box geometries.
+"""
 function face_pairs_logical(qt::Quadtree)
     key = _logical_face_pair_key(qt)
     cached = get(LOGICAL_FACE_PAIR_CACHE, key, nothing)

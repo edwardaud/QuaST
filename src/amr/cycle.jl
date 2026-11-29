@@ -163,7 +163,7 @@ mark-protection hook).
 The wall strip is a **physical distance from the Dirichlet walls** (stage 0 cut
 6): `geom` selects the criterion -- the historical Cartesian `y` rows on the
 box, the physical `height` and `nu_wall_sides` of a mapped geometry through
-[`_amr_in_wall_strip`](@ref).  The refinement and coarsening thresholds
+`_amr_in_wall_strip`.  The refinement and coarsening thresholds
 themselves are geometry-independent: they consume the indicator dictionary,
 whose mapped body is physical.
 

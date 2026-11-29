@@ -69,17 +69,17 @@ the energy equation, from ASPECT's entropy change of a phase transition
 with `gamma` the Clapeyron slope in Pa/K and `drho` the density jump.  ASPECT's
 `latent heat` heating model assembles `+rho T dS_A DGamma/Dt`, i.e. its
 coefficient of `+DGamma/Dt` is `L_A = T dS_A/(cp dT)`.  Our operator
-(`src/core/semquad.jl`, eq. 1005) writes the term as `-rho L DGamma/Dt`, so
+(`src/physics/energy_assembly.jl`) writes the term as `-rho L DGamma/Dt`, so
 
     latent = -L_A = -T_abs * gamma * drho / (rho_ref^2 cp)
            = -T_abs * slope * drho * g * d / (rho_ref * cp * dT)
 
-(the second form uses `gamma = slope * rho_ref * g * d / dT`,
-§2.4: `slope = dz/dT` is the Clapeyron slope in code units; note that `dT`
+(the second form uses `gamma = slope * rho_ref * g * d / dT`, where
+`slope = dz/dT` is the Clapeyron slope in code units; note that `dT`
 cancels between `gamma` and the `1/(cp dT)` of the nondimensionalisation, so the
 coefficient carries it only once, through `gamma`).  Equivalently
 `latent = -theta_abs * slope * B * Di` with `Di = alpha g d/cp` and
-`B = drho/(rho0 alpha dT)`.)
+`B = drho/(rho0 alpha dT)`.
 
 `T_abs` is the **absolute** nondimensional temperature at the phase depth,
 `semquad_base_T(pr, pt.z0) + T_surface` where `T_surface` is the surface offset

@@ -7,6 +7,16 @@
 # the policy it implements is described in the user guide.
 
 """
+    LAST_AMR_STATS
+
+Diagnostic `Ref` recording leaf counts from the most recent
+[`semquad_amr_passes!`](@ref) call as
+`(refined, coarsened, merged, leaves)`.  Read-only diagnostic out-parameter
+(not thread-safe across concurrent runs).
+"""
+const LAST_AMR_STATS = Ref((refined=0, coarsened=0, merged=0, leaves=0))
+
+"""
     semquad_amr_passes!(ss, qt, theta, theta_prev; passes=1, refine_frac=0.2,
                         coarsen_frac=0.0)
 
@@ -51,8 +61,6 @@ for the whole run (`run_semquad_simulation` creates it, restores it on a resume,
 returns it as `cooldown` and passes it here) exactly as it does for the
 `initial_refine`/in-loop cycle calls.
 """
-const LAST_AMR_STATS = Ref((refined=0, coarsened=0, merged=0, leaves=0))
-
 function semquad_amr_passes!(ss::SemStokes, qt::Quadtree,
                              theta::Vector{Float64}, theta_prev::Vector{Float64};
                              refine_frac::Float64=0.2,

@@ -19,7 +19,13 @@
     return eta, clipped
 end
 
-"""eta(T) and whether a bound clipped it."""
+"""
+    eta_of_T(T::Float64, pr::Params) -> (eta::Float64, clipped::Bool)
+
+Return temperature-only viscosity `eta(T)` and whether a clamp bound clipped it.
+Deprecated in 0.2.x; prefer [`eta_at`](@ref)`(T, z, pr)` which supports all
+depth-dependent viscosity laws (`:expTz`, `:arrhenius`, `:composite`).
+"""
 @inline function eta_of_T(T::Float64, pr::Params)
     pr.eta_law === :expTz &&
         throw(ArgumentError("eta_law=:expTz depends on z; use eta_at(T, z, pr)"))

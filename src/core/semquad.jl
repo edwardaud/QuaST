@@ -8,6 +8,16 @@
 # as C' A C u = C' b, which is exact for linear constraints and keeps symmetry.
 # Boundary conditions are Nitsche, as in the DG prototype (same formulas).
 
+"""
+    SemQuad
+
+Continuous `Q_p` spectral-element scalar space defined on the leaves of a
+[`Quadtree`](@ref).  Stores the polynomial degree `p`, logical domain dimensions
+(`Lx`, `nx0`, `ny0`), sorted leaf list `leaves`, global nodal coordinates
+`coords`, element-to-DOF map `elem`, global DOF count `N`, 1-D GLL nodes/weights/
+differentiation matrix (`xi`, `w`, `D`), and concrete physical geometry `geom`.
+Construct via [`make_semquad`](@ref).
+"""
 struct SemQuad
     p::Int
     Lx::Float64                 # box width; the height is 1 (logical for a mapped geometry)
@@ -208,8 +218,12 @@ function _semquad_mass(g::AbstractGeometry, sq::SemQuad)
     return sparse(I, J, V, sq.N, sq.N)
 end
 
-# The reduced mass matrix of the element, shared with the variable-viscosity
-# assembly.
+"""
+    assemble_semquad_velocity_mass(sq::SemQuad) -> SparseMatrixCSC{Float64,Int}
+
+Assemble the `2N x 2N` block-diagonal vector velocity mass matrix `diag(M, M)`
+from the scalar mass matrix [`semquad_mass`](@ref) on `sq`.
+"""
 function assemble_semquad_velocity_mass(sq::SemQuad)
     M = semquad_mass(sq)
     return [M spzeros(sq.N, sq.N); spzeros(sq.N, sq.N) M]

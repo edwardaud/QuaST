@@ -68,7 +68,7 @@ only index the arrays).  The box path deliberately does not use this: its
 methods are the seven `BoxLeafMetric` scalars.
 
 Cut 5: the metric is **cached** per `(geometry, leaf-set, layout, p, nq)` (see
-[`_geom_cache`](@ref) and the cache section below), so a warm mapped assembly
+`_geom_cache` and the cache section below), so a warm mapped assembly
 only reads precomputed arrays; the body below is the raw builder that fills a
 cache entry.
 """
@@ -487,7 +487,7 @@ end
 
 The mapped face metric evaluated at the **arbitrary** face parameters `qs`
 (face parameter in `[-1,1]`; the physical point is the map image).  This is the
-core of [`face_metric(g, lay, lf, side, fd)`](@ref), which feeds the Gauss
+core of [`face_metric`](@ref) (`face_metric(g, lay, lf, side, fd)`), which feeds the Gauss
 quadrature points of `fd`; the diagnostics call it with the **GLL nodes**
 (`sq.xi`) because the box wall bodies integrate with the GLL rule (E8), and a
 mapped wall integral must use the same rule to be comparable.
@@ -555,6 +555,13 @@ function _build_mapped_face_metric(g::AbstractGeometry, lay,
     return MappedFaceMetric(xq, yq, jac, nx, ny, tx, ty, nq)
 end
 
+"""
+    face_jacobian(fm::BoxFaceMetric) -> Float64
+    face_jacobian(fm::MappedFaceMetric, q::Int) -> Float64
+
+Arc-length Jacobian `ds/dq` of a leaf face at face quadrature point `q`
+(constant `h/2` on a [`BoxFaceMetric`](@ref)).
+"""
 @inline face_jacobian(fm::BoxFaceMetric) = fm.half
 @inline face_jacobian(fm::MappedFaceMetric, q::Int) = fm.jac[q]
 
@@ -569,8 +576,21 @@ historical `0.5*h*gl_w[q]` (GEOM_DESIGN E8) with `half = 0.5*h` stored.
 @inline face_weight(fm::MappedFaceMetric, fd::FEData, q::Int) =
     fm.jac[q] * fd.gl_w[q]
 
+"""
+    face_normal(fm::BoxFaceMetric, q::Int=1) -> NTuple{2,Float64}
+    face_normal(fm::MappedFaceMetric, q::Int) -> NTuple{2,Float64}
+
+Unit outward normal `(n_x, n_y)` of a leaf face at face quadrature point `q`.
+"""
 @inline face_normal(fm::BoxFaceMetric, ::Int=1) = (fm.nx, fm.ny)
 @inline face_normal(fm::MappedFaceMetric, q::Int) = (fm.nx[q], fm.ny[q])
+
+"""
+    face_tangent(fm::BoxFaceMetric, q::Int=1) -> NTuple{2,Float64}
+    face_tangent(fm::MappedFaceMetric, q::Int) -> NTuple{2,Float64}
+
+Unit tangent `(t_x, t_y)` of a leaf face at face quadrature point `q`.
+"""
 @inline face_tangent(fm::BoxFaceMetric, ::Int=1) = (fm.tx, fm.ty)
 @inline face_tangent(fm::MappedFaceMetric, q::Int) = (fm.tx[q], fm.ty[q])
 

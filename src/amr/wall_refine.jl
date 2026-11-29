@@ -20,7 +20,7 @@ Stage 0 cut 6: the strip is a **physical distance from the Dirichlet walls**.
 height on the box, the physical `height` accessor and the geometry's
 `nu_wall_sides` on a mapped geometry (so the annulus's strips are its inner and
 outer circles).  The strip test is shared with the balanced cycle
-([`_amr_in_wall_strip`](@ref)), and its box method is the historical expression,
+(`_amr_in_wall_strip`), and its box method is the historical expression,
 so the box path is bitwise unchanged.
 
 **`geom` is required** (stage-0.5 audit defect D5): the quadtree carries no

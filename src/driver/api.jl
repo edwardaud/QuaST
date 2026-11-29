@@ -3,10 +3,11 @@
 # `_run_semquad_simulation(qt, pr, theta0, geom; ...)` stays in run.jl.
 
 """
-
-    run_semquad_simulation(qt, pr, theta0; p=2, tstop, dt0, amr_every=0,
+    run_semquad_simulation(qt, pr, theta0; p=2, tstop, dt0,
+                           geom=CartesianBox(qt), linear=:auto, amr_every=0,
                            refine_frac=0.2, coarsen_frac=0.0, maxsteps=10000,
-                           advection=:galerkin, cfl=0.0, verbose=false)
+                           advection=:galerkin, cfl=0.0, verbose=false,
+                           kwargs...)
 
 Run the 2-D Boussinesq convection loop on a quadtree.  `theta0` is the
 perturbation on the conductive base `Tbar` and must vanish on the top/bottom
@@ -162,7 +163,6 @@ recommendation are measured; `weak_chi0` is the initial value of the
 strain-weakening field, which is active only when the `Params` weakening
 parameters are set.  The field is clamped to [0,1] and checkpointed with
 the state.
-the state.
 `profile_steps=true` fills `SEMQUAD_STEP_PROFILE` with one named tuple per step
 (`stokes`, `work`, `energy`, `diag`, `amr`, `callback`, `total`, in seconds,
 plus `step`/`t`/`leaves`/`N`); it only adds `time_ns()` calls around the
@@ -243,9 +243,9 @@ card's dimensional scale set as a `NamedTuple` with positive finite
 defined with -- and the physical interior viscosity.  The report is diagnostic
 only (it measures the closure the solve used; no arithmetic result depends on
 it), and with `eta_ref = 1.0` it logs nothing, so the historical runs stay
-bit-identical.  The normalisation is applied by the Picard time-stepping path
-
-law and refuse `eta_ref != 1` instead of solving a different problem silently.
+bit-identical.  The normalisation belongs to the Picard time-stepping path
+only: `pic_mode = :newton` builds its viscosity from the raw law and therefore
+refuses `eta_ref != 1` instead of solving a different problem silently.
 Returns a named tuple with the final state and history rows
 `[t, dt, Nu_top, Nu_bot, Vrms, meanT, N, nleaves]` (plus the opt-in columns
 described above; `history_extra` names them).  `txx`/`tyy`/`txy` are the nodal

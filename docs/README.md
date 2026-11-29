@@ -17,6 +17,7 @@ are separate documents with the same facts and links.
 | Run a shipped case and know what number to check | [Examples (EN)](en/examples.md) · [算例 (中文)](zh/examples.md) |
 | See what has been verified and how far the evidence reaches | [Validation (EN)](en/validation.md) · [验证 (中文)](zh/validation.md) |
 | Make a specific change after the first run | [FAQ (EN)](en/faq.md) · [常见问题 (中文)](zh/faq.md) |
+| Browse exported and qualified public symbols by stability tier | [Public API Reference](api.md) |
 | Understand the code layout and layer rules | [Architecture](architecture.md) |
 | Contribute or reproduce the suite | [CONTRIBUTING](../CONTRIBUTING.md) · [test/README](../test/README.md) |
 | Check release, DOI, data and licences | [Code and data availability](paper/availability.md) |
@@ -43,9 +44,9 @@ are separate documents with the same facts and links.
 
 - **User pages.** `en/` and `zh/` quick start, guide, examples, validation and
   FAQ. These teach and verify; they are not release notes.
-- **Reference.** [Architecture](architecture.md), [src/README](../src/README.md)
-  and the per-folder README files describe the final code tree and the six
-  layers.
+- **Reference.** [Public API Reference](api.md), [Architecture](architecture.md),
+  [src/README](../src/README.md) and the per-folder README files describe the
+  stability-tiered public API surface, the final code tree and the six layers.
 - **Repository records.** [CONTRIBUTING](../CONTRIBUTING.md),
   [test/README](../test/README.md), [scripts/README](../scripts/README.md),
   [benchmarks/README](../benchmarks/README.md), [examples/README](../examples/README.md)

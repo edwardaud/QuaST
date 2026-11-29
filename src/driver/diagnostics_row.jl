@@ -26,7 +26,7 @@ the internal heating reverses the base flux at the inner circle, above
     H_crit = 4 / ((R1^2 - R0^2) - 2 R0^2 ln(R1/R0))   (~2.4127 for 1.22..2.22)
 
 At `H = H_crit` the inner reference is exactly zero.  `semquad_nu_walls` refuses
-such a state by design (`src/diagnostics/global.jl`); this predicate lets the
+such a state by design (`src/diagnostics/nusselt.jl`); this predicate lets the
 driver decide *before* the refusal whether the run's history can carry the pair
 at all.  Diagnostic only: no arithmetic result of the solve reads it.
 """

@@ -232,4 +232,7 @@ using QuaST
     # HDF5 checkpoint container schema versioning, legacy v1 compatibility,
     # future-version refusal and structural/meta validation (G297)
     include("t_g297_checkpoint_schema.jl")
+    # public API stability tiers, Julia 1.11+ `public` (1.10-safe), 100% public
+    # docstring coverage, @ref/encoding hygiene and docs/api.md sync (G298)
+    include("t_g298_public_api.jl")
 end

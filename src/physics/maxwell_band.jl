@@ -52,7 +52,7 @@ to hide them.  A card at `W dt ~ 1` -- the regime the PHASE2 record warns would
 need the exact exponential -- is reported instead of being silently wrong.
 
 `run_semquad_simulation` compares its run-maximum of
-[`maxwell_corotation_band`](@ref)'s `resolved_rotation` against this value
+`maxwell_corotation_band`'s `resolved_rotation` against this value
 (G254).  It reports the maxima once per run and warns once, at the first step
 that exceeds the bound; it does not refuse, because the scheme remains
 consistent outside the band (only the rotation accuracy degrades), so aborting

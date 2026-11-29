@@ -84,7 +84,7 @@
 
 Stage 0.5a geometry: the 2-D polar annulus `R0 <= r <= R1`, `0 <= phi <= Φ`,
 a wedge of the plane with an inner and an outer circular wall and (for the
-wedge) two radial seam sides.  This is the 2-D Cartesian annulus of
+wedge) two radial seam sides.  This is the 2-D planar annulus
 (the benchmark's "2-D cylindrical shell"), not a
 shell of a 3-D sphere.
 
@@ -344,8 +344,8 @@ sides are `:seam_lo`/`:seam_hi`.  The seam sides are `:wall` for the wedge (and
 the cut ring) and **`:periodic` for the ring** (stage 0.5c1), where they are not
 domain boundary at all: the wall loops never see them because the periodic tree
 reports no face without a neighbour on the seam sides
-([`_semquad_boundary_face_mask`](@ref) is built from
-[`has_no_face_neighbor`](@ref)), and a consumer that reads the registry instead
+(`_semquad_boundary_face_mask` is built from
+`has_no_face_neighbor`), and a consumer that reads the registry instead
 of the per-face mask must skip a `:periodic` side rather than apply a wall
 condition to it.  The tag names stay `:seam_lo`/`:seam_hi` for both topologies,
 so the wedge metadata is unchanged.

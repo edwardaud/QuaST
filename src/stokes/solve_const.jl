@@ -236,7 +236,13 @@ function solve_semquad_stokes(ss::SemStokes, qt::Quadtree,
     return u, pv, fixed, cons2, cons_p
 end
 
-"""Evaluate a quadtree velocity/pressure field at (x,y)."""
+"""
+    semstokes_eval(ss::SemStokes, u, pv, x, y) -> (ux, uz, p)
+
+Legacy box-only point evaluator for a Taylor–Hood velocity/pressure pair at
+`(x, y)`.  Deprecated in 0.2.x; prefer [`semquad_eval`](@ref) on `ss.su` and
+`ss.sp` (which supports both Cartesian boxes and mapped geometries).
+"""
 function semstokes_eval(ss::SemStokes, u::Vector{Float64}, pv::Vector{Float64},
                         x::Float64, y::Float64)
     # Legacy box-only point search (physical coordinate interval test); the

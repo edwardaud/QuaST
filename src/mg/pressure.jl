@@ -25,27 +25,72 @@ mutable struct SemQuadPressureCache
     builds::Int
 end
 
+"""
+    SEMQUAD_PRESSURE_CACHE
+
+Process-global `Ref` holding the cached pressure-block approximate inverse
+(`SemQuadPressureCache`) reused across `linear=:mg` Stokes solves while
+the mesh/geometry key matches and relative viscosity drift stays within the
+caller's `mg_pressure_eta_tol` (`nothing` when empty).  Not thread-safe across
+concurrent solves.
+"""
 const SEMQUAD_PRESSURE_CACHE = Ref{Union{Nothing,SemQuadPressureCache}}(nothing)
-# Default cache threshold of the pressure block (S3-press A3, retuned in S5-1).
-# The blob's viscosity moves 5.7-8.9% per *step* (25-37% between stored frames),
-# so the old 1e-2 threshold almost never hit.  The measured threshold curve
-# shows the outer iteration count is *flat* (39.7 at
-# 1e-12, 39.9 even at Inf), so the threshold only trades build time against
-# staleness; the AMR tree changes every 5 steps and forces a rebuild anyway, so
-# 1.0 buys one build per tree block (21 builds instead of 41 in the 25-frame
-# blob run, §19.1).  `Inf` is a *supported but not default* value: it never
-# rebuilds on eta drift (the tree fingerprint still wins) and is only safe for
-# smoothly evolving viscosity -- no phase change and no yield onset inside a
-# tree block.
+
+"""
+    SEMQUAD_PRESSURE_DEFAULT_ETA_TOL
+
+Default relative viscosity-drift threshold (`1.0`) for reusing cached pressure
+preconditioner factors across `linear=:mg` solves (`Inf` rebuilds only on a
+tree or geometry change; safe only for smoothly evolving viscosity).
+"""
 const SEMQUAD_PRESSURE_DEFAULT_ETA_TOL = 1.0
-# Diagnostics for gates/probes: cumulative builds and reuses, and what the last
-# call did.
+
+"""
+    SEMSTOKES_PRESSURE_BUILDS
+
+Cumulative counter `Ref{Int}` of pressure-preconditioner factor builds in this
+process.  Process-global diagnostic counter (not thread-safe across concurrent
+solves).
+"""
 const SEMSTOKES_PRESSURE_BUILDS = Ref(0)
+
+"""
+    SEMSTOKES_PRESSURE_REUSES
+
+Cumulative counter `Ref{Int}` of cached pressure-preconditioner reuses in this
+process.  Process-global diagnostic counter (not thread-safe across concurrent
+solves).
+"""
 const SEMSTOKES_PRESSURE_REUSES = Ref(0)
+
+"""
+    LAST_SEMSTOKES_PRESSURE_REUSED
+
+Diagnostic `Ref{Bool}` recording whether the most recent `linear=:mg` Stokes
+solve reused the cached pressure-block factors (`true`) or rebuilt them
+(`false`).  Read-only diagnostic out-parameter (not thread-safe across
+concurrent solves).
+"""
 const LAST_SEMSTOKES_PRESSURE_REUSED = Ref(false)
+
+"""
+    LAST_SEMSTOKES_PRESSURE_JUMP
+
+Diagnostic `Ref{Float64}` storing the measured maximum relative viscosity drift
+`max|eta_new/eta_old - 1|` compared against `mg_pressure_eta_tol` on the most
+recent `linear=:mg` pressure-cache check.  Read-only diagnostic out-parameter
+(not thread-safe across concurrent solves).
+"""
 const LAST_SEMSTOKES_PRESSURE_JUMP = Ref(0.0)
-# Resolved mode of the last pressure block (diagnostic for gates/probes): one of
-# :mass, :stiffness, :lsc, :bfbt, :bfbt_m1, :pcd.
+
+"""
+    LAST_SEMSTOKES_PRESSURE_MODE
+
+Diagnostic `Ref{Symbol}` recording the resolved pressure-preconditioner mode of
+the most recent `linear=:mg` Stokes solve (`:mass`, `:stiffness`, `:lsc`,
+`:bfbt`, `:bfbt_m1`, `:pcd`, or `:none`).  Read-only diagnostic out-parameter
+(not thread-safe across concurrent solves).
+"""
 const LAST_SEMSTOKES_PRESSURE_MODE = Ref(:none)
 
 """

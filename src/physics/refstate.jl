@@ -91,11 +91,29 @@ SemRefState(Tsurf::Float64, alpha::Float64, cp::Float64, g::Float64,
      -rs.alpha * rs.g / rs.cp * semquad_Tad(rs, z) :
      _prof_dT(rs.prof, z))::Float64
 
+"""
+    semquad_rho(rs::SemRefState, z::Float64) -> Float64
+
+Reference density `rho(z)` at height `z in [0, 1]` from the integrated EOS
+profile (if present), user `rho_fun`, or constant `rs.rho0`.
+"""
 @inline semquad_rho(rs::SemRefState, z::Float64) =
     rs.prof !== nothing ? _prof_rho(rs.prof, z) :
     (rs.rho_fun === nothing ? rs.rho0 : rs.rho_fun(z))::Float64
+
+"""
+    semquad_alpha(rs::SemRefState, z::Float64) -> Float64
+
+Reference thermal expansivity `alpha(z)` at height `z in [0, 1]`.
+"""
 @inline semquad_alpha(rs::SemRefState, z::Float64) =
     (rs.prof !== nothing ? rs.prof.alpha_fun(z)::Float64 : rs.alpha)::Float64
+
+"""
+    semquad_cp(rs::SemRefState, z::Float64) -> Float64
+
+Reference specific heat capacity `c_p(z)` at height `z in [0, 1]`.
+"""
 @inline semquad_cp(rs::SemRefState, z::Float64) =
     (rs.prof !== nothing ? rs.prof.cp_fun(z)::Float64 : rs.cp)::Float64
 

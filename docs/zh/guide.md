@@ -778,5 +778,5 @@ frame,step,t,dt,N,leaves,nlev,Tmin,Tmax,Tmean,Nu_top,Nu_bot,Vrms,umax,eta_min,et
 - 可运行的算例、命令与核对数字见[算例](examples.md)。
 - 每个数字的验证依据、不确定度与已知限制见[验证](validation.md)。
 - 第一次运行之后要做某个具体改动，见[常见问题](faq.md)。
-- 自动门禁套件的记录与运行方法见 [test/README.md](../../test/README.md)；代码布局与文件职责见[架构页](../architecture.md)。
+- 自动门禁套件的记录与运行方法见 [test/README.md](../../test/README.md)；稳定度分层的公开接口索引见[公开 API 参考](../api.md)；代码布局与文件职责见[架构页](../architecture.md)。
 - 全部文档的索引见[文档地图](../README.md)。

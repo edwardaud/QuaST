@@ -10,6 +10,7 @@ figures. Run the Julia tools from the repository root after
 | Script | Purpose | Entry point |
 |---|---|---|
 | `check_docs.jl` | Validates the Markdown layout — display math, code fences, language switchers, inline-math escaping; runs in CI and prints `docs: ok`. | `julia --project=. scripts/check_docs.jl` |
+| `check_api.jl` | Verifies the tiered public API boundary (`QuaST.API_TIERS`, `PUBLIC_QUALIFIED_SYMBOLS`), 100% public docstring coverage, `@ref`/encoding hygiene, Julia 1.10 parse compatibility, and `docs/api.md` freshness (`--write` regenerates `docs/api.md`). | `julia --project=. scripts/check_api.jl` |
 | `check_counts.jl` | Checks the gate count and recorded suite totals in `test/README.md` against the tree and against `CONTRIBUTING.md`; run by hand, not part of the gate suite. | `julia --project=. scripts/check_counts.jl` |
 | `check_manifest.jl` | Verifies the archived benchmark logs against `benchmarks/results/logs/MANIFEST.txt` (size and SHA-256, line endings normalised); run by hand. | `julia --project=. scripts/check_manifest.jl` |
 | `benchmark_table.jl` | Turns the campaign logs in `out_julia/benchmarks/` into validation-table rows and labels any run that has not finished. | `julia --project=. scripts/benchmark_table.jl` |

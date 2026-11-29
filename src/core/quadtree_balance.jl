@@ -404,9 +404,9 @@ the new children and the old neighbours of every split, until the queue is
 empty.  Returns the number of splits and `ok = !capped && unsplittable == 0`.
 
 The result is the leaf set of `balance!(qt)` **provided `qt` was 2:1 before the
-mutation that produced the seeds**:
-Lemmas 1-2 make the queue closed under the only two events that create a
-violation, and the closure is the unique least 2:1 refinement).  For a tree that
+mutation that produced the seeds** (the queue is closed under the only two
+events that create a violation, and the closure is the unique least 2:1
+refinement).  For a tree that
 is not 2:1 (a legacy checkpoint, a hand-built test tree) pass
 `all_violations=true`: the queue is then seeded with every violator, which makes
 the pass compute the same closure as the global scan.

@@ -3,9 +3,14 @@ mass_rho_fun(pr) = pr.refstate === nothing ? nothing :
     (pr.refstate.prof !== nothing ? (y -> semquad_rho(pr.refstate, y)) :
      (pr.refstate.rho_fun === nothing ? nothing :
       (y -> semquad_rho(pr.refstate, y))))
-# EOS reference state: the anelastic mass form uses the
-# *integrated* drho/dz instead of the finite difference of a user `rho_fun`.
-# `nothing` for every other path, which then stays bit for bit the old code.
+"""
+    mass_drho_fun(pr::Params) -> Union{Nothing,Function}
+
+Vertical reference-density derivative `y -> drho/dz` for the anelastic mass
+constraint when `pr.refstate` carries an integrated EOS [`SemRefProfile`](@ref)
+(using the exact ODE derivative rather than a finite difference of `rho_fun`).
+Returns `nothing` on every other path.
+"""
 mass_drho_fun(pr) = (pr.refstate === nothing ||
                      pr.refstate.prof === nothing) ? nothing :
     (y -> semquad_drho_dz(pr.refstate, y))
@@ -61,7 +66,7 @@ end
     semquad_eta_range(sq, eta_fun, pr) -> (min, max, nclip, n)
 
 Range of the viscosity field a Stokes solve used, sampled on the velocity nodes
-one per node), plus the number of samples sitting on a clamp bound
+(one per node), plus the number of samples sitting on a clamp bound
 (`eta_min`/`eta_max`, 1e-12 relative tolerance) and the sample count.  This is
 the diagnostic of the Stokes-failure line only: it runs once, on the path that
 is about to raise, and never touches the solver state.

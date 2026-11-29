@@ -41,8 +41,8 @@ outside, CG+AMG/multigrid inside).
 The stopping criterion is the **true** residual `norm(b - A x) / norm(b)`,
 recomputed from the current iterate at every inner step.  The Hessenberg
 estimate `|g[k+1]|` is not used: with a variable preconditioner it can be far
-from the true residual, and even with a fixed one it drifts (S2's lesson, see
-The true residual is assembled from the stored
+from the true residual, and even with a fixed one it can drift under
+finite-precision Arnoldi orthogonalisation.  The true residual is assembled from the stored
 `A Z[:, k]` columns, `r_k = r_0 - W[1:k] y`, so it costs `O(k n)` and needs no
 extra operator application.  (`applyA` and `precond` may therefore return a
 reused scratch vector: the values are copied into `Z`/`W` immediately.)

@@ -147,6 +147,12 @@ CurvedBox(; a::Real=0.0, Lx::Real=1.0) = CurvedBox(Float64(a), Float64(Lx))
 # 2. Canonical identity (checkpoint config)
 # ---------------------------------------------------------------------------
 
+"""
+    geometry_name(g::AbstractGeometry) -> Symbol
+
+Return the canonical symbolic kind name of geometry `g` (e.g. `:CartesianBox`,
+`:AffineBox`, `:CurvedBox`, `:PolarAnnulus`).
+"""
 geometry_name(::CartesianBox) = :CartesianBox
 geometry_name(::AffineBox) = :AffineBox
 geometry_name(::CurvedBox) = :CurvedBox

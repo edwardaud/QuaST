@@ -66,7 +66,7 @@ max|diag(S)|` diagonal shift when the unshifted LU is unstable (wall-refined
 free-slip trees; `LAST_SEMSTOKES_REGULARIZED` records which path ran -- the flag
 is only touched by the `:direct` branch).  `stokes_accept_tol` (default `Inf`)
 turns that single retry into the shift ladder of
-[`_shift_ladder_solve`](@ref): with a finite tolerance -- the production driver
+`_shift_ladder_solve`: with a finite tolerance -- the production driver
 passes its `stokes_tol` -- a rung that still misses it escalates to `1e-10` and
 then `1e-8` relative shift, and a residual that survives the last rung is
 polished with a few iterative-refinement steps against the unshifted operator.
@@ -75,7 +75,7 @@ bit for bit.  `stokes_lost_tol` (default `1.0`) is the second trigger of the
 ladder: an unshifted relative residual above it means the factorisation did not
 solve the system at all, and the diagonal shift then has to be chosen at the
 scale of the near-null cluster rather than far above it
-([`SEMSTOKES_TINY_SHIFTS`](@ref)).  `Inf`
+(`SEMSTOKES_TINY_SHIFTS`).  `Inf`
 disables that phase, and it never fires on a solve whose unshifted residual is
 below `1.0`, so every answer that was already usable is bitwise unchanged.
 The rung that produced the returned solution is in
@@ -83,7 +83,7 @@ The rung that produced the returned solution is in
 the per-rung residual history in `LAST_SEMSTOKES_LADDER`, and the two saddle
 blocks separately in `LAST_SEMSTOKES_RESID_SPLIT`.
 `stokes_scaling` (default `:none`) selects the symmetric equilibration of the
-reduced saddle used by the direct branch (`:equilibrated`;
+reduced saddle used by the direct branch (`:equilibrated` enables it).
 The scaling is an exact congruence
 `S -> D*S*D`, `rhs -> D*rhs` with
 `D = diag(1/sqrt(diag Kred), 2 max|Kred| / max(|Bt|,|Bs|))` and `x = D*y`: it

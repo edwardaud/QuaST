@@ -31,9 +31,9 @@ capacity: `M` and `C` are weighted by
 `-sum_i latent_i * Gamma_z,i * u_z` (`Gamma_i` is the same `phase_gamma` the
 phase buoyancy uses).  The coefficient `latent_i` is `pr.latent_L` for every
 transition in `latent_mode = :global` (the historical behaviour) and
-`pt.latent` in `latent_mode = :per_phase`, where the
-sign convention — the coefficient is ASPECT's `T dS_A` with the opposite sign —
-is derived).  `theta_lat` evaluates the capacity/source coefficients at a
+`pt.latent` in `latent_mode = :per_phase` (see [`phase_latent_coefficient`](@ref),
+where the sign convention — the coefficient is ASPECT's `T dS_A` with the
+opposite sign — is derived).  `theta_lat` evaluates the capacity/source coefficients at a
 different temperature than `theta` (the current iterate of a time step, so the
 capacity is implicit); it defaults to `theta` and only changes anything when
 phases are active.

@@ -43,6 +43,17 @@ the `config` attribute.
 """
 const CHECKPOINT_FORMAT_VERSION = 2
 const CHECKPOINT_LEGACY_FORMAT_VERSION = 1
+
+"""
+    CHECKPOINT_RESERVED_ATTRS
+
+Tuple of HDF5 root attribute names reserved by the QuaST checkpoint container
+schema (`format_version`, `quast_version`, state scalars, tree layout metadata,
+`cooldown_cycle`, `velocity_stale`, and `config`).  Caller-supplied `meta`
+dictionaries in [`save_semquad_state`](@ref) cannot overwrite these attributes
+(passing `"format_version"` throws an `ArgumentError`; other reserved keys are
+skipped with a warning).
+"""
 const CHECKPOINT_RESERVED_ATTRS = (
     "format_version", "quast_version",
     "t", "dt", "dt_prev", "step", "p",

@@ -367,7 +367,7 @@ function _semquad_velocity_boundary(ss::SemStokes, geom::CartesianBox,
     # normal component is Dirichlet on
         # *every* wall (i.e. no wall is `:open`), the constant pressure is in the
         # null space of the reduced gradient and the pinned pressure gauge is
-        # exact only when the boundary data satisfy 鈭垈惟 u路n dS = 0.  The default
+        # exact only when the boundary data satisfy ∫∂Ω u·n dS = 0.  The default
         # card (driver closures `(x,y)->0.0`, every `wall_un` nothing) integrates
         # to zero exactly, so the `umax == 0` shortcut keeps the default path
         # free of extra arithmetic.
@@ -395,7 +395,7 @@ function _semquad_velocity_boundary(ss::SemStokes, geom::CartesianBox,
                     "net outward boundary flux of $(netflux) (threshold $(tol) = " *
                     "1e-12 * max(umax * perimeter, 1), umax = $(wumax)).  Every wall " *
                     "keeps a Dirichlet normal component, and the discrete continuity " *
-                    "equations are consistent only when 鈭垈惟 u路n dS = 0.  " *
+                    "equations are consistent only when ∫∂Ω u·n dS = 0.  " *
                     "`wall_un[i]` (and the legacy `uDx`/`uDz` closures) is the wall's " *
                     "normal *component* in the positive coordinate direction, so the " *
                     "outward flux is its face integral with the sign -1 on " *
@@ -451,7 +451,7 @@ function _semquad_velocity_boundary(ss::SemStokes, geom::AbstractGeometry,
                     "net outward boundary flux of $(netflux) (threshold $(tol) = " *
                     "1e-12 * max(umax * perimeter, 1), umax = $(wumax)).  Every wall " *
                     "keeps a Dirichlet normal component, and the discrete continuity " *
-                    "equations are consistent only when 鈭垈惟 u路n dS = 0.  " *
+                    "equations are consistent only when ∫∂Ω u·n dS = 0.  " *
                     "`wall_un[i]` is the wall's normal *velocity* (on a mapped " *
                     "geometry the outward-normal component `u.n`; on the box the " *
                     "normal component in the positive coordinate direction), and the " *

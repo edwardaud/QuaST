@@ -136,8 +136,7 @@ The steady energy balance the closure diagnostic uses is, per unit area,
 
     Nut - Nub = H - (base_adv + latent_src + latent_adv)/A,
 
-so `latent_dgdt/A` is the latent contribution to the flux balance (docs/
-RHEOLOGY.md §7.3).  It is **not**
+so `latent_dgdt/A` is the latent contribution to the flux balance.  It is **not**
 `latent_int`: that is an enthalpy, and its time derivative is the transient
 term, not a steady source.
 """

@@ -1,5 +1,5 @@
 # G92: the Stokes system exposure — return_system returns all twelve pieces.
-﻿using Test, QuaST, SparseArrays
+using Test, QuaST, SparseArrays
 @testset "G92 Stokes system exposure" begin
     qt = Quadtree(1)
     ss = make_semstokes(qt, 2)

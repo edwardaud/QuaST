@@ -35,8 +35,14 @@
 # hierarchy"; the AMR cycle instead calls `_semquad_mg_drop_tree_entries!`,
 # which drops only the per-tree entries and keeps the levels.
 
-# `false` = the historical behaviour (rebuild every level on every build), used
-# by the A/B and by the gates' forced-rebuild reference (G221 (c)).
+"""
+    SEMQUAD_MG_LEVEL_CACHE
+
+Boolean switch `Ref{Bool}` (default `true`) enabling reuse of topology-only
+coarse multigrid levels across AMR cycles.  Set `SEMQUAD_MG_LEVEL_CACHE[] =
+false` to force full from-scratch hierarchy rebuilds (e.g. for A/B benchmarks
+or bitwise regression checks).
+"""
 const SEMQUAD_MG_LEVEL_CACHE = Ref(true)
 
 """
@@ -131,6 +137,15 @@ mutable struct SemQuadMGLevelStats
     total_build_s::Float64
 end
 
+"""
+    SEMQUAD_MG_LEVEL_STATS
+
+Process-global singleton `SemQuadMGLevelStats` instance recording cumulative
+multigrid level-cache builds, hits, misses, prolongations, and timing across
+calls.  Inspect via [`semquad_mg_level_cache_stats`](@ref) and reset via
+[`reset_semquad_mg_level_stats!`](@ref).  Not thread-safe across concurrent
+solves.
+"""
 const SEMQUAD_MG_LEVEL_STATS = SemQuadMGLevelStats(0, 0, 0, 0, Int[], Int[],
                                                    0.0, 0.0)
 

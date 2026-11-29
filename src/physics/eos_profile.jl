@@ -41,6 +41,16 @@
 # ODE right-hand sides; the *derivatives* the physics needs (dTad/dz,
 # lap(Tad), drho/dz) are evaluated from the same ODEs at the query point, so
 # they are exactly the EOS expressions and not finite differences of the table.
+"""
+    SemRefProfile
+
+Integrated 1-D self-consistent adiabatic equation-of-state (EOS) reference
+profile on `z in [0, 1]` (`eos = :adams_williamson` or `:murnaghan`), storing
+cubic-Hermite nodal tables for temperature `T`, density `rho`, hydrostatic
+pressure `p`, and their ODE right-hand-side derivatives (`dT`, `drho`, `dp`)
+together with `alpha_fun`, `cp_fun`, `g`, `K0`, and `K0prime`.  Attached to
+[`SemRefState`](@ref) when depth-varying EOS reference profiles are active.
+"""
 struct SemRefProfile
     n::Int
     z::Vector{Float64}       # ascending grid, 0 ... 1

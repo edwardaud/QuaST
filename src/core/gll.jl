@@ -5,6 +5,13 @@
 # exact.  Weights use w_i = 2 / (p (p+1) P_p(x_i)^2).  This is independent of
 # the quadrature used for assembly (Gauss-Legendre, see `gauss_legendre`).
 
+"""
+    GLLRule
+
+1-D Gauss–Lobatto–Legendre (GLL) nodal rule of polynomial degree `p` (`p + 1`
+nodes on `[-1, 1]`), storing `p`, the sorted `nodes`, quadrature `weights`, and
+barycentric interpolation weights `bary`.  Construct via [`gll_rule`](@ref).
+"""
 struct GLLRule
     p::Int
     nodes::Vector{Float64}
@@ -36,6 +43,12 @@ function legendre_with_derivs(p::Int, x::Float64)
     return P1, dP1, d2P1
 end
 
+"""
+    barycentric_weights(x::Vector{Float64}) -> Vector{Float64}
+
+Compute the barycentric Lagrange interpolation weights
+`w_i = 1 / prod_{j != i} (x[i] - x[j])` for the distinct 1-D nodes `x`.
+"""
 function barycentric_weights(x::Vector{Float64})
     n = length(x)
     b = ones(Float64, n)

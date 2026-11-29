@@ -5,6 +5,15 @@
 # variable-viscosity and advection terms; there is no mass lumping in this code,
 # so nothing is gained by GLL quadrature.
 
+"""
+    FEData
+
+Precomputed 1-D reference-element tables on `[-1, 1]` for a `Q_p` / `Q_q`
+Taylor–Hood element pair: the velocity and pressure GLL rules (`gll_v`, `gll_p`),
+`nq`-point Gauss–Legendre quadrature (`gl_x`, `gl_w`), and the Lagrange basis
+values and derivatives (`phi_v`, `dphi_v`, `phi_p`, `dphi_p`) evaluated at the
+quadrature nodes.  Construct via [`make_fedata`](@ref).
+"""
 struct FEData
     p::Int
     q::Int
@@ -19,6 +28,13 @@ struct FEData
     dphi_p::Matrix{Float64}
 end
 
+"""
+    make_fedata(p::Int, q::Int; nq::Int=0) -> FEData
+
+Construct reference-element [`FEData`](@ref) for polynomial degrees `p >= 2`
+(velocity/temperature) and `q >= 1` (pressure) using `nq`-point Gauss–Legendre
+quadrature (defaults to `nq = p + 2`).
+"""
 function make_fedata(p::Int, q::Int; nq::Int=0)
     p >= 2 || throw(ArgumentError("p must be >= 2"))
     q >= 1 || throw(ArgumentError("q must be >= 1"))

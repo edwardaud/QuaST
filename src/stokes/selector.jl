@@ -73,23 +73,29 @@ const SEMQUAD_AUTO_CONTRAST_MID = 100.0
 const SEMQUAD_AUTO_CONTRAST_GRID = 32
 const SEMQUAD_AUTO_MG_MAX_THREADS = 8
 
-# Diagnostics of the last `linear=:auto` resolution: the chosen concrete path
-# (`:direct`/`:mg`; `:none` when `linear` was not `:auto`), a human-readable
-# reason with the two measured properties, and the sampler cost.  Log it from a
-# production driver (`QuaST.LAST_SEMSTOKES_AUTO_CHOICE[]`).
 const _SEMSTOKES_AUTO_CHOICE_NONE =
     (choice=:none, reason="", saddle_dofs=0, contrast=1.0, samples=0,
      sample_ms=0.0, mg_threads=0)
+
+"""
+    LAST_SEMSTOKES_AUTO_CHOICE
+
+Diagnostic `Ref` recording the most recent `linear=:auto` solver selection as a
+`NamedTuple` `(choice, reason, saddle_dofs, contrast, samples, sample_ms,
+mg_threads)` (`choice === :none` when `linear` was explicit).  Read-only
+diagnostic out-parameter (not thread-safe across concurrent solves).
+"""
 const LAST_SEMSTOKES_AUTO_CHOICE = Ref(_SEMSTOKES_AUTO_CHOICE_NONE)
 
-# Safety net of `linear=:auto`: when the selector picks `:mg` but that solve is
-# not acceptable -- its true reduced-saddle residual is above the caller's
-# `auto_fallback_tol` (the driver passes its `stokes_tol`), or the MG path
-# throws -- the solve is redone with the sparse direct path instead of aborting
-# the run.  `count` is the number of such solves and `last_reason` describes the
-# last one; explicit `:mg` calls never touch either (they still fail loudly).
-# Reset from a driver/gate with `LAST_AUTO_FALLBACK[] = (count=0,
-# last_reason="")`.
+"""
+    LAST_AUTO_FALLBACK
+
+Diagnostic `Ref` tracking `linear=:auto` safety-net fallbacks from `:mg` to
+`:direct` as `(count::Int, last_reason::String)`.  Explicit `linear=:mg` calls
+do not touch this counter; reset with `LAST_AUTO_FALLBACK[] = (count=0,
+last_reason="")`.  Process-global diagnostic counter (not thread-safe across
+concurrent solves).
+"""
 const LAST_AUTO_FALLBACK = Ref((count=0, last_reason=""))
 
 # Pre-built reasons for the explicit-path case: recording `:none` must not

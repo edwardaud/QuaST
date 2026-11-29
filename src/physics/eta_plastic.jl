@@ -186,10 +186,10 @@ semquad_plastic_strain_rate(T::Float64, y::Float64, edot::Float64, p::Float64,
     semquad_plastic_strain_rate_field(sq, sp, qt, pr, theta, ux, uz, pv, chi)
 
 Nodal plastic strain-rate field `eps_pl(x,y)` of the state `(theta, ux, uz, pv,
-chi)` on the velocity/theta mesh (`sq`), from `semquad_plastic_strain_rate` at
-every node; `sp` is the pressure space of `pv`.  Used by the diagnostics and by
-the gates; the driver evaluates the rate at the quadrature points of the
-weakening assembly instead.
+chi)` on the velocity/theta mesh (`sq`), from [`semquad_plastic_strain_rate`](@ref) at
+every node; `sp` is the pressure space of `pv`.  Deprecated in 0.2.x; prefer
+evaluating [`semquad_plastic_strain_rate`](@ref) directly at quadrature or query
+points as the driver does.
 """
 function semquad_plastic_strain_rate_field(sq::SemQuad, sp::SemQuad,
                                            qt::Quadtree, pr::Params,

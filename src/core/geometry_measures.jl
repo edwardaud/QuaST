@@ -14,11 +14,51 @@
 # direction only when |grad h| = 1 (true for the box and for the annulus, where
 # h = r - R0; not for a general validation geometry, so gravity normalises).
 
+"""
+    height(g::AbstractGeometry, x::Float64, y::Float64) -> Float64
+
+Physical vertical/radial height coordinate `h(x, y)` in `[0, 1]` used by
+depth-dependent physics closures (`y` on [`CartesianBox`](@ref), `r - R0` on
+[`PolarAnnulus`](@ref)).
+"""
 @inline height(::CartesianBox, x::Float64, y::Float64) = y
+
+"""
+    depth(g::AbstractGeometry, x::Float64, y::Float64) -> Float64
+
+Physical nondimensional depth `1 - height(g, x, y)` measured downward from the
+top/outer boundary.
+"""
 @inline depth(::CartesianBox, x::Float64, y::Float64) = 1.0 - y
+
+"""
+    grad_height(g::AbstractGeometry, x::Float64, y::Float64) -> NTuple{2,Float64}
+
+Physical spatial gradient `(dh/dx, dh/dy)` of [`height`](@ref) at `(x, y)`.
+"""
 @inline grad_height(::CartesianBox, x::Float64, y::Float64) = (0.0, 1.0)
+
+"""
+    height_laplacian(g::AbstractGeometry, x::Float64, y::Float64) -> Float64
+
+Physical Laplacian `div(grad height)` at `(x, y)` (`0.0` on a box, `1/r` on a
+2-D [`PolarAnnulus`](@ref)).
+"""
 @inline height_laplacian(::CartesianBox, x::Float64, y::Float64) = 0.0
+
+"""
+    gravity(g::AbstractGeometry, x::Float64, y::Float64) -> NTuple{2,Float64}
+
+Unit inward gravitational direction vector at `(x, y)` (`(0, -1)` on a box,
+`-e_r` on [`PolarAnnulus`](@ref)).
+"""
 @inline gravity(::CartesianBox, x::Float64, y::Float64) = (0.0, -1.0)
+
+"""
+    gravity_magnitude(g::AbstractGeometry, x::Float64, y::Float64) -> Float64
+
+Nondimensional gravitational acceleration magnitude `|g|` at `(x, y)`.
+"""
 @inline gravity_magnitude(::CartesianBox, x::Float64, y::Float64) = 1.0
 
 @inline function _affine_det(g::AffineBox)

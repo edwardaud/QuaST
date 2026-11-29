@@ -1,10 +1,17 @@
 """
-QuaST -- 2-D infinite-Prandtl Boussinesq mantle convection, spectral element,
-primitive variables ``(u,p)``.
+    QuaST
 
-The authoritative design and gate list is ``JULIA_DESIGN.md`` at the repository
-root.  Only the Julia standard library is used: ``LinearAlgebra`` (sparse LU via
-UMFPACK), ``SparseArrays`` and ``Printf``.
+2-D spectral-element (`Q_p` / `Q_{p-1}` Taylor–Hood) infinite-Prandtl mantle
+convection solver on 2:1-balanced adaptive quadtrees, supporting Cartesian
+boxes and mapped 2-D polar annuli (wedges and periodic rings), Boussinesq and
+anelastic (TALA/ALA) equations, composite visco-plastic-damage rheology, phase
+transitions with latent heat, and co-rotational Maxwell viscoelasticity.
+
+Dependencies are kept minimal: Julia standard libraries (`LinearAlgebra`,
+`SparseArrays`, `Printf`) plus `HDF5` for versioned state checkpoints.
+See `docs/api.md` (checked by `scripts/check_api.jl`) and `QuaST.API_TIERS` for
+the stability-tiered public API surface, and `docs/architecture.md` for the
+module layout.
 """
 module QuaST
 
@@ -188,101 +195,249 @@ include("diagnostics/exact_residual.jl")
 include("diagnostics/level_stats.jl")
 include("diagnostics/flux.jl")
 
-export GLLRule, gll_rule, gauss_legendre, legendre_with_derivs, lagrange_eval, lagrange_d2,
-       barycentric_weights, lagrange_eval!, lagrange_d2!, lagrange_values,
-       lagrange_values!, FEData, make_fedata, Params, Tbar, dTbar, eta_of_T, eta_at,
-       deta_dT_at, eta_composite_at, deta_composite_at, composite_inv_eta, composite_Tnd,
-       CompositeIsoState, composite_isostress_state, COMP_ISO_MAXIT, COMP_ISO_TOL,
-       PhaseTransition, phase_gamma, phase_dgamma_dT, phase_dgamma_dz, phase_d2gamma_dT2,
+# ---------------------------------------------------------------------------
+# Public API surface, organised by stability tier (see `docs/api.md` and
+# `CONTRIBUTING.md` -> "Versioning and deprecation").  All 257 historical
+# exports remain exported in the 0.2.x line so no caller breaks; `API_TIERS`
+# and `PUBLIC_QUALIFIED_SYMBOLS` define the formal stability boundary checked
+# by `scripts/check_api.jl` and gate G298.
+# ---------------------------------------------------------------------------
+
+# Tier 1 (:core) — primary user-facing driver, configuration, mesh, spaces,
+# checkpoints, solvers, AMR entry points, and core diagnostics.
+export run_semquad_simulation, Params, PhaseTransition, TosiLaw,
+       SemRefState, SemRefProfile,
+       Quadtree, refine!, coarsen!, balance!, wall_graded_tree,
+       SemQuad, make_semquad, SemStokes, make_semstokes,
+       save_semquad_state, load_semquad_state, CHECKPOINT_FORMAT_VERSION,
+       solve_semquad_stokes_var, solve_semquad_energy,
+       amr_cycle_balanced!, AmrCooldown, semquad_amr_passes!,
+       refine_wall_to_min!, semquad_enforce_leaf_budget!,
+       semquad_nu_walls, semquad_nu_cbf, semquad_nu_energy, semquad_vrms,
+       semquad_mean_T, semquad_surface_velocity, semquad_heat_budget,
+       semquad_work_dissipation, semquad_exact_residual,
+       semquad_max_divergence, semquad_level_stats, semquad_cbf_theta_flux,
+       semquad_base_advection_integral, semquad_theta2_divu_integral,
+       semquad_eval, transfer_semquad, semquad_strain_rate_field,
+       semquad_strain_rate_at
+
+# Tier 2 (:geometry_physics) — geometry abstraction, metrics/measures, base
+# states, EOS, rheology, phases, plasticity, weakening, and Maxwell closures.
+export AbstractGeometry, CartesianBox, AffineBox, CurvedBox, PolarAnnulus,
+       LogicalBoundary, BoxLeafMetric, MappedLeafMetric, BoxFaceMetric,
+       MappedFaceMetric, boundaries, geometry_name, geometry_identity,
+       geometry_stamp, logical_map, element_map, element_inverse,
+       element_jacobian, jacobian_inverse, global_logical, leaf_ref,
+       locate_leaf, locate_leaf_logical, leaf_metric, quad_weight, quad_point,
+       basis_grad, face_metric, face_point, face_weight, face_jacobian,
+       face_normal, face_tangent, height, depth, grad_height,
+       height_laplacian, gravity, gravity_magnitude, measure_weight,
+       perimeter, leaf_measure, total_measure, boundary_measure,
+       leaf_min_size, leaf_vertical_size, leaf_normal_size,
+       minimum_leaf_size, minimum_leaf_height, nu_wall_sides, upward_velocity,
+       Tbar, dTbar, semquad_Tad, semquad_dTad_dz, semquad_base_gradient,
+       semquad_base_T, semquad_base_laplacian, semquad_rho, semquad_alpha,
+       semquad_cp, semquad_drho_dz,
+       eta_at, deta_dT_at, eta_composite_at, deta_composite_at,
+       composite_inv_eta, composite_Tnd, CompositeIsoState,
+       composite_isostress_state, semquad_eta_tosi, semquad_deta_tosi,
+       semquad_eta_at, semquad_dp_deta_T, semquad_deta_dp,
+       semquad_deta_dp_eps, semquad_deta_chi, semquad_visco_plastic_eta,
+       phase_gamma, phase_dgamma_dT, phase_dgamma_dz, phase_d2gamma_dT2,
        phase_d2gamma_dzdT, phase_latent_coefficient, per_phase_latent,
-       semquad_latent_coeff, semquad_latent_active, semquad_latent_coefficients,
-       spd_factor, Quadtree, refine!, coarsen!, neighbors, balance!, rebalance_local!,
-       LocalBalance, LOCAL_BALANCE, refine_where!, max_face_level_jump, leaf_box,
-       total_area, face_pairs, face_pairs_logical, wall_graded_tree, mirror_defect, mirror_close!,
-       LAST_MIRROR_CLOSE, semquad_enforce_leaf_budget!, LAST_BUDGET_PASS, SemQuad,
-       AbstractGeometry, CartesianBox, AffineBox, CurvedBox, PolarAnnulus,
-       LogicalBoundary,
-       boundaries, geometry_name, geometry_identity, logical_map,
-       element_map, element_inverse, element_jacobian, jacobian_inverse,
-       global_logical, leaf_ref, locate_leaf, locate_leaf_logical, leaf_metric,
-       quad_weight, quad_point, basis_grad, face_metric, face_point, face_weight,
-       face_jacobian, face_normal, face_tangent, height, depth, grad_height,
-       height_laplacian, gravity, gravity_magnitude, measure_weight, perimeter,
-       leaf_measure, total_measure, boundary_measure, leaf_min_size,
-       leaf_vertical_size, leaf_normal_size, minimum_leaf_size,
-       minimum_leaf_height,
-       nu_wall_sides, upward_velocity,
-       BoxLeafMetric, MappedLeafMetric, BoxFaceMetric, MappedFaceMetric,
-       geometry_stamp, empty_semquad_geometry_cache!, semquad_geometry_cache_stats,
-       AbstractSemQuadKOp, SemQuadKOpMapped,
-       make_semquad, semquad_constraints, assemble_semquad_poisson, transfer_semquad,
-       semquad_mass, semquad_gradient_jump, semquad_velocity_jump,
-       semquad_combined_jump,
-       assemble_semquad_energy,
-       assemble_semquad_energy_latent_jvp, SemStokes, make_semstokes, solve_semquad_stokes,
-       solve_semquad_stokes_var, assemble_semquad_pressure_mass, SemQuadKOp, SemQuadKWork,
-       semquad_kop, semquad_eta_field, semquad_eta_contrast, semquad_choose_linear,
-       semquad_apply_K!, semquad_apply_Kred!, semstokes_eval, solve_semquad_energy,
-       semquad_nu_walls, semquad_vrms, semquad_surface_velocity, semquad_work_dissipation,
-       semquad_mean_T, semquad_nu_energy, semquad_heat_budget, semquad_exact_residual,
-       semquad_max_divergence, semquad_base_advection_integral,
-       semquad_theta2_divu_integral, semquad_eta_at, semquad_amr_passes!,
-       refine_wall_to_min!, semquad_level_stats, run_semquad_simulation,
-       save_semquad_state, load_semquad_state, CHECKPOINT_FORMAT_VERSION, TosiLaw, semquad_eta_tosi,
-       semquad_deta_tosi, semquad_stokes_B, semquad_stokes_Pcm, compress_block_fun,
-       mass_rho_fun, SemRefState, semquad_Tad, semquad_dTad_dz, semquad_base_gradient,
-       semquad_base_T, semquad_base_laplacian, SemRefProfile, semquad_rho, semquad_alpha,
-       semquad_cp, semquad_drho_dz, mass_drho_fun, theta_buoyancy_load,
-       buoyancy_mass_matrix, semquad_cbf_theta_flux, semquad_nu_cbf,
-       semquad_phase_buoyancy, semquad_ev_field, semquad_step_newton,
-       semquad_dp_deta_T, yield_active, semquad_yield_stress,
-       semquad_strain_rate_at, weak_active, semquad_weak_factor, semquad_yield_cohesion,
-       weak_zone_factor,
+       semquad_latent_coeff, semquad_latent_active,
+       semquad_latent_coefficients, spd_factor, semquad_phase_buoyancy,
+       yield_active, semquad_yield_stress, semquad_yield_cohesion,
+       semquad_yield_friction, semquad_plastic_strain_rate, weak_active,
+       semquad_weak_factor, weak_zone_factor, semquad_weakening_parts,
+       semquad_weakening_source_g, semquad_weakening_jvp,
+       solve_semquad_weakening, semquad_weak_stats,
        maxwell_stress_step, maxwell_stress_exact, maxwell_force_stress,
        maxwell_stress_corotate, maxwell_stress_exact_corotational,
-       MAXWELL_COROTATION_BOUND,
-       semquad_spin_component,
-       semquad_yield_friction, semquad_plastic_strain_rate,
-       semquad_plastic_strain_rate_field, semquad_weakening_parts,
-       semquad_weakening_source_g, semquad_weakening_jvp, solve_semquad_weakening,
-       semquad_weak_stats, semquad_visco_plastic_eta, semquad_strain_rate_field,
-       PHYSICS_REVISION,
-       blend_field, semquad_deta_dp, semquad_deta_dp_eps, semquad_deta_chi,
-       picard_diverging, picard_adapt_relax, amr_cycle_balanced!, AmrCooldown,
-       LAST_AMR_BALANCED, assemble_semquad_velocity_mass,
-       solve_semquad_poisson, semquad_eval, LAST_SEMSTOKES_RESIDUAL,
-       LAST_SEMSTOKES_SCHUR_ITERS, LAST_SEMSTOKES_VEL_CG_ITERS, LAST_SEMSTOKES_REGULARIZED,
-       LAST_SEMSTOKES_PRESSURE_GAUGE,
-       LAST_SEMSTOKES_ROTATION_GAUGE, LAST_SEMSTOKES_ROTATION_SHIFT,
-       LAST_SEMSTOKES_RESID_SPLIT, LAST_SEMSTOKES_SHIFT, LAST_SEMSTOKES_REFINE_ITERS,
-       LAST_SEMSTOKES_LADDER, LAST_SEMSTOKES_LADDER_PHASE, LAST_SEMSTOKES_SCALED,
-       SEMSTOKES_K_ASSEMBLIES, LAST_SEMSTOKES_LAGGED_ITERS, LAST_SEMSTOKES_LAGGED_REFACTOR,
-       SEMSTOKES_LAGGED_REFACTORS, SEMSTOKES_PRESSURE_BUILDS, SEMSTOKES_PRESSURE_REUSES,
-       SEMQUAD_MG_LEVEL_CACHE, SEMQUAD_MG_LEVEL_STATS, semquad_mg_level_cache_stats,
-       semquad_mg_level_cache_bytes, reset_semquad_mg_level_stats!,
+       semquad_spin_component
+
+# Tier 3 (:advanced) — low-level GLL/FE/quadtree primitives, assembly,
+# matrix-free operators, AMR indicators, Picard/Newton helpers, and caches.
+export GLLRule, gll_rule, gauss_legendre, legendre_with_derivs,
+       lagrange_eval, lagrange_d2, barycentric_weights, lagrange_eval!,
+       lagrange_d2!, lagrange_values, lagrange_values!, FEData, make_fedata,
+       neighbors, rebalance_local!, LocalBalance, refine_where!,
+       max_face_level_jump, leaf_box, total_area, face_pairs,
+       face_pairs_logical, mirror_defect, mirror_close!,
+       semquad_constraints, semquad_mass, assemble_semquad_velocity_mass,
+       assemble_semquad_pressure_mass, assemble_semquad_energy,
+       assemble_semquad_energy_latent_jvp, semquad_stokes_B,
+       semquad_stokes_Pcm, compress_block_fun, mass_rho_fun, mass_drho_fun,
+       theta_buoyancy_load, buoyancy_mass_matrix, semquad_ev_field,
+       AbstractSemQuadKOp, SemQuadKOp, SemQuadKOpMapped, SemQuadKWork,
+       semquad_kop, semquad_eta_field, semquad_eta_contrast,
+       semquad_choose_linear, semquad_apply_K!, semquad_apply_Kred!,
+       semquad_gradient_jump, semquad_velocity_jump, semquad_combined_jump,
+       semquad_step_newton, blend_field, picard_diverging, picard_adapt_relax,
+       empty_semquad_geometry_cache!, semquad_geometry_cache_stats,
+       semquad_mg_level_cache_stats, semquad_mg_level_cache_bytes,
+       reset_semquad_mg_level_stats!
+
+# Tier 4 (:diagnostics_state) — constants, singletons/caches, and process-global
+# diagnostic out-parameter Refs (read-only after calls; not thread-safe across
+# concurrent solves).
+export PHYSICS_REVISION, MAXWELL_COROTATION_BOUND, COMP_ISO_MAXIT,
+       COMP_ISO_TOL, SEMQUAD_PRESSURE_DEFAULT_ETA_TOL,
+       LOCAL_BALANCE, SEMQUAD_MG_LEVEL_CACHE, SEMQUAD_MG_LEVEL_STATS,
+       SEMQUAD_PRESSURE_CACHE,
+       LAST_MIRROR_CLOSE, LAST_BUDGET_PASS, LAST_AMR_BALANCED,
+       LAST_SEMSTOKES_RESIDUAL, LAST_SEMSTOKES_SCHUR_ITERS,
+       LAST_SEMSTOKES_VEL_CG_ITERS, LAST_SEMSTOKES_REGULARIZED,
+       LAST_SEMSTOKES_PRESSURE_GAUGE, LAST_SEMSTOKES_ROTATION_GAUGE,
+       LAST_SEMSTOKES_ROTATION_SHIFT, LAST_SEMSTOKES_RESID_SPLIT,
+       LAST_SEMSTOKES_SHIFT, LAST_SEMSTOKES_REFINE_ITERS,
+       LAST_SEMSTOKES_LADDER, LAST_SEMSTOKES_LADDER_PHASE,
+       LAST_SEMSTOKES_SCALED, SEMSTOKES_K_ASSEMBLIES,
+       LAST_SEMSTOKES_LAGGED_ITERS, SEMSTOKES_LAGGED_REFACTORS,
+       SEMSTOKES_PRESSURE_BUILDS, SEMSTOKES_PRESSURE_REUSES,
        LAST_SEMSTOKES_PRESSURE_REUSED, LAST_SEMSTOKES_PRESSURE_JUMP,
-       LAST_SEMSTOKES_PRESSURE_MODE, LAST_SEMSTOKES_MG_PROFILE, LAST_SEMSTOKES_AUTO_CHOICE,
-       LAST_AUTO_FALLBACK, SEMQUAD_STEP_PROFILE, SEMQUAD_PIC_DIAG,
-       SEMQUAD_PRESSURE_DEFAULT_ETA_TOL, SEMQUAD_PRESSURE_CACHE
+       LAST_SEMSTOKES_PRESSURE_MODE, LAST_SEMSTOKES_MG_PROFILE,
+       LAST_SEMSTOKES_AUTO_CHOICE, LAST_AUTO_FALLBACK,
+       SEMQUAD_STEP_PROFILE, SEMQUAD_PIC_DIAG
+
+# Tier 5 (:legacy_deprecated) — legacy verification helpers and symbols
+# deprecated in 0.2.x (kept exported for backwards compatibility across 0.2.x).
+export eta_of_T, semstokes_eval, semquad_plastic_strain_rate_field,
+       LAST_SEMSTOKES_LAGGED_REFACTOR,
+       solve_semquad_stokes, assemble_semquad_poisson, solve_semquad_poisson
+
+"""
+    API_TIERS
+
+Named tuple partitioning every exported symbol of `QuaST` into five stability
+tiers (`:core`, `:geometry_physics`, `:advanced`, `:diagnostics_state`,
+`:legacy_deprecated`).  Every exported symbol appears in exactly one tier;
+enforced by `scripts/check_api.jl` and gate `G298`.  See `docs/api.md` for
+the full reference and `CONTRIBUTING.md` for the deprecation policy.
+"""
+const API_TIERS = (
+    core = (
+        :run_semquad_simulation, :Params, :PhaseTransition, :TosiLaw,
+        :SemRefState, :SemRefProfile,
+        :Quadtree, :refine!, :coarsen!, :balance!, :wall_graded_tree,
+        :SemQuad, :make_semquad, :SemStokes, :make_semstokes,
+        :save_semquad_state, :load_semquad_state, :CHECKPOINT_FORMAT_VERSION,
+        :solve_semquad_stokes_var, :solve_semquad_energy,
+        :amr_cycle_balanced!, :AmrCooldown, :semquad_amr_passes!,
+        :refine_wall_to_min!, :semquad_enforce_leaf_budget!,
+        :semquad_nu_walls, :semquad_nu_cbf, :semquad_nu_energy, :semquad_vrms,
+        :semquad_mean_T, :semquad_surface_velocity, :semquad_heat_budget,
+        :semquad_work_dissipation, :semquad_exact_residual,
+        :semquad_max_divergence, :semquad_level_stats, :semquad_cbf_theta_flux,
+        :semquad_base_advection_integral, :semquad_theta2_divu_integral,
+        :semquad_eval, :transfer_semquad, :semquad_strain_rate_field,
+        :semquad_strain_rate_at,
+    ),
+    geometry_physics = (
+        :AbstractGeometry, :CartesianBox, :AffineBox, :CurvedBox,
+        :PolarAnnulus, :LogicalBoundary, :BoxLeafMetric, :MappedLeafMetric,
+        :BoxFaceMetric, :MappedFaceMetric, :boundaries, :geometry_name,
+        :geometry_identity, :geometry_stamp, :logical_map, :element_map,
+        :element_inverse, :element_jacobian, :jacobian_inverse,
+        :global_logical, :leaf_ref, :locate_leaf, :locate_leaf_logical,
+        :leaf_metric, :quad_weight, :quad_point, :basis_grad, :face_metric,
+        :face_point, :face_weight, :face_jacobian, :face_normal,
+        :face_tangent, :height, :depth, :grad_height, :height_laplacian,
+        :gravity, :gravity_magnitude, :measure_weight, :perimeter,
+        :leaf_measure, :total_measure, :boundary_measure, :leaf_min_size,
+        :leaf_vertical_size, :leaf_normal_size, :minimum_leaf_size,
+        :minimum_leaf_height, :nu_wall_sides, :upward_velocity,
+        :Tbar, :dTbar, :semquad_Tad, :semquad_dTad_dz, :semquad_base_gradient,
+        :semquad_base_T, :semquad_base_laplacian, :semquad_rho,
+        :semquad_alpha, :semquad_cp, :semquad_drho_dz,
+        :eta_at, :deta_dT_at, :eta_composite_at, :deta_composite_at,
+        :composite_inv_eta, :composite_Tnd, :CompositeIsoState,
+        :composite_isostress_state, :semquad_eta_tosi, :semquad_deta_tosi,
+        :semquad_eta_at, :semquad_dp_deta_T, :semquad_deta_dp,
+        :semquad_deta_dp_eps, :semquad_deta_chi, :semquad_visco_plastic_eta,
+        :phase_gamma, :phase_dgamma_dT, :phase_dgamma_dz, :phase_d2gamma_dT2,
+        :phase_d2gamma_dzdT, :phase_latent_coefficient, :per_phase_latent,
+        :semquad_latent_coeff, :semquad_latent_active,
+        :semquad_latent_coefficients, :spd_factor, :semquad_phase_buoyancy,
+        :yield_active, :semquad_yield_stress, :semquad_yield_cohesion,
+        :semquad_yield_friction, :semquad_plastic_strain_rate, :weak_active,
+        :semquad_weak_factor, :weak_zone_factor, :semquad_weakening_parts,
+        :semquad_weakening_source_g, :semquad_weakening_jvp,
+        :solve_semquad_weakening, :semquad_weak_stats,
+        :maxwell_stress_step, :maxwell_stress_exact, :maxwell_force_stress,
+        :maxwell_stress_corotate, :maxwell_stress_exact_corotational,
+        :semquad_spin_component,
+    ),
+    advanced = (
+        :GLLRule, :gll_rule, :gauss_legendre, :legendre_with_derivs,
+        :lagrange_eval, :lagrange_d2, :barycentric_weights, :lagrange_eval!,
+        :lagrange_d2!, :lagrange_values, :lagrange_values!, :FEData,
+        :make_fedata, :neighbors, :rebalance_local!, :LocalBalance,
+        :refine_where!, :max_face_level_jump, :leaf_box, :total_area,
+        :face_pairs, :face_pairs_logical, :mirror_defect, :mirror_close!,
+        :semquad_constraints, :semquad_mass, :assemble_semquad_velocity_mass,
+        :assemble_semquad_pressure_mass, :assemble_semquad_energy,
+        :assemble_semquad_energy_latent_jvp, :semquad_stokes_B,
+        :semquad_stokes_Pcm, :compress_block_fun, :mass_rho_fun,
+        :mass_drho_fun, :theta_buoyancy_load, :buoyancy_mass_matrix,
+        :semquad_ev_field, :AbstractSemQuadKOp, :SemQuadKOp,
+        :SemQuadKOpMapped, :SemQuadKWork, :semquad_kop, :semquad_eta_field,
+        :semquad_eta_contrast, :semquad_choose_linear, :semquad_apply_K!,
+        :semquad_apply_Kred!, :semquad_gradient_jump, :semquad_velocity_jump,
+        :semquad_combined_jump, :semquad_step_newton, :blend_field,
+        :picard_diverging, :picard_adapt_relax,
+        :empty_semquad_geometry_cache!, :semquad_geometry_cache_stats,
+        :semquad_mg_level_cache_stats, :semquad_mg_level_cache_bytes,
+        :reset_semquad_mg_level_stats!,
+    ),
+    diagnostics_state = (
+        :PHYSICS_REVISION, :MAXWELL_COROTATION_BOUND, :COMP_ISO_MAXIT,
+        :COMP_ISO_TOL, :SEMQUAD_PRESSURE_DEFAULT_ETA_TOL,
+        :LOCAL_BALANCE, :SEMQUAD_MG_LEVEL_CACHE, :SEMQUAD_MG_LEVEL_STATS,
+        :SEMQUAD_PRESSURE_CACHE,
+        :LAST_MIRROR_CLOSE, :LAST_BUDGET_PASS, :LAST_AMR_BALANCED,
+        :LAST_SEMSTOKES_RESIDUAL, :LAST_SEMSTOKES_SCHUR_ITERS,
+        :LAST_SEMSTOKES_VEL_CG_ITERS, :LAST_SEMSTOKES_REGULARIZED,
+        :LAST_SEMSTOKES_PRESSURE_GAUGE, :LAST_SEMSTOKES_ROTATION_GAUGE,
+        :LAST_SEMSTOKES_ROTATION_SHIFT, :LAST_SEMSTOKES_RESID_SPLIT,
+        :LAST_SEMSTOKES_SHIFT, :LAST_SEMSTOKES_REFINE_ITERS,
+        :LAST_SEMSTOKES_LADDER, :LAST_SEMSTOKES_LADDER_PHASE,
+        :LAST_SEMSTOKES_SCALED, :SEMSTOKES_K_ASSEMBLIES,
+        :LAST_SEMSTOKES_LAGGED_ITERS, :SEMSTOKES_LAGGED_REFACTORS,
+        :SEMSTOKES_PRESSURE_BUILDS, :SEMSTOKES_PRESSURE_REUSES,
+        :LAST_SEMSTOKES_PRESSURE_REUSED, :LAST_SEMSTOKES_PRESSURE_JUMP,
+        :LAST_SEMSTOKES_PRESSURE_MODE, :LAST_SEMSTOKES_MG_PROFILE,
+        :LAST_SEMSTOKES_AUTO_CHOICE, :LAST_AUTO_FALLBACK,
+        :SEMQUAD_STEP_PROFILE, :SEMQUAD_PIC_DIAG,
+    ),
+    legacy_deprecated = (
+        :eta_of_T, :semstokes_eval, :semquad_plastic_strain_rate_field,
+        :LAST_SEMSTOKES_LAGGED_REFACTOR,
+        :solve_semquad_stokes, :assemble_semquad_poisson,
+        :solve_semquad_poisson,
+    ),
+)
+
+"""
+    PUBLIC_QUALIFIED_SYMBOLS
+
+Tuple of non-exported `QuaST` bindings that are part of the documented public
+qualified API (`QuaST.<name>`).  On Julia 1.11+, these bindings are declared
+`public` via `Expr(:public, ...)` (keeping full parse compatibility with
+Julia 1.10, without adding external dependencies).
+"""
+const PUBLIC_QUALIFIED_SYMBOLS = (
+    :API_TIERS,
+    :PUBLIC_QUALIFIED_SYMBOLS,
+    :CHECKPOINT_RESERVED_ATTRS,
+    :PHYSICS_REVISION_LOG,
+    :LAST_AMR_STATS,
+    :check_seam_compat,
+    :quad_measure,
+)
+
+@static if VERSION >= v"1.11.0-DEV.469"
+    eval(Expr(:public, PUBLIC_QUALIFIED_SYMBOLS...))
+end
 
 end # module
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

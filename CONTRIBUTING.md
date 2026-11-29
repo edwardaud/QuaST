@@ -35,26 +35,31 @@ The full suite:
 julia --project=. --threads=8 test/runtests.jl
 ```
 
-The suite has 216 gate files. Its canonical record — the latest recorded totals,
+The suite has 217 gate files. Its canonical record — the latest recorded totals,
 date, wall time, thread count, the two documented `broken` entries and the
 untracked log path — is [test/README.md](test/README.md); link that page rather
 than keeping a second record. Quoted from it, the last recorded full-suite run
 reported 146 215 passed, 0 failed and 2 broken. Any failure is a regression.
 
-The documentation checks:
+The documentation and API checks:
 
 ```bash
 julia --project=. scripts/check_docs.jl
+julia --project=. scripts/check_api.jl
 julia --project=. scripts/check_counts.jl
 julia --project=. scripts/check_manifest.jl
 ```
 
 `check_docs.jl` runs in CI and prints `docs: ok` when the Markdown layout is
-valid. `check_counts.jl` checks the gate count and the recorded suite totals in
-`test/README.md` against the tree and against this page, so edit the two
-together. `check_manifest.jl` verifies the archived benchmark logs under
-`benchmarks/results/logs/` against their size and SHA-256 manifest; run it after
-touching those logs or checking the repository out with different line endings.
+valid. `check_api.jl` checks the tiered public API boundary (`QuaST.API_TIERS`
+and `QuaST.PUBLIC_QUALIFIED_SYMBOLS`), 100% public docstring coverage, `@ref`
+and encoding hygiene, Julia 1.10 parse compatibility, and `docs/api.md`
+freshness (`--write` regenerates `docs/api.md`). `check_counts.jl` checks the
+gate count and the recorded suite totals in `test/README.md` against the tree
+and against this page, so edit the two together. `check_manifest.jl` verifies
+the archived benchmark logs under `benchmarks/results/logs/` against their size
+and SHA-256 manifest; run it after touching those logs or checking the
+repository out with different line endings.
 
 CI does not run on every push: `.github/workflows/gates.yml` is manual dispatch
 only. Start it from the Actions tab, or with `gh workflow run gates`. The gate
@@ -105,23 +110,44 @@ minutes at eight threads on the recording machine.
 | Path | What is there |
 |---|---|
 | `src/` | The single `QuaST` module: 113 Julia files and 32 429 lines in eight folders over six layers; `src/QuaST.jl` fixes the include order and the exports. The layer rules and the time-step path are in [docs/architecture.md](docs/architecture.md). |
-| `test/` | The 216 gate files and the two runners; [test/README.md](test/README.md) is the canonical suite record. |
-| `scripts/` | Documentation checks, benchmark campaign launchers and figure renderers; [scripts/README.md](scripts/README.md). |
+| `test/` | The 217 gate files and the two runners; [test/README.md](test/README.md) is the canonical suite record. |
+| `scripts/` | Documentation and API checks, benchmark campaign launchers and figure renderers; [scripts/README.md](scripts/README.md). |
 | `benchmarks/` | Performance instruments and archived provenance records; [benchmarks/README.md](benchmarks/README.md). |
 | `examples/` | Runnable cards and demonstration entry points; [examples/README.md](examples/README.md). |
-| `docs/` | User pages in `en/` and `zh/`, the architecture page, and the code and data availability statement under `paper/`; [docs/README.md](docs/README.md). |
+| `docs/` | User pages in `en/` and `zh/`, the generated [Public API Reference](docs/api.md), the architecture page, and the code and data availability statement under `paper/`; [docs/README.md](docs/README.md). |
 | `aspect_runs/` | ASPECT input cards, plugins and analysis scripts for the cross-code comparison; the plugins are GPL-2.0-or-later. |
 | `out_julia/` | Untracked run outputs and checkpoints. Set `CASE_OUT` to keep each run elsewhere. |
 
 ## Versioning and deprecation
 
 The project follows semantic versioning and is in the 0.x series, so a minor
-release may change the public surface: the exported names of `QuaST` and the
-`CASE_*` knobs of the driver. A change that moves a bitwise-pinned trajectory
+release may change the public surface: the exported names of `QuaST`, the
+qualified public bindings in `QuaST.PUBLIC_QUALIFIED_SYMBOLS`, and the
+`CASE_*` knobs of the driver. Every exported symbol is classified into one of
+five stability tiers in `QuaST.API_TIERS` (`:core`, `:geometry_physics`,
+`:advanced`, `:diagnostics_state`, `:legacy_deprecated`; see
+[docs/api.md](docs/api.md)):
+
+- **`:core` and `:geometry_physics`** are the primary stable library surface in
+  `0.2.x`; breaking changes require a minor release and a `CHANGELOG.md` entry.
+- **`:advanced`** exposes lower-level assembly, operator, AMR and cache helpers
+  for extensions and verification.
+- **`:diagnostics_state`** holds constants, caches and process-global diagnostic
+  `Ref`s (read-only after calls; not thread-safe across concurrent solves).
+- **`:legacy_deprecated`** holds verification-only legacy entries and names
+  deprecated in `0.2.x`.
+- **Qualified `public` bindings** (`QuaST.PUBLIC_QUALIFIED_SYMBOLS`, declared
+  `public` on Julia 1.11+ via Julia 1.10-safe `Expr(:public, ...)`) are part of
+  the documented qualified API (`QuaST.<name>`) without polluting `using QuaST`.
+  All other module bindings are internal and may change without notice.
+
+A change that moves a bitwise-pinned trajectory
 is a minor release even when it is a fix. `CHANGELOG.md` is the record; every
 user-visible change of the next release is written there under `Added`,
 `Changed`, `Deprecated`, `Removed` or `Fixed`, with the replacement named for
-anything removed.
+anything removed. Whenever exports or public docstrings change, regenerate
+`docs/api.md` with `julia --project=. scripts/check_api.jl --write` and verify
+`scripts/check_api.jl` and gate `G298` pass.
 
 Deprecation keeps the old name working and notes the replacement under
 `Deprecated` for at least one minor release before removal. A break that cannot

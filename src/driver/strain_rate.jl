@@ -189,7 +189,7 @@ velocity gradient) on the scalar layout of `sq`:
 
     wxy = W_xy = (du_x/dy - du_z/dx) / 2,     W = (grad v - grad v^T)/2.
 
-It is the companion of [`semquad_strain_rate_components`](@ref) -- the symmetric
+It is the companion of `semquad_strain_rate_components` -- the symmetric
 part is the strain rate -- and the co-rotational Maxwell stress update needs
 both from the same velocity: `_advance_maxwell_stress!` calls these two
 accessors on the same `(ux, uz)`, so the driving strain rate and the spin of a

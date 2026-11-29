@@ -56,11 +56,15 @@ function _semquad_mg_thread_count(mg_threads::Int)
     return nt
 end
 
-# Resolved V-cycle smoothing schedule of the last hierarchy that was built:
-# `(schedule::Symbol, omega::Float64)` where `schedule` is the *resolved* one
-# (`:auto` already mapped to `:uniform`/`:taper`).  Diagnostic for the gate that
-# checks the `mg_smoothing`/`mg_omega` driver plumbing (G184); the solve itself
-# reads the schedule from `SemQuadMG.pre`/`post`/`omega`.
+"""
+    LAST_SEMSTOKES_MG_PROFILE
+
+Diagnostic `Ref{Tuple{Symbol,Float64}}` storing the resolved V-cycle smoothing
+schedule `(schedule, omega)` of the most recently built multigrid hierarchy
+(`schedule` is `:uniform` or `:taper` after `:auto` resolution; `(:none, NaN)`
+before the first build).  Read-only diagnostic out-parameter (not thread-safe
+across concurrent solves).
+"""
 const LAST_SEMSTOKES_MG_PROFILE = Ref{Tuple{Symbol,Float64}}((:none, NaN))
 
 struct SemQuadMGGeom

@@ -60,7 +60,7 @@ return the historical expression.
 
 Physical perimeter of a mapped geometry, integrated from the face Jacobian over
 every domain-boundary face (`bmask` is the serial boundary mask of
-[`_semquad_boundary_face_mask`](@ref); entry `4*(it-1) + side` non-zero means
+`_semquad_boundary_face_mask`; entry `4*(it-1) + side` non-zero means
 that leaf face is on `∂Ω`).  This is the mapped `perimeter` of GEOM_DESIGN
 §2.3/E12: the box path keeps its analytic `2*(Lx+1)` (a mapped method for a box
 would integrate a different Float64), so the two are separate methods.
@@ -96,10 +96,9 @@ end
     face_pairs(qt, g::AbstractGeometry) -> Vector{FacePair}
 
 The face-pair topology of the tree on the geometry.  The box is served by the
-historical ace_pairs(qt) (unchanged, GEOM_DESIGN §3 cut 1 keeps the box
-body); every mapped geometry by ace_pairs_logical(qt), which is built from
-the flat neighbour table with index arithmetic and never tests a physical
-interval (GEOM_DESIGN §1.5(b)).
+historical `face_pairs(qt)` (unchanged; cut 1 keeps the box body); every mapped
+geometry by `face_pairs_logical(qt)`, which is built from the flat neighbour
+table with index arithmetic and never tests a physical interval.
 """
 face_pairs(qt::Quadtree, ::CartesianBox) = face_pairs(qt)
 face_pairs(qt::Quadtree, ::AbstractGeometry) = face_pairs_logical(qt)

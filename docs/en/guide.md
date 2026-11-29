@@ -866,4 +866,4 @@ The [validation scope](validation.md#scope-and-limits) is the full list of what 
 
 ## Next
 
-[Examples](examples.md) — the shipped cases, each with its command and the number to check. [Validation](validation.md) — the benchmark and cross-code evidence, the three Nusselt conventions and the scope. [Architecture](../architecture.md) — the code layout, the six layers and one time step. [FAQ](faq.md) — the questions that remain after the first run.
+[Examples](examples.md) — the shipped cases, each with its command and the number to check. [Validation](validation.md) — the benchmark and cross-code evidence, the three Nusselt conventions and the scope. [Public API Reference](../api.md) — the stability-tiered index of exported and qualified public symbols. [Architecture](../architecture.md) — the code layout, the six layers and one time step. [FAQ](faq.md) — the questions that remain after the first run.

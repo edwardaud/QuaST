@@ -16,8 +16,33 @@ mutable struct StaleSaddle
 end
 
 const STALE_SADDLE = Ref{Union{Nothing,StaleSaddle}}(nothing)
+
+"""
+    LAST_SEMSTOKES_LAGGED_ITERS
+
+Diagnostic `Ref{Int}` storing the iterative-refinement iteration count of the
+most recent `linear=:lagged` Stokes solve.  Read-only diagnostic out-parameter
+(not thread-safe across concurrent solves).
+"""
 const LAST_SEMSTOKES_LAGGED_ITERS = Ref(0)
+
+"""
+    LAST_SEMSTOKES_LAGGED_REFACTOR
+
+Diagnostic `Ref{Bool}` recording whether the most recent `linear=:lagged`
+Stokes solve refactored the cached LU matrix.  Deprecated in 0.2.x; prefer
+tracking [`SEMSTOKES_LAGGED_REFACTORS`](@ref) across calls.  Read-only
+diagnostic out-parameter (not thread-safe across concurrent solves).
+"""
 const LAST_SEMSTOKES_LAGGED_REFACTOR = Ref(false)
+
+"""
+    SEMSTOKES_LAGGED_REFACTORS
+
+Cumulative counter `Ref{Int}` of sparse LU refactorisations performed by the
+`linear=:lagged` stale-factor cache in this process.  Process-global diagnostic
+counter (not thread-safe across concurrent solves).
+"""
 const SEMSTOKES_LAGGED_REFACTORS = Ref(0)
 
 """Order-independent fingerprint of the tree plus the solver geometry.

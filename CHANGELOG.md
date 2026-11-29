@@ -6,6 +6,23 @@ public release: earlier development happened in a private repository.
 
 ## [Unreleased]
 
+### Added / Changed
+
+- Formalised the public API boundary, repaired corrupted docstrings, and achieved
+  100% docstring coverage across all 257 exported and 7 qualified-public
+  symbols (`QuaST.API_TIERS` partitions exports into five stability tiers
+  `:core`, `:geometry_physics`, `:advanced`, `:diagnostics_state`, and
+  `:legacy_deprecated` without dropping any 0.2.x export;
+  `QuaST.PUBLIC_QUALIFIED_SYMBOLS` declares qualified `public` bindings on
+  Julia 1.11+ via Julia 1.10-safe `Expr(:public, ...)` with zero added
+  dependencies). Fixed live GBK mojibake in `src/stokes/velocity_bc.jl`,
+  stray mid-file UTF-8 BOMs in `test/t_g92_stokes_system.jl` and
+  `test/t_g180_blocked_kernel.jl`, form-feed corruption in
+  `src/core/geometry_topology.jl`, misplaced `semquad_amr_passes!` docstring
+  on `LAST_AMR_STATS`, stale `src/QuaST.jl` module docstring, truncated
+  docstrings, and non-public `@ref` targets. Added deterministic stdlib-only
+  reference generator/checker `scripts/check_api.jl`, generated `docs/api.md`,
+  and gate G298.
 - Replaced fragile source-text regex assertions across all 8 affected gates
   (G228, G241, G245, G252, G255, G256, G257, G263) and the file-byte
   `PHYSICS_SOURCE_HASHES` lock with runtime schema and behavioural tests:
@@ -50,6 +67,15 @@ public release: earlier development happened in a private repository.
 - The tracked annulus demonstration is now the theta/0.2 + cap-aware production clip: `examples/annulus_realistic_demo.jl` runs the box card's physics on the closed 2-D ring (H = 10, nominal Ra = 1e5 at the composite calibration point, composite isostress rheology, two phase transitions with per-phase latent heat, free slip), and `aspect_runs/annulus_realistic_demo/` is the ASPECT arm (the original box clip's AMR block verbatim, stable on the shell). The QuaST arm now uses the card's theta/refine_frac=0.2 AMR, a 30,000-leaf budget and the cap-aware max-level fallback as its production setting; the fallback unfreezes the measured 28-frame level-7 plateau. The full run reached 833 steps to `t_nd = 1.200909e-4`, 29,872 leaves (max 29,998 below 30k), 43 fallback cycles and measured `Ra_interior = 3.501e7`; the figure and its JSON sidecar are rendered by `scripts/annulus_realistic_video.py` for `t_nd = 1e-6` to `1.2e-4`. The earlier both/0.3 25k clip, the 30k/theta non-cap-aware clip and the 10k full-window clip remain in the repository history. The per-wall Nusselt pair is undefined for H = 10 on the ring, so the plates show `V_rms`, `mean T` and `T_max` and the sidecar states why. The renderer gained 4x master supersampling, `--font-scale` (1.25 for this clip, with the T plate split over two lines), `--plate-alpha` and the no-dither GIF option. The earlier isoviscous annulus clip remains available through `examples/annulus_benchmark.jl demo` and `aspect_runs/annulus_demo/`.
 - `examples/annulus_realistic_demo.jl` writes HDF5 checkpoints every 100 steps and resumes with `ANN_REAL_RESTART`; the annulus frame writer can append to an existing stream (`AnnulusFrameWriter(...; resume = true)`), so a resumed production run continues the clip without rewriting frames. The example also exposes `ANN_REAL_INDICATOR` (`theta` default, `both`/`velocity` opt-in), `ANN_REAL_REFINE_FRAC` (`0.2` default) and `ANN_REAL_CAP_AWARE` (production default on for this card; the solver keyword itself defaults off); all values are printed in the run header and recorded in the card meta, so a sidecar cannot claim the default when an experiment overrode it.
 - Driver keyword `nu_undefined = :refuse | :nan` (default `:refuse`, bit-for-bit unchanged): a mapped card whose H-inclusive base conductive flux is non-positive at a wall cannot have the per-wall Nusselt pair, and `:nan` lets a demonstration that does not use it run with NaN Nu history columns, one warning and no steady-state criterion. The guide's annulus heating limit is corrected from `4/(R1^2-R0^2)` to the wall-flux condition `H_crit = 4/[(R1^2-R0^2) - 2 R0^2 ln(R1/R0)]` (~2.4127 for the 1.22/2.22 ring). New gate G294.
+
+### Deprecated
+
+Kept exported across the `0.2.x` line for backward compatibility; scheduled for removal after at least one minor release (see `docs/api.md`):
+
+- `eta_of_T`: use `eta_at(T, z, pr)` instead (supports all depth-dependent viscosity laws).
+- `semstokes_eval`: use `semquad_eval` on `ss.su` and `ss.sp` instead (supports both boxes and mapped geometries).
+- `semquad_plastic_strain_rate_field`: evaluate `semquad_plastic_strain_rate` directly at quadrature or query points instead.
+- `LAST_SEMSTOKES_LAGGED_REFACTOR`: track `SEMSTOKES_LAGGED_REFACTORS` across calls instead.
 
 ## [0.2.0] - 2026-11-26
 

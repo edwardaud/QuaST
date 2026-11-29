@@ -14,6 +14,14 @@
 # satisfies -div(2 eps(u)) = (0, 2), so with f = (0, 2) and Q_2/Q_1 the discrete
 # solution must reproduce it exactly on any (mixed) quadtree.
 
+"""
+    SemStokes
+
+Paired Taylor–Hood `Q_p` / `Q_{p-1}` spectral-element spaces on a
+[`Quadtree`](@ref): velocity/temperature polynomial degree `p`, pressure degree
+`q = p - 1`, velocity scalar space `su::SemQuad`, and pressure scalar space
+`sp::SemQuad`.  Construct via [`make_semstokes`](@ref).
+"""
 struct SemStokes
     p::Int
     q::Int
@@ -21,77 +29,146 @@ struct SemStokes
     sp::SemQuad
 end
 
-# Diagnostics for the last quadtree Stokes solve: relative reduced-saddle
-# residual and the number of Schur-CG iterations (0 for a direct solve).
+"""
+    LAST_SEMSTOKES_RESIDUAL
+
+Diagnostic `Ref{Float64}` storing the relative reduced-saddle residual of the
+most recent quadtree Stokes solve (max of momentum and continuity block
+residuals).  Read-only diagnostic out-parameter (not thread-safe across
+concurrent solves).
+"""
 const LAST_SEMSTOKES_RESIDUAL = Ref(0.0)
+
+"""
+    LAST_SEMSTOKES_SCHUR_ITERS
+
+Diagnostic `Ref{Int}` storing the outer Krylov / Schur-CG iteration count of
+the most recent quadtree Stokes solve (`0` for a direct solve).  Read-only
+diagnostic out-parameter (not thread-safe across concurrent solves).
+"""
 const LAST_SEMSTOKES_SCHUR_ITERS = Ref(0)
-# Number of inner CG iterations spent in the velocity block of the `linear=:mg`
-# solve (MF-4); 0 for every other path.
+
+"""
+    LAST_SEMSTOKES_VEL_CG_ITERS
+
+Diagnostic `Ref{Int}` storing the number of inner velocity-block CG iterations
+spent by the most recent `linear=:mg` Stokes solve (`0` for every other path).
+Read-only diagnostic out-parameter (not thread-safe across concurrent solves).
+"""
 const LAST_SEMSTOKES_VEL_CG_ITERS = Ref(0)
-# True when the direct path had to retry with the 1e-12 relative diagonal
-# regularization (wall trees with free-slip; see the direct branch below).
+
+"""
+    LAST_SEMSTOKES_REGULARIZED
+
+Diagnostic `Ref{Bool}` set to `true` when the direct Stokes path retried with a
+relative diagonal shift (e.g. `1e-12`) after an unstable unshifted LU solve.
+Read-only diagnostic out-parameter (not thread-safe across concurrent solves).
+"""
 const LAST_SEMSTOKES_REGULARIZED = Ref(false)
-# Pressure gauge of the last variable-viscosity solve: `:pin` when one nodal
-# pressure dof was pinned to zero (exact only while the normal velocity is
-# Dirichlet on the whole boundary, i.e. when **no** wall is `:open`), `:none`
-# when an `:open` wall forced the derived gauge.
-# `nothing` before the first solve.  G262 pins "the pin is on exactly when no
-# wall is open" on this record plus the column count of the returned `C_p`.
+
+"""
+    LAST_SEMSTOKES_PRESSURE_GAUGE
+
+Diagnostic `Ref{Any}` recording the pressure gauge of the most recent
+variable-viscosity Stokes solve: `:pin` when one nodal pressure DOF was pinned
+to zero (all walls closed), `:none` when an `:open` wall fixed the pressure
+gauge naturally, or `nothing` before the first solve.  Read-only diagnostic
+out-parameter (not thread-safe across concurrent solves).
+"""
 const LAST_SEMSTOKES_PRESSURE_GAUGE = Ref{Any}(nothing)
-# Stage 0.5b2: velocity gauge of the last variable-viscosity solve.  `:none`
-# when the boundary rows exclude all three rigid-body modes (the historical
-# behaviour of every box path); `:rotation` when a free-slip curved wall left
-# the solid-body rotation admissible, so one free velocity dof was pinned and
-# the returned velocity was projected to zero net angular momentum.
-# Read by the annulus gate G275.
+
+"""
+    LAST_SEMSTOKES_ROTATION_GAUGE
+
+Diagnostic `Ref{Any}` recording the velocity null-space gauge of the most
+recent variable-viscosity Stokes solve: `:none` when boundary conditions exclude
+all rigid-body modes, or `:rotation` when a free-slip curved/annular boundary
+admitted solid-body rotation and the solution was projected to zero net angular
+momentum.  Read-only diagnostic out-parameter (not thread-safe across concurrent
+solves).
+"""
 const LAST_SEMSTOKES_ROTATION_GAUGE = Ref{Any}(:none)
-# The rotation `omega` removed by the zero-net-angular-momentum projection of the
-# last solve (0 when no gauge ran).  `LAST_SEMSTOKES_ROTATION_GAUGE` says
-# whether the gauge was engaged; this records the measured size of the removed
-# mode (`u_before = u_after + omega * (-y, x)`).
+
+"""
+    LAST_SEMSTOKES_ROTATION_SHIFT
+
+Diagnostic `Ref{Float64}` storing the angular velocity `omega` removed by the
+zero-net-angular-momentum projection of the most recent solve (`0.0` when
+[`LAST_SEMSTOKES_ROTATION_GAUGE`](@ref) is `:none`; satisfies
+`u_before = u_after + omega * (-y, x)`).  Read-only diagnostic out-parameter
+(not thread-safe across concurrent solves).
+"""
 const LAST_SEMSTOKES_ROTATION_SHIFT = Ref(0.0)
 
 # --- the direct path's shift ladder -------------
-#
-# The two blocks of the reduced saddle are measured separately: `vel` is
-# `||Kred u + Bt p - fr|| / rden` (momentum rows) and `div` is
-# `||Bs u - gr|| / rden` (continuity rows).  `LAST_SEMSTOKES_RESIDUAL` is their
-# max, so this only says *which* block limits a marginal solve.
+
+"""
+    LAST_SEMSTOKES_RESID_SPLIT
+
+Diagnostic `Ref` storing the separate momentum (`vel`) and continuity (`div`)
+relative residuals of the reduced saddle system from the most recent Stokes
+solve as `(vel=..., div=...)`; [`LAST_SEMSTOKES_RESIDUAL`](@ref) is their max.
+Read-only diagnostic out-parameter (not thread-safe across concurrent solves).
+"""
 const LAST_SEMSTOKES_RESID_SPLIT = Ref((vel=0.0, div=0.0))
-# Relative diagonal shift of the factorisation behind the returned solution
-# (0.0 = the unshifted LU, 1e-12/1e-10/1e-8 = a ladder rung; when the returned
-# iterate comes from the refinement, the shift of the factorisation it was
-# preconditioned by).  Reset by every solve, so it describes the last solve only.
+
+"""
+    LAST_SEMSTOKES_SHIFT
+
+Diagnostic `Ref{Float64}` storing the relative diagonal shift of the direct
+factorisation behind the most recent solution (`0.0` for unshifted LU, or the
+shift ladder rung).  Reset on every solve.  Read-only diagnostic out-parameter
+(not thread-safe across concurrent solves).
+"""
 const LAST_SEMSTOKES_SHIFT = Ref(0.0)
-# Iterative-refinement iterations (GMRES with the last factorisation as
-# preconditioner) spent after the ladder missed; 0 when none were needed.
+
+"""
+    LAST_SEMSTOKES_REFINE_ITERS
+
+Diagnostic `Ref{Int}` storing the number of iterative-refinement GMRES steps
+applied after the direct shift ladder missed (`0` when none were needed).
+Read-only diagnostic out-parameter (not thread-safe across concurrent solves).
+"""
 const LAST_SEMSTOKES_REFINE_ITERS = Ref(0)
-# Every rung the last direct solve tried, in order, as `(shift, residual)`.
-# `nothing` unless the ladder fired (so a healthy solve carries no allocation).
+
+"""
+    LAST_SEMSTOKES_LADDER
+
+Diagnostic `Ref{Any}` storing the sequence of `(shift, residual)` rungs tried
+by the most recent direct solve, or `nothing` when the unshifted solve was
+healthy.  Read-only diagnostic out-parameter (not thread-safe across concurrent
+solves).
+"""
 const LAST_SEMSTOKES_LADDER = Ref{Any}(nothing)
-# Which phase of the ladder produced the last direct answer (docs/
-# CASE_REALISTIC.md §17.4, G212): `:healthy` (the unshifted LU passed),
-# `:tiny` (the priority tiny-shift phase of rule 2, for a *lost* unshifted
-# solve), `:ladder` (the 1e-12/1e-10/1e-8 rungs, including the marginal but
-# accepted unshifted answer), `:refine` (the iterative refinement improved the
-# best), `:fallback` (the last-resort tiny shifts of rule 7 won) or `:fail`
-# (every rung, the refinement and -- when it ran -- the last-resort phase missed
-# `accept_tol`; the caller's error is due).  `nothing` unless the last solve took
-# the direct path; reset with `LAST_SEMSTOKES_LADDER`.
+
+"""
+    LAST_SEMSTOKES_LADDER_PHASE
+
+Diagnostic `Ref{Any}` recording which phase of the direct solver produced the
+most recent answer: `:healthy`, `:equilibrated`, `:tiny`, `:ladder`, `:refine`,
+`:fallback`, `:fail`, or `nothing` when the last solve did not use the direct
+path.  Read-only diagnostic out-parameter (not thread-safe across concurrent
+solves).
+"""
 const LAST_SEMSTOKES_LADDER_PHASE = Ref{Any}(nothing)
-# Cumulative number of direct solves whose answer came from the equilibrated
-# path (`stokes_scaling = :equilibrated` engaged on a solve that failed the
-# unscaled health check and its scaled residual was accepted).  Unlike the
-# per-solve records above this one is a counter, not reset by a solve: it
-# counts the engages of a whole run (`LAST_SEMSTOKES_SCALED[] = 0` restarts it).
+
+"""
+    LAST_SEMSTOKES_SCALED
+
+Cumulative counter `Ref{Int}` of direct solves answered by the symmetric
+equilibration path (`stokes_scaling = :equilibrated`).  Not reset per solve;
+assign `LAST_SEMSTOKES_SCALED[] = 0` to restart.  Process-global diagnostic
+counter (not thread-safe across concurrent solves).
+"""
 const LAST_SEMSTOKES_SCALED = Ref(0)
-# Cumulative number of times the **assembled velocity stiffness** `K` (the
-# `2N x 2N` sparse operator of the leaf assembly) has been formed since the
-# process started.  It is a counter, not a per-solve record: a caller reads it
-# before and after a solve to prove that a path did not assemble `K` at all.
-# The matrix-free `linear=:mg, mg_operator=:matrixfree` path leaves it
-# unchanged (S3 stage C: `K` and `Kred` are `nothing`); the direct path and the
-# sparse MG geometry increment it.  `assemble_only=:mg` (the reduced assembly)
-# increments it zero times.
+
+"""
+    SEMSTOKES_K_ASSEMBLIES
+
+Cumulative counter `Ref{Int}` of full `2N x 2N` sparse velocity stiffness
+matrices `K` assembled in this process.  Remains unchanged on the matrix-free
+multigrid path (`linear=:mg, mg_operator=:matrixfree`) and `assemble_only=:mg`.
+Process-global diagnostic counter (not thread-safe across concurrent solves).
+"""
 const SEMSTOKES_K_ASSEMBLIES = Ref(0)
 

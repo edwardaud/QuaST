@@ -95,22 +95,26 @@ end
 # `SEMQUAD_STEP_PROFILE`, `SEMQUAD_PIC_DIAG` and the eta-clamp counters are the
 # driver's out-of-band diagnostics; they live with the RunDiagnostics snapshot
 # rather than in the time-loop file (moved verbatim from run.jl).
-# Per-step wall-clock profile collected by
-# `run_semquad_simulation(...; profile_steps=true)`: a vector of named tuples
-# `(step, t, leaves, N, stokes, work, energy, diag, amr, callback, total)` in
-# seconds.  `nothing` unless profiling was requested; the driver/bench scripts
-# read it to attribute a production run's wall clock without re-running it.
+"""
+    SEMQUAD_STEP_PROFILE
+
+Diagnostic `Ref{Any}` populated by `run_semquad_simulation(...;
+profile_steps=true)` with a `Vector` of per-step wall-clock `NamedTuple`s
+`(step, t, leaves, N, stokes, work, energy, diag, amr, callback, total)` in
+seconds (`nothing` when profiling is off).  Read-only diagnostic out-parameter
+(not thread-safe across concurrent runs).
+"""
 const SEMQUAD_STEP_PROFILE = Ref{Any}(nothing)
 
-# Per-step nonlinear-solve record collected by
-# `run_semquad_simulation(...; pic_diag=true)`: one named tuple per step with
-# `(step, mode, iters, changes, rejects, relax, clamp_frac, stokes_res,
-#  newton_res, fallback)` — `iters` is the number of nonlinear iterations that
-# changed the state (Picard sweeps or Newton iterations), `changes` their
-# relative theta update, `clamp_frac` the fraction of eta evaluations that hit
-# `eta_min`/`eta_max` in the last Stokes assembly, `stokes_res` the Stokes
-# relative residual, `fallback` whether the Newton failed and Picard took over.
-# `nothing` unless diagnostics were requested.
+"""
+    SEMQUAD_PIC_DIAG
+
+Diagnostic `Ref{Any}` populated by `run_semquad_simulation(...; pic_diag=true)`
+with per-step nonlinear-solve `NamedTuple`s `(step, mode, iters, changes,
+rejects, relax, clamp_frac, stokes_res, newton_res, fallback)` (`nothing` when
+disabled).  Read-only diagnostic out-parameter (not thread-safe across
+concurrent runs).
+"""
 const SEMQUAD_PIC_DIAG = Ref{Any}(nothing)
 
 # Counters used by the `:composite` viscosity closure when `pic_diag` is on:
