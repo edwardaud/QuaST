@@ -31,14 +31,15 @@ function main()
     if isdir(DIR)
         # Only ever clear a directory that holds nothing but this producer's own
         # output: an unset BLOB_OUT used to be able to point outside the tree.
-        ours = Set(["frame_meta.csv", "frame_sha256.csv", "run_summary.csv"])
-        extra = setdiff(Set(readdir(DIR)), ours)
+        is_ours(f) = f in ("frame_meta.csv", "frame_sha256.csv", "run_summary.csv") ||
+                     occursin(r"^frame_\d+_(T\.bin|mesh\.csv)$", f)
+        extra = filter(!is_ours, readdir(DIR))
         isempty(extra) ||
             error("refusing to overwrite $(DIR): it holds files this script did not write: " *
-                  join(sort(collect(extra)), ", "))
+                  join(sort(extra), ", "))
         rm(DIR; recursive=true, force=true)
     end
-    mkdir(DIR)
+    mkpath(DIR)
     open(joinpath(DIR, "frame_meta.csv"), "w") do io
         println(io, "frame,t,N,leaves,Tmax,nlev")
     end

@@ -17,14 +17,26 @@ QUAST_ROOT=${QUAST_ROOT:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -
 QUAST_JULIA=${QUAST_JULIA:-julia}
 QUAST_OUT=${QUAST_OUT:-$QUAST_ROOT/out_julia}
 cd -- "$QUAST_ROOT" || exit 1
+command -v tmux >/dev/null 2>&1 || {
+  echo "run_parallel.sh: tmux not found on PATH" >&2
+  exit 2
+}
 
-tmux kill-server 2>/dev/null || true
-sleep 1
+# POSIX single-quote helper: safe under /bin/sh (dash) and non-UTF-8 locales.
+shq () {
+  local sq="'\\''"
+  printf "'%s'" "${1//\'/$sq}"
+}
+
+q_root=$(shq "$QUAST_ROOT")
+q_julia=$(shq "$QUAST_JULIA")
+q_out=$(shq "$QUAST_OUT")
+q_script=$(shq "$QUAST_ROOT/scripts/run_one.sh")
 
 for case in 1a 1b 1c 2a 2b; do
+  tmux kill-session -t "b$case" 2>/dev/null || true
   tmux new-session -d -s "b$case" \
-    "QUAST_ROOT='$QUAST_ROOT' QUAST_JULIA='$QUAST_JULIA' QUAST_OUT='$QUAST_OUT' \
-     bash '$QUAST_ROOT/scripts/run_one.sh' $case $level $tstop $threads; sleep 600"
+    "QUAST_ROOT=$q_root QUAST_JULIA=$q_julia QUAST_OUT=$q_out bash $q_script $case $level $tstop $threads; sleep 600"
   echo "started b$case ($case level $level, $threads threads)"
 done
 

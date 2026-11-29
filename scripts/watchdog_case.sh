@@ -85,7 +85,7 @@
 #   CASE_LOG=...        log path override
 #   ONCE=1              one cycle then exit (for tests)
 #
-# Exit status: 0 on [case] DONE (or ONCE), 1 on configuration/instance errors.
+# Exit status: 0 on [case] DONE (or ONCE), 1 on instance lock, 2 on config/usage.
 # =============================================================================
 set -u
 
@@ -122,7 +122,7 @@ ONCE=${ONCE:-0}
 
 usage() {
     # the header block above (the sed range must be its last line)
-    sed -n '2,86p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,89p' "$0" | sed 's/^# \{0,1\}//'
     exit "${1:-0}"
 }
 
@@ -134,6 +134,7 @@ if [ -z "$CASE_DIR" ]; then
     echo "usage: $0 CASE_DIR   (e.g. out_julia/case_realistic_B2)" >&2
     exit 2
 fi
+[ -d /proc ] || { echo "watchdog_case.sh requires Linux /proc" >&2; exit 2; }
 case "$CASE_DIR" in
     */) [ "$CASE_DIR" = "/" ] || CASE_DIR=${CASE_DIR%/} ;;
 esac

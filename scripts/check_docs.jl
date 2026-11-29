@@ -74,7 +74,7 @@ function check(path)
             occursin(r"(?<!\\)_", m.captures[1]) &&
                 bad(rel, i, "unescaped _ inside inline math (write \\_ so emphasis cannot claim it)")
             s = m.offset
-            e = s + length(m.match)
+            e = s + ncodeunits(m.match)
             before = s > 1 ? bare[prevind(bare, s):prevind(bare, s)] : ""
             after = e <= lastindex(bare) ? string(bare[e]) : ""
             occursin(CJK, before) && bad(rel, i, "inline math touches a Chinese character on the left")
@@ -89,6 +89,10 @@ end
 for (root, dirs, files) in walkdir(ROOT)
     ("out_julia" in dirs) && filter!(d -> d != "out_julia", dirs)
     (".git" in dirs) && filter!(d -> d != ".git", dirs)
+    # `docs/dev/` is gitignored local maintainer material, not tracked public docs.
+    if root == joinpath(ROOT, "docs") && ("dev" in dirs)
+        filter!(d -> d != "dev", dirs)
+    end
     for f in files
         endswith(f, ".md") && check(joinpath(root, f))
     end

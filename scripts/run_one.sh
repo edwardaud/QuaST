@@ -26,7 +26,9 @@ mkdir -p "$QUAST_OUT/benchmarks"
 tag=${CASE_TAG:+_$CASE_TAG}
 log="$QUAST_OUT/benchmarks/${case}_L${level}${tag}.log"
 echo "=== $case level $level tstop $tstop threads $threads tag ${CASE_TAG:-none} start $(date '+%H:%M:%S')"
-$J --project=. --threads="$threads" examples/benchmark_cases.jl "$case" "$level" "$tstop" \
+"$J" --project=. --threads="$threads" examples/benchmark_cases.jl "$case" "$level" "$tstop" \
    > "$log" 2>&1
+rc=$?
 tail -2 "$log"
-echo "=== $case done $(date '+%H:%M:%S')"
+echo "=== $case done (exit=$rc) $(date '+%H:%M:%S')"
+exit "$rc"

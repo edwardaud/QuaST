@@ -87,10 +87,10 @@ provenance, QuaST Q2-vs-Delaunay, time alignment) without rendering.
 
 Example (production, once both runs are complete)
 -------------------------------------------------
-    /home/szh/dedalus-env/bin/python scripts/annulus_realistic_video.py \
-        --quast out_julia/annulus_realistic/quast_prod \
-        --aspect out_julia/annulus_realistic/aspect_prod \
-        --t0 1e-6 --t1 3.2e-4 --frames 120 \
+    python3 scripts/annulus_realistic_video.py \
+        --quast out_julia/annulus_realistic/quast_theta_cap30 \
+        --aspect /path/to/output-annulus-realistic-prod \
+        --t0 1e-6 --t1 1.2e-4 --frames 120 \
         --out out_julia/annulus_realistic/render/realistic.gif \
         --also-poster --also-mp4 \
         --sidecar out_julia/annulus_realistic/render/realistic.json
@@ -98,8 +98,8 @@ Example (production, once both runs are complete)
 Example (pilot test, the data this renderer was developed on)
 -------------------------------------------------------------
     ... --quast out_julia/annulus_realistic/quast_frames_direct120 \
-        --aspect /mnt/c/temp/quast_aspect/realistic_annulus/output-annulus-realistic-pilot \
-                 /mnt/c/temp/quast_aspect/realistic_annulus/output-annulus-realistic-pilot2 \
+        --aspect /path/to/output-annulus-realistic-pilot \
+                 /path/to/output-annulus-realistic-pilot2 \
         --t0 1e-6 --t1 3e-5 --frames 20 ...
 """
 import argparse
@@ -1522,8 +1522,10 @@ def parse_quast_log(path):
     if not path or not os.path.isfile(path):
         info["missing"] = True
         return info
-    keymap = {"card:": "card", "tree:": "tree", "latent coefficients:": "latent",
-              "AMR:": "amr", "time:": "time", "pilot window:": "window",
+    keymap = {"annulus realistic card:": "card", "card:": "card",
+              "tree:": "tree", "latent coefficients:": "latent",
+              "AMR:": "amr", "time:": "time",
+              "run window:": "window", "pilot window:": "window",
               "checkpoint:": "checkpoint", "resume:": "resume"}
     with open(path, "r", encoding="utf-8", errors="replace") as fh:
         for line in fh:
@@ -1577,14 +1579,25 @@ def parse_aspect_prm(path):
     return info
 
 
+def _default_quast_log(quast_dir):
+    """Auto-discover the sibling QuaST log next to `quast_dir` (one dir up, or
+    two dirs up if `quast_dir` ends in `frames`)."""
+    d = os.path.normpath(quast_dir)
+    parents = [os.path.dirname(d)]
+    if os.path.basename(d) == "frames":
+        parents.append(os.path.dirname(parents[0]))
+    for parent in parents:
+        for name in ("quast_theta_cap30.log", "quast_prod.log"):
+            cand = os.path.join(parent, name)
+            if os.path.isfile(cand):
+                return cand
+    return None
+
+
 def build_sidecar(args, sources, labels, plan, scales, used_scales, legend,
                   geo, outputs):
     quast, aspect = sources
-    qlog = args.quast_log
-    if qlog is None:
-        cand = os.path.join(os.path.dirname(os.path.dirname(quast.dir)),
-                            "quast_prod.log")
-        qlog = cand if os.path.isfile(cand) else None
+    qlog = args.quast_log if args.quast_log is not None else _default_quast_log(quast.dir)
     qinfo = parse_quast_log(qlog)
     if args.aspect_prm:
         aprm = parse_aspect_prm(args.aspect_prm)
@@ -1693,7 +1706,7 @@ def build_sidecar(args, sources, labels, plan, scales, used_scales, legend,
             velocity="u_nd = u * d / kappa, d/kappa = 2.9e12 s",
             viscosity="eta_nd = eta / eta0, eta0 = 2.368635e23 Pa s",
             time="t_nd = t * kappa / d^2 = t / 8.41e18 s",
-            source="aspect_runs/annulus_realistic_demo/annulus_realistic_pilot"
+            source="aspect_runs/annulus_realistic_demo/annulus_realistic_prod"
                    ".prm (dimensional shell card)"),
         inputs=dict(
             quast=dict(path=quast.dir, kind="annulus_frames_v3 state profile",
@@ -2041,11 +2054,7 @@ def check_mode(args, sources, labels, plan):
 
     # -- provenance
     print("\n== provenance / sidecar " + "=" * 52)
-    qlog = args.quast_log
-    if qlog is None:
-        cand = os.path.join(os.path.dirname(os.path.dirname(quast.dir)),
-                            "quast_prod.log")
-        qlog = cand if os.path.isfile(cand) else None
+    qlog = args.quast_log if args.quast_log is not None else _default_quast_log(quast.dir)
     qinfo = parse_quast_log(qlog)
     if qinfo.get("missing"):
         print("QuaST log: not found -- the sidecar will record the card and "

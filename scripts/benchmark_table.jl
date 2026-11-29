@@ -10,7 +10,8 @@
 # so rather than quoting a transient number.
 
 const ROOT = normpath(joinpath(@__DIR__, ".."))
-const LOGDIR = joinpath(ROOT, "out_julia", "benchmarks")
+const LOGDIR = joinpath(get(ENV, "QUAST_OUT", joinpath(ROOT, "out_julia")),
+                        "benchmarks")
 
 # case -> (Ra, heating, viscosity, reference Nu, reference Vrms)
 # The case definitions are ASPECT's benchmarks/blankenbach inputs: 1a/1b/1c are
@@ -40,13 +41,26 @@ function parse_log(path)
     return final, last_step
 end
 
+if !isdir(LOGDIR)
+    println(stderr, "benchmark_table.jl: no benchmark log directory at $LOGDIR")
+    exit(0)
+end
+
 println("| case | `Ra` | heating | viscosity | `Nu` | ref. | Δ | `Vrms` | ref. | Δ | status |")
 println("|---|---:|---:|---|---:|---:|---:|---:|---:|---:|---|")
+
+function _log_rank(fname::AbstractString)
+    m = match(r"_L(\d+)", fname)
+    lvl = m === nothing ? -1 : parse(Int, m.captures[1])
+    # Prefer the highest level, and at the same level prefer a live/completed
+    # log over an `_aborted.log` (in ASCII '_' sorts after '.').
+    return (lvl, !occursin("aborted", fname), fname)
+end
 
 for case in ("1a", "1b", "1c", "2a", "2b")
     logs = filter(f -> startswith(f, case * "_L") && endswith(f, ".log"), readdir(LOGDIR))
     isempty(logs) && continue
-    path = joinpath(LOGDIR, sort(logs)[end])
+    path = joinpath(LOGDIR, sort(logs; by=_log_rank)[end])
     ra, heat, visc, refnu, refvr = CASES[case]
     final, last_step = parse_log(path)
     level = match(r"_L(\d+)", basename(path))

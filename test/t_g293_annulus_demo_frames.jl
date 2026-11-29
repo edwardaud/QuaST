@@ -1,4 +1,4 @@
-# G293 閳?the annulus AMR demonstration preset: frame stream, per-frame mesh dump
+# G293 — the annulus AMR demonstration preset: frame stream, per-frame mesh dump
 # and the tree cap that makes the AMR cycle refine at all.
 #
 # What this gate pins (cheap; no multi-minute run):

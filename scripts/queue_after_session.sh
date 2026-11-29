@@ -15,7 +15,12 @@ threads=${5:-3}
 QUAST_ROOT=${QUAST_ROOT:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)}
 QUAST_JULIA=${QUAST_JULIA:-julia}
 QUAST_OUT=${QUAST_OUT:-$QUAST_ROOT/out_julia}
+export QUAST_ROOT QUAST_JULIA QUAST_OUT
 cd -- "$QUAST_ROOT" || exit 1
+command -v tmux >/dev/null 2>&1 || {
+  echo "queue_after_session.sh: tmux not found on PATH" >&2
+  exit 2
+}
 while tmux has-session -t "$target" 2>/dev/null; do
   sleep 30
 done

@@ -25,10 +25,9 @@
 #    counts must agree with the record:
 #      * `test/README.md`'s gate-file count,
 #      * `CONTRIBUTING.md`'s gate-file count and passed/failed/broken numbers.
-#    `README.md` (repo root) is checked as a **warning-only** surface: this
-#    batch's write scope excludes the top-level markdown (the documentation
-#    batch P0 item 1 owns it), so a stale root README is reported but does not
-#    fail the script; the warning names the exact numbers it read.
+#    `README.md` (repo root) delegates suite totals to `test/README.md` by
+#    design; if someone ever re-introduces a scanned suite-count row into it,
+#    this script checks it (warning-only) so stale totals cannot silently drift.
 #
 # Limits (stated, not hidden)
 # ---------------------------
@@ -85,19 +84,21 @@ length(includes) == length(gate_files) ||
 # ---------------------------------------------------------------------------
 # 2. the recorded full-suite totals in test/README.md
 # ---------------------------------------------------------------------------
+# Accept ASCII spaces or non-breaking spaces (U+00A0) as thousands separators.
+num(s) = parse(Int, replace(s, r"[ \u00a0]" => ""))
+
 readme_text = read(README, String)
 # "Recorded full-suite totals: **137 619 total / 137 617 passed / 0 failed /
 #  2 broken**, ..." -- spaces may be non-breaking; accept either.
-record_re = r"Recorded full-suite totals:\s*\**\s*(\d[\d ]*\d|\d)\s+total\s*/\s*" *
-            r"(\d[\d ]*\d|\d)\s+passed\s*/\s*(\d[\d ]*\d|\d)\s+failed\s*/\s*" *
-            r"(\d[\d ]*\d|\d)\s+broken"
+record_re = r"Recorded full-suite totals:\s*\**\s*(\d[\d \u00a0]*\d|\d)\s+total\s*/\s*" *
+            r"(\d[\d \u00a0]*\d|\d)\s+passed\s*/\s*(\d[\d \u00a0]*\d|\d)\s+failed\s*/\s*" *
+            r"(\d[\d \u00a0]*\d|\d)\s+broken"
 m = match(record_re, readme_text)
 record = nothing
 if m === nothing
     bad("test/README.md has no machine-readable 'Recorded full-suite totals: " *
         "<T> total / <P> passed / <F> failed / <B> broken' line")
 else
-    num(s) = parse(Int, replace(s, " " => ""))
     record = (total=num(m.captures[1]), passed=num(m.captures[2]),
               failed=num(m.captures[3]), broken=num(m.captures[4]))
     if record.total != record.passed + record.failed + record.broken
@@ -133,17 +134,13 @@ if isfile(CONTRIB)
                 "$(length(gate_files))")
     end
     #
-    mt = match(r"reported\s+(\d[\d ]*\d|\d)\s+passed\s*,\s*" *
-               r"(\d[\d ]*\d|\d)\s+failed\s+and\s+(\d[\d ]*\d|\d)\s+broken", ct)
+    mt = match(r"reported\s+(\d[\d \u00a0]*\d|\d)\s+passed\s*,\s*" *
+               r"(\d[\d \u00a0]*\d|\d)\s+failed\s+and\s+(\d[\d \u00a0]*\d|\d)\s+broken", ct)
     if mt === nothing
         bad("CONTRIBUTING.md states no passed/failed/broken totals")
     elseif record !== nothing
-        num(s) = parse(Int, replace(s, " " => ""))
-        got = (parse(Int, replace(mt.captures[1], " " => "")),
-               parse(Int, replace(mt.captures[2], " " => "")),
-               parse(Int, replace(mt.captures[3], " " => "")))
-        (got[1], got[2], got[3]) ==
-            (record.passed, record.failed, record.broken) ||
+        got = (num(mt.captures[1]), num(mt.captures[2]), num(mt.captures[3]))
+        got == (record.passed, record.failed, record.broken) ||
             bad("CONTRIBUTING.md totals $(got) disagree with the record " *
                 "($(record.passed) passed / $(record.failed) failed / " *
                 "$(record.broken) broken)")
@@ -152,28 +149,23 @@ else
     bad("CONTRIBUTING.md is missing")
 end
 
-# README.md: warning-only (out of this batch's write scope)
+# README.md delegates totals to test/README.md by design; only warn if someone
+# re-introduces a scanned suite-count row that disagrees with test/README.md.
 if isfile(ROOTREADME)
     rt = read(ROOTREADME, String)
-    mr = match(r"gate suite,\s*(\d+)\s*files\s*\|\s*\**\s*(\d[\d ]*\d|\d)\s*" *
-               r"assertions:\s*(\d[\d ]*\d|\d)\s*passed\s*,\s*" *
-               r"(\d[\d ]*\d|\d)\s*failed\s*,\s*(\d[\d ]*\d|\d)\s*broken", rt)
-    if mr === nothing
-        warn("README.md quotes no suite counts in the scanned form " *
-             "(warning only: the top-level markdown is owned by the " *
-             "documentation batch)")
-    elseif record !== nothing
-        num(s) = parse(Int, replace(s, " " => ""))
+    mr = match(r"gate suite,\s*(\d+)\s*files\s*\|\s*\**\s*(\d[\d \u00a0]*\d|\d)\s*" *
+               r"assertions:\s*(\d[\d \u00a0]*\d|\d)\s*passed\s*,\s*" *
+               r"(\d[\d \u00a0]*\d|\d)\s*failed\s*,\s*(\d[\d \u00a0]*\d|\d)\s*broken", rt)
+    if mr !== nothing && record !== nothing
         got = (parse(Int, mr.captures[1]), num(mr.captures[2]),
-               num(mr.captures[3]), num(mr.captures[4]))
-        (got[1], got[2], got[3], got[4]) ==
-            (length(gate_files), record.total, record.passed,
-             record.failed) ||
+               num(mr.captures[3]), num(mr.captures[4]), num(mr.captures[5]))
+        got == (length(gate_files), record.total, record.passed,
+                record.failed, record.broken) ||
             warn("README.md is stale: it says $(got[1]) files / " *
-                 "$(got[2]) assertions / $(got[3]) passed / $(got[4]) failed, " *
-                 "the record says $(length(gate_files)) / $(record.total) / " *
-                 "$(record.passed) / $(record.failed) (warning only: the " *
-                 "top-level markdown is corrected by the documentation batch)")
+                 "$(got[2]) assertions / $(got[3]) passed / $(got[4]) failed / " *
+                 "$(got[5]) broken, the record says $(length(gate_files)) / " *
+                 "$(record.total) / $(record.passed) / $(record.failed) / " *
+                 "$(record.broken)")
     end
 end
 

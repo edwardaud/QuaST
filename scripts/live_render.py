@@ -250,7 +250,7 @@ def write_html(root, outdir, rows, newest_panel, nframes):
     html = """<!doctype html>
 <html><head><meta charset="utf-8">
 <meta http-equiv="refresh" content="6">
-<title>mantle-spectral — live</title>
+<title>QuaST — live</title>
 <style>
  body{font-family:system-ui,sans-serif;margin:12px;background:#111;color:#ddd}
  table{border-collapse:collapse;font-size:12px;margin-top:8px}

@@ -35,6 +35,8 @@ QUAST_JULIA=${QUAST_JULIA:-julia}
 QUAST_OUT=${QUAST_OUT:-$QUAST_ROOT/out_julia}
 JL=${JL:-$QUAST_JULIA}
 RUN_ID=${RUN_ID:-verify100}
+THREADS=${QUAST_THREADS:-8}
+mkdir -p "$QUAST_OUT"
 OUT="$QUAST_OUT/${RUN_ID}_$ARM"
 LOG="$QUAST_OUT/${RUN_ID}_$ARM.log"
 
@@ -62,11 +64,15 @@ export CASE_OUT="$OUT" CASE_STEPS="$STEPS" CASE_MAXLEAVES=10000 \
     CASE_HYST=1 CASE_AMR_GATE=1 CASE_SYMMETRY=none \
     CASE_EV=0.11 CASE_STOKES_SCALING=equilibrated CASE_FRAME="${CASE_FRAME:-0}"
 
-JL_ARGS=(--project=. --threads=8 examples/case_realistic_2d.jl spinup)
+JL_ARGS=(--project=. --threads="$THREADS" examples/case_realistic_2d.jl spinup)
 
 if [ "${VERIFY100_FOREGROUND:-0}" = "1" ]; then
     exec "$JL" "${JL_ARGS[@]}" > "$LOG" 2>&1
 fi
 
-setsid nohup "$JL" "${JL_ARGS[@]}" > "$LOG" 2>&1 < /dev/null &
+if command -v setsid >/dev/null 2>&1; then
+    setsid nohup "$JL" "${JL_ARGS[@]}" > "$LOG" 2>&1 < /dev/null &
+else
+    nohup "$JL" "${JL_ARGS[@]}" > "$LOG" 2>&1 < /dev/null &
+fi
 echo "launched $ARM arm: pid=$! CASE_OUT=$OUT steps=$STEPS log=$LOG"

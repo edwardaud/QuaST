@@ -321,12 +321,14 @@ function annulus_benchmark_dofs(nx::Int, ny::Int; p::Int=2)
 end
 
 rss_mb(path="/proc/self/status") = begin
+    isfile(path) || return NaN
     s = read(path, String)
     m = match(r"VmRSS:\s+(\d+) kB", s)
     m === nothing ? NaN : parse(Float64, m.captures[1]) / 1024.0
 end
 
 peak_mb(path="/proc/self/status") = begin
+    isfile(path) || return NaN
     s = read(path, String)
     m = match(r"VmHWM:\s+(\d+) kB", s)
     m === nothing ? NaN : parse(Float64, m.captures[1]) / 1024.0

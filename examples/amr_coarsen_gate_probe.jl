@@ -413,9 +413,6 @@ function trace(ckpt::String)
     return nothing
 end
 
-mode = length(ARGS) >= 1 ? ARGS[1] : "trace"
-ckpt = length(ARGS) >= 2 ? ARGS[2] : "/tmp/s330/E_spinup.h5"
-
 # -------------------------------------------------------------------- supply ----
 """
     supply(ckpt)
@@ -498,10 +495,22 @@ function supply(ckpt::String)
     return nothing
 end
 
-if mode == "trace"
-    trace(ckpt)
-elseif mode == "supply"
-    supply(ckpt)
-else
-    error("unknown mode `$mode`; use trace|supply")
+function main(args=ARGS)
+    if length(args) < 2
+        println(stderr, "usage: julia --project=. examples/amr_coarsen_gate_probe.jl <trace|supply> <checkpoint.h5>")
+        exit(2)
+    end
+    mode, ckpt = args[1], args[2]
+    isfile(ckpt) || error("checkpoint not found: $ckpt")
+    if mode == "trace"
+        trace(ckpt)
+    elseif mode == "supply"
+        supply(ckpt)
+    else
+        error("unknown mode `$mode`; use trace|supply")
+    end
+end
+
+if abspath(PROGRAM_FILE) == @__FILE__
+    main()
 end

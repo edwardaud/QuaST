@@ -14,9 +14,11 @@ using QuaST, Printf, SparseArrays
 
 const P = 2
 
-rss_kb() = parse(Int, split(read("/proc/self/status", String), '\n')[findfirst(
-    l -> startswith(l, "VmRSS:"),
-    split(read("/proc/self/status", String), '\n'))] |> l -> split(l)[2])
+rss_kb(path="/proc/self/status") = begin
+    isfile(path) || return NaN
+    m = match(r"VmRSS:\s+(\d+)\s+kB", read(path, String))
+    m === nothing ? NaN : parse(Float64, m.captures[1])
+end
 
 function build_tree(nleaf_target::Int, maxlev::Int)
     qt = Quadtree(maxlev; Lx=2.5, cells_x=5, cells_y=2)

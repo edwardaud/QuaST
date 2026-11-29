@@ -18,6 +18,7 @@ threads=${5:-4}
 QUAST_ROOT=${QUAST_ROOT:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)}
 QUAST_JULIA=${QUAST_JULIA:-julia}
 QUAST_OUT=${QUAST_OUT:-$QUAST_ROOT/out_julia}
+export QUAST_ROOT QUAST_JULIA QUAST_OUT
 cd -- "$QUAST_ROOT" || exit 1
 wait_log="$QUAST_OUT/benchmarks/${case}_L${wait_level}.log"
 

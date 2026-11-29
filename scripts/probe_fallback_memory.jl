@@ -12,11 +12,12 @@
 
 using QuaST, Printf
 
-rss_mb() = begin
-    for l in split(read("/proc/self/status", String), '\n')
-        startswith(l, "VmRSS:") && return parse(Int, split(l)[2]) / 1024.0
+rss_mb(path="/proc/self/status") = begin
+    isfile(path) || return NaN
+    for l in eachline(path)
+        startswith(l, "VmRSS:") && return parse(Float64, split(l)[2]) / 1024.0
     end
-    0.0
+    NaN
 end
 
 function main()
@@ -40,8 +41,9 @@ function main()
                 comp_Ed=12.0, comp_Es=17.0, comp_n=3.0, eta_T0=0.5,
                 eta_min=1.0e-4, eta_max=1.0e4, bc=:free)
 
+    rss0 = rss_mb()
     @printf("leaves=%d dofs=%d rss_before=%.0f MB\n", length(qt.leaves), 2 * sq.N,
-            rss_mb())
+            rss0)
     fb0 = LAST_AUTO_FALLBACK[].count
     t0 = time()
     res = run_semquad_simulation(qt, pr, theta0; p=2, maxsteps=steps,
@@ -50,8 +52,9 @@ function main()
                                  mg_tol=1.0e-8, wall_min_level=5, wall_strip=0.1,
                                  max_level=maxlev, max_leaves=nleaf + 10_000,
                                  ev=0.11, ev_cmax=0.052, verbose=false)
+    rss1 = rss_mb()
     @printf("steps=%d wall=%.1f s  rss_after=%.0f MB  delta=%.0f MB\n",
-            res.steps, time() - t0, rss_mb(), rss_mb() - 0.0)
+            res.steps, time() - t0, rss1, rss1 - rss0)
     @printf("auto_fallback count=%d reason=%s\n", LAST_AUTO_FALLBACK[].count - fb0,
             LAST_AUTO_FALLBACK[].last_reason)
     @printf("direct-ladder refine iters=%d  shift=%.3e\n",

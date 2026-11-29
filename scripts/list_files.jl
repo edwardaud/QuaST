@@ -39,8 +39,13 @@ for d in DIRS
     for (root, _, fs) in walkdir(p)
         for f in fs
             rel = relpath(joinpath(root, f), ROOT)
-            (occursin("out_julia", rel) || endswith(rel, ".cov")) && continue
-            push!(files, replace(rel, '\\' => '/'))
+            rel_posix = replace(rel, '\\' => '/')
+            (occursin("out_julia", rel_posix) ||
+             occursin("__pycache__", rel_posix) ||
+             endswith(rel_posix, ".cov") ||
+             endswith(rel_posix, ".pyc") ||
+             basename(rel_posix) == ".DS_Store") && continue
+            push!(files, rel_posix)
         end
     end
 end
@@ -51,6 +56,7 @@ sort!(files)
 
 isdatapath(rel) = any(e -> endswith(rel, e), (".h5", ".txt", ".prm"))
 
+mkpath(dirname(OUT))
 open(OUT, "w") do io
     println(io, "# Files in this repository\n")
     println(io, length(files), " files at this revision, each with the one line that says what it is.")

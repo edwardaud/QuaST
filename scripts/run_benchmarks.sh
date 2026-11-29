@@ -26,16 +26,35 @@ QUAST_ROOT=${QUAST_ROOT:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -
 QUAST_JULIA=${QUAST_JULIA:-julia}
 QUAST_OUT=${QUAST_OUT:-$QUAST_ROOT/out_julia}
 cd -- "$QUAST_ROOT" || exit 1
+command -v tmux >/dev/null 2>&1 || {
+  echo "run_benchmarks.sh: tmux not found on PATH" >&2
+  exit 2
+}
 
 JOB=${1:-4}   # threads per case
 
+# POSIX single-quote helper: safe under /bin/sh (dash) and non-UTF-8 locales.
+shq () {
+  local sq="'\\''"
+  printf "'%s'" "${1//\'/$sq}"
+}
+
 launch () {   # session case level tstop wall cfl extra-env...
   local sess=$1 case=$2 level=$3 tstop=$4 wall=$5 cfl=$6; shift 6
+  local initref=0 q_root q_julia q_out q_script extra="" kv k v
+  [ "$wall" -gt 0 ] && initref=1
+  q_root=$(shq "$QUAST_ROOT")
+  q_julia=$(shq "$QUAST_JULIA")
+  q_out=$(shq "$QUAST_OUT")
+  q_script=$(shq "$QUAST_ROOT/scripts/run_one.sh")
+  for kv; do
+    k=${kv%%=*}
+    v=${kv#*=}
+    extra="$extra $k=$(shq "$v")"
+  done
   tmux kill-session -t "$sess" 2>/dev/null || true
   tmux new-session -d -s "$sess" \
-    "QUAST_ROOT='$QUAST_ROOT' QUAST_JULIA='$QUAST_JULIA' QUAST_OUT='$QUAST_OUT' \
-     CASE_WALLMIN=$wall CASE_CFL=$cfl CASE_INITREF=$([ "$wall" -gt 0 ] && echo 1 || echo 0) CASE_STEADY=Inf $* \
-     bash '$QUAST_ROOT/scripts/run_one.sh' $case $level $tstop $JOB; sleep 600"
+    "QUAST_ROOT=$q_root QUAST_JULIA=$q_julia QUAST_OUT=$q_out CASE_WALLMIN=$wall CASE_CFL=$cfl CASE_INITREF=$initref CASE_STEADY=Inf$extra bash $q_script $case $level $tstop $JOB; sleep 600"
   printf 'started %-10s %s level %s, wall %s, CFL %s\n' "$sess" "$case" "$level" "$wall" "$cfl"
 }
 

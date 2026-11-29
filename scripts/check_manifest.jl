@@ -1,3 +1,4 @@
+#!/usr/bin/env julia
 # Verify the archived benchmark logs against `benchmarks/results/logs/MANIFEST.txt`.
 #
 # The provenance records quote a byte size and a SHA-256 for every archived log,
@@ -14,7 +15,6 @@
 # Exit code 0 when every entry matches; 1 otherwise.  It is not part of the gate
 # suite (it validates data, not code).
 using SHA
-import Pkg
 
 const ROOT = normpath(joinpath(@__DIR__, ".."))
 const MANIFEST = joinpath(ROOT, "benchmarks", "results", "logs", "MANIFEST.txt")

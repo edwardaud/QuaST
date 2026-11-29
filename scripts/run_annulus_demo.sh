@@ -76,18 +76,29 @@ ANN_FRAMES="$OUT/quast_frames" ANN_FRAME_DT="$FDT" ANN_MESH_DUMP=1 \
 ANN_CFL=10 ANN_MAX_LEAVES="$MAXLEAVES" ANN_MG_THREADS="$THREADS" ANN_REPORT=37 \
 "$QUAST_JULIA" --project=. --threads="$THREADS" \
   examples/annulus_benchmark.jl demo "$TSTOP" > "$LOG/quast.log" 2>&1
-echo "=== QuaST exit=$? log=$LOG/quast.log"
-grep -E '^ANNULUS_(RESULT|FRAMES|AMR)' "$LOG/quast.log" | tail -3
+rc=$?
+echo "=== QuaST exit=$rc log=$LOG/quast.log"
+grep -E '^ANNULUS_(RESULT|FRAMES|AMR)' "$LOG/quast.log" | tail -3 || true
+if [ "$rc" -ne 0 ]; then
+  echo "run_annulus_demo.sh: QuaST leg failed (exit=$rc); see $LOG/quast.log" >&2
+  exit "$rc"
+fi
 
 if [ "${RENDER:-1}" = "1" ]; then
+  PY=${PY:-${QUAST_PY:-python3}}
+  if [ ! -f "$OUT/aspect_frames/statistics" ]; then
+    echo "run_annulus_demo.sh: missing ASPECT statistics at $OUT/aspect_frames/statistics" >&2
+    echo "  run the ASPECT leg first or set RENDER=0 to run QuaST only" >&2
+    exit 2
+  fi
   echo "=== sidecar (reads the run log, the frame stream and the ASPECT outputs)"
-  ${QUAST_PY:-python3} "$QUAST_ROOT/scripts/annulus_demo_sidecar.py" \
+  "$PY" "$QUAST_ROOT/scripts/annulus_demo_sidecar.py" \
     --quast-log "$LOG/quast.log" \
     --quast-frames "$OUT/quast_frames" \
     --aspect-log "$LOG/aspect_full.log" \
     --aspect-stats "$OUT/aspect_frames/statistics" \
     --tstop "$TSTOP" --frame-dt "$FDT" \
-    --out "$LOG/demo_sidecar_extra.json"
+    --out "$LOG/demo_sidecar_extra.json" || exit $?
   echo "=== render (the ASPECT frames must already be in $OUT/aspect_frames)"
   # `--style reference` is the canvas of docs/assets/quast_vs_aspect_realistic.gif:
   # 1200 px wide, 7 blank px on top, four panels per band with the solver names
@@ -97,7 +108,11 @@ if [ "${RENDER:-1}" = "1" ]; then
   # The annulus panels are square, so the canvas is 1200 x 616 px.  The master
   # is rendered at 2x (2400 px) and downsampled with Lanczos for the GIF and
   # poster; the mp4 is written at 1200 px and at the 2x master.
-  ${QUAST_PY:-python3} "$QUAST_ROOT/scripts/annulus_video.py" \
+  ffmpeg_args=()
+  if [ -n "${QUAST_FFMPEG:-}" ]; then
+    ffmpeg_args=(--ffmpeg "$QUAST_FFMPEG")
+  fi
+  "$PY" "$QUAST_ROOT/scripts/annulus_video.py" \
     --row "QuaST=quast:$OUT/quast_frames" \
     --row "ASPECT=aspect:$OUT/aspect_frames" \
     --aspect-stats "$OUT/aspect_frames/statistics" \
@@ -105,6 +120,8 @@ if [ "${RENDER:-1}" = "1" ]; then
     --case "annulus AMR demonstration" \
     --sidecar-extra "$LOG/demo_sidecar_extra.json" \
     --out "$OUT/quast_vs_aspect_annulus_demo.mp4" \
-    ${QUAST_FFMPEG:+--ffmpeg "$QUAST_FFMPEG"}
-  echo "=== render exit=$?"
+    ${ffmpeg_args[@]+"${ffmpeg_args[@]}"}
+  render_rc=$?
+  echo "=== render exit=$render_rc"
+  exit "$render_rc"
 fi

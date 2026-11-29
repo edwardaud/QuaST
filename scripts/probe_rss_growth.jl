@@ -11,11 +11,12 @@
 
 using QuaST, Printf
 
-rss_mb() = begin
-    for l in split(read("/proc/self/status", String), '\n')
-        startswith(l, "VmRSS:") && return parse(Int, split(l)[2]) / 1024.0
+rss_mb(path="/proc/self/status") = begin
+    isfile(path) || return NaN
+    for l in eachline(path)
+        startswith(l, "VmRSS:") && return parse(Float64, split(l)[2]) / 1024.0
     end
-    0.0
+    NaN
 end
 
 function main()

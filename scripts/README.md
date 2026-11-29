@@ -32,6 +32,7 @@ The launchers are Bash scripts and take their paths from the environment:
 | `QUAST_ROOT` | the repository the script lives in | the checkout to run from |
 | `QUAST_JULIA` | `julia` from `PATH` | the Julia executable |
 | `QUAST_OUT` | `$QUAST_ROOT/out_julia` | the run-output root |
+| `QUAST_PY` / `PY` | `python3` from `PATH` | Python 3 interpreter for renderers and `watchdog_case.sh` |
 
 ```bash
 QUAST_ROOT=/path/to/QuaST QUAST_JULIA=/path/to/julia QUAST_OUT=/scratch/quast \
@@ -40,20 +41,16 @@ QUAST_ROOT=/path/to/QuaST QUAST_JULIA=/path/to/julia QUAST_OUT=/scratch/quast \
 
 `run_benchmarks.sh`, `run_parallel.sh`, `run_case.sh`, `queue_level.sh` and
 `queue_after_session.sh` need `tmux`; the recorded runs used Ubuntu 24.04.5 under
-WSL2. Python 3 is needed for the renderers, with numpy, matplotlib and Pillow;
-reading ASPECT's VTU frames additionally needs scipy and meshio. `watchdog_case.sh`
-reads `QUAST_PY` (Python with `h5py`; default `python3`). The video tools read
-`QUAST_FFMPEG` or fall back to `ffmpeg` on `PATH`, an `imageio_ffmpeg` install,
-or an explicit `--ffmpeg PATH`. The ASPECT arms of the two annulus
+WSL2. `watchdog_case.sh` inspects `/proc` and is Linux-only. Python 3 is needed
+for the renderers, with numpy, matplotlib and Pillow; reading ASPECT's VTU
+frames additionally needs scipy and meshio. `watchdog_case.sh` reads `PY` or
+`QUAST_PY` (Python with `h5py`; default `python3`), and `run_annulus_realistic_demo.sh`
+uses the same `PY`/`QUAST_PY` convention (default `python3`). The video tools
+read `QUAST_FFMPEG` or fall back to `ffmpeg` on `PATH`, an `imageio_ffmpeg`
+install, or an explicit `--ffmpeg PATH`. The ASPECT arms of the two annulus
 demonstrations need Docker on the host: `run_annulus_realistic_demo.sh aspect`
 prints the two commands, while `run_annulus_demo.sh` renders from ASPECT frames
 produced separately (see `aspect_runs/annulus_demo/README.md`).
-
-Known portability gap: `run_annulus_realistic_demo.sh` defaults `PY` to
-`/home/szh/dedalus-env/bin/python`, the interpreter path of the recording
-machine. On any other machine set `PY` to a Python with the packages above; the
-`render` stage fails otherwise. Every other script defaults to `python3` on
-`PATH`.
 
 Memory: a wall-refined case with several thousand leaves can peak above 15 GB
 once the direct factorisation fills in, so run such cases one at a time;
@@ -101,7 +98,6 @@ reproduction path.
 | `watchdog_case.sh` | Restarts the long realistic-case spin-up after a crash, with checkpoint-freshness checks and an instance lock. |
 | `list_files.jl` | Regenerates the local, untracked index of every file and its first descriptive line; do not hand-edit the generated table. |
 | `eta_panel.py` | Shared log10-viscosity image helper used by the annulus renderers. |
-
 | `probe_fallback_memory.jl` | Probe the MG-to-direct fallback memory attribution. |
 | `probe_rss_growth.jl` | Probe retained-vs-garbage RSS growth. |
 | `measure_mg_memory.jl` | Measure per-level MG hierarchy memory. |
