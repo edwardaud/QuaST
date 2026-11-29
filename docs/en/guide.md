@@ -31,7 +31,7 @@ Two geometries are in production use:
 - a **Cartesian box** on `[0, Lx] x [0, 1]`, with height `y` and depth `1 - y`. The realistic 2.5 x 1 card, the benchmark cases and the regional cases use this shape;
 - a **2-D polar annulus** with inner radius `R0` and outer radius `R1`, height `h = r - R0` and radial gravity. The same class builds a closed ring (`Phi = 2*pi` and a periodic seam in the quadtree), a wedge with symmetry cuts, or a cut ring; the closed ring is the benchmark and demonstration geometry.
 
-`AffineBox` and `CurvedBox` are validation-only maps used to gate the mapped kernels; user cards run on the two production geometries. [Validation §Scope](validation.md#scope) is the single, authoritative list of what the solver does not cover.
+`AffineBox` and `CurvedBox` are validation-only maps used to gate the mapped kernels; user cards run on the two production geometries. [Validation §Scope](validation.md#scope-and-limits) is the single, authoritative list of what the solver does not cover.
 
 All equations are nondimensional. The layer depth is the length unit, the imposed temperature drop is the temperature unit, the thermal diffusivity `kappa` fixes the time unit, and the reference viscosity `eta_ref` fixes the viscosity unit.
 
@@ -842,11 +842,11 @@ The scaling is a single-process story: there is no distributed-memory parallelis
 
 ## Limits and troubleshooting
 
-The [validation scope](validation.md#scope) is the full list of what the solver does not implement; the sections of this page state the model's own limits. The table below collects the ones a user is most likely to meet, together with where the answer lives.
+The [validation scope](validation.md#scope-and-limits) is the full list of what the solver does not implement; the sections of this page state the model's own limits. The table below collects the ones a user is most likely to meet, together with where the answer lives.
 
 | Limit or symptom | What it means | What to do |
 |---|---|---|
-| Three dimensions, a spherical shell, a free surface, compositional fields, melt, tabulated material properties | Outside the model class. | [Validation §Scope](validation.md#scope). |
+| Three dimensions, a spherical shell, a free surface, compositional fields, melt, tabulated material properties | Outside the model class. | [Validation §Scope](validation.md#scope-and-limits). |
 | A keyword refused on any mapped geometry | The mapped path supports `linear = :direct`, `:mg` and `:auto`, `pic_mode = :picard`, `symmetry = :none`, `shear_modulus = 0`, `refstate = nothing`, `rho_multiplier = nothing`, and none of the Cartesian-y AMR policies (`top_wall_level`, `hotspot_*`, `zero_side_eta`). | Drop the keyword or run the box. |
 | A keyword refused on the annulus | `side_thermal = :fixed`, `nu_cbf` and `extdiag` are refused on the annulus card; the two circles are the only walls. | Keep the wedge cuts insulating, and use the per-wall Nusselt pair instead of the CBF columns. |
 | `annulus` card refused at setup | `R1 - R0` must be 1, the tree seam must match the geometry, and a closed ring needs `Phi = 2*pi` with a periodic tree. | Build the card as [Governing equations](#the-2-d-polar-annulus) describes. |

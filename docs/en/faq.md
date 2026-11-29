@@ -28,7 +28,7 @@ Set the wall type per wall with `wall_bc` (`:same`, `:free`, `:rigid` or `:open`
 
 ## Does QuaST run in 3-D or in a spherical shell?
 
-No. The mesh is a two-dimensional quadtree, the elements are two-dimensional tensor elements, and the saddle has two velocity components and one pressure. The production geometries are a Cartesian box and the 2-D polar annulus (a closed periodic ring, or a wedge or cut ring with symmetry cuts); three-dimensional shells, dipping interfaces, a free surface and compositional fields are not implemented. [Validation §Scope](validation.md#scope) is the single list of what the code does not cover.
+No. The mesh is a two-dimensional quadtree, the elements are two-dimensional tensor elements, and the saddle has two velocity components and one pressure. The production geometries are a Cartesian box and the 2-D polar annulus (a closed periodic ring, or a wedge or cut ring with symmetry cuts); three-dimensional shells, dipping interfaces, a free surface and compositional fields are not implemented. [Validation §Scope](validation.md#scope-and-limits) is the single list of what the code does not cover.
 
 ## Can a viscoelastic run be cheaper than its `shear_modulus = 0` twin?
 
@@ -56,7 +56,7 @@ The examples quote values measured on the recorded environment (Julia 1.12, eigh
 
 ## Why are the regional-case numbers not comparable with published slab models?
 
-`examples/subduction_2d.jl` is a kinematic thermal model: `Ra = 0`, the inflow, the overriding plate and the far field are prescribed, and the trench side is a vertical open wall. It has no dipping slab interface, no free surface, no compositional field and no self-consistent slab pull. Its numbers are internal benchmarks of that construction, useful for convergence and budget checks, not a reproduction of a published subduction model. The limitations are also part of the [validation scope](validation.md#scope).
+`examples/subduction_2d.jl` is a kinematic thermal model: `Ra = 0`, the inflow, the overriding plate and the far field are prescribed, and the trench side is a vertical open wall. It has no dipping slab interface, no free surface, no compositional field and no self-consistent slab pull. Its numbers are internal benchmarks of that construction, useful for convergence and budget checks, not a reproduction of a published subduction model. The limitations are also part of the [validation scope](validation.md#scope-and-limits).
 
 ## Can I run on a cluster, or with MPI?
 

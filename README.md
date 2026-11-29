@@ -49,7 +49,7 @@ and the evidence is discussed in the [validation page](docs/en/validation.md).*
   channel and subduction-style box).
 
 What QuaST deliberately does not cover is listed in the
-[Scope section](docs/en/validation.md#scope) of the validation page.
+[Scope section](docs/en/validation.md#scope-and-limits) of the validation page.
 
 ## Install and first result
 

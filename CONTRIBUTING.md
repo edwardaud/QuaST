@@ -1,13 +1,13 @@
 # Contributing
 
-QuaST is a research solver for two-dimensional mantle convection. Patches that make it
-faster, more accurate or easier to check are welcome. The habits below are the ones the
-project follows; the private maintainer record kept what each one cost to learn.
+QuaST is a research solver for two-dimensional mantle convection. Changes that
+make it faster, more accurate or easier to check are welcome. The commands below
+are exact and run from the repository root; the records they point at are the
+ones the suite and the CI workflow use.
 
-## Set up a development environment
+## Set up
 
-Julia 1.12 is what the realistic card is run with. `Project.toml` carries
-`julia = "1.10"`, so a later 1.10, 1.11 or 1.12 release resolves.
+The recorded runs use Julia 1.12.7; `Project.toml` admits Julia 1.10 and later.
 
 ```bash
 git clone git@github.com:edwardaud/QuaST.git
@@ -16,120 +16,114 @@ julia --project=. -e 'using Pkg; Pkg.instantiate()'
 julia --project=. -e 'using QuaST'
 ```
 
-`Pkg.instantiate()` installs the versions pinned in `Manifest.toml` and downloads the HDF5
-artifacts. On a clean depot it takes five to ten minutes and under 2 GB. The second command
-precompiles the package. Run every command below from the repository root.
+`Pkg.instantiate()` installs the versions pinned in `Manifest.toml` and
+downloads the HDF5 binaries; on a clean depot it takes five to ten minutes and
+under 2 GB. The second command precompiles the package.
 
-## Run the gates
+## Run the checks
 
-One gate, in its own Julia process:
+One gate in its own process, or several gates in one process:
 
 ```bash
 julia --project=. test/run_gates.jl t_g229_default_balanced.jl
+julia --project=. test/run_gates.jl t_g229_default_balanced.jl t_g136_box_aspect.jl
 ```
-
-`run_gates.jl` accepts several gate files and includes them in one process, and it exits
-non-zero when a gate fails. A gate is usually seconds to a couple of minutes of work plus
-Julia startup; G229 measured 1 min 40 s wall on this checkout.
-
-CI does not run on every push. `.github/workflows/gates.yml` is manual dispatch only: the
-suite costs about 22 minutes of runner time, so it is started when a change warrants it,
-from the Actions tab or with `gh workflow run gates`.
 
 The full suite:
 
 ```bash
-julia --project=. test/runtests.jl
+julia --project=. --threads=8 test/runtests.jl
 ```
 
-It takes 36 m 59 s on eight threads; the engineering record prices the same run at
-40 to 75 minutes on a loaded machine. The suite has 215 gate files, and the last
-recorded full-suite run reported 146 215 passed, 0 failed and 2 broken
-(2026-11-28, the recorded totals live in `test/README.md`).
+The suite has 215 gate files. Its canonical record — the latest recorded totals,
+date, wall time, thread count, the two documented `broken` entries and the
+untracked log path — is [test/README.md](test/README.md); link that page rather
+than keeping a second record. Quoted from it, the last recorded full-suite run
+reported 146 215 passed, 0 failed and 2 broken. Any failure is a regression.
 
-The suite currently reports no failures; the two `broken` entries are explicit,
-documented `@test_skip` environment gates in G209 and G214 that wait for
-data-dependent realistic-state checkpoints the repository does not ship (the
-decision and the alternatives are recorded in the commit that made the change).
-Any failure is a regression.
-
-## Check the documentation counts
+The documentation checks:
 
 ```bash
 julia --project=. scripts/check_docs.jl
 julia --project=. scripts/check_counts.jl
+julia --project=. scripts/check_manifest.jl
 ```
 
-`check_docs.jl` validates the Markdown layout (display-math blocks, code fences,
-language switchers) and prints `docs: ok`. `check_counts.jl` (run by hand, not
-part of the gate suite) checks the gate-file count quoted by `test/README.md`
-and this file against the tree and `test/runtests.jl`, the structural sanity of
-the committed full-suite totals in `test/README.md`, and every other documented
-surface against that record; the top-level `README.md` is a warning-only surface
-because the documentation batch owns it. Its limits (the assertion total is a
-runtime count and cannot be derived from the tree, so only agreement with the
-committed record is checked) are stated in the script header.
+`check_docs.jl` runs in CI and prints `docs: ok` when the Markdown layout is
+valid. `check_counts.jl` checks the gate count and the recorded suite totals in
+`test/README.md` against the tree and against this page, so edit the two
+together. `check_manifest.jl` verifies the archived benchmark logs under
+`benchmarks/results/logs/` against their size and SHA-256 manifest; run it after
+touching those logs or checking the repository out with different line endings.
+
+CI does not run on every push: `.github/workflows/gates.yml` is manual dispatch
+only. Start it from the Actions tab, or with `gh workflow run gates`. The gate
+job runs at four threads with a 90-minute timeout; the suite takes about 35
+minutes at eight threads on the recording machine.
 
 ## House rules
 
-1. **Timing claims are same-session A/B.** Absolute seconds move 5 to 12 percent between
-   runs, so a speed claim needs both arms in one session on one machine, and the number to
-   report is the ratio. Build the baseline arm with `git archive HEAD`, copy
-   `Manifest.toml` into it, and run the same script and checkpoint against both projects.
-2. **An inert change is verified bitwise.** A change that leaves the arithmetic alone must
-   reproduce the pins bit for bit: FNV-1a `d22fdab099ae84e0` for the 20-step 2b state and
-   `45ac8acd099adadc` for the blob frame-19 state, over `theta`, `ux`, `uz` and `pv`.
-   Compare raw IEEE bits (`reinterpret(UInt64, x)`), because `==` accepts `-0.0` for `0.0`.
-3. **A preconditioner change is gated on accuracy against the direct solve.** Compare
-   `|du|/|u|` and the gauge-removed `|dp|/|p|` against
-   `linear=:direct, stokes_scaling=:equilibrated` in the same process. A converged residual
-   does not certify the change: a deflated `S1` reached `relres` 7.2e-7 with a pressure
-   error 20 to 90 times the baseline.
-4. **A default flip is staged and re-baselined.** Pin the dependents, flip the default, run
-   the full suite twice, re-baseline the canonical baselines, then document. The AMR flip
-   pinned 28 callers in 20 gates and 8 scripts, added G229 with the flip, and re-baselined
-   the 25-frame blob; the linear flip pinned the direct-path numbers in Stage 0 (`42ac0f8`)
-   and added G230.
-5. **A commit names its pathspec.** Use `git add -- path` and `git commit -- path`, one
-   file or one directory per commit. Shared checkouts carry untracked data, and `git add -A`
-   sweeps whatever another process had staged.
+1. **Timing claims are same-session A/B.** Absolute seconds move 5 to 12 percent
+   between sessions, so report the ratio measured on one machine in one session.
+   Build the baseline with `git archive HEAD`, copy `Manifest.toml` into it and
+   run the same script and checkpoint against both projects.
+2. **A code move is verified bitwise.** A change that only moves or renames code
+   must reproduce the pinned states bit for bit. The suite enforces this in its
+   A/B gates (for example G190, G202, G213, G217, G268 and G290), and the
+   nine-array box state dump — `theta`, `ux`, `uz`, `pv`, `hist`, `leaves`,
+   `txx`, `tyy`, `txy` — is archived with its per-array SHA-256 values in
+   [benchmarks/results/dump_state-hashes_p2.md](benchmarks/results/dump_state-hashes_p2.md).
+   Compare raw IEEE bits (`reinterpret(UInt64, x)`), not `==`, because `==`
+   accepts `-0.0` for `0.0`. A change that moves a pinned number is a behaviour
+   change, not a code move: re-baseline it and record it in `CHANGELOG.md`.
+3. **Source-text-gated files move with their gates.** G245, G252, G257 and G263
+   read `src/driver/restart_guard.jl` as source text and assert exact lines, so
+   the `run_config` layout must not be reformatted or renamed without updating
+   those gates in the same commit.
+4. **The Maxwell update is hash-locked.** `src/physics/maxwell_kernels.jl`,
+   `src/physics/maxwell_force.jl`, `src/physics/maxwell_softening.jl` and
+   `src/driver/maxwell_state.jl` are hashed in `src/physics/revision.jl` and
+   checked by G252. A behaviour edit must bump `PHYSICS_REVISION`, refresh
+   `PHYSICS_SOURCE_HASHES` and date the new revision in the same commit; a
+   comment-only edit refreshes the hashes and leaves `PHYSICS_REVISION` alone.
+5. **A default flip is staged and re-baselined.** Pin the dependents, flip the
+   default, run the full suite twice, re-baseline the canonical baselines, then
+   record the flip in `CHANGELOG.md`.
+6. **A commit names its pathspec.** Use `git add -- path` and `git commit --
+   path`, one file or directory per commit. Shared checkouts carry untracked run
+   data, and `git add -A` can sweep another process's work.
 
-## Scripts and paths
+## Where things live
 
-The launchers in `scripts/`, and `examples/verify100_case.sh`, take the
-repository root, the Julia executable and the run-output root from the
-environment instead of a hard-coded machine path. All three are optional:
-
-- `QUAST_ROOT` — the checkout to run from; default: the repository the script
-  lives in;
-- `QUAST_JULIA` — the Julia executable; default: `julia` from `PATH`;
-- `QUAST_OUT` — where run outputs land; default: `$QUAST_ROOT/out_julia`.
-
-`scripts/watchdog_case.sh` also reads `QUAST_PY` (Python with `h5py`; default
-`python3`) and `scripts/three_row_video.py` reads `QUAST_FFMPEG` (default
-`ffmpeg` from `PATH`). `scripts/README.md` has the table. Nothing else in a
-tracked script depends on where the checkout is:
-
-```bash
-QUAST_JULIA=$HOME/opt/julia-1.12.7/bin/julia bash scripts/run_one.sh 1a 3 0.2 4
-```
+| Path | What is there |
+|---|---|
+| `src/` | The single `QuaST` module: 113 Julia files and 32 429 lines in eight folders over six layers; `src/QuaST.jl` fixes the include order and the exports. The layer rules and the time-step path are in [docs/architecture.md](docs/architecture.md). |
+| `test/` | The 215 gate files and the two runners; [test/README.md](test/README.md) is the canonical suite record. |
+| `scripts/` | Documentation checks, benchmark campaign launchers and figure renderers; [scripts/README.md](scripts/README.md). |
+| `benchmarks/` | Performance instruments and archived provenance records; [benchmarks/README.md](benchmarks/README.md). |
+| `examples/` | Runnable cards and demonstration entry points; [examples/README.md](examples/README.md). |
+| `docs/` | User pages in `en/` and `zh/`, the architecture page, and the code and data availability statement under `paper/`; [docs/README.md](docs/README.md). |
+| `aspect_runs/` | ASPECT input cards, plugins and analysis scripts for the cross-code comparison; the plugins are GPL-2.0-or-later. |
+| `out_julia/` | Untracked run outputs and checkpoints. Set `CASE_OUT` to keep each run elsewhere. |
 
 ## Versioning and deprecation
 
-The project follows semantic versioning and is in the 0.x series: a minor
-release may change the public surface — the exported names of `QuaST` and the
-`CASE_*` knobs of the driver — and a change that moves a bitwise-pinned
-trajectory is a minor release even when it is a fix. `CHANGELOG.md` is the
-record: every user-visible change of the next release is written there before
-the release, under `Added`, `Changed`, `Deprecated`, `Removed` or `Fixed`, with
-the replacement named for anything removed.
+The project follows semantic versioning and is in the 0.x series, so a minor
+release may change the public surface: the exported names of `QuaST` and the
+`CASE_*` knobs of the driver. A change that moves a bitwise-pinned trajectory
+is a minor release even when it is a fix. `CHANGELOG.md` is the record; every
+user-visible change of the next release is written there under `Added`,
+`Changed`, `Deprecated`, `Removed` or `Fixed`, with the replacement named for
+anything removed.
 
-From v0.1.0 onward the deprecation pattern is: keep the old name working and
-note it under `Deprecated` with the replacement for at least one minor release
-before removing it; a change that cannot be kept working (a changed default
-that a checkpoint guard compares, for example) is recorded under `Changed` and
-is called out in the release notes. The gate suite pins the current behaviour,
-so a planned break comes with the gate re-baselines in the same commit.
+Deprecation keeps the old name working and notes the replacement under
+`Deprecated` for at least one minor release before removal. A break that cannot
+be kept working — a changed default that a checkpoint guard compares, for
+example — is recorded under `Changed` and called out in the release notes. The
+gate suite pins the current behaviour, so a planned break includes the gate
+re-baselines in the same commit. The current version is 0.2.0; the release and
+DOI state is recorded in
+[docs/paper/availability.md](docs/paper/availability.md).
 
 ## Report a bug
 
@@ -140,8 +134,8 @@ Include:
 - the exact command you ran;
 - the last lines of the log, or the testset summary and stack trace.
 
-State any `CASE_*` knob that differs from its default, because the restart guard and most
-bitwise pins depend on them. The issue form
-`.github/ISSUE_TEMPLATE/bug_report.yml` asks for the same fields.
-
-The archived benchmark logs under `benchmarks/results/logs/` are covered by a manifest of sizes and SHA-256 values; after touching them (or a checkout with different line endings), run `julia --project=. scripts/check_manifest.jl` and refresh the manifest entry rather than leaving a stale hash.
+State any `CASE_*` knob that differs from its default, because the restart guard
+and most bitwise pins depend on them. The issue form
+`.github/ISSUE_TEMPLATE/bug_report.yml` asks for the same fields. Suspected
+security issues are reported through [SECURITY.md](SECURITY.md), not through
+this form.

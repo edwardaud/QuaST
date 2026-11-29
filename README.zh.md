@@ -38,7 +38,7 @@ assembly、诊断量和 checkpoint 身份。
 - **算例**：真实 2.5 × 1 生产卡、Blankenbach 与二维圆环基准、blob 回归，
   以及两个区域算例（平面通道与俯冲式盒子）。
 
-QuaST 有意不覆盖的内容见[验证页](docs/zh/validation.md#scope)的 Scope 一节。
+QuaST 有意不覆盖的内容见[验证页](docs/zh/validation.md#适用范围与限制)的 Scope 一节。
 
 ## 安装与第一个结果
 
@@ -61,10 +61,10 @@ CASE_OUT=/tmp/quast_smoke julia --project=. examples/case_realistic_2d.jl smoke
 
 | 检查 | 结果 | 说明 |
 |---|---|---|
-| Blankenbach et al. (1989) case 1a，level 5 | `Nu` 相对发表值 4.884409 为 **+0.08%**（自身 GCI 0.083%） | [验证](docs/zh/validation.md#steady-benchmarks) |
-| 二维圆环，ASPECT 类 128 × 1536 分辨率 | `Nu_T` 相对 ASPECT 9.548 为 **+0.20%**，位于本次运行自身 0.462% GCI 之内 | [验证](docs/zh/validation.md#the-2-d-cylindrical-annulus) |
-| 从 ASPECT 导入状态后两套代码推进 | `Nu_bot` **+0.003%** | [验证](docs/zh/validation.md#cross-code-comparisons) |
-| 边界条件对精确解 | traction Couette `u` **7.6e-15**、`p` **2.6e-12**；Poiseuille `u` **9.9e-15**；区域检查 13/13 | [验证](docs/zh/validation.md#boundary-conditions) |
+| Blankenbach et al. (1989) case 1a，level 5 | `Nu` 相对发表值 4.884409 为 **+0.08%**（自身 GCI 0.083%） | [验证](docs/zh/validation.md#稳态基准) |
+| 二维圆环，ASPECT 类 128 × 1536 分辨率 | `Nu_T` 相对 ASPECT 9.548 为 **+0.20%**，位于本次运行自身 0.462% GCI 之内 | [验证](docs/zh/validation.md#二维圆环) |
+| 从 ASPECT 导入状态后两套代码推进 | `Nu_bot` **+0.003%** | [验证](docs/zh/validation.md#跨代码对照) |
+| 边界条件对精确解 | traction Couette `u` **7.6e-15**、`p` **2.6e-12**；Poiseuille `u` **9.9e-15**；区域检查 13/13 | [验证](docs/zh/validation.md#边界条件) |
 
 收敛数据、三种 Nusselt 约定、黏弹性检查和证据边界都在
 [验证页](docs/zh/validation.md)。自动门禁套件只在
