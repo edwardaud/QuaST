@@ -41,7 +41,7 @@
 - **Where the QuaST 2b values come from.** The three QuaST rows above are the public table in
   `docs/en/validation.md` (section "Steady benchmarks"), whose 2b rows record the earlier
   wall-refined campaign (`Nu_top` = 7.248805 / 7.212885 / 6.992620 at level 3, level 3 + walls 4
-  and level 4 + walls 5); the detailed run record is in `docs/dev/VALIDATION.md` §2.1, and the
+  and level 4 + walls 5); the public summary is [docs/en/validation.md](../../docs/en/validation.md#steady-benchmarks), and the
   level-4 + walls-5 run was stopped by the host's out-of-memory killer before its closing summary,
   as that page states.  There is deliberately **no** `benchmarks/results/blankenbach2b_*.md`
   record in this tree: the QuaST 2b rows predate the provenance-record batch, and this ASPECT

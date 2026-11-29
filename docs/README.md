@@ -55,7 +55,7 @@ are separate documents with the same facts and links.
 - **Annex.** [Code and data availability](paper/availability.md),
   [CHANGELOG](../CHANGELOG.md) and [SECURITY](../SECURITY.md) cover release,
   history and disclosure.
-- Maintainer notes under `docs/dev/` are local and gitignored; they are not
-  linked from any public page.
+- Maintainer design notes are kept outside the released tree and are not part of
+  this documentation set.
 
 **Next:** [Quick start](en/quickstart.md) · [Documentation in Chinese](zh/README.md)
