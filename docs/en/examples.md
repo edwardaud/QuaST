@@ -213,7 +213,7 @@ The sharpest check is symmetry: the flow is reflection-symmetric about the mid-p
 
 ## Where the numbers are checked
 
-The numbers on this page are checks of a recorded environment: Julia 1.12, eight threads and 25 GB RAM. Another machine, BLAS build, thread count or adaptive trajectory will move them; the programmatic block should still agree to `1e-5` in `Nu` and `Vrms` on a different BLAS, but a trajectory-level number such as the blob digest holds only on the pinned stack. [Validation](validation.md) carries the evidence behind every published-value comparison and the uncertainty of each number, [test/README.md](../../test/README.md) is the one committed record of the suite's totals, and the per-number provenance records are under [benchmarks/results/](../../benchmarks/results/README.md).
+The numbers on this page are checks of a recorded environment: Julia 1.12, eight threads and 25 GB RAM. Another machine, BLAS build, thread count or adaptive trajectory will move them; the programmatic block should still agree to `1e-5` in `Nu` and `Vrms` on a different BLAS, but a trajectory-level number such as the blob digest holds only on the pinned stack. [Validation](validation.md) carries the evidence behind every published-value comparison and the uncertainty of each number, [test/README.md](../../test/README.md) is the canonical record of the suite's totals, and the per-number provenance records are under [benchmarks/results/](../../benchmarks/results/README.md).
 
 ## Next
 
