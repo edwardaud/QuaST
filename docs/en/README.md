@@ -2,8 +2,8 @@
 
 # English documentation
 
-The five English user pages. Each has a Chinese counterpart with the same
-section structure and the same facts; the Chinese pages are written for a
+The five English user pages. Each has a Chinese counterpart with the same top-level sections and the same
+facts; subsection detail can vary with the language; the Chinese pages are written for a
 Chinese reader, not translated word-for-word.
 
 | Page | Question it answers |

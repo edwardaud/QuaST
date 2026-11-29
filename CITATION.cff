@@ -9,9 +9,9 @@ abstract: >-
   time stepping. The Stokes saddle is solved either by a sparse direct factorisation or
   by matrix-free geometric multigrid, chosen from the problem size and the viscosity
   contrast, and the mesh adapts with a policy that trades error against a fixed leaf
-  budget. The main package is MIT-licensed; the ASPECT material-model plugin in
-  aspect_runs/realistic/ is GPL-2.0-or-later and the example data are CC0-1.0, as the
-  NOTICE file records.
+  budget. The main package is MIT-licensed; the ASPECT plugin sources under aspect_runs/
+  are GPL-2.0-or-later and the example data are CC0-1.0; the NOTICE file records
+  the full per-directory split.
 authors:
   # The only public identity of the author is the GitHub handle edwardaud; no real
   # name or ORCID is published, so the handle is carried as the CFF 1.2.0 alias and

@@ -82,7 +82,7 @@ change, and the common failures.
 The [validation page](docs/en/validation.md) gives the convergence behind these
 numbers, the three Nusselt conventions, the viscoelastic checks, and the limits
 of the evidence. The automated suite is recorded once, in
-[test/README.md](test/README.md); it currently has 215 gate files.
+[test/README.md](test/README.md).
 
 ## Documentation
 

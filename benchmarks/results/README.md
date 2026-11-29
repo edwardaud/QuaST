@@ -25,8 +25,8 @@ numbers from the same run, and answers all of:
 | Solver path | `linear=:direct` or `linear=:mg`, and any `CASE_*` knob that differs from the card default |
 | Wall clock | the measured wall time of the run, and the number of Julia threads |
 | Environment | Julia version, `Manifest.toml` hash, OS, CPU model, RAM |
-| Log | the log file name, its SHA-256 and its size; the log text itself if it is under about 40 kB, otherwise the Zenodo record that holds it |
-| Status | `verified`, `unverified`, `stale` or `superseded`, and for anything but `verified` the reason |
+| Log | the log file name, its SHA-256 and its size; the log text itself if it is under about 40 kB, otherwise the archived copy once a deposit exists |
+| Status | `verified`, `recorded`, `unverified`, `unverified-in-full`, `stale` or `superseded`, and for anything but `verified` the reason |
 | Recorded | the date the record was written and by which commit the run was made |
 
 A record is a small text file. **Keep it under 100 kB**; a run log larger than
@@ -52,10 +52,9 @@ segments:
   `frame25` for a transient frame;
 - variant (optional): `steady`, `window1`, `direct`, `mg`, `rep2`, `parent`.
 
-Examples: `blankenbach1a_nu-L5_steady.md`,
-`tosi5a_nu-top-max-L3_limit-cycle.md`,
-`annulus_nu-t_128x1536_rung3.md`, `realistic_nu-bot_window1.md`,
-`gates_suite-total_main.md`, `dump_state-hashes_main.md`.
+Examples from the tracked set: `blankenbach1a_nu-L3toL5_steady.md`,
+`annulus_nu-t_128x1536_rung4.md`, `blankenbach2b_nu-L3toL4_steady.md`,
+`gates_suite-total_p2.md`, `dump_state-hashes_p2.md`.
 
 ### The ASPECT cross-code records
 
@@ -85,7 +84,7 @@ SHA-256 and size of the full file. The pinned image's digest and both version ba
 - Solver path: linear = auto -> direct; CASE_CFL = 5.0, CASE_WALLMIN = 0
 - Wall clock: ... s on 8 threads
 - Environment: Julia 1.12.7, Manifest.toml sha256 ..., Ubuntu 24.04, <CPU>, 25 GB RAM
-- Log: out_julia/benchmarks/1a_L5.log, sha256 ..., ... bytes (archived in the release)
+- Log: out_julia/benchmarks/1a_L5.log, sha256 ..., ... bytes (to be archived with the release)
 - Status: verified
 - Recorded: 2026-11-2x by commit ...
 ```
@@ -93,7 +92,6 @@ SHA-256 and size of the full file. The pinned image's digest and both version ba
 ## Index
 
 The index is rebuilt when records are added: one row per record, newest first.
-It is empty until the P2 batch fills it.
 
 The machine-readable roll-up of the same numbers is `summary.md` (tables,
 observed orders, Richardson values, GCI, verdicts) and `summary.csv` (one row per
@@ -112,6 +110,7 @@ lists every one with its byte size and SHA-256.
 | 2026-11-26 | `aspc-davies-case11_nu-vrms_ref5.md` | ASPECT run of the shipped Davies case 1.1 card at its shipped 5 refinements; reproduced the published ASPECT ref-7 row to 0.14 % | verified |
 | 2026-11-26 | `aspc-blankenbach2b_nu-vrms_ref3.md` | ASPECT run of the shipped Blankenbach 2b card at refinement 3; reproduces the image's shipped ASPECT ref-3 record to 6 figures, same-mesh cross-code difference recorded | verified (OPTIMIZED); DEBUG cost measured |
 | 2026-11-26 | `gates_suite-total_p2.md` | full-suite totals on the final tree | verified |
+| 2026-11-26 | `aspc-davies-case22_annulus-import-same-state.md` | ASPECT state imported into QuaST and advanced by both codes; same-state comparison | recorded |
 | 2026-11-26 | `dump_state-hashes_p2.md` | nine box state hashes (bitwise invariant) | verified |
 | 2026-11-26 | `annulus_steady-dt_L4_relaxation.md` | relaxation dt / damping fixed point and steady-state residual (F9) | verified |
 | 2026-11-26 | `annulus_nu-t_128x1536_rung4.md` | annulus Nu_T/Nu_B, observed order, Richardson, GCI | recorded |

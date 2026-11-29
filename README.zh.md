@@ -68,7 +68,7 @@ CASE_OUT=/tmp/quast_smoke julia --project=. examples/case_realistic_2d.jl smoke
 
 收敛数据、三种 Nusselt 约定、黏弹性检查和证据边界都在
 [验证页](docs/zh/validation.md)。自动门禁套件只在
-[test/README.md](test/README.md) 记录一次，目前包含 215 个 gate 文件。
+[test/README.md](test/README.md) 记录一次。
 
 ## 文档
 

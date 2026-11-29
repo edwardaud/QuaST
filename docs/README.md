@@ -28,7 +28,7 @@ are separate documents with the same facts and links.
 1. [README](../README.md) — what the solver is and how to get a first result.
 2. [Quick start](en/quickstart.md) — install, smoke test, files, recovery.
 3. [Examples](en/examples.md) — one case at a time, with the number to check.
-4. [Guide](en/guide.md) — the sections you need; §6 is a parameter lookup.
+4. [Guide](en/guide.md) — the sections you need; the Parameters section is a lookup.
 5. [FAQ](en/faq.md) — common modifications.
 
 ### Verifying a number

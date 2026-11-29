@@ -23,7 +23,7 @@ Set aside five to ten minutes and under 2 GB of disk. Julia itself is about 1 GB
 ## Smoke test
 
 ```bash
-CASE_OUT=/tmp/quast_smoke julia --project=. examples/case_realistic_2d.jl smoke
+CASE_OUT=/tmp/quast_smoke julia --project=. --threads=8 examples/case_realistic_2d.jl smoke
 ```
 
 The first run takes about two minutes, almost all of it compilation and the first Stokes solve; once the package and driver are preheated, the same ten-step run takes about 48 seconds on eight threads (the measurement is recorded on the [examples](examples.md) page). `smoke` advances ten steps from the card's initial condition, adapts the mesh after steps 5 and 10, and writes frames at steps 1, 6 and 10. It writes no checkpoint.

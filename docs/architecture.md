@@ -7,8 +7,9 @@ contributor who is about to change a file; the user-facing equations and
 parameter reference are in the [guide](en/guide.md).
 
 `src/` is one Julia module. `src/QuaST.jl` fixes the include order and the
-export list; every other file is included by it. The eight folders hold 113
-Julia files and 32 429 lines after the layout refactor (the numbers below are
+export list; every other file is included by it. The eight folders hold 112
+Julia files and 32 141 lines; with `QuaST.jl` (288 lines) the module is 113
+files and 32 429 lines after the layout refactor (the numbers below are
 `wc -l`), and `QuaST.jl` is the 113th file. The discrete objects are
 Taylor–Hood `p`/`p - 1` pairs on Gauss–Legendre–Lobatto nodes, integrated with
 Gauss–Legendre quadrature at `p + 2` points per direction and no mass lumping;

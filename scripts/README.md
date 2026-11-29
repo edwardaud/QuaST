@@ -101,3 +101,7 @@ reproduction path.
 | `watchdog_case.sh` | Restarts the long realistic-case spin-up after a crash, with checkpoint-freshness checks and an instance lock. |
 | `list_files.jl` | Regenerates the local, untracked index of every file and its first descriptive line; do not hand-edit the generated table. |
 | `eta_panel.py` | Shared log10-viscosity image helper used by the annulus renderers. |
+
+| `probe_fallback_memory.jl` | Probe the MG-to-direct fallback memory attribution. |
+| `probe_rss_growth.jl` | Probe retained-vs-garbage RSS growth. |
+| `measure_mg_memory.jl` | Measure per-level MG hierarchy memory. |

@@ -52,7 +52,7 @@ The examples quote values measured on the recorded environment (Julia 1.12, eigh
 
 ## How do I compare a run with ASPECT?
 
-`aspect_runs/realistic/` holds the ASPECT input card and the GPL-licensed material-model plugin; the exact image digest and the commands are recorded on the [validation page](validation.md#cross-code-comparisons). To compare states rather than trajectories, `examples/import_aspect_state.jl` converts an ASPECT output state into a QuaST checkpoint that both codes can continue from. Compare `Nu_top` first, because the total heat loss of the box is the sharpest shared quantity, and read the comparison uncertainty rather than a single number. The annulus comparison uses its own importer and plugin under `aspect_runs/annulus_demo/` and `examples/import_annulus_aspect_state.jl`.
+`aspect_runs/realistic/` holds the ASPECT input card and the GPL-licensed material-model plugin; the exact image digest and the commands are recorded on the [validation page](validation.md#cross-code-comparisons). To compare states rather than trajectories, `examples/import_aspect_state.jl` converts an ASPECT output state into a QuaST checkpoint that both codes can continue from. Compare `Nu_top` first, because the total heat loss of the box is the sharpest shared quantity, and read the comparison uncertainty rather than a single number. The tracked annulus figure's ASPECT arm is `aspect_runs/annulus_realistic_demo/`; the benchmark importer is `aspect_runs/davies_et_al/extract_annulus_state.py` with `examples/import_annulus_aspect_state.jl`.
 
 ## Why are the regional-case numbers not comparable with published slab models?
 

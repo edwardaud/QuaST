@@ -45,7 +45,7 @@ Maxwell 黏弹性默认关闭，最快看到它的方式是给冒烟加上 `CASE
 CASE_OUT=out_julia/demo_ve CASE_STEPS=10 CASE_SHEAR_MODULUS=3.55e6 julia --project=. --threads=8 examples/case_realistic_2d.jl smoke
 ```
 
-$G$ 是无量纲的，以参数卡的参考黏度与时间单位为单位；这次运行的头部行末尾是 `eta_ref=1 shear_modulus=3.55e+06`，`shear_modulus > 0` 时驱动额外打印两次 Maxwell 区域报告，模型、报告与代价见[用户指南](guide.md#控制方程)。
+$G$ 是无量纲的，以参数卡的参考黏度与时间单位为单位；这次运行的头部行包含 `eta_ref=1 shear_modulus=3.55e+06`，后面是逐壁字段，`shear_modulus > 0` 时驱动额外打印两次 Maxwell 区域报告，模型、报告与代价见[用户指南](guide.md#控制方程)。
 
 ## 圆环上的真实算例卡
 

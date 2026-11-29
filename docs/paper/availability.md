@@ -78,8 +78,10 @@ restriction; nothing is available only on request.
 
 ## Benchmark provenance
 
-`benchmarks/results/` holds one record per number quoted in the documentation
-or in a paper. The records follow the convention in
+`benchmarks/results/` holds a provenance record for each number in the steady,
+annulus and ASPECT tables.  The Tosi 5a, blob cross-code and realistic
+same-state rows are single-run comparisons without a tracked record; the
+validation page marks those exceptions explicitly. The records follow the convention in
 [benchmarks/results/README.md](../../benchmarks/results/README.md): quantity,
 exact command, input card and fixture hash, resolution, solver path, wall clock
 and thread count, environment, log name/hash/size, status and the date and

@@ -13,7 +13,7 @@
   | mean `T` | **0.382437930** | 0.382 | +0.115 % | 0.382440 |
 
   The run is steady at t = 3: over the last 100 timesteps `V_rms` and mean `T` change by less than
-  their printed precision (192.126704 -> 192.126704 on the printed digits; recorded values
+  their printed precision (193.126704 -> 193.126704 on the printed digits; recorded values
   193.12670400 both), i.e. the card's end time is past the plateau, matching the docs figure.
   The published reference is the ASPECT documentation table (ref 7), shipped in the image; the
   same-row values of the Firedrake paper are `Nu = 9.541`, `V_RMS = 193.26` at 2048 x 512.

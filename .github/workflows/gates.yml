@@ -5,9 +5,9 @@ name: gates
 #
 #     julia --project=. --threads=4 test/runtests.jl
 #
-# It takes about 22 minutes on eight threads, so the runner is given 90.
+# It takes about 35 minutes on eight threads, so the runner is given 90.
 
-# Automatic runs are off.  The suite takes about 22 minutes on eight threads, so a
+# Automatic runs are off.  The suite takes about 35 minutes on eight threads, so a
 # run on every push spends the whole Actions allowance on edits that cannot move a
 # number.  Start one deliberately from the Actions tab or with
 # `gh workflow run gates`, or locally with `julia --project=. test/runtests.jl`.

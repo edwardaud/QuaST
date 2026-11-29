@@ -54,7 +54,7 @@
 
 ## 怎么和 ASPECT 对照？
 
-用 `aspect_runs/realistic/` 里的配置和 `realistic_composite` 插件跑 ASPECT 2.5.0-pre；要对照同一个状态，用 `examples/import_aspect_state.jl` 把 ASPECT 检查点导入成 QuaST 检查点，再让两个代码从同一状态推进。先比 `Nu_top`，因为盒子的总热损是最尖锐的共同量；底壁通量要连同时间窗口一起引用，它会在早期瞬态变号。设置、窗口与实测差异见[验证](validation.md#跨代码对照)，那里也写明了哪些对照只是同组状态的一致检查、不是独立验证。
+用 `aspect_runs/realistic/` 里的配置和 `realistic_composite` 插件跑 ASPECT 2.5.0-pre；tracked 圆环图的 ASPECT 侧在 `aspect_runs/annulus_realistic_demo/`；要对照同一个状态，用 `examples/import_aspect_state.jl` 把 ASPECT 检查点导入成 QuaST 检查点，再让两个代码从同一状态推进。先比 `Nu_top`，因为盒子的总热损是最尖锐的共同量；底壁通量要连同时间窗口一起引用，它会在早期瞬态变号。设置、窗口与实测差异见[验证](validation.md#跨代码对照)，那里也写明了哪些对照只是同组状态的一致检查、不是独立验证。
 
 ## 为什么区域算例不能和已发表模型直接比？
 

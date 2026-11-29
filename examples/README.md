@@ -33,7 +33,7 @@ the scripts themselves document their arguments, settings and outputs.
 | [`nusselt_wall_functional_test.jl`](nusselt_wall_functional_test.jl) | The algebra relating the pointwise and consistent-boundary-flux functionals on one wall element. |
 | [`nu_cbf_compare.jl`](nu_cbf_compare.jl) | The earlier pointwise-versus-CBF comparison on the production card, kept as the provenance of that study. |
 | [`amr_coarsen_gate_probe.jl`](amr_coarsen_gate_probe.jl) | Coarsening-gate probe for the balanced AMR policy. |
-| [`verify100_case.sh`](verify100_case.sh) | Launches one arm of the three-arm run (direct, multigrid, production) that shows the two linear paths agree; [`verify100_compare.jl`](verify100_compare.jl) compares the arms and [`verify100_ic_check.jl`](verify100_ic_check.jl) checks the shared initial condition. |
+| [`verify100_case.sh`](verify100_case.sh) | Launches one arm of the three-arm run (direct, multigrid, auto), compared against the production G run that shows the two linear paths agree; [`verify100_compare.jl`](verify100_compare.jl) compares the arms and [`verify100_ic_check.jl`](verify100_ic_check.jl) checks the shared initial condition. |
 | [`data/`](data/README.md) | The tracked Blankenbach initial-condition fields; CC0-1.0. |
 
 The older one-off Blankenbach 2b variants are gone; `benchmark_cases.jl` covers

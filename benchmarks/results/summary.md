@@ -101,7 +101,7 @@ different (non-uniform) tree, so no Richardson analysis applies to it.
 ## Annulus ladder (recorded rungs, 16x192 ... 128x1536)
 
 Values parsed from the archived record `ann5_ladder.log` (copied
-into `logs/annulus_ladder_recorded.log`). The 128x1536 rung was not
+into `logs/recorded_annulus_ladder.log`). The 128x1536 rung was not
 re-run (1391 s, 13.7 GB) per the batch rule; the coarse rungs are
 re-examined for steady-state/dt uncertainty by
 `annulus_steady-dt_L4_relaxation.md`.
@@ -184,5 +184,5 @@ value's GCI is 3.3 % at p_obs = 1.27 (pre-asymptotic, as the 1e3
 viscosity contrast suggests); the quoted wall-refined rung is a
 different, non-uniform tree, so its own uncertainty cannot be derived
 from this sequence — but the quoted +0.58 % deviation is well inside
-the 3.3 % uniform-card discretization uncertainty.
+the 2.884 % uniform-card discretization uncertainty.
 

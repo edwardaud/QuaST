@@ -43,9 +43,8 @@
   wall-refined campaign (`Nu_top` = 7.248805 / 7.212885 / 6.992620 at level 3, level 3 + walls 4
   and level 4 + walls 5); the public summary is [docs/en/validation.md](../../docs/en/validation.md#steady-benchmarks), and the
   level-4 + walls-5 run was stopped by the host's out-of-memory killer before its closing summary,
-  as that page states.  There is deliberately **no** `benchmarks/results/blankenbach2b_*.md`
-  record in this tree: the QuaST 2b rows predate the provenance-record batch, and this ASPECT
-  record does not invent one.  The published 2b reference is Blankenbach et al. (1989) Table 9,
+  as that page states.  The QuaST 2b rows have a separate record,
+  [`blankenbach2b_nu-L3toL4_steady.md`](blankenbach2b_nu-L3toL4_steady.md).  The published 2b reference is Blankenbach et al. (1989) Table 9,
   shipped in the image as `case2b_reference.stat` (6.9299 / 171.755).
 - **Command.**
   ```text
