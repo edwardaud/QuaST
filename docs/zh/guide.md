@@ -689,9 +689,11 @@ frame,step,t,dt,N,leaves,nlev,Tmin,Tmax,Tmean,Nu_top,Nu_bot,Vrms,umax,eta_min,et
 | `weak`、`weak_prev` | 可选，两个层的应变弱化场。 |
 | `txx`、`tyy`、`txy` | 可选，三个 Maxwell 偏应力分量；`shear_modulus = 0` 时不存在。 |
 | `cooldown_no_refine`、`cooldown_no_coarsen` | 可选，平衡循环的迟滞状态。 |
-| 属性 | `t`、`dt`、`dt_prev`、`step`、`p`、`maxlevel`、`nx0`、`ny0`、`Lx`、`seam`、`cooldown_cycle`、`velocity_stale`、自由格式元数据，以及 `config`：影响轨迹的设置，写成按换行分隔的 `key=value` 字符串。 |
+| 属性 | `format_version`、`quast_version`、`t`、`dt`、`dt_prev`、`step`、`p`、`maxlevel`、`nx0`、`ny0`、`Lx`、`seam`、`cooldown_cycle`、`velocity_stale`、自由格式元数据，以及 `config`：影响轨迹的设置，写成按换行分隔的 `key=value` 字符串。 |
 
 `velocity_stale` 标记最后一步是自适应步的收尾检查点：里面存的速度只是诊断性重解，重启时会被清零。`restart_from` 会在第一步之前用检查点内容替换网格、`p` 和初始状态；`checkpoint_path` 让续算写到自己的文件；`maxsteps` 与 `tstop` 始终按绝对量解释。
+
+**容器格式版本与迁移策略。** `CHECKPOINT_FORMAT_VERSION`（当前为 `2`，以 HDF5 根属性 `format_version` 写出，并附带信息性的 `quast_version` 属性）用于给磁盘 HDF5 容器结构做版本标记，与写在 `config` 中标识物理方程语义的 `physics_revision` 相互独立。未携带 `format_version` 的历史检查点会被 `load_semquad_state` 透明识别为版本 `1` 并保持逐位一致续算，返回值中的 `format_version` 字段记录实际读出的版本号。格式演进采用只增不破原则；若遇到更高未知版本（`format_version > CHECKPOINT_FORMAT_VERSION`）、非法版本号或缺失必需数据集/属性的文件，读取器会直接抛出 `ArgumentError` 拒绝，而不会静默误读。
 
 ### 配置守卫
 

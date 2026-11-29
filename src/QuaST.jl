@@ -228,7 +228,7 @@ export GLLRule, gll_rule, gauss_legendre, legendre_with_derivs, lagrange_eval, l
        semquad_max_divergence, semquad_base_advection_integral,
        semquad_theta2_divu_integral, semquad_eta_at, semquad_amr_passes!,
        refine_wall_to_min!, semquad_level_stats, run_semquad_simulation,
-       save_semquad_state, load_semquad_state, TosiLaw, semquad_eta_tosi,
+       save_semquad_state, load_semquad_state, CHECKPOINT_FORMAT_VERSION, TosiLaw, semquad_eta_tosi,
        semquad_deta_tosi, semquad_stokes_B, semquad_stokes_Pcm, compress_block_fun,
        mass_rho_fun, SemRefState, semquad_Tad, semquad_dTad_dz, semquad_base_gradient,
        semquad_base_T, semquad_base_laplacian, SemRefProfile, semquad_rho, semquad_alpha,

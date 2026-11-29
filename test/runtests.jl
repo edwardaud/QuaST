@@ -229,4 +229,7 @@ using QuaST
     # identity (G295) and the driver/API/config contract (G296)
     include("t_g295_cap_aware_amr.jl")
     include("t_g296_cap_aware_driver.jl")
+    # HDF5 checkpoint container schema versioning, legacy v1 compatibility,
+    # future-version refusal and structural/meta validation (G297)
+    include("t_g297_checkpoint_schema.jl")
 end

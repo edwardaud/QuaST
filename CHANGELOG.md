@@ -6,6 +6,18 @@ public release: earlier development happened in a private repository.
 
 ## [Unreleased]
 
+- HDF5 checkpoint container schema versioning (`CHECKPOINT_FORMAT_VERSION = 2`):
+  `save_semquad_state` writes `format_version` (`Int64`) and `quast_version` as
+  HDF5 root attributes (outside `config`), guards reserved root attributes
+  (`CHECKPOINT_RESERVED_ATTRS`) against `meta` overrides, and validates vector
+  lengths and polynomial order `p`. `load_semquad_state` exposes
+  `format_version`, transparently migrates legacy unversioned checkpoints as
+  version `1` with bitwise-identical restarts, refuses unknown future or
+  invalid `format_version` values and missing/malformed required datasets or
+  attributes with named `ArgumentError`s, and reads `theta` once instead of
+  repeatedly. `examples/nu_cbf_compare.jl` now uses `CHECKPOINT_RESERVED_ATTRS`
+  directly. Documented the migration policy in `src/io/README.md` and
+  `docs/{en,zh}/guide.md`; new gate G297.
 - Max-level Dörfler fallback (`amr_cap_aware`, cycle `cap_aware`): when the
   standard marked prefix is entirely on leaves at `max_level`, the balanced
   cycle substitutes the capped prefix one-for-one with the highest-eta

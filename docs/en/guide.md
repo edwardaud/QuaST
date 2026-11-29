@@ -789,9 +789,11 @@ The HDF5 file holds the state needed to continue the trajectory:
 | `ev` | Optional entropy-viscosity field, one value per leaf. |
 | `weak`, `weak_prev` | Optional strain-weakening field at its two levels. |
 | `cooldown_no_refine`, `cooldown_no_coarsen` | Optional AMR hysteresis state, one column per leaf key, plus the integer `cooldown_cycle`. |
-| Attributes | `t`, `dt`, `dt_prev`, `step`, `p`, `maxlevel`, `nx0`, `ny0`, `Lx`, `seam`, the free-form metadata, and `config`: the trajectory-affecting settings as newline-separated `key=value` strings. |
+| Attributes | `format_version`, `quast_version`, `t`, `dt`, `dt_prev`, `step`, `p`, `maxlevel`, `nx0`, `ny0`, `Lx`, `seam`, `cooldown_cycle`, `velocity_stale`, free-form metadata (`meta`), and `config`: the trajectory-affecting settings as newline-separated `key=value` strings. |
 
 A checkpoint is about 2 MB at the production state, and about 2.7 MB with a Maxwell stress history. `velocity_stale` marks a final checkpoint whose last step ran an AMR cycle: the stored velocity is a diagnostic re-solve, and a restart zeroes it so the trajectory continues from the state the uninterrupted run would have had.
+
+**Container schema versioning and migration.** `CHECKPOINT_FORMAT_VERSION` (currently `2`, stored in the HDF5 root attribute `format_version`, alongside the informational `quast_version` attribute) versions the on-disk HDF5 container layout separately from `physics_revision` (which lives inside `config` and versions the physical equations). Legacy checkpoints written before explicit versioning carry no `format_version` attribute and are loaded transparently as version `1` with bitwise-identical restarts; `load_semquad_state` exposes the detected integer in its returned `format_version` field. Schema changes are additive, and a checkpoint written by a newer container version (`format_version > CHECKPOINT_FORMAT_VERSION`) or with an invalid/missing required field is refused with an `ArgumentError` rather than silently misread.
 
 ### The configuration guard
 

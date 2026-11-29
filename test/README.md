@@ -12,8 +12,10 @@ line in one process.
 Recorded full-suite totals: **146 217 total / 146 215 passed / 0 failed / 2 broken**, 34 m 42.5 s on 8 threads, on 2026-11-29.
 
 This is the canonical (non-superseded) record of a full-suite run; the public pages link here
-for the full record. The tree has 215 gate files
-and `runtests.jl` includes each of them exactly once. The run's log is untracked
+for the full record. The tree has 216 gate files
+and `runtests.jl` includes each of them exactly once (G297 was added after the
+2026-11-29 full-suite record above and is pending the next full-suite refresh).
+The run's log is untracked
 on the machine that produced it: `out_julia/annulus_realistic/full_suite_docs_final.log`
 (the `out_julia/` tree is git-ignored), so it is not part of the repository.
 
@@ -44,14 +46,14 @@ testset.
 
 ## Gate families
 
-The 215 files group by the subsystem they mostly exercise; a gate that spans two
-layers is listed once, under the layer it drives. The file counts sum to 215.
+The 216 files group by the subsystem they mostly exercise; a gate that spans two
+layers is listed once, under the layer it drives. The file counts sum to 216.
 
 | Subsystem | Gate numbers | What it pins | Files |
 |---|---|---|---:|
 | Core primitives and quadtree | G0, G18, G24, G31–G32, G41–G43, G80, G204, G216 | GLL nodes, quadrature and reference element; quadtree build, face table and 2:1 balance; wall strip; nodal and L2 transfer; flat faces | 11 |
 | Stokes assembly and saddle | G27–G28, G33, G35, G37, G44, G50, G52, G69, G79, G92, G96–G97, G129, G137, G151, G154, G164, G179, G182, G189, G209, G214, G226–G228 | Taylor–Hood assembly; divergence and compressibility blocks; Schur, gauge and BFBT pressure blocks; direct and multigrid accuracy | 26 |
-| Time stepping, energy, AMR and checkpoints | G36, G38–G40, G45–G46, G48–G49, G53, G55–G56, G59–G60, G63, G68, G71, G73–G74, G76–G77, G82–G85, G90, G112, G114, G147–G150, G173, G178, G186, G203, G210–G213, G215, G229–G230, G234, G240, G251, G280, G295–G296 | BDF2 and CFL; entropy viscosity and heating; diagnostics rows; AMR marking, budgets, coarsening and wall refinement; checkpoint/restart; cap-aware fallback | 48 |
+| Time stepping, energy, AMR and checkpoints | G36, G38–G40, G45–G46, G48–G49, G53, G55–G56, G59–G60, G63, G68, G71, G73–G74, G76–G77, G82–G85, G90, G112, G114, G147–G150, G173, G178, G186, G203, G210–G213, G215, G229–G230, G234, G240, G251, G280, G295–G297 | BDF2 and CFL; entropy viscosity and heating; diagnostics rows; AMR marking, budgets, coarsening and wall refinement; checkpoint/restart and schema versioning; cap-aware fallback | 49 |
 | Physics and rheology | G115–G120, G122–G128, G130–G134, G136, G139–G142, G156, G162–G163, G165, G167, G170, G185, G192–G201, G206, G231–G233, G239, G242, G244, G246–G250, G253–G257, G294 | Viscosity laws, yielding and weak zones, composite/isostress closures; phases and latent heat; EOS and reference state; Maxwell viscoelasticity; strain weakening | 58 |
 | Linear solvers | G152–G153, G159, G174–G177, G180–G181, G183–G184, G187–G188, G190–G191, G202, G205, G207, G217–G225, G289 | `:auto` selection and fallback; matrix-free hierarchy and V-cycle; pressure preconditioners and S1 solves; kernel specialisation and threading pins; multigrid convergence | 28 |
 | Boundary conditions and regional cases | G113, G121, G138, G235–G236, G238, G241, G243, G258–G265 | Per-wall free, rigid and open conditions; prescribed normal velocity and traction; gauge handling; channel and subduction-style cases | 16 |
@@ -100,6 +102,6 @@ a bare checkout.
 ## History
 
 The suite has grown with the code: the first recorded cut had 185 gate files and
-the current tree has 215. Earlier assertion totals are superseded by the
+the current tree has 216. Earlier assertion totals are superseded by the
 recorded run above. Gate numbers are not renumbered when files retire, which is
-why the file count is lower than the highest gate number (G296).
+why the file count is lower than the highest gate number (G297).

@@ -11,10 +11,36 @@ frames and `history.csv` are written by the case scripts, not here.
 
 | File | Lines | Responsibility |
 |---|---:|---|
-| `checkpoint.jl` | 323 | `save_semquad_state`/`load_semquad_state`: the full HDF5 state and its reader. |
+| `checkpoint.jl` | 501 | `CHECKPOINT_FORMAT_VERSION`, `save_semquad_state`/`load_semquad_state`: the schema-versioned HDF5 state and its validating reader. |
 | `checkpoint_config.jl` | 24 | Canonical `key=value` spelling of run settings and the parser of the stored `config` string. |
 | `checkpoint_cooldown.jl` | 63 | Deterministic (sorted `4 x n` Int64 matrix) datasets for the balanced-cycle cooldown, and their validating reader. |
 | `checkpoint_tree.jl` | 58 | Validates the stored leaf table and rebuilds the `Quadtree` a checkpoint describes. |
+
+## Schema versioning and migration policy
+
+- **Container version vs. physics revision.** `CHECKPOINT_FORMAT_VERSION` (currently
+  `2`, stored as the `Int64` HDF5 root attribute `format_version`, alongside the
+  informational `quast_version` attribute) versions the on-disk HDF5 container
+  layout. It is orthogonal to `PHYSICS_REVISION` inside the `config` attribute,
+  which versions the physical equations.
+- **Version 1 (legacy unversioned):** checkpoints written before explicit format
+  versioning carry no `format_version` attribute. `load_semquad_state` maps an
+  absent `format_version` attribute to `1` and applies the legacy fallbacks
+  (inferring `nx0`/`ny0` from `leaves`, defaulting absent `seam` to `:none`,
+  absent `maxlevel` to the deepest leaf, and absent optional datasets to
+  `nothing` / empty cooldown / `velocity_stale = false`). Resuming a v1 file
+  is bitwise identical to resuming an equivalent v2 file.
+- **Version 2 (current):** writes `format_version = Int64(2)` and
+  `quast_version` as root attributes, protects `CHECKPOINT_RESERVED_ATTRS` from
+  `meta` overrides (refusing `"format_version"` in `meta`), and validates all
+  required datasets (`leaves`, `theta`, `theta_prev`, `ux`, `uz`, `pv`) and
+  attributes (`t`, `dt`, `dt_prev`, `step`, `p`) with named `ArgumentError`s.
+- **Migration policy:** schema evolution is additive. New optional datasets or
+  attributes bump `CHECKPOINT_FORMAT_VERSION` only when the container contract
+  changes, while the reader keeps lazy backward-compatible loading for versions
+  `1..CHECKPOINT_FORMAT_VERSION`. Files declaring a `format_version` newer than
+  `CHECKPOINT_FORMAT_VERSION`, non-positive, or non-integer are refused loudly
+  with an actionable `ArgumentError`.
 
 ## Notes
 

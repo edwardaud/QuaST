@@ -483,8 +483,7 @@ them over is what keeps a scratch checkpoint self-describing: the per-transition
 latent coefficients of `:per_phase` live there, not in `run_config`.
 """
 function checkpoint_meta_from_attrs(attrs)
-    reserved = ("t", "dt", "dt_prev", "step", "p", "maxlevel", "nx0", "ny0",
-                "Lx", "config")
+    reserved = QuaST.CHECKPOINT_RESERVED_ATTRS
     return Dict{String,Any}(k => v for (k, v) in attrs
                             if !(k in reserved) && (v isa Number || v isa String))
 end

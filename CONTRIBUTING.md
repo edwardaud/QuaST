@@ -35,7 +35,7 @@ The full suite:
 julia --project=. --threads=8 test/runtests.jl
 ```
 
-The suite has 215 gate files. Its canonical record — the latest recorded totals,
+The suite has 216 gate files. Its canonical record — the latest recorded totals,
 date, wall time, thread count, the two documented `broken` entries and the
 untracked log path — is [test/README.md](test/README.md); link that page rather
 than keeping a second record. Quoted from it, the last recorded full-suite run
@@ -98,7 +98,7 @@ minutes at eight threads on the recording machine.
 | Path | What is there |
 |---|---|
 | `src/` | The single `QuaST` module: 113 Julia files and 32 429 lines in eight folders over six layers; `src/QuaST.jl` fixes the include order and the exports. The layer rules and the time-step path are in [docs/architecture.md](docs/architecture.md). |
-| `test/` | The 215 gate files and the two runners; [test/README.md](test/README.md) is the canonical suite record. |
+| `test/` | The 216 gate files and the two runners; [test/README.md](test/README.md) is the canonical suite record. |
 | `scripts/` | Documentation checks, benchmark campaign launchers and figure renderers; [scripts/README.md](scripts/README.md). |
 | `benchmarks/` | Performance instruments and archived provenance records; [benchmarks/README.md](benchmarks/README.md). |
 | `examples/` | Runnable cards and demonstration entry points; [examples/README.md](examples/README.md). |
@@ -121,7 +121,12 @@ Deprecation keeps the old name working and notes the replacement under
 be kept working — a changed default that a checkpoint guard compares, for
 example — is recorded under `Changed` and called out in the release notes. The
 gate suite pins the current behaviour, so a planned break includes the gate
-re-baselines in the same commit. The current version is 0.2.0; the release and
+re-baselines in the same commit. On-disk HDF5 checkpoint containers follow
+additive schema evolution under `CHECKPOINT_FORMAT_VERSION`
+([src/io/README.md](src/io/README.md)): keep legacy unversioned (v1) files
+readable, bump `CHECKPOINT_FORMAT_VERSION` only for container-schema changes
+(separately from `PHYSICS_REVISION`), and refuse unknown future versions loudly.
+The current version is 0.2.0; the release and
 DOI state is recorded in
 [docs/paper/availability.md](docs/paper/availability.md).
 
