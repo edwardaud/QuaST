@@ -255,215 +255,50 @@
 using QuaST, Printf, LinearAlgebra
 
 # ------------------------------------------------------------------ card ----
-# Box geometry.  The card is the 2.5 x 1 realistic case; `CASE_LX/CX/CY` exist so a
-# square-box variant (the 1 x 1 probe at Ra = 1e8) can be run without editing it.
-# Keep `LX/CX == 1/CY` or the leaves stop being square, which the AMR rules and the
-# wall strip assume.
-const LX           = parse(Float64, get(ENV, "CASE_LX", "2.5"))
-const CX           = parse(Int, get(ENV, "CASE_CX", "5"))
-const CY           = parse(Int, get(ENV, "CASE_CY", "2"))
-# max_level / max_leaves are overridable only so the resolution check is a
-# one-line command; the defaults are the card.
-const MAXLEV       = parse(Int, get(ENV, "CASE_MAXLEV", "7"))   # leaf 1/256
-const MAXLEAVES    = parse(Int, get(ENV, "CASE_MAXLEAVES", "10000"))
-const DT0          = parse(Float64, get(ENV, "CASE_DT0", "1.0e-6"))
-const DTMAX        = parse(Float64, get(ENV, "CASE_DTMAX", "5.0e-5"))
-const DTMIN        = parse(Float64, get(ENV, "CASE_DTMIN", "1.0e-9"))
+# Fixed card constants (non-environment literals).
 const PORD         = 2
-# `CASE_RA` exists so the same card can be re-run at another Rayleigh number
-# without editing it (the Ra = 1e7 pilot).  The default is the card's own value.
-const RA           = parse(Float64, get(ENV, "CASE_RA", "1.0e5"))
 const HHEAT        = 10.0
-# The two prefactors carry the units of 1/eta0, and eta0 is fixed by Ra
-# (`Ra = rho g alpha dT d^3 / (eta0 kappa)`).  A run at another Ra must therefore
-# rescale them by `Ra / Ra_new` to keep the *dimensional* material constants
-# fixed; `CASE_COMP_AD` / `CASE_COMP_AS` are that hook, and the defaults are the
-# card's own values.
-const COMP_AD      = parse(Float64, get(ENV, "CASE_COMP_AD", "1.6240183119e5"))
-const COMP_AS      = parse(Float64, get(ENV, "CASE_COMP_AS", "2.6796419238e-1"))
-# The activation energies are a physical choice paired with the prefactors: the
-# card's (12, 17) pair is the ASPECT 530/375 kJ/mol one, calibrated over
-# T in [0.1, 0.9].  `CASE_COMP_ED`/`CASE_COMP_ES` run the mantle-contrast
-# variant that `examples/calib_realistic_2d.jl` derives from the card's own
-# temperature range (its output prints the exact command line); unset, the two
-# defaults are the card's literals, bit for bit, so a production run or restart
-# is unaffected.  The energies are part of `run_config` (the checkpoint stores
-# comp_Ed/comp_Es), so a restart cannot switch them silently.
-const COMP_ED      = parse(Float64, get(ENV, "CASE_COMP_ED", "12.0"))
-const COMP_ES      = parse(Float64, get(ENV, "CASE_COMP_ES", "17.0"))
 const COMP_N       = 3.0
 const ETA_T0       = 0.5
 const COMP_EPS_MIN = 1.0e-12
-# `eta_min` is a *physical* bound (rocks have a floor), not only a numerical
-# guard: at high Ra the composite law drives the dislocation branch toward it and
-# the material turns effectively isoviscous, which removes the feature the card
-# is about.  `CASE_ETA_MIN/MAX` let a high-Ra variant state that bound explicitly.
-const ETA_MIN      = parse(Float64, get(ENV, "CASE_ETA_MIN", "1.0e-4"))
-const ETA_MAX      = parse(Float64, get(ENV, "CASE_ETA_MAX", "1.0e4"))
-# Maxwell viscoelasticity: the nondimensional elastic
-# shear modulus G.  Empty/unset or 0 is OFF -- no stress history, no elastic
-# force term, no effective-viscosity change, and every number is bit-identical
-# to the card without the knob.  A positive G turns on the Maxwell stress
-# history and the 2a closure
-#
-#     eta_eff = 1/(1/eta + 1/(G*dt)),
-#
-# which is the harmonic mean of eta and G*dt: it caps the viscosity from above
-# at the elastic viscosity G*dt.
-#
-# !!! WARNING: that cap changes the *physical regime*, it is not "the same
-# problem plus memory".  Wherever eta >> G*dt the contrast is flattened.  At a
-# developed production state with G*dt = 1.485 the realised effective-viscosity
-# contrast was about 5e2 against a material 3.3e6:
-# three to four decades of viscosity contrast disappear and the Stokes solve
-# becomes *softer* (a measured run was 33% cheaper for that reason).  Register
-# the expected eta_eff contrast before trusting a G > 0 arm, and read the
-# driver's regime report (printed once at the first stress step and once at the
-# end of the run whenever shear_modulus > 0: material and effective ranges,
-# contrasts, G*dt/eta) as what the solve actually saw.  G is part of
-# `run_config`, so a restart cannot switch it silently; the stress history is a
-# tensor state carried on the mesh, NOT free-surface topography (this code has
-# no moving top boundary).  Public description: docs/en/guide.md and
-# docs/zh/guide.md, "viscoelasticity".
-const SHEAR_MODULUS = begin
-    raw = strip(get(ENV, "CASE_SHEAR_MODULUS", ""))
-    if isempty(raw)
-        0.0
-    else
-        G = parse(Float64, raw)
-        (isfinite(G) && G >= 0.0) ||
-            error("CASE_SHEAR_MODULUS must be finite and >= 0 " *
-                  "(0 or empty disables viscoelasticity), got \"$raw\"")
-        G
-    end
-end
-# Rayleigh-number reference viscosity (`Params.eta_ref`): the viscosity the
-# card's Ra is defined with, in the units the composite law returns.  `Ra` is
-# defined as rho g alpha dT d^3/(kappa eta_ref) and the flow solve uses
-# eta/eta_ref wherever the law's viscosity enters (the same wrapper chain as the
-# weak-zone multiplier and the Maxwell closure).
-#
-# The calibration makes eta(T=0.5, z=0.5, edot_ref) = 1, so the law's own
-# reference is exactly 1: the default 1.0 *declares* the convention the card has
-# always used implicitly, and leaves every number bit-identical.  The foot-gun
-# the declaration closes: rescaling the law's prefactors does not change `Ra`,
-# but it does change every physical viscosity.  Multiplying both `comp_Ad` and
-# `comp_As` by `1/c` multiplies every viscosity the law returns by `c`, so the
-# same physical problem needs `CASE_ETA_REF=c`; with `CASE_ETA_REF` left at 1 the
-# flow changes while `Ra` does not.  `eta_min`/`eta_max` are absolute bounds in
-# the law's units (applied before the normalisation), so a pure law rescaling
-# must rescale them too, or the bounds clip a different part of the field.
-# The knob is part of `run_config` (a checkpoint records it and a restart cannot
-# switch it silently), and `CASE_ETA_REF != 1` turns on the driver's convention
-# report: at the first flow solve and at the end of the run it prints the
-# normalised field range, eta_interior, Ra_interior and -- through the scale set
-# below -- eta_0 = rho g alpha dT d^3/(Ra kappa) in Pa s.
-const ETA_REF = begin
-    raw = strip(get(ENV, "CASE_ETA_REF", "1.0"))
-    v = parse(Float64, raw)
-    (isfinite(v) && v > 0.0) ||
-        error("CASE_ETA_REF must be finite and > 0 (it is the viscosity Ra " *
-              "is defined with, in the units the material law returns), got " *
-              "\"$raw\"")
-    v
-end
 # The dimensional scale set of the card (the ASPECT scale set): passed to the
-# driver only so the eta_ref report
-# can print the physical reference viscosity.  It changes no number.
-const SCALE_SET = (rho=3300.0, g=9.81, alpha=3.0e-5, dT=1000.0, d=2.9e6,
-                   kappa=1.0e-6)
+# driver only so the eta_ref report can print the physical reference viscosity.
+# It changes no number.
+const SCALE_SET    = (rho=3300.0, g=9.81, alpha=3.0e-5, dT=1000.0, d=2.9e6,
+                      kappa=1.0e-6)
 const SLOPE410     = 0.032
 const SLOPE660     = -0.032
 const WIDTH_PT     = 0.025
 const B410         = 180.0 / (3300.0 * 3.0e-5 * 1000.0)   # 1.818
 const B660         = 300.0 / (3300.0 * 3.0e-5 * 1000.0)   # 3.030
 const LATENT_L     = 0.11
-# Latent heat: `per_phase` (default) derives one coefficient per transition from
-# its Clapeyron slope and density jump, which is the
-# physics: ASPECT's `+T dS_A DGamma/Dt` with `dS_A = gamma drho/rho^2`, i.e.
-#   latent_410 = -0.059364 (negative: the 410 HEATS a downwelling),
-#   latent_660 = +0.130596 (positive: the 660 COOLS it).
-# `global` reproduces the pre-2026-11-08 runs bit for bit (one `latent_L = 0.11`
-# for both transitions, which is the wrong sign at the 410); the committed
-# reference run in out_julia/case_realistic was made with it, so a restart of
-# that checkpoint needs CASE_LATENT=global (the checkpoint stores latent_mode
-# and a mismatch raises).
-const LATENT_MODE  = Symbol(get(ENV, "CASE_LATENT", "per_phase"))
 const LATENT_SCALE = (rho_ref=3300.0, cp=1000.0, dT=1000.0, g=9.81, d=2.9e6,
-                      T_surface=0.5)   # ASPECT scale set, §14.2
+                      T_surface=0.5)   # ASPECT scale set
 const NG           = 256        # frame grid (x and y)
 const AMR_EVERY    = 5
-# Coarsening knob of the card.  The default is the balanced policy's production
-# value: `coarsen_frac` is the per-cycle cell
-# cap of the budget exchange
-# (`capcells = round(coarsen_frac*n0)`).  The historical
-# A/B pair used `0.005`.
-const COARSEN_FRAC = parse(Float64, get(ENV, "CASE_COARSEN", "0.05"))
-const EV_COEF      = parse(Float64, get(ENV, "CASE_EV", "0.11"))
-# Wall refinement (`refine_wall_to_min!` after every AMR cycle, src/
-# src/driver/run.jl:401/1089): force every leaf within `wall_strip` of the
-# bottom/top wall, and the wall rows themselves, back to at least
-# `wall_min_level`.  The default is the production rule (5 / 0.1): without it
-# the top wall stays at level 3/4 while the interior is L5/6, and that
-# under-resolved wall is what puts the consistent boundary flux 14 % above the
-# pointwise Nu_top.
-# `CASE_WALLMIN=0` turns it off for a historical-arm replay; the wall keys are
-# part of `run_config`, so an existing checkpoint written with the old default
-# needs the same explicit value (or a `wallrefine` seed).
-const WALL_MIN     = parse(Int, get(ENV, "CASE_WALLMIN", "5"))
-const WALL_STRIP   = parse(Float64, get(ENV, "CASE_WALLSTRIP", "0.1"))
-# AMR cycle: the balanced policy is the only adaptive
-# policy (the classic fraction+protect+hard-budget path was removed), so a new
-# run always gets forward coarsening, budget exchange, hysteresis and the 2:1
-# gate.  The hysteresis cooldown is `CASE_HYST` AMR cycles (default 1).
-const AMR_HYST     = parse(Int, get(ENV, "CASE_HYST", "1"))
-# :theta (default) or :velocity
-const AMR_IND      = Symbol(get(ENV, "CASE_INDICATOR", "theta"))
-# Per-wall velocity condition, `(xminus, xplus, yminus, yplus)`.  `CASE_WALL_BC` is
-# a comma-separated list of `same|free|rigid|open`; `same` follows `CASE_BC` (the
-# card's single `bc`).  Empty means all `:same`, i.e. the historical behaviour.
-# `open` means no Dirichlet component on that wall: the natural traction applies,
-# with the optional `CASE_WALL_T` / `CASE_WALL_TN` data.  Because an open wall
-# removes the pressure pin, the configuration must be well posed: not all four
-# walls open, and at least one x-wall and one y-wall with a Dirichlet normal
-# component (`Params` refuses the rest).
-const WALL_BC     = begin
-    raw = strip(get(ENV, "CASE_WALL_BC", ""))
+# Stokes acceptance gate of the driver: `run_semquad_simulation` forwards it as
+# both `auto_fallback_tol` (the auto-MG safety net) and `stokes_accept_tol` (the
+# direct shift ladder), and fails the step above it.
+const STOKES_TOL   = 1.0e-3
+# The MG outer tolerance, passed explicitly so a future change of the library
+# `mg_tol` default cannot silently over-solve the card (that default is
+# deliberately unchanged).  It is `stokes_tol/1e5` = 1e-8: five orders below
+# the gate, and the measured movement against the 1e-10 solve is <=2.7e-8, well
+# inside the documented MG accuracy class (|du|/|u| <= 2.1e-6, gauge-removed
+# |dp|/|p| <= 8.8e-7).
+const MG_TOL       = 1.0e-8
+const FRAME_STRIDE = 5
+
+function _parse_wall_floats(env::AbstractDict, key::AbstractString)
+    raw = strip(String(get(env, key, "")))
     if isempty(raw)
-        (:same, :same, :same, :same)
-    else
-        parts = Tuple(Symbol(strip(v)) for v in split(raw, ','))
-        length(parts) == 4 ||
-            error("CASE_WALL_BC needs four comma-separated entries " *
-                  "(xminus,xplus,yminus,yplus), got \"$raw\"")
-        all(w -> w in (:same, :free, :rigid, :open), parts) ||
-            error("CASE_WALL_BC entries must be same, free, rigid or open, " *
-                  "got \"$raw\"")
-        parts
-    end
-end
-# Per-wall *normal* velocity, `(xminus, xplus, yminus, yplus)`, comma-separated
-# like `CASE_WALL_BC`.  Each entry is a constant value of the wall's normal
-# component (`u_x` on an x-wall, `u_z` on a y-wall, in the positive coordinate
-# direction -- not the outward flux) wrapped into a `(x, y) -> value` closure,
-# or empty for the historical closure (zero).  Empty overall = all `nothing`,
-# which is the historical card bit for bit.  Prescribing a normal velocity keeps
-# every wall closed, so the four values must have zero net outward flux on this
-# box -- for constant entries `b - a + Lx*(d - c) = 0` (the x-walls are 1 high,
-# the y-walls Lx wide) -- or the solver refuses the tuple (G258).  This is the
-# stage-1 knob of the boundary-condition feature: it sets the normal
-# component only; tangential
-# wall motion stays in `wall_u`, which no shipped card sets.
-const WALL_UN_VALUES = let
-    raw = strip(get(ENV, "CASE_WALL_UN", ""))
-    if isempty(raw)
-        (nothing, nothing, nothing, nothing)
+        vals = (nothing, nothing, nothing, nothing)
     else
         parts = Tuple(strip(v) for v in split(raw, ','))
         length(parts) == 4 ||
-            error("CASE_WALL_UN needs four comma-separated entries " *
-                  "(xminus,xplus,yminus,yplus), got \"$raw\"")
-        ntuple(4) do i
+            throw(ArgumentError("$key needs four comma-separated entries " *
+                                "(xminus,xplus,yminus,yplus), got \"$raw\""))
+        vals = ntuple(4) do i
             p = parts[i]
             if isempty(p)
                 nothing
@@ -471,190 +306,146 @@ const WALL_UN_VALUES = let
                 v = parse(Float64, p)
                 # `parse` accepts NaN/Inf; a wall value must be finite
                 isfinite(v) ||
-                    error("CASE_WALL_UN entry $i must be finite, " *
-                          "got \"$p\"")
+                    throw(ArgumentError("$key entry $i must be finite, got \"$p\""))
                 v
             end
         end
     end
+    fns = ntuple(i -> vals[i] === nothing ? nothing : ((x, y) -> vals[i]), 4)
+    return vals, fns
 end
-const WALL_UN = ntuple(i -> WALL_UN_VALUES[i] === nothing ? nothing :
-                            ((x, y) -> WALL_UN_VALUES[i]), 4)
-# Per-wall *tangential* traction, `(xminus, xplus, yminus, yplus)`, comma-
-# separated like `CASE_WALL_BC`.  Each entry is a constant value of the wall's
-# tangential traction wrapped into a `(x, y) -> value` closure, or empty for zero
-# traction (the historical do-nothing condition, `sigma.n = 0` on that
-# component).  Empty overall = all `nothing`, which is the historical card bit
-# for bit.  The value is the **total** Cauchy traction's tangential component,
-# as the global component in the positive coordinate direction: `t_z` on an
-# x-wall, `t_x` on a y-wall.  On an axis-aligned wall the tangential component is
-# pressure-free (`t_x = sigma_xy`, `t_z = sigma_zy`), so this is the exact
-# `2 eta eps(u).n` shear traction (a stress boundary condition); the normal
-# component, which carries `-p`, needs the `:open` wall of stage 3 and is not on
-# this card.  A traction entry is only meaningful on a wall that resolves to
-# `:free` (the tangential component is free there); on a `:rigid` wall the
-# tangential velocity is Dirichlet and `Params` refuses the tuple (the load
-# would be silently dropped).  This is the stage-2 knob of the boundary-
-# condition feature.
-const WALL_T_VALUES = let
-    raw = strip(get(ENV, "CASE_WALL_T", ""))
-    if isempty(raw)
-        (nothing, nothing, nothing, nothing)
-    else
-        parts = Tuple(strip(v) for v in split(raw, ','))
-        length(parts) == 4 ||
-            error("CASE_WALL_T needs four comma-separated entries " *
-                  "(xminus,xplus,yminus,yplus), got \"$raw\"")
-        ntuple(4) do i
-            p = parts[i]
-            if isempty(p)
-                nothing
-            else
-                v = parse(Float64, p)
-                # `parse` accepts NaN/Inf; a traction value must be finite
-                isfinite(v) ||
-                    error("CASE_WALL_T entry $i must be finite, " *
-                          "got \"$p\"")
-                v
-            end
-        end
-    end
-end
-const WALL_T = ntuple(i -> WALL_T_VALUES[i] === nothing ? nothing :
-                           ((x, y) -> WALL_T_VALUES[i]), 4)
-# Per-wall *normal* traction, `(xminus, xplus, yminus, yplus)`, comma-separated
-# like `CASE_WALL_BC`.  Each entry is a constant value of the wall's normal
-# traction wrapped into a `(x, y) -> value` closure, or empty for zero traction
-# (the natural condition of an `:open` wall).  Empty overall = all `nothing`,
-# which is the historical card bit for bit.  The value is the **total** Cauchy
-# traction's normal component as the global component in the positive coordinate
-# direction: `t_x` on an x-wall, `t_z` on a y-wall -- because `t = sigma.n` uses
-# the **outward** normal, a pressure p0 imposed on an open boundary is `-p0` on
-# the top wall and `+p0` on the bottom wall.  On an axis-aligned wall the normal
-# component carries the pressure (`t_n = -p + 2 eta eps_nn`), so this is the data
-# that fixes the pressure level; it needs a wall with a free normal velocity
-# (`:open`) and it switches the pressure gauge to the derived (no-pin) one.  A
-# `wall_tn` entry on a `:free`/`:rigid` wall is refused by `Params` (the normal
-# velocity is Dirichlet there and the load would be silently dropped).  This is
-# the stage-3 knob of the boundary-condition feature.
-const WALL_TN_VALUES = let
-    raw = strip(get(ENV, "CASE_WALL_TN", ""))
-    if isempty(raw)
-        (nothing, nothing, nothing, nothing)
-    else
-        parts = Tuple(strip(v) for v in split(raw, ','))
-        length(parts) == 4 ||
-            error("CASE_WALL_TN needs four comma-separated entries " *
-                  "(xminus,xplus,yminus,yplus), got \"$raw\"")
-        ntuple(4) do i
-            p = parts[i]
-            if isempty(p)
-                nothing
-            else
-                v = parse(Float64, p)
-                # `parse` accepts NaN/Inf; a traction value must be finite
-                isfinite(v) ||
-                    error("CASE_WALL_TN entry $i must be finite, " *
-                          "got \"$p\"")
-                v
-            end
-        end
-    end
-end
-const WALL_TN = ntuple(i -> WALL_TN_VALUES[i] === nothing ? nothing :
-                            ((x, y) -> WALL_TN_VALUES[i]), 4)
-# x-mirror closure of the AMR passes (`symmetry=:x`).  The default is `none`,
-# the production card: `none` switches the
-# pair-strict mirror rule off.  Under `:x` a quartet is merged only together
-# with its mirror quartet and a leaf is split only together with its mirror
-# partner, and the measured production field is not mirror-symmetric, so the
-# rule is what limits the coarsening supply -- 241 eligible quartets -> 4, a
-# 60x cap on the exchange.  `symmetry` is part of
-# `run_config` and IS compared on restart (the guard exists so a resume cannot
-# silently change the AMR/mirror rule), so an `x` restart of a checkpoint
-# written under this default has to set `CASE_SYMMETRY=x`, and a `none` run
-# over an `x` checkpoint starts from a `symseed` copy -- the same mechanism the
-# wall keys use in `wall_checkpoint`.
-const SYMMETRY     = Symbol(get(ENV, "CASE_SYMMETRY", "none"))
-# Coarsening pre-check (`coarsening_allowed`).  Only `:balanced` uses it.  The
-# default is ON (1), the production card: the gate is what stops the
-# merge/refine recirculation, and a new arm should have it.  It is part of
-# `run_config`, so resuming a checkpoint written *without* the gate needs
-# `CASE_AMR_GATE=0` explicitly: an old checkpoint does not carry the key, and
-# the guard iterates over the checkpoint's keys, so an absent key is not
-# compared -- the explicit pin is what keeps that resume honest.
-const AMR_GATE     = parse(Int, get(ENV, "CASE_AMR_GATE", "1"))
-# Opt-in exact-residual column (`resid_A`): the scheme's own identity (ID1)
-# evaluated for the quoted pointwise Nu pair, per unit area (docs/
-# NUSSELT_AUDIT.md §2.3/§3.2).  OFF by default, so every existing run keeps its
-# 18/19-column history byte for byte.  The extra column changes the layout, so
-# main() refuses it on an output directory that already holds output.
-const EXTDIAG      = lowercase(strip(get(ENV, "CASE_EXTDIAG", "0"))) in
-                     ("1", "true", "yes", "on")
-# Linear solver: the library default is `:auto` since 2026-11-13; this card
-# passes `:auto` explicitly, so its behaviour is unchanged.  The path is
-# resolved before assembly from `saddle_dofs = 2*Nu + Np` and the sampled eta
-# contrast (`semquad_choose_linear`).  Both production states are above the
-# 20_000 rule and run the matrix-free MG with `mg_threads=min(8,nthreads)`:
-# 78 720 selector dofs on F (8 188 leaves),
-# 95 308 on P1 (10 000 leaves).  On read-only copies with the driver's kwargs
-# (`stokes_tol=1e-3`) the library-default `mg_tol=1e-10` reaches 92 iterations /
-# relres 7.8e-11 on F and 108 / 8.7e-11 on P1 with zero `LAST_AUTO_FALLBACK`
-# events; warm 1.61 s and 2.68 s (best of three) against 3.47 s and 3.92 s for
-# `linear=:direct` with `stokes_scaling=:equilibrated`.  That tolerance sits
-# seven orders below the `1e-3` residual gate, so the card passes
-# `MG_TOL=1e-8` explicitly: F/P1/C take
-# 81/91/67 iterations, true residual 8.6e-9/9.4e-9/7.0e-9 and 1.41/2.21/1.22 s
-# warm, and the fields move by at most 2.7e-8 (|du|/|u|) and 7.9e-9
-# (gauge-removed |dp|/|p|) against the 1e-10 run.  The benchmark's `mg_tol=1e-6`
-# is cheaper still (71/65/57 iterations, 1.26/1.70/1.08 s) but moves P1's
-# gauge-removed pressure by 1.28e-6, above the documented 8.8e-7 class, so it is
-# not used here.
-#
-# History: at `max_leaves=8192` (7 498 leaves, ~72k selector dofs) the old
-# rule did switch to MG and failed -- MG-FGMRES relres=4.33, driver abort
-# `Stokes residual 7.28 exceeds stokes_tol=1.0e-3` -- because the matrix-free
-# smoother clipped `Cu' diag(K)`, which is not `diag(Cu' K Cu)` on hanging
-# rows, and the BFBT diagonal was the lumped approximation.  The exact
-# constrained Jacobi diagonal (9250a3c) removed the defect behind that failure;
-# the exact leaf-local BFBT diagonal (503fd87) then cut the iteration count and
-# improved the accuracy.  The 8192-leaf C-arm checkpoint (8 260 leaves,
-# 79 308 selector dofs) now resolves to MG and converges: 90 iterations,
-# relres 8.1e-11, no fallback at the old default, 67 iterations / 7.0e-9 at the
-# card's 1e-8.  The card keeps `auto`, so the restart can use it;
-# `CASE_LINEAR=direct` still forces the bitwise direct path.
-const LIN_SOLVE    = Symbol(get(ENV, "CASE_LINEAR", "auto"))
-# Stokes acceptance gate of the driver: `run_semquad_simulation` forwards it as
-# both `auto_fallback_tol` (the auto-MG safety net) and `stokes_accept_tol` (the
-# direct shift ladder), and fails the step above it (src/driver/run.jl:944).
-const STOKES_TOL   = 1.0e-3
-# The MG outer tolerance, passed explicitly so a future change of the library
-# `mg_tol` default cannot silently over-solve the card (that default is
-# deliberately unchanged).  It is `stokes_tol/1e5` = 1e-8: five orders below the gate, and
-# the measured movement against the 1e-10 solve is <=2.7e-8, well inside the
-# documented MG accuracy class (|du|/|u| <= 2.1e-6, gauge-removed
-# |dp|/|p| <= 8.8e-7).
-const MG_TOL       = 1.0e-8
 
-# Solver-side equilibration of the direct saddle.
-# `none` is the historical path bit for bit (and the default here, so every
-# existing card is unchanged); `equilibrated` forwards
-# `run_semquad_simulation(stokes_scaling=:equilibrated)`, which engages only on
-# a solve whose historical unscaled unshifted answer fails its health check --
-# the failing G step-7641 class.  The run_config/restart-guard behaviour (old
-# checkpoint = none) is described in the header comment.
-const STOKES_SCALING = Symbol(get(ENV, "CASE_STOKES_SCALING", "none"))
-const FRAME_STRIDE = 5
+"""
+    card_config(env=ENV) -> NamedTuple
 
-const OUT = get(ENV, "CASE_OUT",
-                normpath(joinpath(@__DIR__, "..", "out_julia",
-                                  "case_realistic")))
-const THE_STEPS = parse(Int, get(ENV, "CASE_STEPS", "0"))   # 0 = mode default
-const FRAME_EVERY = parse(Int, get(ENV, "CASE_FRAME", "0")) # 0 = default
+Parse and validate every `CASE_*` environment knob of the realistic 2-D card
+into one immutable configuration tuple.  Pure and side-effect free so tests and
+callers can build arbitrary card configurations in process without mutating
+`ENV`.
+
+Notes on key knobs:
+- `CASE_SHEAR_MODULUS`: empty/0 disables Maxwell viscoelasticity (bit-identical
+  to the non-viscoelastic card).  WARNING: a positive `G` caps effective
+  viscosity via `eta_eff = 1/(1/eta + 1/(G*dt))` — at a developed production
+  state with `G*dt = 1.485`, effective contrast dropped to ~`5e2` vs material
+  `3.3e6`; the stress history is a tensor state, not free-surface topography;
+  always inspect the driver's regime report.
+- `CASE_COMP_ED`/`CASE_COMP_ES`: default to `12.0`/`17.0` (ASPECT 530/375
+  kJ/mol pair); override with `examples/calib_realistic_2d.jl` values for the
+  mantle-contrast variant.
+- `CASE_ETA_REF`: Rayleigh-number reference viscosity (`default 1.0`, matching
+  the calibration's `eta = 1` value condition); must be finite and positive.
+- `CASE_WALL_BC`/`CASE_WALL_UN`/`CASE_WALL_T`/`CASE_WALL_TN`: four-entry
+  per-wall tuples in `(xminus, xplus, yminus, yplus)` order.
+"""
+function card_config(env::AbstractDict=ENV)
+    Lx = parse(Float64, String(get(env, "CASE_LX", "2.5")))
+    cx = parse(Int, String(get(env, "CASE_CX", "5")))
+    cy = parse(Int, String(get(env, "CASE_CY", "2")))
+    max_level = parse(Int, String(get(env, "CASE_MAXLEV", "7")))
+    max_leaves = parse(Int, String(get(env, "CASE_MAXLEAVES", "10000")))
+    dt0 = parse(Float64, String(get(env, "CASE_DT0", "1.0e-6")))
+    dtmax = parse(Float64, String(get(env, "CASE_DTMAX", "5.0e-5")))
+    dtmin = parse(Float64, String(get(env, "CASE_DTMIN", "1.0e-9")))
+    Ra = parse(Float64, String(get(env, "CASE_RA", "1.0e5")))
+    comp_Ad = parse(Float64, String(get(env, "CASE_COMP_AD", "1.6240183119e5")))
+    comp_As = parse(Float64, String(get(env, "CASE_COMP_AS", "2.6796419238e-1")))
+    comp_Ed = parse(Float64, String(get(env, "CASE_COMP_ED", "12.0")))
+    comp_Es = parse(Float64, String(get(env, "CASE_COMP_ES", "17.0")))
+    eta_min = parse(Float64, String(get(env, "CASE_ETA_MIN", "1.0e-4")))
+    eta_max = parse(Float64, String(get(env, "CASE_ETA_MAX", "1.0e4")))
+
+    raw_G = strip(String(get(env, "CASE_SHEAR_MODULUS", "")))
+    shear_modulus = if isempty(raw_G)
+        0.0
+    else
+        G = parse(Float64, raw_G)
+        (isfinite(G) && G >= 0.0) ||
+            throw(ArgumentError("CASE_SHEAR_MODULUS must be finite and >= 0 " *
+                                "(0 or empty disables viscoelasticity), got \"$raw_G\""))
+        G
+    end
+
+    raw_er = strip(String(get(env, "CASE_ETA_REF", "1.0")))
+    eta_ref = parse(Float64, raw_er)
+    (isfinite(eta_ref) && eta_ref > 0.0) ||
+        throw(ArgumentError("CASE_ETA_REF must be finite and > 0 (it is the " *
+                            "viscosity Ra is defined with, in the units the " *
+                            "material law returns), got \"$raw_er\""))
+
+    latent_mode = Symbol(String(get(env, "CASE_LATENT", "per_phase")))
+    coarsen_frac = parse(Float64, String(get(env, "CASE_COARSEN", "0.05")))
+    ev = parse(Float64, String(get(env, "CASE_EV", "0.11")))
+    wall_min_level = parse(Int, String(get(env, "CASE_WALLMIN", "5")))
+    wall_strip = parse(Float64, String(get(env, "CASE_WALLSTRIP", "0.1")))
+    amr_hysteresis = parse(Int, String(get(env, "CASE_HYST", "1")))
+    amr_indicator = Symbol(String(get(env, "CASE_INDICATOR", "theta")))
+
+    raw_wbc = strip(String(get(env, "CASE_WALL_BC", "")))
+    wall_bc = if isempty(raw_wbc)
+        (:same, :same, :same, :same)
+    else
+        parts = Tuple(Symbol(strip(v)) for v in split(raw_wbc, ','))
+        length(parts) == 4 ||
+            throw(ArgumentError("CASE_WALL_BC needs four comma-separated entries " *
+                                "(xminus,xplus,yminus,yplus), got \"$raw_wbc\""))
+        all(w -> w in (:same, :free, :rigid, :open), parts) ||
+            throw(ArgumentError("CASE_WALL_BC entries must be same, free, rigid " *
+                                "or open, got \"$raw_wbc\""))
+        parts
+    end
+    wall_un_values, wall_un = _parse_wall_floats(env, "CASE_WALL_UN")
+    wall_t_values, wall_t = _parse_wall_floats(env, "CASE_WALL_T")
+    wall_tn_values, wall_tn = _parse_wall_floats(env, "CASE_WALL_TN")
+
+    symmetry = Symbol(String(get(env, "CASE_SYMMETRY", "none")))
+    symmetry in (:none, :x) ||
+        throw(ArgumentError("CASE_SYMMETRY must be none or x, got $symmetry"))
+    amr_gate = parse(Int, String(get(env, "CASE_AMR_GATE", "1")))
+    amr_gate in (0, 1) ||
+        throw(ArgumentError("CASE_AMR_GATE must be 0 or 1, got $amr_gate"))
+    extdiag = lowercase(strip(String(get(env, "CASE_EXTDIAG", "0")))) in
+              ("1", "true", "yes", "on")
+    linear = Symbol(String(get(env, "CASE_LINEAR", "auto")))
+    stokes_scaling = Symbol(String(get(env, "CASE_STOKES_SCALING", "none")))
+    stokes_scaling in (:none, :equilibrated) ||
+        throw(ArgumentError("CASE_STOKES_SCALING must be none or equilibrated, " *
+                            "got $stokes_scaling"))
+
+    out = String(get(env, "CASE_OUT",
+                     normpath(joinpath(@__DIR__, "..", "out_julia",
+                                       "case_realistic"))))
+    steps = parse(Int, String(get(env, "CASE_STEPS", "0")))
+    frame_every = parse(Int, String(get(env, "CASE_FRAME", "0")))
+
+    return (
+        Lx=Lx, cx=cx, cy=cy, p=PORD, H=HHEAT,
+        max_level=max_level, max_leaves=max_leaves,
+        dt0=dt0, dtmax=dtmax, dtmin=dtmin,
+        Ra=Ra, comp_Ad=comp_Ad, comp_As=comp_As,
+        comp_Ed=comp_Ed, comp_Es=comp_Es,
+        comp_n=COMP_N, eta_T0=ETA_T0, comp_eps_min=COMP_EPS_MIN,
+        eta_min=eta_min, eta_max=eta_max,
+        shear_modulus=shear_modulus, eta_ref=eta_ref,
+        scale_set=SCALE_SET,
+        latent_L=LATENT_L, latent_mode=latent_mode,
+        ng=NG, amr_every=AMR_EVERY, coarsen_frac=coarsen_frac, ev=ev,
+        wall_min_level=wall_min_level, wall_strip=wall_strip,
+        amr_hysteresis=amr_hysteresis, amr_indicator=amr_indicator,
+        wall_bc=wall_bc,
+        wall_un_values=wall_un_values, wall_un=wall_un,
+        wall_t_values=wall_t_values, wall_t=wall_t,
+        wall_tn_values=wall_tn_values, wall_tn=wall_tn,
+        symmetry=symmetry, amr_gate=amr_gate, extdiag=extdiag,
+        linear=linear, stokes_tol=STOKES_TOL, mg_tol=MG_TOL,
+        stokes_scaling=stokes_scaling, frame_stride=FRAME_STRIDE,
+        out=out, steps=steps, frame_every=frame_every,
+    )
+end
 
 # --------------------------------------------------------------- geometry ----
-function make_initial_tree()
-    qt = Quadtree(MAXLEV; Lx=LX, cells_x=CX, cells_y=CY)
+function make_initial_tree(cfg=card_config())
+    qt = Quadtree(cfg.max_level; Lx=cfg.Lx, cells_x=cfg.cx, cells_y=cfg.cy)
     for _ in 1:3, lf in collect(qt.leaves)       # uniform level 3 = 640 leaves
         refine!(qt, lf)
     end
@@ -662,35 +453,34 @@ function make_initial_tree()
     return qt
 end
 
-function phases()
+function phases(cfg=card_config())
     ph = [PhaseTransition(0.87, WIDTH_PT, SLOPE410, 0.5, 180.0, B410),
           PhaseTransition(0.78, WIDTH_PT, SLOPE660, 0.5, 300.0, B660)]
     # `per_phase`: fill `latent` from the slope/drho of each transition at its
     # own reference temperature.  `global` leaves the
     # coefficients unset; `Params.latent_mode` then selects `latent_L`.
-    return LATENT_MODE === :per_phase ?
-           per_phase_latent(Params(Ra=RA, H=HHEAT), ph; LATENT_SCALE...) : ph
+    return cfg.latent_mode === :per_phase ?
+           per_phase_latent(Params(Ra=cfg.Ra, H=cfg.H), ph; LATENT_SCALE...) : ph
 end
 
-function make_params()
-    return Params(Ra=RA, H=HHEAT,
+function make_params(cfg=card_config())
+    return Params(Ra=cfg.Ra, H=cfg.H,
                   eta_law=:composite, comp_rule=:isostress,
-                  comp_Ad=COMP_AD, comp_As=COMP_AS,
-                  comp_Ed=COMP_ED, comp_Es=COMP_ES,
-                  comp_Vd=0.0, comp_Vs=0.0, comp_n=COMP_N,
-                  comp_Tcut=0.0, comp_eps_min=COMP_EPS_MIN,
-                  eta_T0=ETA_T0, eta_min=ETA_MIN, eta_max=ETA_MAX,
+                  comp_Ad=cfg.comp_Ad, comp_As=cfg.comp_As,
+                  comp_Ed=cfg.comp_Ed, comp_Es=cfg.comp_Es,
+                  comp_Vd=0.0, comp_Vs=0.0, comp_n=cfg.comp_n,
+                  comp_Tcut=0.0, comp_eps_min=cfg.comp_eps_min,
+                  eta_T0=cfg.eta_T0, eta_min=cfg.eta_min, eta_max=cfg.eta_max,
                   # the Rayleigh-number reference viscosity (CASE_ETA_REF):
                   # 1.0 declares the calibration's convention and is inert
-                  eta_ref=ETA_REF,
-                  bc=:free, wall_bc=WALL_BC, wall_un=WALL_UN, wall_t=WALL_T,
-                  wall_tn=WALL_TN,
-                  latent_L=LATENT_L, latent_mode=LATENT_MODE,
+                  eta_ref=cfg.eta_ref,
+                  bc=:free, wall_bc=cfg.wall_bc, wall_un=cfg.wall_un,
+                  wall_t=cfg.wall_t, wall_tn=cfg.wall_tn,
+                  latent_L=cfg.latent_L, latent_mode=cfg.latent_mode,
                   # the viscoelastic knob: 0.0 (the empty default) leaves every
                   # viscoelastic term off and the card bit-identical; a positive
-                  # value changes the effective viscosity, see the warning at
-                  # `SHEAR_MODULUS`.
-                  shear_modulus=SHEAR_MODULUS,
+                  # value changes the effective viscosity, see `card_config`.
+                  shear_modulus=cfg.shear_modulus,
                   # everything below is the round-1 "off" default, written out
                   # so the card is explicit:
                   yield_c=Inf, yield_phi=0.0, yield_taumax=Inf,
@@ -703,8 +493,8 @@ end
 
 # theta = T - Tbar must vanish on the top/bottom walls (Tbar(0)=1, Tbar(1)=0)
 # and be x-symmetric about Lx/2 (symmetry=:x).
-seed(x, y) = 0.05 * sinpi(y) * cospi(2.0 * x / LX) +
-             0.02 * sinpi(2.0 * y) * cospi(4.0 * x / LX)
+seed(x, y, Lx::Float64=2.5) = 0.05 * sinpi(y) * cospi(2.0 * x / Lx) +
+                              0.02 * sinpi(2.0 * y) * cospi(4.0 * x / Lx)
 
 # ------------------------------------------------------------ frame writer ----
 mutable struct FrameWriter
@@ -718,7 +508,7 @@ mutable struct FrameWriter
     nu::Bool
 end
 
-function FrameWriter(root::String; ng::Int=NG)
+function FrameWriter(root::String; ng::Int=NG, Lx::Float64=2.5)
     dir = joinpath(root, "frames")
     mkpath(dir)
     metapath = joinpath(dir, "frame_meta.csv")
@@ -729,7 +519,7 @@ function FrameWriter(root::String; ng::Int=NG)
                     "Nu_top,Nu_bot,Vrms,umax,eta_min,eta_max,eta_clip_frac," *
                     "wall_s,ng")
     end
-    xs = collect(range(0.0, LX; length=ng))
+    xs = collect(range(0.0, Lx; length=ng))
     ys = collect(range(0.0, 1.0; length=ng))
     return FrameWriter(dir, io, ng, xs, ys, time(), 0, true)
 end
@@ -750,7 +540,7 @@ function write_frame!(fw::FrameWriter, st, pr)
     end
     open(joinpath(fw.dir, @sprintf("frame_%05d_mesh.csv", st.step)), "w") do io
         for lf in sort(collect(st.qt.leaves))
-            h = LX / (CX * 2.0^lf[1])            # square leaves: Lx/Cx = 1/Cy
+            h = st.qt.Lx / (st.qt.nx0 * 2.0^lf[1])   # square leaves: Lx/Cx = 1/Cy
             @printf(io, "%d,%.17g,%.17g,%.17g\n", lf[1], lf[2] * h, lf[3] * h, h)
         end
     end
@@ -759,9 +549,9 @@ function write_frame!(fw::FrameWriter, st, pr)
     Vr = semquad_vrms(s, st.qt, st.ux, st.uz)
     Tmean = semquad_mean_T(s, st.qt, st.theta, pr)
     # viscosity census at the velocity nodes (the "is eta clamped everywhere"
-    # health check of the brief).  The values are divided by `ETA_REF`, i.e. they
-    # are the normalised viscosity the flow solve uses (G257): with the default
-    # ETA_REF = 1.0 this is bit-identical to the raw law census.
+    # health check of the brief).  The values are divided by `pr.eta_ref`, i.e.
+    # they are the normalised viscosity the flow solve uses (G257): with the
+    # default eta_ref = 1.0 this is bit-identical to the raw law census.
     ed = semquad_strain_rate_field(s, st.ux, st.uz)
     emin = Inf; emax = -Inf; nclip = 0
     # log10(eta) per velocity node, kept for the renderer: the viscosity field is
@@ -771,7 +561,7 @@ function write_frame!(fw::FrameWriter, st, pr)
         y = s.coords[g][2]
         Tn = Tbar(y, pr.H) + st.theta[g]
         v, cl = eta_composite_at(Tn, ed[g], y, pr)
-        v /= ETA_REF
+        v /= pr.eta_ref
         logeta[g] = Float32(log10(v))
         emin = min(emin, v); emax = max(emax, v)
         nclip += cl ? 1 : 0
@@ -802,20 +592,77 @@ function write_frame!(fw::FrameWriter, st, pr)
     return nothing
 end
 
+"""Format the 4-line `[case]` run header printed at the start of `run_case`."""
+function format_card_header(cfg, mode::AbstractString, amr_every::Int,
+                            maxsteps::Int, ph)
+    io = IOBuffer()
+    @printf(io, "[case] mode=%s Ra=%.1e H=%.1f p=%d max_level=%d max_leaves=%d amr_every=%d steps=%d coarsen=%.4g linear=%s stokes_tol=%.1e mg_tol=%.1e wall_min=%d wall_strip=%.4g ev=%.3g hyst=%d symmetry=%s gate=%d stokes_scaling=%s indicator=%s wall_bc=%s eta_ref=%.6g shear_modulus=%.3g wall_un=%s wall_t=%s wall_tn=%s\n",
+            mode, cfg.Ra, cfg.H, cfg.p, cfg.max_level, cfg.max_leaves, amr_every,
+            maxsteps, cfg.coarsen_frac, cfg.linear, cfg.stokes_tol, cfg.mg_tol,
+            cfg.wall_min_level, cfg.wall_strip, cfg.ev, cfg.amr_hysteresis,
+            cfg.symmetry, cfg.amr_gate, cfg.stokes_scaling, cfg.amr_indicator,
+            join(string.(cfg.wall_bc), ","), cfg.eta_ref, cfg.shear_modulus,
+            join((v === nothing ? "-" : string(v) for v in cfg.wall_un_values), ","),
+            join((v === nothing ? "-" : string(v) for v in cfg.wall_t_values), ","),
+            join((v === nothing ? "-" : string(v) for v in cfg.wall_tn_values), ","))
+    @printf(io, "[case] comp_Ad=%.10e comp_As=%.10e Ed=%.6f Es=%.6f n=%.1f T0=%.2f eta in [%.0e,%.0e]\n",
+            cfg.comp_Ad, cfg.comp_As, cfg.comp_Ed, cfg.comp_Es, cfg.comp_n,
+            cfg.eta_T0, cfg.eta_min, cfg.eta_max)
+    @printf(io, "[case] phases: z0=0.87 w=%.3f slope=%+.3f B=%.4f | z0=0.78 w=%.3f slope=%+.3f B=%.4f | latent_L=%.3f latent_mode=%s\n",
+            WIDTH_PT, SLOPE410, B410, WIDTH_PT, SLOPE660, B660,
+            cfg.latent_L, cfg.latent_mode)
+    @printf(io, "[case] latent coefficients: 410 %s 660 %s (negative = heats a downwelling)\n",
+            ph[1].latent === nothing ? "unset" : @sprintf("%+.6f", ph[1].latent),
+            ph[2].latent === nothing ? "unset" : @sprintf("%+.6f", ph[2].latent))
+    return String(take!(io))
+end
+
+"""Build the exact keyword argument tuple passed to `run_semquad_simulation`."""
+function driver_kwargs(cfg=card_config(); restart_from::String="",
+                       amr_every::Int=cfg.amr_every, maxsteps::Int=10000,
+                       checkpoint::String="", phases_list=phases(cfg),
+                       callback=nothing, meta=Dict{String,Any}(),
+                       verbose::Bool=true)
+    return (
+        p=cfg.p, tstop=Inf, maxsteps=maxsteps,
+        dt0=cfg.dt0, dtmax=cfg.dtmax, dtmin=cfg.dtmin,
+        cfl=0.5, dt_growth=1.05,
+        maxpic=1, pic_tol=1.0e-6, pic_mode=:picard,
+        amr_every=amr_every,
+        refine_frac=0.2, coarsen_frac=cfg.coarsen_frac,
+        max_leaves=cfg.max_leaves, max_level=cfg.max_level,
+        symmetry=cfg.symmetry,
+        wall_min_level=cfg.wall_min_level, wall_strip=cfg.wall_strip,
+        amr_hysteresis=cfg.amr_hysteresis, amr_indicator=cfg.amr_indicator,
+        amr_coarsen_gate=cfg.amr_gate == 1,
+        transfer_mode=:nodal,
+        advection=:skew, ev=cfg.ev, ev_cmax=0.052, ev_alpha=2,
+        linear=cfg.linear, stokes_tol=cfg.stokes_tol, mg_tol=cfg.mg_tol,
+        stokes_scaling=cfg.stokes_scaling,
+        mass_form=:boussinesq, phases=phases_list, latent_scheme=:implicit,
+        # the card's dimensional scale set: only the eta_ref report reads it
+        eta_ref_scale=cfg.scale_set,
+        callback=callback, verbose=verbose, profile_steps=false,
+        restart_from=restart_from, checkpoint_path=checkpoint,
+        checkpoint_every=200, checkpoint_meta=meta, extdiag=cfg.extdiag,
+    )
+end
+
 # ------------------------------------------------------------------ driver ----
-function run_case(mode::String; restart_from::String="", amr_every::Int=AMR_EVERY,
-                  maxsteps::Int=10000, checkpoint::String="")
-    pr = make_params()
-    ph = phases()
-    qt = make_initial_tree()
-    ss = make_semstokes(qt, PORD)
-    theta0 = [seed(x, y) for (x, y) in ss.su.coords]
+function run_case(mode::String; cfg=card_config(), restart_from::String="",
+                  amr_every::Int=cfg.amr_every, maxsteps::Int=10000,
+                  checkpoint::String="")
+    pr = make_params(cfg)
+    ph = phases(cfg)
+    qt = make_initial_tree(cfg)
+    ss = make_semstokes(qt, cfg.p)
+    theta0 = [seed(x, y, cfg.Lx) for (x, y) in ss.su.coords]
     if !isempty(restart_from)
         # theta comes from the checkpoint; run_semquad_simulation replaces it.
         theta0 = zeros(ss.su.N)
     end
-    fw = FrameWriter(OUT)
-    stride = FRAME_EVERY > 0 ? FRAME_EVERY : FRAME_STRIDE
+    fw = FrameWriter(cfg.out; ng=cfg.ng, Lx=cfg.Lx)
+    stride = cfg.frame_every > 0 ? cfg.frame_every : cfg.frame_stride
     cb = function (st)
         # `amr_every` zeroes ux/uz right before the callback, so a frame written
         # on an AMR step would carry a zero velocity in its Nu/Vrms columns:
@@ -829,51 +676,31 @@ function run_case(mode::String; restart_from::String="", amr_every::Int=AMR_EVER
         end
     end
     meta = Dict{String,Any}(
-        "case" => "realistic_2d_round1", "Ra" => RA, "H" => HHEAT,
-        "comp_Ad" => COMP_AD, "comp_As" => COMP_AS, "comp_Ed" => COMP_ED,
-        "comp_Es" => COMP_ES, "comp_n" => COMP_N, "eta_T0" => ETA_T0,
-        "eta_min" => ETA_MIN, "eta_max" => ETA_MAX, "eta_ref" => ETA_REF,
-        "latent_L" => LATENT_L,
-        "latent_mode" => string(LATENT_MODE),
+        "case" => "realistic_2d_round1", "Ra" => cfg.Ra, "H" => cfg.H,
+        "comp_Ad" => cfg.comp_Ad, "comp_As" => cfg.comp_As,
+        "comp_Ed" => cfg.comp_Ed, "comp_Es" => cfg.comp_Es,
+        "comp_n" => cfg.comp_n, "eta_T0" => cfg.eta_T0,
+        "eta_min" => cfg.eta_min, "eta_max" => cfg.eta_max,
+        "eta_ref" => cfg.eta_ref, "latent_L" => cfg.latent_L,
+        "latent_mode" => string(cfg.latent_mode),
         "latent410" => ph[1].latent, "latent660" => ph[2].latent,
-        "B410" => B410, "B660" => B660, "p" => PORD, "max_level" => MAXLEV,
-        "max_leaves" => MAXLEAVES, "mode" => mode, "linear" => string(LIN_SOLVE),
-        "wall_min_level" => WALL_MIN, "wall_strip" => WALL_STRIP,
-        "amr_policy" => "balanced", "amr_hysteresis" => AMR_HYST,
-        "amr_coarsen_gate" => AMR_GATE,
+        "B410" => B410, "B660" => B660, "p" => cfg.p,
+        "max_level" => cfg.max_level, "max_leaves" => cfg.max_leaves,
+        "mode" => mode, "linear" => string(cfg.linear),
+        "wall_min_level" => cfg.wall_min_level, "wall_strip" => cfg.wall_strip,
+        "amr_policy" => "balanced", "amr_hysteresis" => cfg.amr_hysteresis,
+        "amr_coarsen_gate" => cfg.amr_gate,
         "edot_ref" => 1.65e3, "cfl" => 0.5)
     # Only an opt-in run records it, so the checkpoints of the default card stay
     # byte-identical (the key is diagnostic, not part of the restart guard).
-    EXTDIAG && (meta["extdiag"] = true)
-    @printf("[case] mode=%s Ra=%.1e H=%.1f p=%d max_level=%d max_leaves=%d amr_every=%d steps=%d coarsen=%.4g linear=%s stokes_tol=%.1e mg_tol=%.1e wall_min=%d wall_strip=%.4g ev=%.3g hyst=%d symmetry=%s gate=%d stokes_scaling=%s indicator=%s wall_bc=%s eta_ref=%.6g shear_modulus=%.3g wall_un=%s wall_t=%s wall_tn=%s\n", mode, RA, HHEAT, PORD, MAXLEV, MAXLEAVES, amr_every, maxsteps, COARSEN_FRAC, LIN_SOLVE, STOKES_TOL, MG_TOL, WALL_MIN, WALL_STRIP, EV_COEF, AMR_HYST, SYMMETRY, AMR_GATE, STOKES_SCALING, AMR_IND, join(string.(WALL_BC), ","), ETA_REF, SHEAR_MODULUS, join((v === nothing ? "-" : string(v) for v in WALL_UN_VALUES), ","), join((v === nothing ? "-" : string(v) for v in WALL_T_VALUES), ","), join((v === nothing ? "-" : string(v) for v in WALL_TN_VALUES), ","))
-    @printf("[case] comp_Ad=%.10e comp_As=%.10e Ed=%.6f Es=%.6f n=%.1f T0=%.2f eta in [%.0e,%.0e]\n", COMP_AD, COMP_AS, COMP_ED, COMP_ES, COMP_N, ETA_T0, ETA_MIN, ETA_MAX)
-    @printf("[case] phases: z0=0.87 w=%.3f slope=%+.3f B=%.4f | z0=0.78 w=%.3f slope=%+.3f B=%.4f | latent_L=%.3f latent_mode=%s\n", WIDTH_PT, SLOPE410, B410,
-            WIDTH_PT, SLOPE660, B660, LATENT_L, LATENT_MODE)
-    @printf("[case] latent coefficients: 410 %s 660 %s (negative = heats a downwelling)\n",
-            ph[1].latent === nothing ? "unset" : @sprintf("%+.6f", ph[1].latent),
-            ph[2].latent === nothing ? "unset" : @sprintf("%+.6f", ph[2].latent))
+    cfg.extdiag && (meta["extdiag"] = true)
+    print(format_card_header(cfg, mode, amr_every, maxsteps, ph))
     flush(stdout)
+    kw = driver_kwargs(cfg; restart_from=restart_from, amr_every=amr_every,
+                       maxsteps=maxsteps, checkpoint=checkpoint,
+                       phases_list=ph, callback=cb, meta=meta, verbose=true)
     t0 = time()
-    res = run_semquad_simulation(qt, pr, theta0;
-        p=PORD, tstop=Inf, maxsteps=maxsteps,
-        dt0=DT0, dtmax=DTMAX, dtmin=DTMIN, cfl=0.5, dt_growth=1.05,
-        maxpic=1, pic_tol=1.0e-6, pic_mode=:picard,
-        amr_every=amr_every,
-        refine_frac=0.2, coarsen_frac=COARSEN_FRAC,
-        max_leaves=MAXLEAVES, max_level=MAXLEV, symmetry=SYMMETRY,
-        wall_min_level=WALL_MIN, wall_strip=WALL_STRIP,
-        amr_hysteresis=AMR_HYST, amr_indicator=AMR_IND,
-        amr_coarsen_gate=AMR_GATE == 1,
-        transfer_mode=:nodal,
-        advection=:skew, ev=EV_COEF, ev_cmax=0.052, ev_alpha=2,
-        linear=LIN_SOLVE, stokes_tol=STOKES_TOL, mg_tol=MG_TOL,
-        stokes_scaling=STOKES_SCALING,
-        mass_form=:boussinesq, phases=ph, latent_scheme=:implicit,
-        # the card's dimensional scale set: only the eta_ref report reads it
-        eta_ref_scale=SCALE_SET,
-        callback=cb, verbose=true, profile_steps=false,
-        restart_from=restart_from, checkpoint_path=checkpoint,
-        checkpoint_every=200, checkpoint_meta=meta, extdiag=EXTDIAG)
+    res = run_semquad_simulation(qt, pr, theta0; kw...)
     wall = time() - t0
     # A resume whose `maxsteps` does not exceed the checkpoint's step number
     # runs zero steps and `res.history` is empty; the final-frame and final-
@@ -908,7 +735,7 @@ function run_case(mode::String; restart_from::String="", amr_every::Int=AMR_EVER
         error("history row has $ncol columns but the driver named " *
               "$(18 + length(extra)) appended columns; the layout changed " *
               "under the writer")
-    open(joinpath(OUT, "history.csv"), "w") do io
+    open(joinpath(cfg.out, "history.csv"), "w") do io
         print(io, "t,dt,Nu_top,Nu_bot,Vrms,meanT,N,leaves,div_max,hmin,umax,cfl,closure,usrms_surf,umax_surf,W,U,balance")
         isempty(extra) || print(io, ",", join(extra, ","))
         println(io)
@@ -926,7 +753,7 @@ function run_case(mode::String; restart_from::String="", amr_every::Int=AMR_EVER
     # 0.06 s/step); `res.history` holds one row per step *actually run*.
     nrun = max(length(res.history), 1)
     @printf("[case] DONE mode=%s steps=%d t=%.6e wall=%.1f s (%.3f s/step) linear=%s scaled=%d auto_fallbacks=%d\n",
-            mode, res.steps, res.t, wall, wall / nrun, LIN_SOLVE,
+            mode, res.steps, res.t, wall, wall / nrun, cfg.linear,
             LAST_SEMSTOKES_SCALED[], LAST_AUTO_FALLBACK[].count)
     last = res.history[end]
     @printf("[case] final: Nu_top=%.6f Nu_bot=%.6f Vrms=%.6e meanT=%.6f closure=%.3e leaves=%d N=%d\n",
@@ -986,36 +813,37 @@ Two things have to be done here, both with the public API only:
 The state (tree, theta, theta_prev, ux, uz, pv, t, dt, dt_prev, step, p) is
 transferred to the new tree; dt, t and the step are copied verbatim.  Nothing
 in `src` is touched."""
-function wall_checkpoint(src::String; wall_min_level::Int=WALL_MIN,
-                         wall_strip::Float64=WALL_STRIP,
-                         max_leaves::Int=MAXLEAVES,
-                         ev::Float64=EV_COEF)
+function wall_checkpoint(src::String; cfg=card_config(),
+                         wall_min_level::Int=cfg.wall_min_level,
+                         wall_strip::Float64=cfg.wall_strip,
+                         max_leaves::Int=cfg.max_leaves,
+                         ev::Float64=cfg.ev)
     wall_min_level >= 0 ||
         throw(ArgumentError("CASE_WALLMIN must be >= 0, got $wall_min_level"))
     0.0 < wall_strip < 0.5 ||
         throw(ArgumentError("CASE_WALLSTRIP must be in (0, 0.5), got $wall_strip"))
     st = load_semquad_state(src)
-    cfg = copy(st.config)
-    old_min = get(cfg, "wall_min_level", "unset")
-    old_strip = get(cfg, "wall_strip", "unset")
-    old_cap = get(cfg, "max_leaves", "unset")
-    cfg["wall_min_level"] = string(Float64(wall_min_level))
-    cfg["wall_strip"] = string(Float64(wall_strip))
+    cdict = copy(st.config)
+    old_min = get(cdict, "wall_min_level", "unset")
+    old_strip = get(cdict, "wall_strip", "unset")
+    old_cap = get(cdict, "max_leaves", "unset")
+    cdict["wall_min_level"] = string(Float64(wall_min_level))
+    cdict["wall_strip"] = string(Float64(wall_strip))
     # the leaf budget is part of run_config and the restart guard compares it;
     # a wall-refined seed that is meant for a larger budget must say so, or the
     # resume is refused with "max_leaves: checkpoint=8192.0, current=10000.0"
-    cfg["max_leaves"] = string(Float64(max_leaves))
+    cdict["max_leaves"] = string(Float64(max_leaves))
     # `ev` likewise: the restart guard compares it, and an EV sensitivity test
     # must be able to start from a checkpoint written with another value
-    old_ev = get(cfg, "ev", "unset")
-    cfg["ev"] = string(Float64(ev))
+    old_ev = get(cdict, "ev", "unset")
+    cdict["ev"] = string(Float64(ev))
     # `symmetry` is a `run_config` key too (the guard must not let a resume switch
     # the x-mirror rule silently), and a wall seed prepared for a
     # `CASE_SYMMETRY=none` run has to carry that value.  Rewriting the string is
-    # the only thing that changes; the tree work below then follows `SYMMETRY`
+    # the only thing that changes; the tree work below then follows `cfg.symmetry`
     # (no mirror repairs when the mirror rule is off).
-    old_sym = get(cfg, "symmetry", "unset")
-    cfg["symmetry"] = string(SYMMETRY)
+    old_sym = get(cdict, "symmetry", "unset")
+    cdict["symmetry"] = string(cfg.symmetry)
     qt = st.qt
     ss_old = make_semstokes(qt, st.p)
     leaves0 = length(qt.leaves)
@@ -1023,7 +851,7 @@ function wall_checkpoint(src::String; wall_min_level::Int=WALL_MIN,
     # that get merged are the lowest-error ones, exactly the budget's rule
     eta = semquad_gradient_jump(ss_old.su, qt, st.theta)
     nref = refine_wall_to_min!(qt, wall_min_level; geom=CartesianBox(qt), strip=wall_strip,
-                               symmetry=SYMMETRY)
+                               symmetry=cfg.symmetry)
     leaves_wall = length(qt.leaves)
     # The source checkpoint is not mirror-closed (120 non-mirrored leaves at
     # step 6130, §15), so close it here: otherwise the x-mirror invariant is
@@ -1032,11 +860,11 @@ function wall_checkpoint(src::String; wall_min_level::Int=WALL_MIN,
     # budget merge below is what pays for it.  Under `CASE_SYMMETRY=none` there
     # is no invariant to repair and the pass is skipped.
     defect0 = mirror_defect(qt)
-    closed, closed_ok = SYMMETRY === :x ? mirror_close!(qt; max_level=MAXLEV) :
-                                          (0, true)
+    closed, closed_ok = cfg.symmetry === :x ? mirror_close!(qt; max_level=cfg.max_level) :
+                                              (0, true)
     defect1 = mirror_defect(qt)
     closed_ok || @warn "wall seed: mirror_close! could not close the tree " *
-                       "(max_level=$(MAXLEV)): $defect1 non-mirrored leaves"
+                       "(max_level=$(cfg.max_level)): $defect1 non-mirrored leaves"
     rows = wall_rows(qt)
     leaves1 = length(qt.leaves)
     # protect every leaf of the wall strip, the new children included
@@ -1051,7 +879,7 @@ function wall_checkpoint(src::String; wall_min_level::Int=WALL_MIN,
     end
     merged, budget_ok = semquad_enforce_leaf_budget!(qt, copy(eta);
                             max_leaves=max_leaves, protect=protect,
-                            symmetry=SYMMETRY)
+                            symmetry=cfg.symmetry)
     budget_ok || @warn "wall seed: leaf budget not reachable: " *
                        "$(length(qt.leaves)) leaves > max_leaves=$max_leaves"
     # transfer the state onto the new tree (theta/velocity on the scalar space,
@@ -1067,7 +895,7 @@ function wall_checkpoint(src::String; wall_min_level::Int=WALL_MIN,
                           zero_walls=false, qt_new=qt)
     pv = transfer_semquad(ss_old.sp, st.pv, ss.sp; mode=:nodal,
                           zero_walls=false, qt_new=qt)
-    dst = joinpath(OUT, "seed",
+    dst = joinpath(cfg.out, "seed",
                    @sprintf("wall_min%d_strip%g_from_step%06d.h5",
                             wall_min_level, wall_strip, st.step))
     mkpath(dirname(dst))
@@ -1078,14 +906,14 @@ function wall_checkpoint(src::String; wall_min_level::Int=WALL_MIN,
     # load an empty one anyway.
     save_semquad_state(dst, qt, theta, theta_prev, ux, uz, pv;
                        t=st.t, dt=st.dt, dt_prev=st.dt_prev, step=st.step,
-                       p=st.p, config=cfg,
+                       p=st.p, config=cdict,
                        meta=Dict("wall_retuned_from" => src,
                                  "wall_seed_refined" => nref,
                                  "wall_seed_merged" => merged))
     @printf("[case] wall seed: %s (step %d) -> %s\n", src, st.step, dst)
     @printf("[case] wall seed: wall_min_level %s -> %.1f, wall_strip %s -> %.4g, max_leaves %s -> %d, ev %s -> %.3g, symmetry %s -> %s (config keys rewritten: these five)\n",
             old_min, Float64(wall_min_level), old_strip, wall_strip, old_cap,
-            max_leaves, old_ev, ev, old_sym, SYMMETRY)
+            max_leaves, old_ev, ev, old_sym, cfg.symmetry)
     @printf("[case] wall seed: %d -> %d leaves by the wall rule (refined %d), %d mirror repairs (nonmirrored %d -> %d) -> %d leaves, then %d interior quartets merged -> %d leaves (budget %d, reached=%s, nonmirrored=%d)\n",
             leaves0, leaves_wall, nref, closed, defect0, defect1, leaves1,
             merged, length(qt.leaves), max_leaves, budget_ok,
@@ -1104,7 +932,7 @@ function wall_rows(qt::Quadtree)
 end
 
 # ------------------------------------------------------- symmetry seed ----
-"""Copy a checkpoint with its stored `symmetry` rewritten to `SYMMETRY`.
+"""Copy a checkpoint with its stored `symmetry` rewritten to `cfg.symmetry`.
 
 `symmetry` is part of the driver's `run_config` and is compared on restart (the
 guard exists so a resume cannot silently change the AMR/mirror rule), so a
@@ -1119,38 +947,32 @@ copied verbatim, and so is the optional `:balanced` AMR cooldown (the tree is
 unchanged, so its leaf keys remain valid).  A :x tree resumed as `:none` still
 has `mirror_defect == 0`; it simply stops being *repaired*, and from the first
 cycle on only the actual field decides the leaf set."""
-function symmetry_checkpoint(src::String, dst::String)
+function symmetry_checkpoint(src::String, dst::String; cfg=card_config())
     st = load_semquad_state(src)
-    cfg = copy(st.config)
-    old = get(cfg, "symmetry", "unset")
-    old == string(SYMMETRY) && @warn "symmetry seed: the checkpoint already " *
-                                     "says symmetry=$old, the copy is a no-op"
-    cfg["symmetry"] = string(SYMMETRY)
+    cdict = copy(st.config)
+    old = get(cdict, "symmetry", "unset")
+    old == string(cfg.symmetry) && @warn "symmetry seed: the checkpoint already " *
+                                         "says symmetry=$old, the copy is a no-op"
+    cdict["symmetry"] = string(cfg.symmetry)
     mkpath(dirname(dst))
     save_semquad_state(dst, st.qt, st.theta, st.theta_prev, st.ux, st.uz, st.pv;
                        t=st.t, dt=st.dt, dt_prev=st.dt_prev, step=st.step,
-                       p=st.p, config=cfg, ev=st.ev,
+                       p=st.p, config=cdict, ev=st.ev,
                        cooldown=st.cooldown,
                        velocity_stale=st.velocity_stale,
                        meta=Dict("symmetry_retuned_from" => src,
                                  "symmetry_from" => old))
     @printf("[case] symmetry seed: %s (step %d, %d leaves, mirror_defect=%d) -> %s (symmetry %s -> %s)\n",
             src, st.step, length(st.qt.leaves), mirror_defect(st.qt), dst,
-            old, SYMMETRY)
+            old, cfg.symmetry)
     return dst
 end
 
 # --------------------------------------------------------------------- main ----
-function main()
-    mode = length(ARGS) >= 1 ? ARGS[1] : "short"
-    AMR_GATE in (0, 1) ||
-        error("CASE_AMR_GATE must be 0 or 1, got $AMR_GATE")
-    SYMMETRY in (:none, :x) ||
-        error("CASE_SYMMETRY must be none or x, got $SYMMETRY")
-    STOKES_SCALING in (:none, :equilibrated) ||
-        error("CASE_STOKES_SCALING must be none or equilibrated, got " *
-              "$STOKES_SCALING")
-    if EXTDIAG
+function main(args=ARGS; env::AbstractDict=ENV)
+    cfg = card_config(env)
+    mode = length(args) >= 1 ? args[1] : "short"
+    if cfg.extdiag
         # The extra `resid_A` column changes history.csv's layout, and every
         # reader of an existing directory (watchdog, live_render, the analysis
         # snippets) indexes columns by name.  A
@@ -1159,53 +981,56 @@ function main()
         # directory.
         for marker in ("history.csv", "spinup.h5", "frozen.h5", "resume.h5",
                        "short.h5", "frames")
-            p = joinpath(OUT, marker)
+            p = joinpath(cfg.out, marker)
             ispath(p) && error("CASE_EXTDIAG=1 appends a history.csv column " *
                                "and is only allowed in a new CASE_OUT " *
                                "directory; $p already exists")
         end
     end
-    mkpath(OUT)
+    mkpath(cfg.out)
     if mode == "smoke"
-        run_case("smoke"; maxsteps=THE_STEPS > 0 ? THE_STEPS : 10)
+        run_case("smoke"; cfg=cfg, maxsteps=cfg.steps > 0 ? cfg.steps : 10)
     elseif mode == "short"
-        run_case("short"; maxsteps=THE_STEPS > 0 ? THE_STEPS : 150,
-                 checkpoint=joinpath(OUT, "short.h5"))
+        run_case("short"; cfg=cfg, maxsteps=cfg.steps > 0 ? cfg.steps : 150,
+                 checkpoint=joinpath(cfg.out, "short.h5"))
     elseif mode == "spinup"
-        run_case("spinup"; maxsteps=THE_STEPS > 0 ? THE_STEPS : 10000,
-                 checkpoint=joinpath(OUT, "spinup.h5"))
+        run_case("spinup"; cfg=cfg, maxsteps=cfg.steps > 0 ? cfg.steps : 10000,
+                 checkpoint=joinpath(cfg.out, "spinup.h5"))
     elseif mode == "freeze"
-        src = length(ARGS) >= 2 ? ARGS[2] : joinpath(OUT, "spinup.h5")
-        dst = joinpath(OUT, "frozen.h5")
+        src = length(args) >= 2 ? args[2] : joinpath(cfg.out, "spinup.h5")
+        dst = joinpath(cfg.out, "frozen.h5")
         freeze_checkpoint(src, dst)
-        run_case("freeze"; restart_from=dst, amr_every=0,
-                 maxsteps=THE_STEPS > 0 ? THE_STEPS : 20000,
-                 checkpoint=joinpath(OUT, "frozen.h5"))
+        run_case("freeze"; cfg=cfg, restart_from=dst, amr_every=0,
+                 maxsteps=cfg.steps > 0 ? cfg.steps : 20000,
+                 checkpoint=joinpath(cfg.out, "frozen.h5"))
     elseif mode == "wallrefine"
         # Resume a checkpoint under a *changed* wall-refinement rule: the seed
         # copy carries the new wall keys, the rest of the configuration is the
         # checkpoint's, so the restart guard still checks everything else.
-        src = length(ARGS) >= 2 ? ARGS[2] : joinpath(OUT, "spinup.h5")
-        seed = wall_checkpoint(src)
-        run_case("wallrefine"; restart_from=seed, amr_every=AMR_EVERY,
-                 maxsteps=THE_STEPS > 0 ? THE_STEPS : 2000,
-                 checkpoint=joinpath(OUT, "resume.h5"))
+        src = length(args) >= 2 ? args[2] : joinpath(cfg.out, "spinup.h5")
+        sd = wall_checkpoint(src; cfg=cfg)
+        run_case("wallrefine"; cfg=cfg, restart_from=sd, amr_every=cfg.amr_every,
+                 maxsteps=cfg.steps > 0 ? cfg.steps : 2000,
+                 checkpoint=joinpath(cfg.out, "resume.h5"))
     elseif mode == "resume"
         # continue any checkpoint with the spin-up settings (AMR on)
-        src = length(ARGS) >= 2 ? ARGS[2] : joinpath(OUT, "spinup.h5")
-        run_case("resume"; restart_from=src, amr_every=AMR_EVERY,
-                 maxsteps=THE_STEPS > 0 ? THE_STEPS : 2000,
-                 checkpoint=joinpath(OUT, "resume.h5"))
+        src = length(args) >= 2 ? args[2] : joinpath(cfg.out, "spinup.h5")
+        run_case("resume"; cfg=cfg, restart_from=src, amr_every=cfg.amr_every,
+                 maxsteps=cfg.steps > 0 ? cfg.steps : 2000,
+                 checkpoint=joinpath(cfg.out, "resume.h5"))
     elseif mode == "symseed"
         # Prepare a `CASE_SYMMETRY` switch only: one config string is rewritten,
         # the state is copied verbatim.  Resume the printed seed with
         # `CASE_SYMMETRY` set to the same value.
-        src = length(ARGS) >= 2 ? ARGS[2] : joinpath(OUT, "spinup.h5")
+        src = length(args) >= 2 ? args[2] : joinpath(cfg.out, "spinup.h5")
         symmetry_checkpoint(src,
-            joinpath(OUT, "seed", "symmetry_$(SYMMETRY)_from_" * basename(src)))
+            joinpath(cfg.out, "seed", "symmetry_$(cfg.symmetry)_from_" * basename(src));
+            cfg=cfg)
     else
         error("unknown mode `$mode`; use smoke|short|spinup|freeze|wallrefine|resume|symseed")
     end
 end
 
-main()
+if abspath(PROGRAM_FILE) == @__FILE__
+    main()
+end

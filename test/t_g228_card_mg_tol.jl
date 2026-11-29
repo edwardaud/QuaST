@@ -13,9 +13,11 @@ using Test, QuaST, LinearAlgebra, Printf
 # `MG_TOL=1e-8` explicitly.
 #
 # This gate pins three things, so a future change cannot silently undo it:
-#   1. the card source still declares `STOKES_TOL=1e-3`, `MG_TOL=1e-8` and
-#      forwards them as `stokes_tol=STOKES_TOL, mg_tol=MG_TOL` (removing the
-#      explicit `mg_tol` would hand the card back to the library default);
+#   1. including the realistic card (`examples/case_realistic_2d.jl`) in an
+#      isolated module and calling `card_config` + `driver_kwargs` confirms the
+#      actual runtime kwargs passed to `run_semquad_simulation` carry
+#      `stokes_tol == 1e-3` and `mg_tol == 1e-8` (removing the explicit `mg_tol`
+#      would hand the card back to the library default);
 #   2. through the actual `linear=:auto` path on a uniform L4 tree (10 851
 #      selector dofs, contrast 1, so the selector picks MG as at production),
 #      the card's tolerance leaves the true residual at least four orders below
@@ -35,16 +37,8 @@ const _G228_GATE = 1.0e-3                 # the card's driver acceptance gate
 const _G228_CLASS_U = 2.1e-6              # documented MG class (MG_TUNING §0)
 const _G228_CLASS_P = 8.8e-7
 
-# Read a `const NAME = <literal Float64>` from the card.  Only a decimal
-# literal is accepted: a functional form (`min(...)`) must be reflected here
-# deliberately instead of being silently evaluated.
-function _g228_const(src::AbstractString, name::AbstractString)::Float64
-    pat = Regex("const\\s+" * name *
-                "\\s*=\\s*([0-9]+(?:\\.[0-9]*)?[eE][+-]?[0-9]+)")
-    m = match(pat, src)
-    m === nothing && error("G228: no `const $name = <literal>` in the card; " *
-                           "update this gate together with the card")
-    return parse(Float64, m.captures[1])
+module _G228Card
+    include(normpath(joinpath(@__DIR__, "..", "examples", "case_realistic_2d.jl")))
 end
 
 # 28-leaf hanging-node tree (the G218/G226 tree), p=2.
@@ -81,14 +75,14 @@ end
 
 @testset "G228 realistic card mg_tol" begin
     # ---- 1. the card declares and forwards the documented tolerance --------
-    src = read(_G228_CARD, String)
-    stokes_tol = _g228_const(src, "STOKES_TOL")
-    mg_tol = _g228_const(src, "MG_TOL")
+    cfg = _G228Card.card_config(Dict{String,String}())
+    kw = _G228Card.driver_kwargs(cfg)
+    stokes_tol = kw.stokes_tol
+    mg_tol = kw.mg_tol
     @test stokes_tol == _G228_GATE
     @test mg_tol == 1.0e-8
     @test mg_tol <= stokes_tol / 1.0e4        # >= 4 orders below the gate
-    @test occursin(r"mg_tol\s*=\s*MG_TOL", src)
-    @test occursin(r"stokes_tol\s*=\s*STOKES_TOL", src)
+    @test cfg.stokes_tol == stokes_tol && cfg.mg_tol == mg_tol
     @info "G228 card constants" stokes_tol = stokes_tol mg_tol = mg_tol
 
     # ---- 2. the card's kwargs through the real :auto path -----------------

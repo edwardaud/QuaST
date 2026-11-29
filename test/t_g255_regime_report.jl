@@ -47,6 +47,10 @@
 # defined).
 using Test, QuaST, Logging, Printf
 
+module _G255Card
+    include(normpath(joinpath(@__DIR__, "..", "examples", "case_realistic_2d.jl")))
+end
+
 function g255_tree(nref::Int, base::Int=4)
     qt = Quadtree(base)
     for _ in 1:nref, lf in collect(qt.leaves)
@@ -119,32 +123,26 @@ function g255_assert_numbers(txt::String, r::NamedTuple)
 end
 
 @testset "G255 the Maxwell regime report" begin
-    # ---- (a) the card knob ------------------------------------------------
-    card = normpath(joinpath(@__DIR__, "..", "examples",
-                             "case_realistic_2d.jl"))
-    @test isfile(card)
-    src = read(card, String)
-    # read from the environment, with an empty default (= off)
-    @test occursin("CASE_SHEAR_MODULUS", src)
-    @test occursin("get(ENV, \"CASE_SHEAR_MODULUS\", \"\")", src)
-    @test occursin("isempty(raw)", src)
-    @test occursin("isfinite(G) && G >= 0.0", src)
-    # forwarded into Params, which is where the driver reads it
-    @test occursin("shear_modulus=SHEAR_MODULUS", src)
-    # printed in the header line, with its argument (G258 appended the per-wall
-    # `wall_un=%s` argument after it, so the printf argument list no longer ends
-    # with `, SHEAR_MODULUS)`)
-    @test occursin("shear_modulus=%.3g", src)
-    @test occursin(", SHEAR_MODULUS,", src)
-    @test occursin("wall_un=%s", src)
-# the warning comment near the knob points at the regime change, with the
-# measured numbers:
-    @test occursin("WARNING", src)
-    @test occursin("1.485", src)
-    @test occursin("5e2", src)
-    @test occursin("3.3e6", src)
-    @test occursin("free-surface topography", src)
-    @test occursin("regime report", src)
+    # ---- (a) the card knob (runtime parsing, forwarding, header) ----------
+    cfg0 = _G255Card.card_config(Dict{String,String}())
+    @test cfg0.shear_modulus == 0.0
+    @test _G255Card.make_params(cfg0).shear_modulus == 0.0
+    @test _G255Card.card_config(Dict("CASE_SHEAR_MODULUS" => "")).shear_modulus == 0.0
+    @test _G255Card.card_config(Dict("CASE_SHEAR_MODULUS" => "0")).shear_modulus == 0.0
+
+    cfgG = _G255Card.card_config(Dict("CASE_SHEAR_MODULUS" => "2.5"))
+    @test cfgG.shear_modulus == 2.5
+    @test _G255Card.make_params(cfgG).shear_modulus == 2.5
+    hdrG = _G255Card.format_card_header(cfgG, "smoke", cfgG.amr_every, 10,
+                                        _G255Card.phases(cfgG))
+    @test occursin("shear_modulus=2.5", hdrG)
+    @test occursin("wall_un=-,-,-,-", hdrG)
+
+    # Invalid CASE_SHEAR_MODULUS rejected at parse time
+    @test_throws ArgumentError _G255Card.card_config(Dict("CASE_SHEAR_MODULUS" => "-1.0"))
+    @test_throws ArgumentError _G255Card.card_config(Dict("CASE_SHEAR_MODULUS" => "NaN"))
+    @test_throws ArgumentError _G255Card.card_config(Dict("CASE_SHEAR_MODULUS" => "Inf"))
+
     # the library side the card relies on: 0 is off, a positive value is read
     @test Params().shear_modulus == 0.0
     @test Params(shear_modulus=2.5).shear_modulus == 2.5

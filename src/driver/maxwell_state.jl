@@ -5,7 +5,7 @@
 # advances the three nodal tensor components by one backward-Euler step of the
 # objective (co-rotational, Jaumann) Maxwell equation and returns the per-step
 # rotation-band maxima the report in `maxwell_reports.jl` accumulates.  The
-# kernels themselves are in `src/physics/viscoelastic.jl`; this file is the
+# kernels themselves are in `src/physics/maxwell_kernels.jl`; this file is the
 # driver-side application of them to one step's state.
 
 """

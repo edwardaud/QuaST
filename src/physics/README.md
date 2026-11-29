@@ -38,7 +38,7 @@ of those belongs here.
 | `phase.jl` | 204 | `PhaseTransition`, the phase function and its temperature/depth derivatives, and the latent coefficient. |
 | `phase_buoyancy.jl` | 76 | The phase-anomaly buoyancy load (the base state is subtracted), box and mapped. |
 | `refstate.jl` | 192 | `SemRefState` and the adiabat/rho/alpha/cp accessors, the scalar base `T` and its gradient/Laplacian, plus the mapped-curvature interface. |
-| `revision.jl` | 118 | `PHYSICS_REVISION` (the behaviour version checked at restart) and `PHYSICS_SOURCE_HASHES` (the lock on the Maxwell-update sources). |
+| `revision.jl` | 87 | `PHYSICS_REVISION` (the behaviour version checked at restart) and `PHYSICS_REVISION_LOG` (structured revision history). |
 | `tosi_law.jl` | 135 | The Tosi et al. (2015) viscoplastic law and its derivatives. |
 | `weakening.jl` | 350 | Strain weakening: the advected chi field, its BDF2 step/source/JVP and the `d eta/d chi` block. |
 
@@ -53,10 +53,12 @@ of those belongs here.
   validation (including wall-BC well-posedness and the frozen throw order) in
   `params_validation.jl`, and the scalar conduction profiles in
   `params_base.jl`.
-- The Maxwell update is hash-frozen: `maxwell_kernels.jl`, `maxwell_force.jl`,
-  `maxwell_softening.jl` and `driver/maxwell_state.jl` are hashed in
-  `revision.jl` and checked by the suite. A behaviour edit must bump
-  `PHYSICS_REVISION` and refresh `PHYSICS_SOURCE_HASHES` in the same commit.
+- The Maxwell update is pinned by `PHYSICS_REVISION`, `PHYSICS_REVISION_LOG`
+  (`revision.jl`) and the Revision-2 behavioural golden contract in G252
+  (deviatoric `tr/3` projection, Jaumann co-rotation, lagged elastic force and
+  Newton viscosity softening). A behaviour edit must bump `PHYSICS_REVISION`,
+  append a dated entry to `PHYSICS_REVISION_LOG` and update G252 in the same
+  commit.
 - Box bodies are historical, byte-pinned arithmetic and mapped bodies are second
   kernels; the energy path splits them into `energy_kernel_box.jl`/
   `energy_kernel_mapped.jl`, and the laws carry the same twins. Change both when

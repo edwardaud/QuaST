@@ -6,6 +6,18 @@ public release: earlier development happened in a private repository.
 
 ## [Unreleased]
 
+- Replaced fragile source-text regex assertions across all 8 affected gates
+  (G228, G241, G245, G252, G255, G256, G257, G263) and the file-byte
+  `PHYSICS_SOURCE_HASHES` lock with runtime schema and behavioural tests:
+  `examples/case_realistic_2d.jl` and `examples/calib_realistic_2d.jl` guard
+  `main()` with `abspath(PROGRAM_FILE) == @__FILE__` and expose pure config /
+  header / kwargs builders (`card_config`, `make_params`, `driver_kwargs`,
+  `format_card_header`, `reference_viscosity_declaration`); fixed `write_frame!`
+  to normalise by `pr.eta_ref` instead of a module global; replaced
+  `PHYSICS_SOURCE_HASHES` with structured `PHYSICS_REVISION_LOG` and a
+  mutation-verified Revision-2 Maxwell behavioural golden contract in G252;
+  added `fieldnames(Params)` exhaustiveness and live legacy/obsolete-key
+  restart tests in G245.
 - HDF5 checkpoint container schema versioning (`CHECKPOINT_FORMAT_VERSION = 2`):
   `save_semquad_state` writes `format_version` (`Int64`) and `quast_version` as
   HDF5 root attributes (outside `config`), guards reserved root attributes

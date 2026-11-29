@@ -76,16 +76,23 @@ minutes at eight threads on the recording machine.
    Compare raw IEEE bits (`reinterpret(UInt64, x)`), not `==`, because `==`
    accepts `-0.0` for `0.0`. A change that moves a pinned number is a behaviour
    change, not a code move: re-baseline it and record it in `CHANGELOG.md`.
-3. **Source-text-gated files move with their gates.** G245, G252, G257 and G263
-   read `src/driver/restart_guard.jl` as source text and assert exact lines, so
-   the `run_config` layout must not be reformatted or renamed without updating
-   those gates in the same commit.
-4. **The Maxwell update is hash-locked.** `src/physics/maxwell_kernels.jl`,
-   `src/physics/maxwell_force.jl`, `src/physics/maxwell_softening.jl` and
-   `src/driver/maxwell_state.jl` are hashed in `src/physics/revision.jl` and
-   checked by G252. A behaviour edit must bump `PHYSICS_REVISION`, refresh
-   `PHYSICS_SOURCE_HASHES` and date the new revision in the same commit; a
-   comment-only edit refreshes the hashes and leaves `PHYSICS_REVISION` alone.
+3. **Restart-guard and card schema contracts are behavioural.** G245, G252,
+   G257 and G263 invoke `QuaST._run_config` / `QuaST._restart_guard` directly
+   (including `fieldnames(Params)` exhaustiveness against
+   `_RESTART_PHYSICS_KEYS`), and G228, G241, G255, G256 and G257 include
+   `examples/case_realistic_2d.jl` and `examples/calib_realistic_2d.jl` in
+   isolated modules to test `card_config`, `make_params`, `driver_kwargs` and
+   `format_card_header` at runtime. Any new `Params` field must be wired into
+   `_run_config` and `_RESTART_PHYSICS_KEYS` in the same commit.
+4. **The Maxwell update is pinned by `PHYSICS_REVISION` and behavioural golden
+   contracts.** G252 verifies `PHYSICS_REVISION_LOG` and exercises
+   `_advance_maxwell_stress!` (deviatoric `tr/3` projection and Jaumann
+   co-rotation with explicit physics-mutant discrimination),
+   `maxwell_force_stress`, and `_ve_soften_eta_factory` at runtime rather than
+   hashing raw file bytes. A behaviour edit to the Maxwell equations must bump
+   `PHYSICS_REVISION`, append a dated entry to `PHYSICS_REVISION_LOG`, and
+   update G252's golden contract in the same commit; benign comment or docstring
+   edits do not require a hash refresh.
 5. **A default flip is staged and re-baselined.** Pin the dependents, flip the
    default, run the full suite twice, re-baseline the canonical baselines, then
    record the flip in `CHANGELOG.md`.

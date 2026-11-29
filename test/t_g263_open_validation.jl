@@ -532,13 +532,23 @@ const G263_REF = (
     @test occursin("wall_tn", msgck)
     @test occursin("checkpoint=none,none,none,none", msgck)
     @test occursin("current=none,none,none,custom", msgck)
-    # ... and the guard records it (source assertion: the marker is part of the
-    # trajectory, the same convention as wall_u/wall_un/wall_t; G245 pins the
-    # marker helper itself and stays untouched by this stage)
-    guardsrc = read(normpath(joinpath(@__DIR__, "..", "src", "driver",
-                                      "restart_guard.jl")), String)
-    @test occursin("run_config[\"wall_tn\"] = _wall_value_marker(pr.wall_tn)",
-                   guardsrc)
+    # Verify the stored checkpoint config and live `_run_config` both carry the
+    # exact `wall_tn` marker (behavioural check replacing the old source-text regex).
+    @test load_semquad_state(ckpath).config["wall_tn"] == "none,none,none,none"
+    rc_open2 = QuaST._run_config(prck2;
+        amr_every=0, refine_frac=0.2, coarsen_frac=0.05, amr_passes=1,
+        max_leaves=100, max_level=3, wall_min_level=0, wall_strip=0.1,
+        symmetry=:none, transfer_mode=:nodal, amr_hysteresis=1,
+        amr_coarsen_gate=true, amr_cap_aware=false, amr_indicator=:theta,
+        hotspot_weight=0.0, hotspot_frac=0.5, hotspot_min_level=0,
+        hotspot_mode=:theta, hotspot_zmin=0.0, zero_side_eta=false,
+        side_strip=0.05, top_wall_level=0, top_wall_frac=0.5,
+        advection=:skew, ev=0.0, ev_cmax=0.052, ev_alpha=2, maxpic=1,
+        pic_tol=1.0e-6, pic_relax=1.0, pic_mode=:picard, pic_reject=false,
+        cfl=0.0, dtmax=1.0e-3, dtmin=1.0e-16, mass_form=:boussinesq,
+        stokes_scaling=:none, latent_scheme=:implicit,
+        phases=PhaseTransition[], weak_chi0=0.0, geom=CartesianBox(qtck))
+    @test rc_open2["wall_tn"] == "none,none,none,custom"
     @test QuaST._wall_value_marker(prck2.wall_tn) == "none,none,none,custom"
     rm(ckpath; force=true)
 

@@ -7,9 +7,9 @@
 # update is *objective*: a Maxwell stress that does not rotate with the material
 # is not frame-indifferent, and every mantle-convection run is a large-strain run.
 #
-# The capability names, states and fixtures live in:
-#   - maxwell_stress_step.md (the scalar kernel)
-#   - maxwell_stress_corotate.md (the co-rotational increment)
+# The scalar kernel (`maxwell_stress_step`) is gated by G244 and the
+# co-rotational increment (`maxwell_stress_corotate`) by G250; the composed
+# revision-2 behaviour is pinned by G252.
 #
 # The analytic reference for the composed update is `maxwell_stress_exact_corotational`
 # (src/physics/maxwell_reference.jl); the driver-side composition is

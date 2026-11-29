@@ -338,6 +338,39 @@ end
 verdict(C::Float64) = MANTLE_LO <= C <= MANTLE_HI ?
     "WITHIN the mantle range" : "OUTSIDE the mantle range"
 
+"""
+    reference_viscosity_declaration(; tc=TC, zc=ZC, e05=1.0) -> String
+
+Format the explicit reference-viscosity declaration printed by the calibration:
+`eta_ref = 1.0` from the value condition and the `1/c -> eta_ref = c` rescaling
+rule for `comp_Ad`/`comp_As` and `eta_min`/`eta_max`.
+"""
+function reference_viscosity_declaration(; tc::Float64=TC, zc::Float64=ZC,
+                                         e05::Float64=1.0)
+    io = IOBuffer()
+    print(io, "\n=== the reference viscosity this calibration declares ===\n")
+    @printf(io, "value condition: eta(T=%.2f, z=%.2f, edot_ref) = %.15e  (target 1)\n",
+            tc, zc, e05)
+    print(io, """
+=> in the units the material law returns, the reference viscosity of
+   these prefactors is eta_ref = 1.0.  That is the value Params.eta_ref
+   expects (the library default) and the production card's CASE_ETA_REF
+   default.  Ra is defined as rho g alpha dT d^3/(kappa eta_ref), so a
+   card that rescales the law must rescale eta_ref with it:
+     multiplying comp_Ad and comp_As by 1/c multiplies every viscosity
+     the law returns by c (both creep branches and the isostress
+     solution scale together), so the same physical problem needs
+     eta_ref = c.
+   Leaving eta_ref = 1 with the rescaled law keeps Ra at its old value
+   while every physical viscosity -- and the interior Rayleigh number
+   Ra/eta_interior -- moves by c.  That is the foot-gun the declaration
+   closes.  The eta_min/eta_max bounds are absolute bounds in the law's
+   units (applied before the normalisation), so a pure rescaling must
+   rescale them too.
+""")
+    return String(take!(io))
+end
+
 function main()
     printf("=== composite prefactor + activation-energy calibration ")
     printf("(realistic case) ===\n")
@@ -404,24 +437,7 @@ function main()
     # viscosity: the calibration forces eta = 1 at (T=0.5, z=0.5, edot_ref), and
     # `Params.eta_ref` is exactly that number in the law's units.  Say it in the
     # output, because it is what a card must carry when the law is rescaled.
-    printf("\n=== the reference viscosity this calibration declares ===\n")
-    printf("value condition: eta(T=%.2f, z=%.2f, edot_ref) = %.15e  (target 1)\n",
-            TC, ZC, e05)
-    printf("=> in the units the material law returns, the reference viscosity of\n")
-    printf("   these prefactors is eta_ref = 1.0.  That is the value Params.eta_ref\n")
-    printf("   expects (the library default) and the production card's CASE_ETA_REF\n")
-    printf("   default.  Ra is defined as rho g alpha dT d^3/(kappa eta_ref), so a\n")
-    printf("   card that rescales the law must rescale eta_ref with it:\n")
-    printf("     multiplying comp_Ad and comp_As by 1/c multiplies every viscosity\n")
-    printf("     the law returns by c (both creep branches and the isostress\n")
-    printf("     solution scale together), so the same physical problem needs\n")
-    printf("     eta_ref = c.\n")
-    printf("   Leaving eta_ref = 1 with the rescaled law keeps Ra at its old value\n")
-    printf("   while every physical viscosity -- and the interior Rayleigh number\n")
-    printf("   Ra/eta_interior -- moves by c.  That is the foot-gun the declaration\n")
-    printf("   closes.  The eta_min/eta_max bounds are absolute bounds in the law's\n")
-    printf("   units (applied before the normalisation), so a pure rescaling must\n")
-    printf("   rescale them too.\n")
+    print(reference_viscosity_declaration(; tc=TC, zc=ZC, e05=e05))
 
     # ------------------------- step 2: the diagnostic, on the real range
     c_card = realised_contrast(ED0, ES0, AD0, AS0, edot_ref)   # full real range
@@ -570,4 +586,6 @@ function main()
     end
 end
 
-main()
+if abspath(PROGRAM_FILE) == @__FILE__
+    main()
+end

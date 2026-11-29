@@ -33,9 +33,10 @@ driver.
 - Frozen boundaries. `amr_step.jl` returns exactly the sixteen values the time
   loop rebinds, and the `run.jl` time loop/`solve_flow!` body is frozen by the
   RunState stage-2 design; do not split either before stage 3.
-  `restart_guard.jl` is source-text-pinned by its gates and its `_run_config`
-  layout: edit it only with a coordinated gate update. `maxwell_state.jl` is
-  hash-frozen (see [physics/README.md](../physics/README.md)).
+  `restart_guard.jl` is verified behaviourally by G245/G252/G257/G263
+  (including `fieldnames(Params)` exhaustiveness), and `maxwell_state.jl` is
+  pinned by G252's Revision-2 behavioural golden contract (see
+  [physics/README.md](../physics/README.md)).
 - The public API is `api.jl`; `_run_semquad_simulation` in `run.jl` is internal.
   Every other driver file is a service that `run.jl` calls.
 - The history row in `diagnostics_row.jl` is a public format: the first eighteen

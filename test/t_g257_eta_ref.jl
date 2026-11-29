@@ -58,6 +58,14 @@
 # helpers that compare against file-scope constants.
 using Test, QuaST, Logging, Printf
 
+module _G257Card
+    include(normpath(joinpath(@__DIR__, "..", "examples", "case_realistic_2d.jl")))
+end
+
+module _G257Calib
+    include(normpath(joinpath(@__DIR__, "..", "examples", "calib_realistic_2d.jl")))
+end
+
 # ---------------------------------------------------------------------------
 # P3 portability (batch P3, task 1).  Section (b) used to require exact equality
 # of the full pinned state, captured with `--threads=8` at HEAD 2d7ac42.  Raw
@@ -177,38 +185,70 @@ const G257_REF_UZ = [0.0, 0.0, 0.0, 9.499488123024632, 5.299472576614657, -2.099
 
 @testset "G257 the eta_ref convention" begin
     # ================================================================ (a) ===
-    # The card knob, the forward wiring, and the calibration's declaration.
-    card = normpath(joinpath(@__DIR__, "..", "examples",
-                             "case_realistic_2d.jl"))
-    @test isfile(card)
-    src = read(card, String)
-    # read from the environment, default 1.0 (the historical convention)
-    @test occursin("CASE_ETA_REF", src)
-    @test occursin("get(ENV, \"CASE_ETA_REF\", \"1.0\")", src)
-    @test occursin("isfinite(v) && v > 0.0", src)
-    # forwarded into Params, where the driver reads it
-    @test occursin("eta_ref=ETA_REF", src)
-    # printed in the header line, with its argument (the card's convention)
-    @test occursin("eta_ref=%.6g", src)
-    @test occursin(", ETA_REF,", src)
-    # the dimensional scale set for the Pa s report, passed to the driver
-    @test occursin("const SCALE_SET", src)
-    @test occursin("eta_ref_scale=SCALE_SET", src)
-    # the frame census is in eta_ref units (the units the solve uses)
-    @test occursin("v /= ETA_REF", src)
-    # the calibration declares the reference its prefactors produce, and the
-    # rescaling rule for a user
-    calib = normpath(joinpath(@__DIR__, "..", "examples",
-                              "calib_realistic_2d.jl"))
-    @test isfile(calib)
-    csrc = read(calib, String)
-    @test occursin("the reference viscosity this calibration declares", csrc)
-    @test occursin("eta_ref = 1.0", csrc)
-    @test occursin("eta_ref = c", csrc)
-    @test occursin("rescale", csrc)
-    @test occursin("comp_Ad", csrc) && occursin("comp_As", csrc)
+    # The card knob, the forward wiring, frame normalisation, calibration
+    # declaration, and restart-guard recording — all verified at runtime.
+    cfg_def = _G257Card.card_config(Dict{String,String}())
+    @test cfg_def.eta_ref == 1.0
+    @test _G257Card.make_params(cfg_def).eta_ref == 1.0
+    kw_def = _G257Card.driver_kwargs(cfg_def)
+    @test kw_def.eta_ref_scale == G257_SCALE
+    hdr_def = _G257Card.format_card_header(cfg_def, "smoke", cfg_def.amr_every,
+                                           10, _G257Card.phases(cfg_def))
+    @test occursin("eta_ref=1 ", hdr_def)
 
-    # the library side: default 1.0, read-back, validation
+    cfg_5 = _G257Card.card_config(Dict("CASE_ETA_REF" => "5.0"))
+    pr_5 = _G257Card.make_params(cfg_5)
+    @test cfg_5.eta_ref == 5.0 && pr_5.eta_ref == 5.0
+    hdr_5 = _G257Card.format_card_header(cfg_5, "smoke", cfg_5.amr_every, 10,
+                                         _G257Card.phases(cfg_5))
+    @test occursin("eta_ref=5 ", hdr_5)
+    for bad in ("0.0", "-1.0", "NaN", "Inf")
+        @test_throws ArgumentError _G257Card.card_config(Dict("CASE_ETA_REF" => bad))
+    end
+
+    # Live `write_frame!` check: the viscosity binary `frame_*_eta.bin` stores
+    # `log10(eta / pr.eta_ref)`, respecting `pr.eta_ref` (not a module global).
+    mktempdir() do fdir
+        qt_f = Quadtree(2; Lx=2.5, cells_x=5, cells_y=2)
+        ss_f = make_semstokes(qt_f, 2)
+        st_f = (step=1, t=0.0, dt=1e-6,
+                theta=zeros(Float64, ss_f.su.N),
+                ux=ones(Float64, ss_f.su.N),
+                uz=zeros(Float64, ss_f.su.N),
+                sq=ss_f.su, qt=qt_f)
+        fw1 = _G257Card.FrameWriter(joinpath(fdir, "r1"); ng=8, Lx=2.5)
+        _G257Card.write_frame!(fw1, st_f, _G257Card.make_params(cfg_def))
+        close(fw1.meta)
+        fw5 = _G257Card.FrameWriter(joinpath(fdir, "r5"); ng=8, Lx=2.5)
+        _G257Card.write_frame!(fw5, st_f, pr_5)
+        close(fw5.meta)
+        e1 = reinterpret(Float32, read(joinpath(fdir, "r1", "frames", "frame_00001_eta.bin")))
+        e5 = reinterpret(Float32, read(joinpath(fdir, "r5", "frames", "frame_00001_eta.bin")))
+        @test length(e1) == ss_f.su.N && length(e5) == ss_f.su.N
+        @test maximum(abs, Float64.(e1 .- e5) .- log10(5.0)) < 1.0e-5
+    end
+
+    # The calibration declares eta_ref = 1.0 and its computed prefactors
+    # genuinely satisfy eta(T=0.5, z=0.5, edot_ref) == 1.0.
+    decl = _G257Calib.reference_viscosity_declaration()
+    @test occursin("the reference viscosity this calibration declares", decl)
+    @test occursin("eta_ref = 1.0", decl)
+    @test occursin("eta_ref = c", decl)
+    @test occursin("rescale", decl)
+    @test occursin("comp_Ad", decl) && occursin("comp_As", decl)
+    r_cal, _, _ = _G257Calib.solve_branch_ratio(_G257Calib.ED0, _G257Calib.ES0,
+                                                _G257Calib.TLOW_REF,
+                                                _G257Calib.THIGH_REF,
+                                                _G257Calib.RATIO_REF)
+    ad_cal, as_cal = _G257Calib.prefactors(r_cal, _G257Calib.ED0,
+                                           _G257Calib.ES0, 1.65e3)
+    @test isapprox(eta_composite_at(0.5, 1.65e3, 0.5,
+                                    _G257Calib.card_params(_G257Calib.ED0,
+                                                           _G257Calib.ES0,
+                                                           ad_cal, as_cal))[1],
+                   1.0; rtol=1.0e-12)
+
+    # the library side: default 1.0, read-back, validation & live restart guard
     @test Params().eta_ref == 1.0
     @test Params(eta_ref=2.5).eta_ref == 2.5
     @test Params(eta_law=:expT, deta_T=2.0, eta_ref=1).eta_ref == 1.0
@@ -216,10 +256,21 @@ const G257_REF_UZ = [0.0, 0.0, 0.0, 9.499488123024632, 5.299472576614657, -2.099
     @test_throws ArgumentError Params(eta_ref=-1.0)
     @test_throws ArgumentError Params(eta_ref=NaN)
     @test_throws ArgumentError Params(eta_ref=Inf)
-    guard_src = read(normpath(joinpath(@__DIR__, "..", "src", "driver",
-                                       "restart_guard.jl")), String)
-    # a restart cannot switch eta_ref silently (old checkpoints skip the key)
-    @test occursin("run_config[\"eta_ref\"] = pr.eta_ref", guard_src)
+    qt_g = g257_tree()
+    rc_er = QuaST._run_config(Params(eta_ref=2.5);
+        amr_every=0, refine_frac=0.2, coarsen_frac=0.05, amr_passes=1,
+        max_leaves=100, max_level=3, wall_min_level=0, wall_strip=0.1,
+        symmetry=:none, transfer_mode=:nodal, amr_hysteresis=1,
+        amr_coarsen_gate=true, amr_cap_aware=false, amr_indicator=:theta,
+        hotspot_weight=0.0, hotspot_frac=0.5, hotspot_min_level=0,
+        hotspot_mode=:theta, hotspot_zmin=0.0, zero_side_eta=false,
+        side_strip=0.05, top_wall_level=0, top_wall_frac=0.5,
+        advection=:skew, ev=0.0, ev_cmax=0.052, ev_alpha=2, maxpic=1,
+        pic_tol=1.0e-6, pic_relax=1.0, pic_mode=:picard, pic_reject=false,
+        cfl=0.0, dtmax=1.0e-3, dtmin=1.0e-30, mass_form=:boussinesq,
+        stokes_scaling=:none, latent_scheme=:implicit,
+        phases=PhaseTransition[], weak_chi0=0.0, geom=CartesianBox(qt_g))
+    @test rc_er["eta_ref"] == 2.5
 
     # ================================================================ (b) ===
     # The default path reproduces the complete pinned state (1e-12 relative;

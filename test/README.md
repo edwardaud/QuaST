@@ -70,7 +70,7 @@ for G214, both produced by long runs and not committed. Set `G209_STATE` or
 two skip sites in the suite, so `0 failed / 2 broken` is the expected record for
 a bare checkout.
 
-## Bitwise and source-text contracts
+## Bitwise and behavioural contracts
 
 - **Reference pins.** A gate compares against a stored reference at a relative
   tolerance stated by the gate; the snapshot and regression gates pin the
@@ -89,14 +89,16 @@ a bare checkout.
   dump are archived in
   [benchmarks/results/dump_state-hashes_p2.md](../benchmarks/results/dump_state-hashes_p2.md);
   they stay unchanged through the geometry and mapping work.
-- **Source-text gates.** G245, G252, G257 and G263 read
-  `src/driver/restart_guard.jl` as source text and assert exact lines, so the
-  `run_config` layout must move together with those gates. G252 also recomputes
-  `PHYSICS_SOURCE_HASHES` over `src/physics/maxwell_kernels.jl`,
-  `src/physics/maxwell_force.jl`, `src/physics/maxwell_softening.jl` and
-  `src/driver/maxwell_state.jl`; when one of those sources changes, the gate
-  fails with the instruction to bump `PHYSICS_REVISION`, refresh the hashes and
-  date the revision. The contributor process for both contracts is in
+- **Schema and behavioural contracts.** G245, G252, G257 and G263 test
+  `_run_config` and `_restart_guard` at runtime (including `fieldnames(Params)`
+  exhaustiveness against `_RESTART_PHYSICS_KEYS`), and G228, G241, G255, G256
+  and G257 include `examples/case_realistic_2d.jl` and
+  `examples/calib_realistic_2d.jl` in isolated modules to exercise card parsing,
+  `Params` wiring, `driver_kwargs`, `write_frame!` and header formatting
+  directly. G252 replaces raw file-byte hashing with `PHYSICS_REVISION_LOG` and
+  a Revision-2 behavioural golden contract (with explicit physics-mutant
+  discrimination for `_advance_maxwell_stress!`, `maxwell_force_stress` and
+  `_ve_soften_eta_factory`). The contributor rules are in
   [CONTRIBUTING.md](../CONTRIBUTING.md#house-rules).
 
 ## History

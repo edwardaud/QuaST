@@ -54,6 +54,10 @@
 #       decades above, so the variant is what moves the census into range.
 using Test, QuaST, Printf
 
+module _G256Card
+    include(normpath(joinpath(@__DIR__, "..", "examples", "case_realistic_2d.jl")))
+end
+
 # ---------------------------------------------------------------- constants
 # examples/calib_realistic_2d.jl, default run; edot_ref rounded to 3 s.d.
 const G256_EDOT_REF = 1.65e3
@@ -208,31 +212,39 @@ end
             c_card, G256_MANTLE_HI, c_old)
 
     # ---- (c) the card knobs, and the default parameters are unchanged ------
-    card = normpath(joinpath(@__DIR__, "..", "examples",
-                             "case_realistic_2d.jl"))
-    @test isfile(card)
-    src = read(card, String)
-    # read from the environment with the card's literals as the defaults, with
-    # no arithmetic applied to them (so unset == the old parameter card)
-    m_ed = match(r"const\s+COMP_ED\s*=\s*parse\(Float64,\s*" *
-                 r"get\(ENV,\s*\"CASE_COMP_ED\",\s*\"([0-9.]+)\"\)\)", src)
-    m_es = match(r"const\s+COMP_ES\s*=\s*parse\(Float64,\s*" *
-                 r"get\(ENV,\s*\"CASE_COMP_ES\",\s*\"([0-9.]+)\"\)\)", src)
-    @test m_ed !== nothing
-    @test m_es !== nothing
-    @test parse(Float64, m_ed.captures[1]) == G256_C_ED
-    @test parse(Float64, m_es.captures[1]) == G256_C_ES
-    # forwarded into Params, where the driver reads them
-    @test occursin("comp_Ed=COMP_ED", src)
-    @test occursin("comp_Es=COMP_ES", src)
-    # printed with their value, so a log records which energies ran
-    @test occursin("Ed=%.6f Es=%.6f", src)
-    @test occursin(", COMP_ED, COMP_ES,", src)
-    # documented as opt-in with the mantle-contrast variant
-    @test occursin("CASE_COMP_ED", src)
-    @test occursin("CASE_COMP_ES", src)
-    @test occursin("mantle", src)
-    # the library side the card relies on: the energies reach Params
+    cfg_def = _G256Card.card_config(Dict{String,String}())
+    @test cfg_def.comp_Ed == G256_C_ED
+    @test cfg_def.comp_Es == G256_C_ES
+    @test cfg_def.comp_Ad == G256_C_AD
+    @test cfg_def.comp_As == G256_C_AS
+    pr_def = _G256Card.make_params(cfg_def)
+    @test pr_def.comp_Ed == G256_C_ED && pr_def.comp_Es == G256_C_ES
+    hdr_def = _G256Card.format_card_header(cfg_def, "smoke", cfg_def.amr_every,
+                                           10, _G256Card.phases(cfg_def))
+    @test occursin("Ed=12.000000 Es=17.000000", hdr_def)
+
+    # Setting the four CASE_COMP_* knobs forwards the mantle-contrast variant
+    # cleanly through card_config -> make_params -> header -> eta_composite_at.
+    cfg_var = _G256Card.card_config(Dict(
+        "CASE_COMP_ED" => string(G256_V_ED),
+        "CASE_COMP_ES" => string(G256_V_ES),
+        "CASE_COMP_AD" => string(G256_V_AD),
+        "CASE_COMP_AS" => string(G256_V_AS),
+    ))
+    pr_var = _G256Card.make_params(cfg_var)
+    @test pr_var.comp_Ed == G256_V_ED && pr_var.comp_Es == G256_V_ES
+    @test pr_var.comp_Ad == G256_V_AD && pr_var.comp_As == G256_V_AS
+    hdr_var = _G256Card.format_card_header(cfg_var, "smoke", cfg_var.amr_every,
+                                           10, _G256Card.phases(cfg_var))
+    @test occursin(@sprintf("Ed=%.6f Es=%.6f", G256_V_ED, G256_V_ES), hdr_var)
+    @test isapprox(eta_composite_at(G256_TC, G256_EDOT_REF, G256_ZC, pr_var)[1],
+                   1.0; rtol=1.0e-8)
+
+    # the library side the card relies on: negative energies are rejected
+    @test_throws ArgumentError _G256Card.make_params(
+        _G256Card.card_config(Dict("CASE_COMP_ED" => "-1.0")))
+    @test_throws ArgumentError _G256Card.make_params(
+        _G256Card.card_config(Dict("CASE_COMP_ES" => "-1.0")))
     pr = Params(comp_Ed=G256_C_ED, comp_Es=G256_C_ES)
     @test pr.comp_Ed == G256_C_ED
     @test pr.comp_Es == G256_C_ES

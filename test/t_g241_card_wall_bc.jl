@@ -1,85 +1,101 @@
-# G241: the card still reads, validates and forwards CASE_WALL_BC.
+# G241: the realistic card parses, validates, forwards and prints the four
+# per-wall environment knobs (CASE_WALL_BC, CASE_WALL_UN, CASE_WALL_T,
+# CASE_WALL_TN).
 #
-# (G258 added the sibling `CASE_WALL_UN` knob; its wiring block is at the end
-# and is asserted the same way.)
-#
-# G228's convention: the card is an example script, so the gate asserts on its
-# source rather than spawning a julia process.  The behavioural side of the knob was
-# validated by hand at three settings (unset, a mixed tuple, a bad value); what this
-# gate prevents is the *wiring* being lost in a later edit -- the failure mode that
-# bit `wall_bc` once already, when the parameter was accepted and never used.
+# The card is included in an isolated module (its `main` is guarded by
+# `abspath(PROGRAM_FILE) == @__FILE__`), so this gate exercises the real
+# runtime parsing (`card_config`), `Params` construction (`make_params`), and
+# header formatting (`format_card_header`) rather than matching source text.
 
 using Test, QuaST
 
-@testset "G241 the card wires CASE_WALL_BC" begin
-    card = normpath(joinpath(@__DIR__, "..", "examples", "case_realistic_2d.jl"))
-    @test isfile(card)
-    src = read(card, String)
+module _G241Card
+    include(normpath(joinpath(@__DIR__, "..", "examples", "case_realistic_2d.jl")))
+end
 
-    # 1. read from the environment, with an empty default
-    @test occursin("CASE_WALL_BC", src)
-    @test occursin("get(ENV, \"CASE_WALL_BC\", \"\")", src)
+@testset "G241 the card wires per-wall knobs" begin
+    # 1. Default (empty environment): historical all-:same / all-nothing card
+    cfg0 = _G241Card.card_config(Dict{String,String}())
+    pr0 = _G241Card.make_params(cfg0)
+    hdr0 = _G241Card.format_card_header(cfg0, "smoke", cfg0.amr_every, 10,
+                                        _G241Card.phases(cfg0))
+    @test cfg0.wall_bc == (:same, :same, :same, :same)
+    @test pr0.wall_bc == (:same, :same, :same, :same)
+    @test pr0.wall_un == (nothing, nothing, nothing, nothing)
+    @test pr0.wall_t == (nothing, nothing, nothing, nothing)
+    @test pr0.wall_tn == (nothing, nothing, nothing, nothing)
+    @test occursin("wall_bc=same,same,same,same", hdr0)
+    @test occursin("wall_un=-,-,-,-", hdr0)
+    @test occursin("wall_t=-,-,-,-", hdr0)
+    @test occursin("wall_tn=-,-,-,-", hdr0)
 
-    # 2. both validations are present: four entries, and the allowed values
-    @test occursin("length(parts) == 4", src)
-    @test occursin("all(w -> w in (:same, :free, :rigid, :open), parts)", src)
+    # 2. CASE_WALL_BC: valid mixed & :open tuples reach Params and the header;
+    #    wrong arity and unknown tokens are rejected.
+    cfg_bc = _G241Card.card_config(Dict("CASE_WALL_BC" => "rigid, free, free, rigid"))
+    pr_bc = _G241Card.make_params(cfg_bc)
+    @test pr_bc.wall_bc == (:rigid, :free, :free, :rigid)
+    hdr_bc = _G241Card.format_card_header(cfg_bc, "smoke", cfg_bc.amr_every, 10,
+                                          _G241Card.phases(cfg_bc))
+    @test occursin("wall_bc=rigid,free,free,rigid", hdr_bc)
 
-    # 3. forwarded into Params, which is where the driver reads it
-    @test occursin("wall_bc=WALL_BC", src)
-    @test occursin("bc=:free, wall_bc=WALL_BC", src)
-
-    # 4. and printed, so a log records which wall was which
-    @test occursin("wall_bc=%s", src)
-    @test occursin("join(string.(WALL_BC), \",\")", src)
-
-    # 5. the library side the card relies on
-    pr = Params()
-    @test pr.wall_bc == (:same, :same, :same, :same)
-    @test Params(wall_bc=(:rigid, :free, :free, :rigid)).wall_bc ==
-          (:rigid, :free, :free, :rigid)
+    @test_throws ArgumentError _G241Card.card_config(Dict("CASE_WALL_BC" => "free,free,free"))
+    @test_throws ArgumentError _G241Card.card_config(Dict("CASE_WALL_BC" => "free,free,free,free,free"))
+    @test_throws ArgumentError _G241Card.card_config(Dict("CASE_WALL_BC" => "free,free,free,nope"))
     @test_throws ArgumentError Params(wall_bc=(:free, :free, :free, :nope))
 
-    # 6. G258 added the per-wall *normal* velocity knob the same way: read from
-    #    the environment with an empty (= all `nothing`) default, four
-    #    comma-separated entries, forwarded into `Params`, and printed.
-    @test occursin("CASE_WALL_UN", src)
-    @test occursin("get(ENV, \"CASE_WALL_UN\", \"\")", src)
-    @test occursin("isempty(raw)", src)
-    @test occursin("length(parts) == 4", src)
-    @test occursin("CASE_WALL_UN entry", src)
-    @test occursin("must be finite", src)
-    @test occursin("wall_un=WALL_UN", src)
-    @test occursin("wall_un=%s", src)
+    # 3. CASE_WALL_UN (G258): valid entries become constant closures in Params
+    #    and appear in the header; wrong arity and non-finite entries fail.
+    cfg_un = _G241Card.card_config(Dict("CASE_WALL_UN" => "1.5, 1.5, , "))
+    pr_un = _G241Card.make_params(cfg_un)
+    @test pr_un.wall_un[1](0.2, 0.7) == 1.5
+    @test pr_un.wall_un[2](0.2, 0.7) == 1.5
+    @test pr_un.wall_un[3] === nothing && pr_un.wall_un[4] === nothing
+    hdr_un = _G241Card.format_card_header(cfg_un, "smoke", cfg_un.amr_every, 10,
+                                          _G241Card.phases(cfg_un))
+    @test occursin("wall_un=1.5,1.5,-,-", hdr_un)
+
+    @test_throws ArgumentError _G241Card.card_config(Dict("CASE_WALL_UN" => "1.0,2.0"))
+    @test_throws ArgumentError _G241Card.card_config(Dict("CASE_WALL_UN" => "NaN,,,"))
+    @test_throws ArgumentError _G241Card.card_config(Dict("CASE_WALL_UN" => ",Inf,,"))
     @test Params(wall_un=(nothing, nothing, nothing, (x, y) -> 2.0)).wall_un[4](0.0, 0.0) == 2.0
     @test Params().wall_un == (nothing, nothing, nothing, nothing)
 
-    # 7. G259 added the per-wall *tangential traction* knob with the same shape
-    #    (empty = all `nothing` = the historical card, four finite entries,
-    #    forwarded into `Params`, printed in the header).
-    @test occursin("CASE_WALL_T", src)
-    @test occursin("get(ENV, \"CASE_WALL_T\", \"\")", src)
-    @test occursin("CASE_WALL_T entry", src)
-    @test occursin("wall_t=WALL_T", src)
-    @test occursin("wall_t=%s", src)
-    @test occursin("join((v === nothing ? \"-\" : string(v) for v in WALL_T_VALUES), \",\")", src)
+    # 4. CASE_WALL_T (G259): tangential traction forwarded and printed; invalid
+    #    arity/non-finite rejected, and :rigid + wall_t refused by make_params.
+    cfg_t = _G241Card.card_config(Dict("CASE_WALL_T" => ",,,2.0"))
+    pr_t = _G241Card.make_params(cfg_t)
+    @test pr_t.wall_t[4](0.3, 1.0) == 2.0
+    @test pr_t.wall_t[1] === nothing && pr_t.wall_t[2] === nothing && pr_t.wall_t[3] === nothing
+    hdr_t = _G241Card.format_card_header(cfg_t, "smoke", cfg_t.amr_every, 10,
+                                         _G241Card.phases(cfg_t))
+    @test occursin("wall_t=-,-,-,2.0", hdr_t)
+
+    @test_throws ArgumentError _G241Card.card_config(Dict("CASE_WALL_T" => "1.0"))
+    @test_throws ArgumentError _G241Card.card_config(Dict("CASE_WALL_T" => ",,,NaN"))
+    @test_throws ArgumentError _G241Card.make_params(
+        _G241Card.card_config(Dict("CASE_WALL_BC" => "rigid,rigid,rigid,rigid",
+                                   "CASE_WALL_T" => ",,,1.0")))
     @test Params(wall_t=(nothing, nothing, nothing, (x, y) -> 2.0)).wall_t[4](0.0, 0.0) == 2.0
     @test Params().wall_t == (nothing, nothing, nothing, nothing)
 
-    # 8. G261/G262 added the per-wall *normal traction* knob (stage 3): the same
-    #    shape (empty = all `nothing` = the historical card, four finite entries,
-    #    forwarded into `Params`, printed in the header), and `CASE_WALL_BC` now
-    #    accepts `open`.
-    @test occursin("CASE_WALL_TN", src)
-    @test occursin("get(ENV, \"CASE_WALL_TN\", \"\")", src)
-    @test occursin("CASE_WALL_TN entry", src)
-    @test occursin("wall_tn=WALL_TN", src)
-    @test occursin("wall_tn=%s", src)
-    @test occursin("join((v === nothing ? \"-\" : string(v) for v in WALL_TN_VALUES), \",\")", src)
-    @test occursin("same, free, rigid or open", src)
+    # 5. CASE_WALL_TN (G261/G262): normal traction on an :open wall forwarded
+    #    and printed; non-finite rejected; wall_tn on :free refused by make_params.
+    cfg_tn = _G241Card.card_config(Dict("CASE_WALL_BC" => "free,free,free,open",
+                                        "CASE_WALL_TN" => ",,,-0.75"))
+    pr_tn = _G241Card.make_params(cfg_tn)
+    @test pr_tn.wall_bc == (:free, :free, :free, :open)
+    @test pr_tn.wall_tn[4](0.5, 1.0) == -0.75
+    @test pr_tn.wall_tn[1] === nothing && pr_tn.wall_tn[2] === nothing && pr_tn.wall_tn[3] === nothing
+    hdr_tn = _G241Card.format_card_header(cfg_tn, "smoke", cfg_tn.amr_every, 10,
+                                          _G241Card.phases(cfg_tn))
+    @test occursin("wall_bc=free,free,free,open", hdr_tn)
+    @test occursin("wall_tn=-,-,-,-0.75", hdr_tn)
+
+    @test_throws ArgumentError _G241Card.card_config(Dict("CASE_WALL_TN" => "1.0,2.0"))
+    @test_throws ArgumentError _G241Card.card_config(Dict("CASE_WALL_TN" => ",,,-Inf"))
+    @test_throws ArgumentError _G241Card.make_params(
+        _G241Card.card_config(Dict("CASE_WALL_TN" => ",,,1.0")))
     @test Params(bc=:free, wall_bc=(:free, :free, :free, :open),
                  wall_tn=(nothing, nothing, nothing, (x, y) -> 2.0)).wall_tn[4](0.0, 0.0) == 2.0
     @test Params().wall_tn == (nothing, nothing, nothing, nothing)
-    # the card source still parses as Julia (the knob's const block is only
-    # executed when the card runs, so a syntax error would otherwise survive)
-    @test Meta.parseall(src) isa Expr
 end

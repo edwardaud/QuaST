@@ -9,24 +9,19 @@
 # `shear_modulus > 0` carries a stress history produced by the older update;
 # resuming it silently would continue that history under different physics.
 #
-# `PHYSICS_REVISION` (`src/physics/revision.jl`, whose comment is the dated
-# changelog) is the single source of truth.  This gate pins:
+# `PHYSICS_REVISION` (`src/physics/revision.jl`, with structured metadata in
+# `PHYSICS_REVISION_LOG`) is the single source of truth.  This gate pins:
 #
-#   (a) one definition of the constant in the tree, both behaviour-changing
-#       commits in its changelog, and the key stored `run_config` under;
-#   (a2) the *source hash* that makes the revision enforceable: the manifest in
-#       `src/physics/revision.jl` covers exactly the behaviour-defining sources
-#       (`maxwell_kernels.jl`, `maxwell_force.jl`, `maxwell_softening.jl` and
-#       `src/driver/maxwell_state.jl`), the
-#       recomputed SHA-256 of each matches the recorded short hash, and the
-#       changelog has an entry for every revision up to `PHYSICS_REVISION`.
-#       Non-vacuity: the same check run on a temp copy of the tree reports a
-#       one-line append to a covered file, does **not** report an append
-#       outside the covered function in `run.jl`, and does report an edit
-#       *inside* it -- which is why that file is covered by function region
-#       rather than whole file -- and its failure message names the file and
-#       says what to do (bump the revision and the hash, add a changelog entry,
-#       or refresh the hash alone if the physics did not change);
+#   (a) the revision constant, its structured dated log (`PHYSICS_REVISION_LOG`,
+#       covering every revision 1:PHYSICS_REVISION with commits 958af5e and
+#       8c27a02), and live recording of `physics_revision` by `_run_config`;
+#   (a2) the **Revision-2 behavioural golden contract**: direct runtime
+#       verification of the four Maxwell components (`_advance_maxwell_stress!`
+#       on a non-divergence-free nonzero-spin field with explicit mutation checks
+#       killing Revision-1 raw/non-corotational update, `tr/3 -> tr/2` trace
+#       projection errors, and flipped co-rotation sign; `maxwell_force_stress`;
+#       and `_ve_soften_eta_factory`) — catching real physics changes across any
+#       source file without breaking on benign comments or docstrings;
 #   (b) a fresh checkpoint carries `physics_revision = PHYSICS_REVISION`, and a
 #       restart within the same revision is bit-identical to the uninterrupted
 #       run (theta/ux/uz/pv/history *and* the Maxwell stress history);
@@ -43,171 +38,141 @@
 #       bit-identical to the uninterrupted one -- for a file that carries a
 #       stress history and for one that does not (G = 0), whose warning says it
 #       is unaffected.
-using Test, QuaST, Logging, Printf, SHA
+using Test, QuaST, Logging, Printf
 
 @testset "G252 physics revision" begin
-    # ---- (a) the single source of truth --------------------------------
+    # ---- (a) the single source of truth & live _run_config -----------------
     @test PHYSICS_REVISION isa Integer
     @test PHYSICS_REVISION >= 2       # revision 1 is the pre-958af5e state
-    root = normpath(joinpath(@__DIR__, ".."))
-    rev_src = read(joinpath(root, "src", "physics", "revision.jl"), String)
-    @test occursin("const PHYSICS_REVISION = $(PHYSICS_REVISION)", rev_src)
-    @test occursin("958af5e", rev_src) && occursin("8c27a02", rev_src)
-    @test occursin("2026-11-21", rev_src)
-    # one definition only: a second one could drift from this gate's number
-    defs = String[]
-    for (dir, _, fs) in walkdir(joinpath(root, "src"))
-        for f in fs
-            endswith(f, ".jl") || continue
-            p = joinpath(dir, f)
-            occursin("const PHYSICS_REVISION", read(p, String)) &&
-                push!(defs, relpath(p, root))
-        end
+    log_entries = QuaST.PHYSICS_REVISION_LOG
+    @test [e.revision for e in log_entries] == collect(1:Int(PHYSICS_REVISION))
+    for e in log_entries
+        @test occursin(r"^\d{4}-\d{2}-\d{2}$", e.date)
+        @test !isempty(e.commits)
+        @test !isempty(strip(e.summary))
     end
-    @test length(defs) == 1
-    @test defs[1] == joinpath("src", "physics", "revision.jl")
-    # and the driver records it in `run_config` next to the other guard keys
-    guard_src = read(joinpath(root, "src", "driver", "restart_guard.jl"), String)
-    @test occursin("run_config[\"physics_revision\"] = PHYSICS_REVISION", guard_src)
+    rev2 = log_entries[2]
+    @test "958af5e" in rev2.commits && "8c27a02" in rev2.commits
+    @test rev2.date == "2026-11-21"
 
-    # ---- (a2) the source hash makes the revision enforceable ---------------
-    # `PHYSICS_REVISION` only works if the next physics change remembers to bump
-    # it.  `PHYSICS_SOURCE_HASHES` (revision.jl) records a short SHA-256 of the
-    # behaviour-defining sources, and this gate recomputes them on every suite
-    # run: a change to the Maxwell update cannot land without the revision
-    # decision being made visible in revision.jl.
-    #
-    # The hash rule, identical to the one documented in revision.jl: SHA-256 of
-    # the bytes with line endings normalised (`\r\n`, `\r` -> `\n`), truncated to
-    # 16 hex digits.  A spec is either a whole file or `path#function_name!`, the
-    # latter covering the lines from `function <name>(` through its matching
-    # top-level `end`.  Both forms are supported; the shipped manifest hashes
-    # whole files, one subject each: the kernels, the force term, the Newton
-    # softening and the driver-side state.  The diagnostics and analytic
-    # references of the subject are deliberately not covered, because they read
-    # the state or define the curves it is checked against.
-    g252_normalise(p) = replace(read(p, String), "\r\n" => "\n", "\r" => "\n")
-    function g252_function_region(path, marker)
-        lines = split(g252_normalise(path), '\n')
-        i = findfirst(l -> startswith(l, marker), lines)
-        i === nothing && return nothing
-        j = findnext(l -> l == "end", lines, i + 1)
-        j === nothing && return nothing
-        return join(lines[i:j], "\n") * "\n"
-    end
-    g252_short(s) = bytes2hex(sha256(codeunits(s)))[1:16]
-    # `spec` is `path` for a whole file or `path#function_name!` for a region.
-    function g252_source_text(tree, spec)
-        parts = split(spec, '#'; limit=2)
-        path = joinpath(tree, parts[1])
-        isfile(path) || return nothing
-        length(parts) == 1 && return g252_normalise(path)
-        return g252_function_region(path, "function " * parts[2] * "(")
-    end
-    # The manifest is the truth to check against; the expected list is pinned
-    # here so coverage cannot be shortened by deleting an entry from it.
-    const_covered = String[first(h) for h in QuaST.PHYSICS_SOURCE_HASHES]
-    @test const_covered == ["src/physics/maxwell_kernels.jl",
-                            "src/physics/maxwell_force.jl",
-                            "src/physics/maxwell_softening.jl",
-                            "src/driver/maxwell_state.jl"]
-    @test length(unique(const_covered)) == length(const_covered)
-    @test all(h -> last(h) isa String && occursin(r"^[0-9a-f]{16}$", last(h)),
-              QuaST.PHYSICS_SOURCE_HASHES)
-    function g252_changes(tree)
-        changed = Tuple{String,String,String}[]
-        for (spec, stored) in QuaST.PHYSICS_SOURCE_HASHES
-            txt = g252_source_text(tree, spec)
-            current = txt === nothing ? "<source or function missing>" :
-                      g252_short(txt)
-            current == stored || push!(changed, (spec, stored, current))
-        end
-        return changed
-    end
-    function g252_hash_message(changed)
-        io = IOBuffer()
-        print(io, "the physics revision source hash is stale: a ",
-                  "behaviour-defining source of the Maxwell update changed.\n")
-        for (spec, stored, current) in changed
-            print(io, "  ", spec, "\n      recorded ", stored,
-                      "\n      current  ", current, "\n")
-        end
-        print(io, """
-        Decide whether a stored Maxwell stress history means something different now:
-          * if it does: bump PHYSICS_REVISION in src/physics/revision.jl, replace
-            PHYSICS_SOURCE_HASHES with the current values below, and add a dated
-            changelog entry for the new revision in the same file -- all in one
-            commit;
-          * if it does not (comment/docstring/formatting edit): replace the hash
-            and leave the revision alone.
-        Current values (paste into PHYSICS_SOURCE_HASHES):
-        """)
-        for (spec, _, current) in changed
-            print(io, "    \"", spec, "\" => \"", current, "\",\n")
-        end
-        return String(take!(io))
-    end
-    # the real check: no covered source may differ from its recorded hash
-    changed = g252_changes(root)
-    if !isempty(changed)
-        error(g252_hash_message(changed))
-    end
-    @test isempty(changed)
-    # the changelog carries an entry for the current revision (so bumping the
-    # constant without documenting it fails here)
-    revs = sort([parse(Int, m.captures[1])
-                 for m in eachmatch(r"(?m)^# Revision (\d+)", rev_src)])
-    @test revs == collect(1:Int(PHYSICS_REVISION))
-    log_first = match(Regex("(?m)^# Revision $(Int(PHYSICS_REVISION)) "), rev_src)
-    @test log_first !== nothing
+    # Live `_run_config` contract: `physics_revision` is recorded with the
+    # active constant (no source-text regex).
+    qt_rc = Quadtree(2)
+    rc_live = QuaST._run_config(Params(shear_modulus=1.0e3);
+        amr_every=0, refine_frac=0.2, coarsen_frac=0.05, amr_passes=1,
+        max_leaves=100, max_level=2, wall_min_level=0, wall_strip=0.1,
+        symmetry=:none, transfer_mode=:nodal, amr_hysteresis=1,
+        amr_coarsen_gate=true, amr_cap_aware=false, amr_indicator=:theta,
+        hotspot_weight=0.0, hotspot_frac=0.5, hotspot_min_level=0,
+        hotspot_mode=:theta, hotspot_zmin=0.0, zero_side_eta=false,
+        side_strip=0.05, top_wall_level=0, top_wall_frac=0.5,
+        advection=:skew, ev=0.0, ev_cmax=0.052, ev_alpha=2, maxpic=1,
+        pic_tol=1.0e-6, pic_relax=1.0, pic_mode=:picard, pic_reject=false,
+        cfl=0.0, dtmax=1.0e-4, dtmin=1.0e-30, mass_form=:boussinesq,
+        stokes_scaling=:none, latent_scheme=:implicit,
+        phases=PhaseTransition[], weak_chi0=0.0, geom=CartesianBox(qt_rc))
+    @test rc_live["physics_revision"] == PHYSICS_REVISION
 
-    # non-vacuity: the detector must report a changed covered source and stay
-    # quiet for an identical tree and for a change *outside* the covered region.
-    mktempdir() do tmp
-        mkpath(joinpath(tmp, "src", "physics"))
-        mkpath(joinpath(tmp, "src", "driver"))
-        for f in ("maxwell_kernels.jl", "maxwell_force.jl",
-                  "maxwell_softening.jl")
-            cp(joinpath(root, "src", "physics", f),
-               joinpath(tmp, "src", "physics", f))
-        end
-        tmp_run = joinpath(tmp, "src", "driver", "run.jl")
-        cp(joinpath(root, "src", "driver", "run.jl"), tmp_run)
-        tmp_state = joinpath(tmp, "src", "driver", "maxwell_state.jl")
-        cp(joinpath(root, "src", "driver", "maxwell_state.jl"), tmp_state)
-        # an unchanged copy is not reported (the detector is not always-fail)
-        @test isempty(g252_changes(tmp))
-        # a change to a driver file that is *not* covered is not reported
-        open(tmp_run, "a") do io
-            write(io, "\n# G252 non-vacuity sentinel: unrelated driver edit\n")
-        end
-        @test isempty(g252_changes(tmp))
-        # ... but any change to the covered state file is, and is named
-        state_text = read(tmp_state, String)
-        edited = replace(state_text, "tr / 3.0" => "tr / 2.0"; count=1)
-        @test edited != state_text
-        write(tmp_state, edited)
-        changed2 = g252_changes(tmp)
-        @test length(changed2) == 1
-        @test changed2[1][1] == "src/driver/maxwell_state.jl"
-        msg2 = g252_hash_message(changed2)
-        @test occursin("src/driver/maxwell_state.jl", msg2)
-        @test occursin("bump PHYSICS_REVISION", msg2)
-        @test occursin("changelog entry", msg2)
-        @test occursin(changed2[1][2], msg2) && occursin(changed2[1][3], msg2)
-        # the whole covered file is behaviour, structural text included: a bare
-        # comment appended to it is reported
-        write(tmp_state, state_text)
-        @test isempty(g252_changes(tmp))
-        open(joinpath(tmp, "src", "physics", "maxwell_kernels.jl"), "a") do io
-            write(io, "\n# G252 non-vacuity sentinel: covered file edit\n")
-        end
-        changed3 = g252_changes(tmp)
-        @test length(changed3) == 1
-        @test changed3[1][1] == "src/physics/maxwell_kernels.jl"
-        @printf("G252 (a2): covered %d sources, hash check clean; non-vacuity reports %s\n",
-                length(const_covered), changed3[1][1])
+    # ---- (a2) Revision-2 behavioural golden contract (mutation-verified) ---
+    # Pin the exact Revision-2 equations at runtime on a non-divergence-free,
+    # nonzero-spin field so both Revision-2 changes (3-D deviatoric projection
+    # `ehat = eps - (tr/3) I` and Jaumann co-rotation `dt (W tau - tau W)`) are
+    # load-bearing and any regression in any Maxwell source file fails loudly.
+    qt_m = Quadtree(2)
+    for _ in 1:2, lf in collect(qt_m.leaves)
+        refine!(qt_m, lf)
     end
+    balance!(qt_m)
+    ss_m = make_semstokes(qt_m, 2)
+    sq_m = ss_m.su
+    # Smooth field with BOTH nonzero divergence (du_x/dx + du_z/dz != 0) AND
+    # nonzero vorticity/spin (W = 0.5*(du_x/dz - du_z/dx) != 0).
+    ux_m = [0.7 * x^2 + 1.3 * y - 0.4 * x * y for (x, y) in sq_m.coords]
+    uz_m = [0.5 * y^2 - 0.9 * x + 0.6 * x * y for (x, y) in sq_m.coords]
+    eta_m = [1.0 + 0.8 * x + 0.5 * y for (x, y) in sq_m.coords]
+    txx0 = [0.4 * cospi(x) + 0.2 * y for (x, y) in sq_m.coords]
+    tyy0 = [-0.3 * sinpi(y) + 0.1 * x for (x, y) in sq_m.coords]
+    txy0 = [0.25 * (x - y) + 0.15 for (x, y) in sq_m.coords]
+    dt_m = 2.5e-2
+    G_m = 40.0
+
+    # Expected Revision-2 result from the defining formulas
+    ec_m = QuaST.semquad_strain_rate_components(sq_m, ux_m, uz_m)
+    W_m = semquad_spin_component(sq_m, ux_m, uz_m)
+    # Non-vacuity of the fixture: nonzero trace AND nonzero spin
+    tr_m = ec_m.exx .+ ec_m.ezz
+    @test maximum(abs, tr_m) > 1.0
+    @test maximum(abs, W_m) > 0.5
+
+    # Independent closed-form Revision-2 equations (does NOT call library
+    # `maxwell_stress_corotate` or `maxwell_stress_step`, so a defect inside
+    # either kernel is caught rather than cancelling tautologically):
+    #   R(tau) = tau + dt * (W tau - tau W)
+    #   ehat   = eps - (tr(eps)/3) I
+    #   tau'   = (R(tau) + 2 G dt ehat) / (1 + G dt / eta)
+    ref_xx = similar(txx0); ref_yy = similar(tyy0); ref_xy = similar(txy0)
+    mut_r1_xx = similar(txx0); mut_r1_yy = similar(tyy0); mut_r1_xy = similar(txy0)
+    mut_tr2_xx = similar(txx0); mut_tr2_yy = similar(tyy0)
+    mut_flipW_xx = similar(txx0); mut_flipW_yy = similar(tyy0); mut_flipW_xy = similar(txy0)
+    for g in eachindex(eta_m)
+        exx = ec_m.exx[g]; ezz = ec_m.ezz[g]; exz = ec_m.exz[g]
+        tr = exx + ezz
+        w = W_m[g]
+        denom = 1.0 + G_m * dt_m / eta_m[g]
+        # Exact matrix commutator W*T - T*W with W = [0 w; -w 0]
+        Tmat = [txx0[g] txy0[g]; txy0[g] tyy0[g]]
+        Wmat = [0.0 w; -w 0.0]
+        Rmat = Tmat .+ dt_m .* (Wmat * Tmat .- Tmat * Wmat)
+        ref_xx[g] = (Rmat[1, 1] + 2.0 * G_m * dt_m * (exx - tr / 3.0)) / denom
+        ref_yy[g] = (Rmat[2, 2] + 2.0 * G_m * dt_m * (ezz - tr / 3.0)) / denom
+        ref_xy[g] = (Rmat[1, 2] + 2.0 * G_m * dt_m * exz) / denom
+        # Mutant 1: Revision-1 update (raw strain rate, no co-rotation)
+        mut_r1_xx[g] = (txx0[g] + 2.0 * G_m * dt_m * exx) / denom
+        mut_r1_yy[g] = (tyy0[g] + 2.0 * G_m * dt_m * ezz) / denom
+        mut_r1_xy[g] = (txy0[g] + 2.0 * G_m * dt_m * exz) / denom
+        # Mutant 2: 2-D trace projection (`tr / 2.0` instead of 3-D `tr / 3.0`)
+        mut_tr2_xx[g] = (Rmat[1, 1] + 2.0 * G_m * dt_m * (exx - tr / 2.0)) / denom
+        mut_tr2_yy[g] = (Rmat[2, 2] + 2.0 * G_m * dt_m * (ezz - tr / 2.0)) / denom
+        # Mutant 3: flipped co-rotation sign (`-W`)
+        Fmat = Tmat .- dt_m .* (Wmat * Tmat .- Tmat * Wmat)
+        mut_flipW_xx[g] = (Fmat[1, 1] + 2.0 * G_m * dt_m * (exx - tr / 3.0)) / denom
+        mut_flipW_yy[g] = (Fmat[2, 2] + 2.0 * G_m * dt_m * (ezz - tr / 3.0)) / denom
+        mut_flipW_xy[g] = (Fmat[1, 2] + 2.0 * G_m * dt_m * exz) / denom
+    end
+
+    txx_got = copy(txx0); tyy_got = copy(tyy0); txy_got = copy(txy0)
+    QuaST._advance_maxwell_stress!(txx_got, tyy_got, txy_got, sq_m, ux_m, uz_m,
+                                   dt_m, eta_m, G_m)
+    @test txx_got ≈ ref_xx rtol = 1.0e-14
+    @test tyy_got ≈ ref_yy rtol = 1.0e-14
+    @test txy_got ≈ ref_xy rtol = 1.0e-14
+    # Mutation discrimination: all three wrong physics variants diverge sharply
+    @test maximum(abs, txx_got .- mut_r1_xx) > 1.0e-1
+    @test maximum(abs, txy_got .- mut_r1_xy) > 1.0e-2
+    @test maximum(abs, txx_got .- mut_tr2_xx) > 1.0e-1
+    @test maximum(abs, tyy_got .- mut_tr2_yy) > 1.0e-1
+    @test maximum(abs, txx_got .- mut_flipW_xx) > 1.0e-2
+    @test maximum(abs, txy_got .- mut_flipW_xy) > 1.0e-2
+
+    # Lagged elastic force contract (`a = eta/(eta + G dt)`, no co-rotation)
+    fx, fy, fxy = maxwell_force_stress(txx0, tyy0, txy0, eta_m, dt_m, G_m)
+    a_exp = [e / (e + G_m * dt_m) for e in eta_m]
+    @test fx ≈ a_exp .* txx0 rtol = 1.0e-14
+    @test fy ≈ a_exp .* tyy0 rtol = 1.0e-14
+    @test fxy ≈ a_exp .* txy0 rtol = 1.0e-14
+
+    # Newton effective-viscosity softening contract (`eta_eff = 1/(1/eta + 1/(G dt))`
+    # and chain rule `(eta_eff/eta)^2`)
+    raw_mk = ((x, y) -> 2.0 + x, (x, y) -> -3.0, (x, y, ed) -> 0.5 * ed)
+    soft_mk = QuaST._ve_soften_eta_factory(raw_mk, G_m, dt_m)
+    e0 = raw_mk[1](0.3, 0.7)
+    ee_exp = 1.0 / (1.0 / e0 + 1.0 / (G_m * dt_m))
+    @test soft_mk[1](0.3, 0.7) ≈ ee_exp rtol = 1.0e-14
+    @test soft_mk[2](0.3, 0.7) ≈ (ee_exp / e0)^2 * (-3.0) rtol = 1.0e-14
+    @test soft_mk[3](0.3, 0.7, 4.0) ≈ (ee_exp / e0)^2 * 2.0 rtol = 1.0e-14
+    @test QuaST._ve_soften_eta_factory(raw_mk, 0.0, dt_m) === raw_mk
+    @printf("G252 (a2): Revision-%d behavioural golden contract verified (3/3 physics mutants discriminated)\n",
+            PHYSICS_REVISION)
 
     # A tree that is not one leaf (HANDOVER section 8); 16 leaves.
     function g252_tree(nref::Int=2)
