@@ -139,7 +139,8 @@ public release: earlier development happened in a private repository.
   line counts, include order, the geometry layer, the dependency direction and the
   curved-wall part of the boundary-condition map).
 - The suite counts are taken from the one committed full-suite record, `test/README.md`
-  (207 gate files), and the same numbers are quoted in the top-level READMEs.
+  (207 gate files at that revision); the top-level pages now link that record
+  instead of repeating its totals.
 - The public documentation no longer cites the untracked engineering record. The only
   pointer left is the documentation-map row that says the record is maintainer material and
   is not tracked; this restates the reference strip of the code, test and benchmark comments

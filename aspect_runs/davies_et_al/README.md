@@ -1,41 +1,59 @@
-# ASPECT counterpart runs for the 2-D annulus (Davies et al. 2022)
+# davies_et_al
 
-The scripts here produce and read the ASPECT side of the annulus cross-code
-comparison. They are the annulus siblings of `aspect_runs/realistic/` (the
-2-D realistic box): like that directory, nothing here is part of the solver
-build or the gate suite; the scripts are provenance for `benchmarks/results/`
-records.
+## Purpose
 
-- `extract_annulus_state.py` -- extract one ASPECT VTU frame of the
-  Davies et al. (2022) case-2.2 card (or its case-2.1 seeding leg) as the
-  **exact Q2 field** on the structured polar node grid, written as a small
-  HDF5 state file for `examples/import_annulus_aspect_state.jl`. ASPECT's
-  visualization output writes every Q2 cell as a 2 x 2 block of bilinear
-  sub-quads on the cell's nine Q2 nodes, i.e. a bilinear view of a quadratic
-  field; the extractor recovers the nine nodal values exactly, rebuilds the
-  `(r, phi)` grid, verifies the point cloud lands on it (measured recovery
-  error printed and stored as attributes), checks the seam is single-valued,
-  and reports the family-A wall Nusselt pair plus V_rms and mean T of the
-  exact Q2 field. For the refinement-4 mesh (3 072 cells) the grid is
-  33 radial x 384 angular nodes = the node cloud of QuaST's `16x192`
-  Q2-Q1-Q2 ring, so the import is a node transfer.
+The annulus sibling of `../realistic/extract_aspect_state.py`: one script that
+turns an ASPECT visualization frame of the Davies et al. (2022) case-2.2 card
+into an HDF5 state file for `examples/import_annulus_aspect_state.jl`, so both
+codes can start from the same ASPECT state. ASPECT writes each Q2 cell as a
+2 x 2 block of bilinear sub-quads on the cell's nine Q2 nodes; the extractor
+recovers those nine nodal values exactly, rebuilds the structured polar node
+grid, checks that every VTU point lands on it and that the seam is
+single-valued, and reports the family-A wall Nusselt pair and
+`V_rms`/mean `T` of the recovered field.
 
-  ```text
-  python extract_annulus_state.py --list --vtu <ASPECT output dir>
-  python extract_annulus_state.py --vtu <ASPECT output dir> --frame 41 \
-      --stats <raw ASPECT statistics> --out out_julia/annulus_import/asp_t3.h5 \
-      --cross-check
-  ```
+For the case-2.2 refinement-4 mesh (192 tangential x 16 radial = 3 072 cells)
+the recovered grid is 33 x 384 = 12 672 nodes, the node cloud of QuaST's
+16 x 192 Q2-Q1-Q2 ring, so the import is a node transfer rather than an
+interpolation.
 
-  `--cross-check` imports `class AspectSource` of `scripts/annulus_video.py`
-  (the delivered renderer's own VTU reader) and verifies that the renderer's
-  unique point cloud and this extractor's recovered nodal values agree bit for
-  bit on the frame -- the two parsers are deliberately duplicated (the
-  renderer is frozen and refactoring it would force a re-render proof) and
-  this is the pin that they cannot drift apart.
+## How to run
 
-- `case22_ref4/` / `case21_ref4/` (if present) -- the pinned ASPECT cards and
-  logs of the runs these frames come from; the frames used by the import
-  record live (untracked) under
-  `out_julia/annulus_video_v3/aspect_frames/solution/`, together with the raw
-  statistics table `out_julia/annulus_video_v3/logs/aspect/case22_statistics`.
+Run from the repository root; all inputs and the output are arguments:
+
+```text
+python aspect_runs/davies_et_al/extract_annulus_state.py \
+    --list --vtu <ASPECT output dir>
+python aspect_runs/davies_et_al/extract_annulus_state.py \
+    --vtu <ASPECT output dir> --frame 41 \
+    --stats <raw ASPECT statistics file> \
+    --out out_julia/annulus_import/asp_t3_state.h5 --cross-check
+```
+
+`--vtu` takes an ASPECT output directory or one VTU piece, `--frame` selects the
+frame, and `--r0`/`--r1` default to the benchmark radii `1.22`/`2.22`.
+`--cross-check` imports `class AspectSource` of `scripts/annulus_video.py` and
+verifies that the renderer's unique point cloud and this extractor's recovered
+values agree bit for bit on the frame.
+
+## What it produces
+
+One HDF5 file per frame with the datasets `/r`, `/phi`, `/T`, `/ux` and `/uy`
+and the attributes `R0`, `R1`, `cells_r`, `cells_t`, `t`, `frame`,
+`source_vtu_sha256`, the measured recovery residuals, duplicate spread and seam
+derivative jump, the family-A `field_nu_top`/`field_nu_bot`/`field_vrms`/
+`field_meanT` diagnostics and, with `--stats`, the matched ASPECT statistics
+row. The file is the input of `examples/import_annulus_aspect_state.jl`.
+
+## Provenance
+
+The input frames and statistics are untracked run outputs of the pinned ASPECT
+image. The import and the same-state comparison it feeds are recorded in
+[aspc-davies-case22_annulus-import-same-state.md](../../benchmarks/results/aspc-davies-case22_annulus-import-same-state.md).
+The script is original work under the repository's MIT licence.
+
+## Notes
+
+The extractor deliberately duplicates the VTU reading of the frozen
+`scripts/annulus_video.py` renderer instead of refactoring it; `--cross-check`
+is the pin that the two readers cannot drift apart.

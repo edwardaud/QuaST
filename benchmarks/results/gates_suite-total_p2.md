@@ -1,3 +1,9 @@
+## Status: superseded
+
+This is a historical record from the campaign tree at that revision.  The
+current suite record is [test/README.md](../../test/README.md); the 207-file / 142 227
+assertion numbers below are not current counts.
+
 # gates: full gate-suite totals on the final tree (batch P2 part 1)
 
 - **Quantity.** Full-suite totals: **TOKEN_SUITE**.  Identical to the P0 baseline

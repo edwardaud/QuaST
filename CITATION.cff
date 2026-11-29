@@ -20,13 +20,13 @@ authors:
   - alias: edwardaud
 version: 0.2.0
 # release date of the version recorded in CHANGELOG.md; move it to the tag date if
-# the annotated tag v0.1.0 is cut on a later day.
+# the annotated tag v0.2.0 is cut on a later day.
 date-released: "2026-11-26"
 url: "https://github.com/edwardaud/QuaST"
 repository-code: "https://github.com/edwardaud/QuaST"
 license: MIT
 # DOI placeholder: it stays commented out because a YAML comment is not metadata.
-# When the v0.1.0 tag is published as a GitHub release and Zenodo mints the DOI,
+# When the v0.2.0 tag is published as a GitHub release and Zenodo mints the DOI,
 # uncomment this block and put the version DOI in value (docs/paper/availability.md
 # carries the same placeholder and the steps that mint it).
 # identifiers:
