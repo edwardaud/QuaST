@@ -45,7 +45,13 @@ function Params(; Ra::Real=1.0e4, H::Real=0.0, H_half_life::Real=Inf,
                 eta_ref::Real=1.0,
                 maxwell_corotation::Symbol=:linear,
                 comp_B::Real=0.0,
-                deta_C::Real=1.0)
+                deta_C::Real=1.0,
+                top_thermal::Symbol=:fixed,
+                bot_thermal::Symbol=:fixed,
+                qwall_top::Real=0.0,
+                qwall_bot::Real=0.0,
+                robin_alpha_top::Real=0.0,
+                robin_alpha_bot::Real=0.0)
     eta_law in (:const, :expT, :expTz, :arrhenius, :tosi, :composite) ||
         throw(ArgumentError("eta_law must be :const, :expT, :expTz, " *
                             ":arrhenius, :tosi or :composite"))
@@ -315,6 +321,38 @@ function Params(; Ra::Real=1.0e4, H::Real=0.0, H_half_life::Real=Inf,
         throw(ArgumentError("comp_B must be finite, got $comp_B"))
     (isfinite(deta_C) && deta_C > 0.0) ||
         throw(ArgumentError("deta_C must be finite and > 0, got $deta_C"))
+    top_thermal in (:fixed, :flux, :robin) ||
+        throw(ArgumentError("top_thermal must be :fixed, :flux or :robin, " *
+                            "got :$top_thermal"))
+    bot_thermal in (:fixed, :flux, :robin) ||
+        throw(ArgumentError("bot_thermal must be :fixed, :flux or :robin, " *
+                            "got :$bot_thermal"))
+    isfinite(qwall_top) ||
+        throw(ArgumentError("qwall_top must be finite, got $qwall_top"))
+    isfinite(qwall_bot) ||
+        throw(ArgumentError("qwall_bot must be finite, got $qwall_bot"))
+    (isfinite(robin_alpha_top) && robin_alpha_top >= 0.0) ||
+        throw(ArgumentError("robin_alpha_top must be finite and >= 0, " *
+                            "got $robin_alpha_top"))
+    (isfinite(robin_alpha_bot) && robin_alpha_bot >= 0.0) ||
+        throw(ArgumentError("robin_alpha_bot must be finite and >= 0, " *
+                            "got $robin_alpha_bot"))
+    if top_thermal === :fixed && (qwall_top != 0.0 || robin_alpha_top != 0.0)
+        throw(ArgumentError("qwall_top / robin_alpha_top require " *
+                            "top_thermal = :flux or :robin (got top_thermal = :fixed)"))
+    end
+    if bot_thermal === :fixed && (qwall_bot != 0.0 || robin_alpha_bot != 0.0)
+        throw(ArgumentError("qwall_bot / robin_alpha_bot require " *
+                            "bot_thermal = :flux or :robin (got bot_thermal = :fixed)"))
+    end
+    if top_thermal === :flux && robin_alpha_top != 0.0
+        throw(ArgumentError("robin_alpha_top != 0 requires top_thermal = :robin " *
+                            "(got top_thermal = :flux)"))
+    end
+    if bot_thermal === :flux && robin_alpha_bot != 0.0
+        throw(ArgumentError("robin_alpha_bot != 0 requires bot_thermal = :robin " *
+                            "(got bot_thermal = :flux)"))
+    end
     Params(Float64(Ra), Float64(H), Float64(H_half_life), eta_law,
            Float64(deta_T),
            Float64(eta_b), Float64(eta_c), Float64(eta_E), Float64(eta_T0),
@@ -341,6 +379,8 @@ function Params(; Ra::Real=1.0e4, H::Real=0.0, H_half_life::Real=Inf,
            Float64(yield_c_grad), Float64(yield_mu_grad),
            Float64(weak_f), Float64(weak_eps_ref), Float64(weak_heal_time),
            weak_mode, NTuple{4,Symbol}(wall_bc), Float64(eta_ref),
-           maxwell_corotation, Float64(comp_B), Float64(deta_C))
+           maxwell_corotation, Float64(comp_B), Float64(deta_C),
+           top_thermal, bot_thermal, Float64(qwall_top), Float64(qwall_bot),
+           Float64(robin_alpha_top), Float64(robin_alpha_bot))
 end
 

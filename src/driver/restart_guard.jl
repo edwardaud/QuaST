@@ -68,6 +68,8 @@ const _RESTART_PHYSICS_KEYS = (
     # boundary conditions and wall data
     "bc", "wall_bc", "wall_u", "wall_un", "wall_t", "wall_tn",
     "Twall_top", "Twall_bot", "Twall_left", "Twall_right", "side_thermal",
+    "top_thermal", "bot_thermal", "qwall_top", "qwall_bot",
+    "robin_alpha_top", "robin_alpha_bot",
     # rheology: Tosi law, composite law, yielding, weakening, viscoelasticity
     "tosi_etaT", "tosi_etaZ", "tosi_eta_star", "tosi_sigma_y", "tosi_eta_init",
     "tosi_eta0", "tosi_eta_min", "tosi_eta_max", "tosi_z_is_depth",
@@ -220,6 +222,12 @@ function _run_config(pr::Params;
     run_config["eta_soft"] = pr.eta_soft
     run_config["Twall_top"] = pr.Twall_top
     run_config["Twall_bot"] = pr.Twall_bot
+    run_config["top_thermal"] = pr.top_thermal
+    run_config["bot_thermal"] = pr.bot_thermal
+    run_config["qwall_top"] = pr.qwall_top
+    run_config["qwall_bot"] = pr.qwall_bot
+    run_config["robin_alpha_top"] = pr.robin_alpha_top
+    run_config["robin_alpha_bot"] = pr.robin_alpha_bot
     run_config["rho_ref_weight"] = pr.rho_ref_weight
     run_config["compress_p"] = pr.compress_p
     run_config["compress_gamma"] = pr.compress_gamma

@@ -78,6 +78,10 @@ function _semquad_cbf_theta_flux_box!(sq::SemQuad, qt::Quadtree, pr::Params,
                                       kwargs...)
     wall in (:top, :bottom) ||
         throw(ArgumentError("wall must be :top or :bottom"))
+    wkind = wall === :top ? pr.top_thermal : pr.bot_thermal
+    if wkind !== :fixed
+        return _semquad_thermal_wall_flux(sq, pr, theta, wall)
+    end
     _, K, C, F = assemble_semquad_energy(sq, qt, pr, ux, uz; advection=advection,
                                          theta=theta, ev_field=ev_field, kwargs...)
     r = K * theta .+ C * theta .- F
@@ -118,6 +122,10 @@ function _semquad_cbf_theta_flux_mapped!(g::AbstractGeometry, sq::SemQuad,
                                          kwargs...)
     wall in (:top, :bottom) ||
         throw(ArgumentError("wall must be :top or :bottom"))
+    wkind = wall === :top ? pr.top_thermal : pr.bot_thermal
+    if wkind !== :fixed
+        return _semquad_thermal_wall_flux(sq, pr, theta, wall)
+    end
     _, K, C, F = assemble_semquad_energy(sq, qt, pr, ux, uz; advection=advection,
                                          theta=theta, ev_field=ev_field, kwargs...)
     r = K * theta .+ C * theta .- F

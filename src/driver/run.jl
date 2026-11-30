@@ -1,5 +1,50 @@
 
 
+# Stage U5: zero-overhead time binding for `(x, y, t)` boundary/field closures.
+# Standard 2-argument `(x, y)` closures return `false` here so `_bind_params_time`
+# is never entered and the historical `Params` struct is reused untouched.
+@inline _is_time_fn(::Nothing) = false
+@inline _is_time_fn(f::Function) = applicable(f, 0.0, 0.0, 0.0)
+
+function _has_time_dep_closures(pr::Params)
+    return _is_time_fn(pr.eta_multiplier) || _is_time_fn(pr.rho_multiplier) ||
+           any(_is_time_fn, pr.wall_u) || any(_is_time_fn, pr.wall_un) ||
+           any(_is_time_fn, pr.wall_t) || any(_is_time_fn, pr.wall_tn)
+end
+
+function _bind_params_time(pr::Params, t::Float64)
+    return Params(
+        pr.Ra, pr.H, pr.H_half_life, pr.eta_law,
+        pr.deta_T, pr.eta_b, pr.eta_c, pr.eta_E, pr.eta_T0,
+        pr.yield_c, pr.yield_phi, pr.yield_taumax,
+        pr.yield_eps_min, pr.yield_damper, pr.eta_const,
+        pr.eta_min, pr.eta_max, pr.bc, pr.supg,
+        pr.eta_soft, pr.div_penalty, pr.eta_custom,
+        _bind_time_fn(pr.eta_multiplier, t),
+        _bind_time_fn(pr.rho_multiplier, t),
+        pr.shear_modulus,
+        _bind_time_tuple(pr.wall_u, t),
+        _bind_time_tuple(pr.wall_un, t),
+        _bind_time_tuple(pr.wall_t, t),
+        _bind_time_tuple(pr.wall_tn, t),
+        pr.rho_heating, pr.rho_cp, pr.tosi, pr.Di,
+        pr.heating_adiabatic, pr.heating_dissipation,
+        pr.refstate, pr.rho_ref_weight,
+        pr.compress_p, pr.compress_gamma,
+        pr.Twall_top, pr.Twall_bot, pr.side_thermal,
+        pr.Twall_left, pr.Twall_right, pr.deviatoric,
+        pr.latent_L, pr.latent_mode,
+        pr.comp_Ad, pr.comp_Ed, pr.comp_Vd,
+        pr.comp_As, pr.comp_Es, pr.comp_Vs,
+        pr.comp_n, pr.comp_Tcut, pr.comp_eps_min, pr.comp_rule,
+        pr.yield_c_grad, pr.yield_mu_grad,
+        pr.weak_f, pr.weak_eps_ref, pr.weak_heal_time, pr.weak_mode,
+        pr.wall_bc, pr.eta_ref, pr.maxwell_corotation,
+        pr.comp_B, pr.deta_C,
+        pr.top_thermal, pr.bot_thermal, pr.qwall_top, pr.qwall_bot,
+        pr.robin_alpha_top, pr.robin_alpha_bot)
+end
+
 # The implementation body (everything from here to the end of the function was
 # the body of `run_semquad_simulation` before stage 0.5b1; the only change is
 # that `geom` is now a positional, concretely typed argument).
@@ -247,27 +292,6 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         throw(ArgumentError("pic_div_factor must be > 1"))
     pic_mode in (:picard, :newton) ||
         throw(ArgumentError("pic_mode must be :picard or :newton"))
-    # The per-step Newton path builds its viscosity from the raw law plus the 2a
-    # viscoelastic softening; it does not apply `Params.eta_multiplier` (a weak
-    # zone, or any other multiplicative modification of the law).  A run that asks
-    # for both would therefore solve a *different* viscosity than the Picard path
-    # with the same card -- a wrong answer with no error.  Refuse instead.  The
-    (pic_mode !== :newton || pr.eta_multiplier === nothing) ||
-        throw(ArgumentError("pic_mode=:newton does not apply Params.eta_multiplier " *
-                            "(the per-step Newton builds its viscosity from the raw " *
-                            "law plus the viscoelastic softening only), so a run with " *
-                            "both would differ from the Picard path with the same " *
-                            "card.  Use pic_mode=:picard, or drop eta_multiplier."))
-    # G257: same gap for the Rayleigh-number reference viscosity.  The Newton
-    # path builds its viscosity from the raw law; applying eta_ref only on the
-    # Picard path would make the two paths solve different problems.
-    (pic_mode !== :newton || pr.eta_ref == 1.0) ||
-        throw(ArgumentError("pic_mode=:newton does not apply Params.eta_ref " *
-                            "(the per-step Newton builds its viscosity from the " *
-                            "raw law, without the eta/eta_ref normalisation), so " *
-                            "a run with both would differ from the Picard path " *
-                            "with the same card.  Use pic_mode=:picard, or set " *
-                            "eta_ref = 1.0."))
     # BC stage 1/2/3: the per-step Newton solves the Stokes system with `bc`
     # only (`semquad_step_newton`), so every per-wall field is silently ignored
     # there.  For `wall_bc` that is a *wrong answer* once an `:open` wall (or a
@@ -307,16 +331,12 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
     newton_geo_safety >= 0.0 ||
         throw(ArgumentError("newton_geo_safety must be >= 0"))
     if pic_mode === :newton
-        # The per-step Newton's Jacobian is the Boussinesq system with a
-        # temperature-, strain-rate- and (optionally) pressure- and
-        # weakening-dependent viscosity, the phase-transition buoyancy and the
-        # latent heat (apparent heat capacity + advective source).  The
-        # Drucker-Prager plastic branch is supported through its `Kp` pressure
-        # block and the `deta/dchi` weakening block;
-        # the TALA/ALA reference state (weighted buoyancy), compressible
-        # momentum and the CBF diagnostics still add terms it does not
-        # linearise, so they are rejected instead of silently degrading the
-        # Newton to a Picard iteration.
+        # Stage U5: the per-step Newton path supports `linear=:direct`,
+        # `linear=:mg` (matrix-free Newton-Krylov + GMG), and `linear=:auto`,
+        # on both `CartesianBox` and mapped geometries (including PolarAnnulus),
+        # with `Params.eta_ref` and `Params.eta_multiplier` applied through the
+        # exact chain rule.  TALA/ALA reference states, compressible momentum,
+        # `nu_cbf`, and non-direct/non-MG linear paths stay refused explicitly.
         pr.refstate === nothing ||
             throw(ArgumentError("pic_mode=:newton does not support a " *
                                 "reference state (TALA/ALA buoyancy)"))
@@ -326,12 +346,9 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         nu_cbf &&
             throw(ArgumentError("pic_mode=:newton does not support nu_cbf " *
                                 "(the EV field of the step is internal)"))
-        linear === :direct ||
-            throw(ArgumentError("pic_mode=:newton requires linear=:direct " *
-                                "explicitly: the library default is :auto, " *
-                                "which may resolve to :mg, while Newton needs " *
-                                "one direct saddle factorisation per " *
-                                "iteration.  Pass linear=:direct."))
+        (linear === :direct || linear === :mg || linear === :auto) ||
+            throw(ArgumentError("pic_mode=:newton supports linear=:direct, " *
+                                "linear=:mg or linear=:auto (got linear=:$linear)"))
     end
     max_leaves >= 1 || throw(ArgumentError("max_leaves must be >= 1"))
     # These three switches decide which physics the run advances; they are
@@ -402,12 +419,6 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                 "stage 0 (a geometry that declares logical-x a " *
                                 "physical symmetry would lift it).  Pass " *
                                 "symmetry=:none."))
-        pic_mode === :picard ||
-            throw(ArgumentError("a mapped geometry ($gname) supports " *
-                                "pic_mode=:picard only in stage 0 cut 5: the " *
-                                "mapped Newton tangent is implemented additively " *
-                                "in cut 3 but has no mapped gate (cut-3 design " *
-                                "entry C9).  Pass pic_mode=:picard."))
         (top_wall_level == 0 && hotspot_weight == 0.0 &&
          hotspot_min_level == 0 && !zero_side_eta) ||
             throw(ArgumentError("a mapped geometry ($gname) does not support " *
@@ -640,8 +651,8 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         x = sq.coords[gid][1]
         y = sq.coords[gid][2]
         h = geom isa CartesianBox ? y : height(geom, x, y)
-        wall = h <= 1.0e-14 ? pr.Twall_bot :
-               (h >= 1.0 - 1.0e-14 ? pr.Twall_top : NaN)
+        wall = (h <= 1.0e-14 && pr.bot_thermal === :fixed) ? pr.Twall_bot :
+               ((h >= 1.0 - 1.0e-14 && pr.top_thermal === :fixed) ? pr.Twall_top : NaN)
         isnan(wall) && continue
         target = wall - semquad_base_T(pr, geom, x, y)
         if target == 0.0 && abs(theta0[gid]) > 1.0e-12
@@ -660,9 +671,11 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
     # `cooldown`.
     # Standard Boussinesq walls have `Twall - base_T == 0` identically; keep the
     # historical `zero_walls=true` path bit-for-bit there, and preserve nonzero
-    # wall targets (`Twall - base_T`, e.g. with a reference state or custom wall
-    # temperatures) across `initial_refine` and in-loop AMR passes.
-    zero_walls_theta = (pr.refstate === nothing && pr.Twall_bot == 1.0 &&
+    # wall targets (`Twall - base_T`, e.g. with a reference state, custom wall
+    # temperatures, or `:flux`/`:robin` walls) across `initial_refine` and
+    # in-loop AMR passes.
+    zero_walls_theta = (pr.refstate === nothing && pr.bot_thermal === :fixed &&
+                        pr.top_thermal === :fixed && pr.Twall_bot == 1.0 &&
                         pr.Twall_top == 0.0)
     cooldown_state = AmrCooldown()
     if restart === nothing
@@ -781,8 +794,8 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                     x = ss2.su.coords[gid][1]
                     y = ss2.su.coords[gid][2]
                     h = geom isa CartesianBox ? y : height(geom, x, y)
-                    wall = h <= 1.0e-14 ? pr.Twall_bot :
-                           (h >= 1.0 - 1.0e-14 ? pr.Twall_top : NaN)
+                    wall = (h <= 1.0e-14 && pr.bot_thermal === :fixed) ? pr.Twall_bot :
+                           ((h >= 1.0 - 1.0e-14 && pr.top_thermal === :fixed) ? pr.Twall_top : NaN)
                     isnan(wall) && continue
                     target = wall - semquad_base_T(pr, geom, x, y)
                     target == 0.0 && (theta[gid] = 0.0)
@@ -1034,8 +1047,11 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
     # nothing is logged, so the default path stays bit-identical.
     eta_ref_reported = Ref(false)
     run_ctx = current_context()
+    has_tdep = _has_time_dep_closures(pr)
+    pr_step = pr
 
-    function solve_flow!(; stokes_scaling::Symbol=:none)
+    function solve_flow!(; stokes_scaling::Symbol=:none, t_eval::Float64=t)
+        pr_loc = has_tdep ? _bind_params_time(pr, t_eval) : pr
         leaves = Set(sq.leaves)
         th = theta
         Tfun = (x, y) -> _semquad_eval_at(sq, th, x, y, leaves)
@@ -1148,9 +1164,9 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         # Weak-zone hook: one multiplicative factor on whatever the law returned,
         # so no law has to know about it.  `nothing` (the default) leaves the
         # closure untouched, bit for bit.
-        if pr.eta_multiplier !== nothing
+        if pr_loc.eta_multiplier !== nothing
             base_eta = eta_fun
-            mulf = pr.eta_multiplier
+            mulf = pr_loc.eta_multiplier
             eta_fun = (x, y) -> base_eta(x, y) * mulf(x, y)
         end
         # Stage U2: compositional viscosity factor `prod_m deta_C_m^(C_m(x,y))`.
@@ -1237,7 +1253,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                 s
             end
         end
-        fx, fz = _semquad_buoyancy_load(pr, geom, Tfun, phases;
+        fx, fz = _semquad_buoyancy_load(pr_loc, geom, Tfun, phases;
                                         comp_buoy=comp_buoy_fn)
         # Keep the viscosity closure of the state this solve *used*, so the
         # Stokes-failure diagnostic can report the eta range without rebuilding
@@ -1247,19 +1263,19 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         u, pp, _, _, _ = solve_semquad_stokes_var(ss, qt, eta_fun,
                                                   fx, fz,
                                                   (x, y) -> 0.0, (x, y) -> 0.0;
-                                                  mass_rho=mass_rho_fun(pr),
+                                                  mass_rho=mass_rho_fun(pr_loc),
                                                   mass_form=mass_form,
-                                                  mass_drho=mass_drho_fun(pr),
-                                                  mass_rho_mult=pr.rho_multiplier,
-                                                  compress_block=compress_block_fun(ss, qt, pr),
-                                                  deviatoric=pr.deviatoric,
+                                                  mass_drho=mass_drho_fun(pr_loc),
+                                                  mass_rho_mult=pr_loc.rho_multiplier,
+                                                  compress_block=compress_block_fun(ss, qt, pr_loc),
+                                                  deviatoric=pr_loc.deviatoric,
                                                   elastic_stress=elastic_stress,
-                                                  bc=pr.bc, linear=linear,
-                                                  wall_bc=pr.wall_bc,
-                                                  wall_u=pr.wall_u,
-                                                  wall_un=pr.wall_un,
-                                                  wall_t=pr.wall_t,
-                                                  wall_tn=pr.wall_tn,
+                                                  bc=pr_loc.bc, linear=linear,
+                                                  wall_bc=pr_loc.wall_bc,
+                                                  wall_u=pr_loc.wall_u,
+                                                  wall_un=pr_loc.wall_un,
+                                                  wall_t=pr_loc.wall_t,
+                                                  wall_tn=pr_loc.wall_tn,
                                                   stokes_scaling=stokes_scaling,
                                                   auto_fallback_tol=stokes_tol,
                                                   stokes_accept_tol=stokes_tol,
@@ -1313,8 +1329,8 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         # viscosity the Stokes solve used; using the end-of-step theta would mix
         # a new temperature with an old velocity and break Ra*W = U.
         tp = profile_steps ? time_ns() : 0
-        W_last, U_last = semquad_work_dissipation(sq, qt, pr, th, ux, uz, eta_fun;
-                                                  rho_multiplier=pr.rho_multiplier)
+        W_last, U_last = semquad_work_dissipation(sq, qt, pr_loc, th, ux, uz, eta_fun;
+                                                  rho_multiplier=pr_loc.rho_multiplier)
         profile_steps && (work_ns[] = time_ns() - tp)
         bal_last = (pr.Ra * W_last - U_last) /
                    max(abs(pr.Ra * W_last), abs(U_last), 1.0e-300)
@@ -1338,57 +1354,111 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
     # `newton_make_eta_law` is the raw law; the public factory below adds the 2a
     # softening when `shear_modulus > 0` (the Newton residual must be assembled
     # with `eta_eff`, like the Picard sweeps it continues from).
+    function _newton_scale_eta_factory(mk, scale_fn::Function)
+        eta0 = mk[1]; dT0 = mk[2]; de0 = mk[3]
+        eta_s = (x, y) -> eta0(x, y) * scale_fn(x, y)
+        dT_s = dT0 === nothing ? nothing : ((x, y) -> dT0(x, y) * scale_fn(x, y))
+        de_s = de0 === nothing ? nothing : ((x, y, ed) -> de0(x, y, ed) * scale_fn(x, y))
+        if length(mk) <= 3
+            return eta_s, dT_s, de_s
+        end
+        dp0 = mk[4]
+        dp_s = dp0 === nothing ? nothing : ((x, y, ed, pq) -> dp0(x, y, ed, pq) * scale_fn(x, y))
+        if length(mk) == 4
+            return eta_s, dT_s, de_s, dp_s
+        end
+        dc0 = mk[5]
+        dc_s = dc0 === nothing ? nothing : ((x, y, ed) -> dc0(x, y, ed) * scale_fn(x, y))
+        return eta_s, dT_s, de_s, dp_s, dc_s
+    end
+
     function newton_make_eta_law(th::Vector{Float64}, ufull::Vector{Float64},
-                                 pfull::Union{Nothing,Vector{Float64}}=nothing)
+                                 pfull::Union{Nothing,Vector{Float64}}=nothing,
+                                 chi_v::Union{Nothing,Vector{Float64}}=nothing)
         lvs = Set(sq.leaves)
         Nn = sq.N
         uxv = ufull[1:Nn]
         uzv = ufull[(Nn + 1):(2Nn)]
-        T_at(x, y) = Tbar(y, pr.H) + _semquad_eval_at(sq, th, x, y, lvs)
+        if geom isa CartesianBox
+            T_at = (x, y) -> Tbar(y, pr.H) + _semquad_eval_at(sq, th, x, y, lvs)
+            h_at = (x, y) -> y
+        else
+            g_loc = geom
+            T_at = (x, y) -> semquad_base_T(pr, g_loc, x, y) +
+                             _semquad_eval_at(sq, th, x, y, lvs)
+            h_at = (x, y) -> height(g_loc, x, y)
+        end
         ed_at(x, y) = semquad_strain_rate_at(sq, uxv, uzv, x, y, lvs)
-        if pr.eta_law === :composite
-            eta_f = (x, y) -> eta_composite_at(T_at(x, y), ed_at(x, y), y, pr)[1]
-            dT_f = (x, y) -> deta_composite_at(T_at(x, y), ed_at(x, y), y, pr)[1]
-            de_f = (x, y, ed) -> deta_composite_at(T_at(x, y), ed, y, pr)[2]
-            return eta_f, dT_f, de_f
+        mk = if pr.eta_law === :composite
+            eta_f = (x, y) -> eta_composite_at(T_at(x, y), ed_at(x, y), h_at(x, y), pr)[1]
+            dT_f = (x, y) -> deta_composite_at(T_at(x, y), ed_at(x, y), h_at(x, y), pr)[1]
+            de_f = (x, y, ed) -> deta_composite_at(T_at(x, y), ed, h_at(x, y), pr)[2]
+            (eta_f, dT_f, de_f)
         elseif pr.eta_law === :tosi
-            eta_f = (x, y) -> semquad_eta_tosi(T_at(x, y), ed_at(x, y), y,
+            eta_f = (x, y) -> semquad_eta_tosi(T_at(x, y), ed_at(x, y), h_at(x, y),
                                                pr.tosi)[1]
-            dT_f = (x, y) -> semquad_deta_tosi(T_at(x, y), ed_at(x, y), y,
+            dT_f = (x, y) -> semquad_deta_tosi(T_at(x, y), ed_at(x, y), h_at(x, y),
                                                pr.tosi)[2]
-            de_f = (x, y, ed) -> semquad_deta_tosi(T_at(x, y), ed, y, pr.tosi)[1]
-            return eta_f, dT_f, de_f
+            de_f = (x, y, ed) -> semquad_deta_tosi(T_at(x, y), ed, h_at(x, y), pr.tosi)[1]
+            (eta_f, dT_f, de_f)
         elseif yield_active(pr)
             p_at = (x, y) -> pfull === nothing ? 0.0 :
                              _semquad_eval_at(ss.sp, pfull, x, y, lvs)
-            c_at = chi === nothing ? ((x, y) -> 0.0) :
-                    ((x, y) -> _semquad_eval_at(sq, chi, x, y, lvs))
-            eta_f = (x, y) -> semquad_visco_plastic_eta(T_at(x, y), y,
+            chi_use = chi_v === nothing ? chi : chi_v
+            c_at = chi_use === nothing ? ((x, y) -> 0.0) :
+                    ((x, y) -> _semquad_eval_at(sq, chi_use, x, y, lvs))
+            eta_f = (x, y) -> semquad_visco_plastic_eta(T_at(x, y), h_at(x, y),
                                                         ed_at(x, y), p_at(x, y),
                                                         c_at(x, y), pr)
-            dT_f = (x, y) -> semquad_dp_deta_T(T_at(x, y), y, ed_at(x, y),
+            dT_f = (x, y) -> semquad_dp_deta_T(T_at(x, y), h_at(x, y), ed_at(x, y),
                                                p_at(x, y), c_at(x, y), pr)
-            de_f = (x, y, ed) -> semquad_deta_dp_eps(T_at(x, y), y, ed,
+            de_f = (x, y, ed) -> semquad_deta_dp_eps(T_at(x, y), h_at(x, y), ed,
                                                      p_at(x, y), c_at(x, y), pr)
-            dp_f = (x, y, ed, pq) -> semquad_deta_dp(T_at(x, y), y, ed, pq,
+            dp_f = (x, y, ed, pq) -> semquad_deta_dp(T_at(x, y), h_at(x, y), ed, pq,
                                                      c_at(x, y), pr)
             # The chi-derivative block is assembled on the *state's* pressure
             # (the closure above), so it takes only (x, y, edot).
-            dchi_f = (x, y, ed) -> semquad_deta_chi(T_at(x, y), y, ed,
+            dchi_f = (x, y, ed) -> semquad_deta_chi(T_at(x, y), h_at(x, y), ed,
                                                     p_at(x, y), c_at(x, y), pr)
-            return eta_f, dT_f, de_f, dp_f, dchi_f
+            (eta_f, dT_f, de_f, dp_f, dchi_f)
+        else
+            eta_f = (x, y) -> eta_at(T_at(x, y), h_at(x, y), pr)[1]
+            dT_f = (x, y) -> deta_dT_at(T_at(x, y), h_at(x, y), pr)
+            (eta_f, dT_f, nothing)
         end
-        eta_f = (x, y) -> eta_at(T_at(x, y), y, pr)[1]
-        dT_f = (x, y) -> deta_dT_at(T_at(x, y), y, pr)
-        return eta_f, dT_f, nothing
+        has_mul = pr_step.eta_multiplier !== nothing
+        has_ceta = comp_eta_active && comp_fields !== nothing
+        has_ref = pr_step.eta_ref != 1.0
+        if has_mul || has_ceta || has_ref
+            mulf = pr_step.eta_multiplier
+            cf_eta = comp_fields
+            ldc = log_deta_C_vec
+            inv_ref = 1.0 / pr_step.eta_ref
+            scale_fn = (x, y) -> begin
+                s = inv_ref
+                mulf === nothing || (s *= mulf(x, y))
+                if has_ceta
+                    exponent = 0.0
+                    @inbounds for m in eachindex(ldc)
+                        ldc[m] == 0.0 && continue
+                        exponent += ldc[m] * _semquad_eval_at(sq, cf_eta[m], x, y, lvs)
+                    end
+                    s *= exp(exponent)
+                end
+                s
+            end
+            mk = _newton_scale_eta_factory(mk, scale_fn)
+        end
+        return mk
     end
 
     # 2a softening for the Newton path: `eta_eff = 1/(1/eta + 1/(G dt))`, with the
     # chain rule on every derivative closure (see `_ve_soften_eta_factory`).
     # `G = 0` returns the raw law unchanged, bit for bit.
     function newton_make_eta(th::Vector{Float64}, ufull::Vector{Float64},
-                             pfull::Union{Nothing,Vector{Float64}}=nothing)
-        mk = newton_make_eta_law(th, ufull, pfull)
+                             pfull::Union{Nothing,Vector{Float64}}=nothing,
+                             chi_v::Union{Nothing,Vector{Float64}}=nothing)
+        mk = newton_make_eta_law(th, ufull, pfull, chi_v)
         return _ve_soften_eta_factory(mk, pr.shear_modulus, dt)
     end
 
@@ -1464,7 +1534,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                 copyto!(pv_saved, pv)
             end
             pic_diag && (run_ctx.eta_clamp[] = 0; run_ctx.eta_calls[] = 0)
-            solve_flow!(stokes_scaling=stokes_scaling)
+            solve_flow!(stokes_scaling=stokes_scaling, t_eval=t + dt)
             # The solve wrote the `LAST_SEMSTOKES_*` out-parameters; snapshot
             # them before the outcome block below reads them.
             snapshot!(diag)
@@ -1559,16 +1629,31 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                 # and it is frozen with the load for the step, exactly like the
                 # load itself; the stiffness inside the Newton uses the softened
                 # `newton_make_eta`, so this is the same backward-Euler split.
-                ve_elastic = if pr.shear_modulus > 0.0
+                pr_step = has_tdep ? _bind_params_time(pr, t + dt) : pr
+                ve_elastic = if pr_step.shear_modulus > 0.0
                     eta_mat = newton_make_eta_law(theta_iter, vcat(ux, uz),
                                                   pv)[1]
                     maxwell_force_stress(txx, tyy, txy,
                                          _nodal_eta(eta_mat, sq), dt,
-                                         pr.shear_modulus)
+                                         pr_step.shear_modulus)
                 else
                     nothing
                 end
-                nrs = semquad_step_newton(ss, qt, pr, theta_prev, theta_iter,
+                newton_comp_buoy = nothing
+                if comp_buoy_active && comp_fields !== nothing
+                    cf_nb = comp_fields
+                    cbv_n = comp_B_vec
+                    lvs_n = Set(sq.leaves)
+                    newton_comp_buoy = (x, y) -> begin
+                        s = 0.0
+                        @inbounds for m in eachindex(cbv_n)
+                            cbv_n[m] == 0.0 && continue
+                            s += cbv_n[m] * _semquad_eval_at(sq, cf_nb[m], x, y, lvs_n)
+                        end
+                        s
+                    end
+                end
+                nrs = semquad_step_newton(ss, qt, pr_step, theta_prev, theta_iter,
                                           ux, uz, pv, newton_make_eta;
                                           dt=dt, dt_prev=dt_prev,
                                           firststep=(step == 0),
@@ -1583,8 +1668,16 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                           phases=phases,
                                           latent_scheme=latent_scheme,
                                           elastic_stress=ve_elastic,
+                                          comp_buoy=newton_comp_buoy,
                                           chi=chi_iter, chi_n=chi,
                                           chi_nm1=chi_prev,
+                                          linear=linear,
+                                          mg_threads=mg_threads,
+                                          mg_vel_solver=mg_vel_solver,
+                                          mg_smoothing=mg_smoothing,
+                                          mg_omega=mg_omega,
+                                          mg_pressure_eta_tol=mg_pressure_eta_tol,
+                                          mg_tol=mg_tol,
                                           verbose=verbose)
                 # The per-step Newton is the last solver-side call before the
                 # residual below is read; snapshot after it, so that read cannot
@@ -1888,13 +1981,14 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                 # `Twall - base_T` target so curved-wall interpolation leaves
                 # zero boundary drift (leave `theta_prev` as transferred so a
                 # cold-started first step keeps its true previous level).
+                # Non-Dirichlet (`:flux`/`:robin`) walls are left untouched.
                 for gid in 1:sq.N
                     x = sq.coords[gid][1]
                     y = sq.coords[gid][2]
                     h = geom isa CartesianBox ? y : height(geom, x, y)
-                    if h <= 1.0e-14
+                    if h <= 1.0e-14 && pr.bot_thermal === :fixed
                         theta[gid] = pr.Twall_bot - semquad_base_T(pr, geom, x, y)
-                    elseif h >= 1.0 - 1.0e-14
+                    elseif h >= 1.0 - 1.0e-14 && pr.top_thermal === :fixed
                         theta[gid] = pr.Twall_top - semquad_base_T(pr, geom, x, y)
                     end
                 end
@@ -2000,7 +2094,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
     # (see `save_semquad_state(velocity_stale=...)`).
     final_velocity_stale = velocity_stale
     if velocity_stale && step > 0
-        solve_flow!(stokes_scaling=stokes_scaling)
+        solve_flow!(stokes_scaling=stokes_scaling, t_eval=t)
         # Keep the invariant that every `solve_flow!` is followed by a fresh
         # snapshot even though this stage's driver reads no diagnostic after
         # this solve (the `RunState` follow-up will).

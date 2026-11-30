@@ -134,6 +134,7 @@ include("stokes/krylov.jl")
 include("stokes/assembly.jl")
 include("stokes/kop.jl")
 include("stokes/apply.jl")
+include("stokes/kgeo_mf.jl")
 include("stokes/diag.jl")
 include("stokes/solve_const.jl")
 include("stokes/assembly_var.jl")
@@ -293,6 +294,8 @@ export GLLRule, gll_rule, gauss_legendre, legendre_with_derivs,
        AbstractSemQuadKOp, SemQuadKOp, SemQuadKOpMapped, SemQuadKWork,
        semquad_kop, semquad_eta_field, semquad_eta_contrast,
        semquad_choose_linear, semquad_apply_K!, semquad_apply_Kred!,
+       SemQuadKGeoData, semquad_kgeo_data, semquad_apply_Kgeo!,
+       semquad_apply_Ktan_red!,
        semquad_gradient_jump, semquad_velocity_jump, semquad_combined_jump,
        semquad_step_newton, blend_field, picard_diverging, picard_adapt_relax,
        empty_semquad_geometry_cache!, semquad_geometry_cache_stats,
@@ -414,7 +417,9 @@ const API_TIERS = (
         :semquad_ev_field, :AbstractSemQuadKOp, :SemQuadKOp,
         :SemQuadKOpMapped, :SemQuadKWork, :semquad_kop, :semquad_eta_field,
         :semquad_eta_contrast, :semquad_choose_linear, :semquad_apply_K!,
-        :semquad_apply_Kred!, :semquad_gradient_jump, :semquad_velocity_jump,
+        :semquad_apply_Kred!, :SemQuadKGeoData, :semquad_kgeo_data,
+        :semquad_apply_Kgeo!, :semquad_apply_Ktan_red!,
+        :semquad_gradient_jump, :semquad_velocity_jump,
         :semquad_combined_jump, :semquad_step_newton, :blend_field,
         :picard_diverging, :picard_adapt_relax,
         :empty_semquad_geometry_cache!, :semquad_geometry_cache_stats,

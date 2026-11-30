@@ -90,17 +90,46 @@ function solve_semquad_energy(sq::SemQuad, qt::Quadtree, pr::Params,
     side_fixed = pr.side_thermal === :fixed
     side_fixed && flux_side !== nothing &&
         throw(ArgumentError("side_thermal=:fixed and flux_side are exclusive"))
+    flux_top !== nothing && pr.top_thermal !== :fixed &&
+        throw(ArgumentError("flux_top keyword cannot be combined with " *
+                            "Params.top_thermal = :$(pr.top_thermal)"))
+    flux_bot !== nothing && pr.bot_thermal !== :fixed &&
+        throw(ArgumentError("flux_bot keyword cannot be combined with " *
+                            "Params.bot_thermal = :$(pr.bot_thermal)"))
     _semquad_energy_fixed!(fixed, sq, pr, flux_top, flux_bot, side_fixed)
+    f_copied = false
     if flux_top !== nothing || flux_bot !== nothing
         flux_top !== nothing && flux_bot !== nothing &&
             throw(ArgumentError("at least one wall must keep a Dirichlet condition; " *
                                 "two flux walls leave theta undetermined"))
         F = copy(F)
+        f_copied = true
         flux_top === nothing || _add_semquad_wall_flux!(F, sq, qt, flux_top, :top)
         flux_bot === nothing || _add_semquad_wall_flux!(F, sq, qt, flux_bot, :bottom)
     end
+    if pr.top_thermal !== :fixed || pr.bot_thermal !== :fixed
+        top_pinned = pr.top_thermal === :fixed ||
+                     (pr.top_thermal === :robin && pr.robin_alpha_top > 0.0)
+        bot_pinned = pr.bot_thermal === :fixed ||
+                     (pr.bot_thermal === :robin && pr.robin_alpha_bot > 0.0)
+        if !top_pinned && !bot_pinned && !side_fixed &&
+           (!isfinite(dt) || dt <= 0.0 || dt >= 1.0e20)
+            throw(ArgumentError("steady all-Neumann energy problem (both top_thermal " *
+                                "and bot_thermal are :flux with zero Robin transfer " *
+                                "and no Dirichlet walls) is singular; use a finite " *
+                                "transient dt or pin at least one wall with :fixed " *
+                                "or :robin (robin_alpha > 0)"))
+        end
+        f_copied || (F = copy(F))
+        if pr.top_thermal !== :fixed
+            K, F = _add_semquad_thermal_bc!(K, F, sq, qt, pr, :top)
+        end
+        if pr.bot_thermal !== :fixed
+            K, F = _add_semquad_thermal_bc!(K, F, sq, qt, pr, :bottom)
+        end
+    end
     cons = semquad_constraints(sq, qt)
-    u0, Cfree, _ = _affine_constraint(sq.N, cons, fixed)
+    u0, Cfree, free = _affine_constraint(sq.N, cons, fixed)
 
     if firststep
         A = (1.0 / dt) * M + K + C
@@ -123,8 +152,8 @@ function solve_semquad_energy(sq::SemQuad, qt::Quadtree, pr::Params,
     if return_parts
         # `ca`/`cb`/`cc` are the mass coefficients of `A` and of `rhs` in units
         # of 1/dt: A = ca*M + K + C and rhs carries cb*M*theta (+ -cc*M*theta_prev).
-        return (M=M, K=K, C=C, F=F, A=A, rhs=rhs, u0=u0, Cfree=Cfree, Ar=Ar,
-                ca=ca, cb=cb, cc=cc, firststep=firststep,
+        return (M=M, K=K, C=C, F=F, A=A, rhs=rhs, u0=u0, Cfree=Cfree, free=free,
+                Ar=Ar, ca=ca, cb=cb, cc=cc, firststep=firststep,
                 ev_field=ev_out_used)
     end
     br = Cfree' * (rhs - A * u0)

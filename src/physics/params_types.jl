@@ -75,10 +75,21 @@ rescale them too.
 field range, the interior Rayleigh number, and -- when the card supplies its
 scale set -- the physical reference viscosity in Pa s) once at the first flow
 solve and once at the end of the run, whenever `eta_ref != 1`.  The default
-1.0 logs nothing.  The normalisation belongs to the Picard time-stepping path
-only: `pic_mode = :newton` builds its viscosity from the
-raw law and therefore **refuse** `eta_ref != 1` rather than solve a different
-problem silently.
+1.0 logs nothing.  Both `pic_mode = :picard` and `pic_mode = :newton` apply
+`eta_ref`, `eta_multiplier`, and `rho_multiplier` consistently.
+
+**Time-dependent boundary and field closures.**  Any function passed to
+`wall_u`, `wall_un`, `wall_t`, `wall_tn`, `eta_multiplier`, or `rho_multiplier`
+may take either `(x, y)` (time-independent, zero overhead) or `(x, y, t)`
+(evaluated at the step's physical time `t + dt` by `run_semquad_simulation`, or
+at keyword `t` by `solve_semquad_stokes_var`).
+
+**Neumann and Robin thermal boundary conditions.**  `top_thermal` and
+`bot_thermal` select the thermal boundary condition on the top/outer and
+bottom/inner walls: `:fixed` (Dirichlet `T = Twall_*`, default), `:flux`
+(prescribed outward normal heat flux `-dT/dn = qwall_*`, positive outward,
+negative inward), or `:robin` (`-dT/dn = robin_alpha_* * (T - Twall_*) + qwall_*`,
+with `robin_alpha_* >= 0`).
 """
 struct Params
     Ra::Float64
@@ -270,5 +281,15 @@ struct Params
     #   `deta_C^C` (`exp(C * log(deta_C))`).  Default `1.0` disables coupling.
     comp_B::Float64
     deta_C::Float64
+    # Top/outer and bottom/inner thermal boundary conditions (Stage U5):
+    # `:fixed` (Dirichlet T = Twall_*, default), `:flux` (prescribed outward
+    # normal heat flux -dT/dn = qwall_*), or `:robin` (Newton cooling
+    # -dT/dn = robin_alpha_* * (T - Twall_*) + qwall_* with robin_alpha_* >= 0).
+    top_thermal::Symbol
+    bot_thermal::Symbol
+    qwall_top::Float64
+    qwall_bot::Float64
+    robin_alpha_top::Float64
+    robin_alpha_bot::Float64
 end
 

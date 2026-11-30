@@ -84,19 +84,24 @@ end
     @test LAST_SEMSTOKES_AUTO_CHOICE[].choice === :none
     @test r_d2.theta == r_dir.theta
 
-    # ---- (d) Newton requires the direct path, named in the message ----------
+    # ---- (d) Stage U5: Newton now supports :auto, :mg and :direct (refuses
+    #          unsupported :schur_cg / :lagged) -------------------------------
     err = try
-        _g230_run(qt2, 2; maxsteps=1, pic_mode=:newton)
+        _g230_run(qt2, 2; maxsteps=1, linear=:schur_cg, pic_mode=:newton)
         nothing
     catch e
         e
     end
     @test err isa ArgumentError
-    @test occursin("pic_mode=:newton requires linear=:direct",
+    @test occursin("pic_mode=:newton supports linear=:direct, linear=:mg or linear=:auto",
                    sprint(showerror, err))
+    rn_auto = _g230_run(qt2, 2; maxsteps=1, pic_mode=:newton, newton_maxit=3)
+    @test rn_auto.steps == 1
+    @test all(isfinite, rn_auto.theta)
     rn = _g230_run(qt2, 2; maxsteps=1, linear=:direct, pic_mode=:newton,
                    newton_maxit=3)
     @test rn.steps == 1
     @test all(isfinite, rn.theta)
+    @test maximum(abs, rn_auto.theta .- rn.theta) < 1.0e-12
     @test LAST_SEMSTOKES_AUTO_CHOICE[].choice === :none
 end

@@ -1,0 +1,534 @@
+# ============================================================================
+# Stage U5: Matrix-free strain-rate tangent (Kgeo) and Drucker-Prager pressure
+# tangent (Kp) operators for Newton-Krylov + GMG (Fraters et al. 2019).
+# ============================================================================
+#
+# For a strain-rate- and/or pressure-dependent viscosity eta(T, edot, p), the
+# velocity block of the Newton Jacobian is
+#
+#     K_tan(s) = K(eta) + s * K_geo(u, deta/dedot),
+#
+# where K_geo = sum_q w * gc_q * T_q * T_q', with
+#     gc_q = d_a * (deta/dedot)_q / edot_q,
+#     d_a  = spd_factor(eta_q, deta_q, edot_q, e_xx, e_zz, e_xz; safety)
+#            (Fraters et al. 2019, GJI 218:873-894),
+# and T_q v = e_xx dv_x/dx + e_zz dv_z/dz + e_xz (dv_x/dy + dv_z/dx).
+#
+# Rather than assembling sparse K_geo and K_p (and direct-factorising the
+# saddle), this module stores the compact per-quadrature-point tangent data
+# (4 floats per Gauss point) and applies K_geo * v, (K + s*K_geo) * v, and
+# K_p * p matrix-free on both CartesianBox (`SemQuadKOp`) and mapped geometries
+# (`SemQuadKOpMapped`, including PolarAnnulus), matching the sparse assembler to
+# machine round-off (~1e-14).
+
+"""
+    SemQuadKGeoData
+
+Precomputed per-quadrature-point data for the matrix-free strain-rate Jacobian
+`K_geo` on either [`SemQuadKOp`](@ref) or [`SemQuadKOpMapped`](@ref):
+
+- `gc`: tangent scalar `d_a * (deta/dedot) / edot` (including Fraters et al.
+  2019 [`spd_factor`](@ref) when `geo_spd_safety > 0`), flattened in
+  leaf-major order `(li - 1)*nq^2 + (qy - 1)*nq + qx`;
+- `exx`, `ezz`, `exz`: base strain-rate components `(du_x/dx, du_z/dy,
+  0.5*(du_x/dy + du_z/dx))` at each quadrature point;
+- `has_geo`: `true` if any quadrature point has a nonzero `gc`.
+"""
+struct SemQuadKGeoData
+    gc::Vector{Float64}
+    exx::Vector{Float64}
+    ezz::Vector{Float64}
+    exz::Vector{Float64}
+    has_geo::Bool
+end
+
+"""
+    semquad_kgeo_data(op::AnySemQuadKOp, u::AbstractVector{Float64},
+                      geo_coef::Function;
+                      etav=nothing, eta_fun=nothing,
+                      geo_spd_safety::Float64=0.0) -> SemQuadKGeoData
+
+Precompute the matrix-free strain-rate tangent data [`SemQuadKGeoData`](@ref)
+from the base velocity `u` (length `2 * op.N`) and strain-rate derivative
+closure `geo_coef(x, y, edot)`.  When `geo_spd_safety > 0`, applies the
+Fraters et al. (2019) SPD stabilisation factor [`spd_factor`](@ref) using
+`etav` (pre-sampled quadrature viscosity from `semquad_eta_field` /
+`semquad_eta_lanes`) or `eta_fun(x, y)`.
+"""
+function semquad_kgeo_data(op::AnySemQuadKOp, u::AbstractVector{Float64},
+                           geo_coef::Function;
+                           etav=nothing,
+                           eta_fun::Union{Nothing,Function}=nothing,
+                           geo_spd_safety::Float64=0.0)
+    N = op.N
+    length(u) == 2 * N || throw(ArgumentError(
+        "u has $(length(u)) entries, expected 2*N = $(2 * N)"))
+    n = op.n
+    nq = op.nq
+    nq2 = nq * nq
+    nleaf = op.nleaf
+    tot = nleaf * nq2
+    gc = zeros(Float64, tot)
+    exx = zeros(Float64, tot)
+    ezz = zeros(Float64, tot)
+    exz = zeros(Float64, tot)
+    any_nz = false
+    phi = op.phi
+    dphi = op.dphi
+    ids = op.ids
+    eta_flat = etav isa SemQuadEtaLane ? etav.scalar : etav
+    is_box = op isa SemQuadKOp
+    ux_loc = zeros(Float64, n * n)
+    uz_loc = zeros(Float64, n * n)
+    @inbounds for li in 1:nleaf
+        for k in 1:(n * n)
+            gid = ids[k, li]
+            ux_loc[k] = u[gid]
+            uz_loc[k] = u[N + gid]
+        end
+        ihx = is_box ? op.ihx[li] : 0.0
+        ihy = is_box ? op.ihy[li] : 0.0
+        base = (li - 1) * nq2
+        for qy in 1:nq, qx in 1:nq
+            idx = base + (qy - 1) * nq + qx
+            ux_xi = 0.0; ux_et = 0.0
+            uz_xi = 0.0; uz_et = 0.0
+            for j in 1:n
+                py = phi[j, qy]
+                dy = dphi[j, qy]
+                row = (j - 1) * n
+                for i in 1:n
+                    k = row + i
+                    px = phi[i, qx]
+                    dx = dphi[i, qx]
+                    uxk = ux_loc[k]
+                    uzk = uz_loc[k]
+                    ux_xi += uxk * dx * py
+                    ux_et += uxk * px * dy
+                    uz_xi += uzk * dx * py
+                    uz_et += uzk * px * dy
+                end
+            end
+            if is_box
+                duxdx = ux_xi * ihx
+                duxdy = ux_et * ihy
+                duzdx = uz_xi * ihx
+                duzdy = uz_et * ihy
+            else
+                j11 = op.j11[idx]; j12 = op.j12[idx]
+                j21 = op.j21[idx]; j22 = op.j22[idx]
+                duxdx = j11 * ux_xi + j12 * ux_et
+                duxdy = j21 * ux_xi + j22 * ux_et
+                duzdx = j11 * uz_xi + j12 * uz_et
+                duzdy = j21 * uz_xi + j22 * uz_et
+            end
+            exd = duxdx
+            ezd = duzdy
+            exz_q = 0.5 * (duxdy + duzdx)
+            edot = sqrt(max(0.5 * (exd * exd + ezd * ezd + 2.0 * exz_q * exz_q),
+                            0.0))
+            exx[idx] = exd
+            ezz[idx] = ezd
+            exz[idx] = exz_q
+            if edot > 0.0
+                xq = op.xq[idx]
+                yq = op.yq[idx]
+                deta_q = geo_coef(xq, yq, edot)
+                if deta_q != 0.0
+                    d_a = 1.0
+                    if geo_spd_safety > 0.0
+                        etaq = eta_flat !== nothing ? eta_flat[idx] :
+                               (eta_fun !== nothing ? eta_fun(xq, yq) :
+                                throw(ArgumentError("geo_spd_safety > 0 requires etav or eta_fun")))
+                        d_a = spd_factor(etaq, deta_q, edot, exd, ezd, exz_q,
+                                         exd, ezd, exz_q; safety=geo_spd_safety)
+                    end
+                    g_val = d_a * deta_q / edot
+                    if g_val != 0.0
+                        gc[idx] = g_val
+                        any_nz = true
+                    end
+                end
+            end
+        end
+    end
+    return SemQuadKGeoData(gc, exx, ezz, exz, any_nz)
+end
+
+"""
+    semquad_apply_Kgeo!(out, op::AnySemQuadKOp, geo::SemQuadKGeoData, v;
+                        scale=1.0, zero_out=true)
+
+Apply the unconstrained matrix-free strain-rate Jacobian `scale * K_geo * v`
+on either [`SemQuadKOp`](@ref) (box) or [`SemQuadKOpMapped`](@ref) (mapped
+geometry).  When `zero_out=false`, adds `scale * K_geo * v` in-place into
+`out`.
+"""
+function semquad_apply_Kgeo!(out::AbstractVector{Float64},
+                             op::AnySemQuadKOp,
+                             geo::SemQuadKGeoData,
+                             v::AbstractVector{Float64};
+                             scale::Float64=1.0,
+                             zero_out::Bool=true)
+    N = op.N
+    length(v) == 2 * N || throw(ArgumentError(
+        "v has $(length(v)) entries, expected 2*N = $(2 * N)"))
+    length(out) == 2 * N || throw(ArgumentError(
+        "out has $(length(out)) entries, expected 2*N = $(2 * N)"))
+    zero_out && fill!(out, 0.0)
+    (!geo.has_geo || scale == 0.0) && return out
+    n = op.n
+    nq = op.nq
+    nq2 = nq * nq
+    nleaf = op.nleaf
+    phi = op.phi
+    dphi = op.dphi
+    gl_w = op.gl_w
+    ids = op.ids
+    gc = geo.gc
+    exx = geo.exx
+    ezz = geo.ezz
+    exz = geo.exz
+    is_box = op isa SemQuadKOp
+    nv = n * n
+    vx_loc = zeros(Float64, nv)
+    vz_loc = zeros(Float64, nv)
+    ox_loc = zeros(Float64, nv)
+    oz_loc = zeros(Float64, nv)
+    @inbounds for li in 1:nleaf
+        for k in 1:nv
+            gid = ids[k, li]
+            vx_loc[k] = v[gid]
+            vz_loc[k] = v[N + gid]
+        end
+        fill!(ox_loc, 0.0)
+        fill!(oz_loc, 0.0)
+        ihx = is_box ? op.ihx[li] : 0.0
+        ihy = is_box ? op.ihy[li] : 0.0
+        wfac = is_box ? op.wfac[li] : 0.0
+        base = (li - 1) * nq2
+        for qy in 1:nq, qx in 1:nq
+            idx = base + (qy - 1) * nq + qx
+            g_q = gc[idx]
+            g_q == 0.0 && continue
+            vx_xi = 0.0; vx_et = 0.0
+            vz_xi = 0.0; vz_et = 0.0
+            for j in 1:n
+                py = phi[j, qy]
+                dy = dphi[j, qy]
+                row = (j - 1) * n
+                for i in 1:n
+                    k = row + i
+                    px = phi[i, qx]
+                    dx = dphi[i, qx]
+                    vxk = vx_loc[k]
+                    vzk = vz_loc[k]
+                    vx_xi += vxk * dx * py
+                    vx_et += vxk * px * dy
+                    vz_xi += vzk * dx * py
+                    vz_et += vzk * px * dy
+                end
+            end
+            if is_box
+                vxx = vx_xi * ihx
+                vxy = vx_et * ihy
+                vzx = vz_xi * ihx
+                vzy = vz_et * ihy
+                w = wfac * gl_w[qx] * gl_w[qy]
+            else
+                j11 = op.j11[idx]; j12 = op.j12[idx]
+                j21 = op.j21[idx]; j22 = op.j22[idx]
+                vxx = j11 * vx_xi + j12 * vx_et
+                vxy = j21 * vx_xi + j22 * vx_et
+                vzx = j11 * vz_xi + j12 * vz_et
+                vzy = j21 * vz_xi + j22 * vz_et
+                w = op.detJ[idx] * gl_w[qx] * gl_w[qy]
+            end
+            ex = exx[idx]; ez = ezz[idx]; exz_q = exz[idx]
+            t = ex * vxx + ez * vzy + exz_q * (vxy + vzx)
+            gam = (scale * g_q * w) * t
+            fxx = gam * ex
+            fxy = gam * exz_q
+            fzx = gam * exz_q
+            fzy = gam * ez
+            if is_box
+                s_x_xi = fxx * ihx
+                s_x_et = fxy * ihy
+                s_z_xi = fzx * ihx
+                s_z_et = fzy * ihy
+            else
+                j11 = op.j11[idx]; j12 = op.j12[idx]
+                j21 = op.j21[idx]; j22 = op.j22[idx]
+                s_x_xi = fxx * j11 + fxy * j21
+                s_x_et = fxx * j12 + fxy * j22
+                s_z_xi = fzx * j11 + fzy * j21
+                s_z_et = fzx * j12 + fzy * j22
+            end
+            for j in 1:n
+                py = phi[j, qy]
+                dy = dphi[j, qy]
+                row = (j - 1) * n
+                for i in 1:n
+                    k = row + i
+                    px = phi[i, qx]
+                    dx = dphi[i, qx]
+                    gxi = dx * py
+                    geta = px * dy
+                    ox_loc[k] += s_x_xi * gxi + s_x_et * geta
+                    oz_loc[k] += s_z_xi * gxi + s_z_et * geta
+                end
+            end
+        end
+        for k in 1:nv
+            gid = ids[k, li]
+            out[gid] += ox_loc[k]
+            out[N + gid] += oz_loc[k]
+        end
+    end
+    return out
+end
+
+"""
+    semquad_apply_Ktan_red!(out, op::AnySemQuadKOp, Cu, etav, geo, v, work;
+                            scale=1.0, par=nothing)
+
+Apply the constrained reduced Newton velocity tangent operator
+`out .= Cu' * (K(etav) + scale * K_geo) * (Cu * v)` completely matrix-free.
+When `geo === nothing || !geo.has_geo || scale == 0.0`, reduces directly to
+the Picard velocity stiffness `Cu' * K * (Cu * v)`.
+"""
+function semquad_apply_Ktan_red!(out::Vector{Float64},
+                                 op::AnySemQuadKOp,
+                                 Cu::SparseMatrixCSC{Float64,Int},
+                                 etav,
+                                 geo::Union{Nothing,SemQuadKGeoData},
+                                 v::AbstractVector{Float64},
+                                 work::SemQuadKWork;
+                                 scale::Float64=1.0,
+                                 par::Union{Nothing,SemQuadKPar}=nothing)
+    mul!(work.full, Cu, v)
+    if par !== nothing
+        _semquad_apply_K_raw_threaded!(work.op_out, op, etav, work.full, par)
+    else
+        _semquad_apply_K_raw!(work.op_out, op, etav, work.full, work)
+    end
+    if geo !== nothing && geo.has_geo && scale != 0.0
+        semquad_apply_Kgeo!(work.op_out, op, geo, work.full;
+                            scale=scale, zero_out=false)
+    end
+    mul!(out, transpose(Cu), work.op_out)
+    return out
+end
+
+# ---------------------------------------------------------------------------
+# Matrix-free Drucker-Prager pressure tangent `Kp` (internal Newton-MG helper)
+# ---------------------------------------------------------------------------
+struct SemQuadKpData
+    dp_c::Vector{Float64}     # 2 * dp_coef(x, y, edot, p) at each Gauss point
+    exx::Vector{Float64}
+    ezz::Vector{Float64}
+    exz::Vector{Float64}
+    pids::Matrix{Int}         # (q+1)^2 x nleaf
+    phi_p::Matrix{Float64}    # (q+1) x nq
+    has_kp::Bool
+end
+
+function _semquad_kp_data(op::AnySemQuadKOp, sp::SemQuad,
+                          u::AbstractVector{Float64},
+                          pfield::AbstractVector{Float64},
+                          dp_coef::Function)
+    N = op.N
+    n = op.n
+    nq = op.nq
+    nq2 = nq * nq
+    nleaf = op.nleaf
+    q1 = sp.p + 1
+    npq = q1 * q1
+    fd = make_fedata(op.p, sp.p)
+    tot = nleaf * nq2
+    dp_c = zeros(Float64, tot)
+    exx = zeros(Float64, tot)
+    ezz = zeros(Float64, tot)
+    exz = zeros(Float64, tot)
+    pids = Matrix{Int}(undef, npq, nleaf)
+    for (li, lf) in enumerate(sp.leaves)
+        p_ids = sp.elem[lf]
+        for l in 1:npq
+            pids[l, li] = p_ids[l]
+        end
+    end
+    any_nz = false
+    phi = op.phi
+    dphi = op.dphi
+    phi_p = fd.phi_p
+    ids = op.ids
+    is_box = op isa SemQuadKOp
+    ux_loc = zeros(Float64, n * n)
+    uz_loc = zeros(Float64, n * n)
+    p_loc = zeros(Float64, npq)
+    @inbounds for li in 1:nleaf
+        for k in 1:(n * n)
+            gid = ids[k, li]
+            ux_loc[k] = u[gid]
+            uz_loc[k] = u[N + gid]
+        end
+        for l in 1:npq
+            p_loc[l] = pfield[pids[l, li]]
+        end
+        ihx = is_box ? op.ihx[li] : 0.0
+        ihy = is_box ? op.ihy[li] : 0.0
+        base = (li - 1) * nq2
+        for qy in 1:nq, qx in 1:nq
+            idx = base + (qy - 1) * nq + qx
+            ux_xi = 0.0; ux_et = 0.0
+            uz_xi = 0.0; uz_et = 0.0
+            for j in 1:n
+                py = phi[j, qy]
+                dy = dphi[j, qy]
+                row = (j - 1) * n
+                for i in 1:n
+                    k = row + i
+                    px = phi[i, qx]
+                    dx = dphi[i, qx]
+                    uxk = ux_loc[k]; uzk = uz_loc[k]
+                    ux_xi += uxk * dx * py
+                    ux_et += uxk * px * dy
+                    uz_xi += uzk * dx * py
+                    uz_et += uzk * px * dy
+                end
+            end
+            if is_box
+                duxdx = ux_xi * ihx; duxdy = ux_et * ihy
+                duzdx = uz_xi * ihx; duzdy = uz_et * ihy
+            else
+                j11 = op.j11[idx]; j12 = op.j12[idx]
+                j21 = op.j21[idx]; j22 = op.j22[idx]
+                duxdx = j11 * ux_xi + j12 * ux_et
+                duxdy = j21 * ux_xi + j22 * ux_et
+                duzdx = j11 * uz_xi + j12 * uz_et
+                duzdy = j21 * uz_xi + j22 * uz_et
+            end
+            exd = duxdx; ezd = duzdy; exz_q = 0.5 * (duxdy + duzdx)
+            edot = sqrt(max(0.5 * (exd * exd + ezd * ezd + 2.0 * exz_q * exz_q),
+                            0.0))
+            pq = 0.0
+            for b in 1:q1
+                pb = phi_p[b, qy]
+                rowp = (b - 1) * q1
+                for a in 1:q1
+                    pq += p_loc[rowp + a] * phi_p[a, qx] * pb
+                end
+            end
+            cval = dp_coef(op.xq[idx], op.yq[idx], edot, pq)
+            exx[idx] = exd
+            ezz[idx] = ezd
+            exz[idx] = exz_q
+            if cval != 0.0
+                dp_c[idx] = 2.0 * cval
+                any_nz = true
+            end
+        end
+    end
+    return SemQuadKpData(dp_c, exx, ezz, exz, pids, phi_p, any_nz)
+end
+
+function _semquad_apply_Kp_red!(out_u::AbstractVector{Float64},
+                                op::AnySemQuadKOp,
+                                Cu::SparseMatrixCSC{Float64,Int},
+                                Cp::SparseMatrixCSC{Float64,Int},
+                                kp::SemQuadKpData,
+                                xp::AbstractVector{Float64};
+                                zero_out::Bool=true)
+    zero_out && fill!(out_u, 0.0)
+    kp.has_kp || return out_u
+    pfull = Cp * xp
+    N = op.N
+    n = op.n
+    nq = op.nq
+    nq2 = nq * nq
+    nleaf = op.nleaf
+    q1 = size(kp.phi_p, 1)
+    npq = q1 * q1
+    phi = op.phi
+    dphi = op.dphi
+    phi_p = kp.phi_p
+    gl_w = op.gl_w
+    ids = op.ids
+    pids = kp.pids
+    dp_c = kp.dp_c
+    exx = kp.exx
+    ezz = kp.ezz
+    exz = kp.exz
+    is_box = op isa SemQuadKOp
+    nv = n * n
+    full_u = zeros(Float64, 2 * N)
+    p_loc = zeros(Float64, npq)
+    ox_loc = zeros(Float64, nv)
+    oz_loc = zeros(Float64, nv)
+    @inbounds for li in 1:nleaf
+        for l in 1:npq
+            p_loc[l] = pfull[pids[l, li]]
+        end
+        fill!(ox_loc, 0.0)
+        fill!(oz_loc, 0.0)
+        ihx = is_box ? op.ihx[li] : 0.0
+        ihy = is_box ? op.ihy[li] : 0.0
+        wfac = is_box ? op.wfac[li] : 0.0
+        base = (li - 1) * nq2
+        for qy in 1:nq, qx in 1:nq
+            idx = base + (qy - 1) * nq + qx
+            c2 = dp_c[idx]
+            c2 == 0.0 && continue
+            pq = 0.0
+            for b in 1:q1
+                pb = phi_p[b, qy]
+                rowp = (b - 1) * q1
+                for a in 1:q1
+                    pq += p_loc[rowp + a] * phi_p[a, qx] * pb
+                end
+            end
+            w = (is_box ? wfac : op.detJ[idx]) * gl_w[qx] * gl_w[qy]
+            fac = c2 * pq * w
+            fxx = fac * exx[idx]
+            fxy = fac * exz[idx]
+            fzx = fac * exz[idx]
+            fzy = fac * ezz[idx]
+            if is_box
+                s_x_xi = fxx * ihx; s_x_et = fxy * ihy
+                s_z_xi = fzx * ihx; s_z_et = fzy * ihy
+            else
+                j11 = op.j11[idx]; j12 = op.j12[idx]
+                j21 = op.j21[idx]; j22 = op.j22[idx]
+                s_x_xi = fxx * j11 + fxy * j21
+                s_x_et = fxx * j12 + fxy * j22
+                s_z_xi = fzx * j11 + fzy * j21
+                s_z_et = fzx * j12 + fzy * j22
+            end
+            for j in 1:n
+                py = phi[j, qy]
+                dy = dphi[j, qy]
+                row = (j - 1) * n
+                for i in 1:n
+                    k = row + i
+                    px = phi[i, qx]
+                    dx = dphi[i, qx]
+                    gxi = dx * py
+                    geta = px * dy
+                    ox_loc[k] += s_x_xi * gxi + s_x_et * geta
+                    oz_loc[k] += s_z_xi * gxi + s_z_et * geta
+                end
+            end
+        end
+        for k in 1:nv
+            gid = ids[k, li]
+            full_u[gid] += ox_loc[k]
+            full_u[N + gid] += oz_loc[k]
+        end
+    end
+    if zero_out
+        mul!(out_u, transpose(Cu), full_u)
+    else
+        out_u .+= transpose(Cu) * full_u
+    end
+    return out_u
+end

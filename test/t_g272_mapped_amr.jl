@@ -1031,7 +1031,6 @@ end
     for (tag, kw, needle) in (
             ("symmetry=:x", (symmetry=:x,), "GEOM_DESIGN"),
             ("hotspot", (hotspot_weight=1.0,), "Cartesian-y AMR policies"),
-            ("newton", (pic_mode=:newton, linear=:direct), "mapped Newton"),
             # stage-0.5 fix campaign (audit F6): the stated reason is gate
             # coverage now, not a claimed box reference-matrix assumption
             ("schur_cg", (linear=:schur_cg,), "no mapped gate"))
@@ -1048,6 +1047,10 @@ end
         @test err isa ArgumentError
         @test occursin(needle, msg)
     end
+    # Stage U5: mapped pic_mode=:newton is now supported (G304 owns full
+    # mapped Newton-direct and matrix-free Newton-MG parity).
+    rn_cur = g272_refusal(gcur; pic_mode=:newton, linear=:direct)
+    @test all(isfinite, rn_cur.theta) && all(isfinite, rn_cur.ux)
     # Stage U1 lifted the mapped Maxwell refusal (G299 owns the full mapped
     # viscoelasticity verification): the elastic force load is now assembled on
     # mapped geometries too, so `shear_modulus > 0` runs cleanly on CurvedBox.

@@ -211,7 +211,7 @@ function assemble_semquad_energy_latent_jvp(g::AbstractGeometry, sq::SemQuad,
                 dthq += dtheta[ids[k]] * phi[k]
             end
             ugh = upward_velocity(g, x, y, uxq, uzq)
-            Tq += semquad_base_T(pr, h)
+            Tq += semquad_base_T(pr, g, x, y)
             rho = (rho_ref === nothing ? 1.0 : rho_ref(h))::Float64
             (rho_heating || rho_cp) && (rho = max(1.0 - Tq, 1.0e-6))
             gTT = 0.0; gzT = 0.0

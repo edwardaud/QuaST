@@ -116,7 +116,11 @@ function semquad_mg_saddle_solve(Kred::Union{Nothing,AbstractMatrix{Float64}},
                                  tol::Float64=1.0e-10, maxit::Int=500,
                                  restart::Int=100, vel_solver::Symbol=:vcycle,
                                  vel_tol::Float64=1.0e-2, vel_maxit::Int=10,
-                                 applyK::Union{Nothing,Function}=nothing)
+                                 applyK::Union{Nothing,Function}=nothing,
+                                 precond_applyK::Union{Nothing,Function}=nothing,
+                                 applyKp::Union{Nothing,Function}=nothing,
+                                 work::Union{Nothing,FGMRESWork}=nothing,
+                                 stagnation::Float64=0.0)
     vel_solver in (:cg, :vcycle) ||
         throw(ArgumentError("MG velocity solver must be :cg or :vcycle"))
     nf = size(Bs, 2)
@@ -131,6 +135,7 @@ function semquad_mg_saddle_solve(Kred::Union{Nothing,AbstractMatrix{Float64}},
     Kred === nothing && applyK === nothing &&
         throw(ArgumentError("semquad_mg_saddle_solve needs Kred or applyK"))
     applyK! = applyK === nothing ? (out, v) -> mul!(out, Kred, v) : applyK
+    prec_applyK! = precond_applyK === nothing ? applyK! : precond_applyK
     cgiters = Ref(0)
     # Reused scratch: FGMRES copies the returned vectors into Z/W immediately,
     # so returning the same buffer every call is safe and keeps the outer
@@ -143,17 +148,23 @@ function semquad_mg_saddle_solve(Kred::Union{Nothing,AbstractMatrix{Float64}},
     s1 = zeros(Float64, nf)
     s2 = zeros(Float64, nf)
     ku = zeros(Float64, nf)
+    kpu = applyKp === nothing ? Float64[] : zeros(Float64, nf)
     cgwork = SemQuadCGWork(nf)
     function applyA(v::Vector{Float64})
         applyK!(ku, view(v, 1:nf))
         wA[1:nf] .= ku
-        wA[1:nf] .+= Bt * v[(nf + 1):nftot]
+        vp = v[(nf + 1):nftot]
+        wA[1:nf] .+= Bt * vp
+        if applyKp !== nothing
+            applyKp(kpu, vp)
+            wA[1:nf] .+= kpu
+        end
         wA[(nf + 1):nftot] = Bs * v[1:nf]
         return wA
     end
     function precond(v::Vector{Float64})
         if vel_solver === :cg
-            _, nc, _ = semquad_mg_cg(applyK!, v[1:nf], mg; tol=vel_tol,
+            _, nc, _ = semquad_mg_cg(prec_applyK!, v[1:nf], mg; tol=vel_tol,
                                      maxit=vel_maxit, work=cgwork)
             cgiters[] += nc
             copyto!(zc, cgwork.z)
@@ -165,11 +176,10 @@ function semquad_mg_saddle_solve(Kred::Union{Nothing,AbstractMatrix{Float64}},
         _semquad_pressure_block!(wP, rp, rp2, s1, s2, Fp, pscale, nf)
         return wP
     end
+    wk = work === nothing ? _semquad_fgmres_work(nftot, min(restart, maxit)) : work
     sol, relres, nit = fgmres_restarted(applyA, b; precond=precond, tol=tol,
                                         maxit=maxit, restart=restart,
-                                        work=_semquad_fgmres_work(nftot,
-                                                                  min(restart,
-                                                                      maxit)))
+                                        work=wk, stagnation=stagnation)
     return sol, nit, relres, cgiters[]
 end
 

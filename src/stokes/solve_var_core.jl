@@ -1,7 +1,17 @@
+@inline _bind_time_fn(::Nothing, ::Float64) = nothing
+@inline function _bind_time_fn(f::Function, t::Float64)
+    return applicable(f, 0.0, 0.0, t) ? ((x, y) -> f(x, y, t)) : f
+end
+@inline function _bind_time_tuple(wt::NTuple{4,Union{Nothing,Function}},
+                                  t::Float64)
+    return ntuple(i -> _bind_time_fn(wt[i], t), 4)
+end
+
 function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
                                   eta_fun::Function,
                                   fx::Function, fz::Function,
                                   uDx::Function, uDz::Function;
+                                  t::Float64=0.0,
                                   mass_rho::Union{Nothing,Function}=nothing,
                                   mass_form::Symbol=:anelastic,
                                   mass_drho::Union{Nothing,Function}=nothing,
@@ -88,6 +98,17 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
                                   assemble_threads::Int=1,
                                   return_system::Bool=false,
                                   assemble_only::Union{Bool,Symbol}=false)
+    isfinite(t) || throw(ArgumentError("t must be finite, got $t"))
+    eta_fun = _bind_time_fn(eta_fun, t)
+    fx = _bind_time_fn(fx, t)
+    fz = _bind_time_fn(fz, t)
+    uDx = _bind_time_fn(uDx, t)
+    uDz = _bind_time_fn(uDz, t)
+    mass_rho_mult = _bind_time_fn(mass_rho_mult, t)
+    wall_u = _bind_time_tuple(wall_u, t)
+    wall_un = _bind_time_tuple(wall_un, t)
+    wall_t = _bind_time_tuple(wall_t, t)
+    wall_tn = _bind_time_tuple(wall_tn, t)
     bc in (:free, :rigid) || throw(ArgumentError("bc must be :free or :rigid"))
     all(w -> w in (:same, :free, :rigid, :open), wall_bc) ||
         throw(ArgumentError("wall_bc entries must be :same, :free, :rigid or " *
@@ -380,11 +401,6 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
                 "the :none Schur path has no mapped equivalent.  Pass " *
                 "schur_precond=:mass (the default)."))
         end
-        (geo_u === nothing && dp_u === nothing) ||
-            throw(ArgumentError("a mapped geometry ($gname) does not support " *
-                "the strain-rate Jacobian (geo_u) or the pressure-derivative " *
-                "block (dp_u) yet: their elements still run the box-only leaf " *
-                "kernel.  Use a CartesianBox geometry for those."))
     end
     # BFBT weight: the exact restricted diagonal
     # `diag(Cu' M_u(sqrt(eta)) Cu)` is the shipped default on the matrix-free
@@ -608,6 +624,8 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
     # *full* velocity vector, which the leaf-local apply gives directly, and the
     # outer operator becomes `Cu' K (Cu v)` (`_semquad_apply_Kred!`).
     mfop = nothing
+    mfetav = nothing
+    mfwork = nothing
     mfapplyK = nothing
     mfpar = nothing
     if mf_path
@@ -724,7 +742,9 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
     if assemble_only !== false
         return (K=K, B=Bref, Bc=Bc, Bm=Bm, Cu=Cu, Cp=Cp, u0=u0, p0=p0, fv=fv,
                 fr=fr, gr=gr, Kred=Kred, Bs=Bs, Bt=Bt, Kgeo=Kgeo, Kp=Kp,
-                Kp_red=Kp_red, free=free)
+                Kp_red=Kp_red, free=free,
+                mfop=mfop, mfetav=mfetav, mfwork=mfwork, mfapplyK=mfapplyK,
+                mfpar=mfpar, gauge=wd.gauge)
     end
     nit = 0
     # Every solve resets the direct-path shift record, so it describes this

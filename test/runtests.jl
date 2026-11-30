@@ -252,4 +252,11 @@ using QuaST
     # Stage U4-B: external published literature benchmarks (King et al. 2010
     # TALA/ALA, Davies et al. 2022 Case 2.3, van Keken et al. 1997 Cases 1a/1b) (G303)
     include("t_g303_external_benchmarks.jl")
+    # Stage U5 Part 1: matrix-free Newton-Krylov + GMG (SPD Picard tangent,
+    # Eisenstat-Walker FGMRES, mapped PolarAnnulus Newton, eta_ref/eta_multiplier
+    # Newton parity, UPG-016/017/020 fixes) (G304)
+    include("t_g304_newton_mg.jl")
+    # Stage U5 Part 2: time-dependent boundary/field closures (x, y, t) and
+    # Params-driven Neumann (:flux) / Robin (:robin) thermal BCs (G305)
+    include("t_g305_time_flux_bc.jl")
 end

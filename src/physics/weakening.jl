@@ -134,10 +134,10 @@ function semquad_weakening_parts(sq::SemQuad, sp::SemQuad, qt::Quadtree,
     end
     rhs = cb * (M * chi_n) - cc * (M * chi_nm1) + Mg * one
     cons = semquad_constraints(sq, qt)
-    u0, Cfree, _ = _affine_constraint(N, cons, Dict{Int,Float64}())
+    u0, Cfree, free = _affine_constraint(N, cons, Dict{Int,Float64}())
     Ar = Cfree' * A * Cfree
     return (M=M, C=C, Mg=Mg, A=A, rhs=rhs, one=one, Cfree=Cfree, u0=u0,
-            Ar=Ar, ca=ca, cb=cb, cc=cc, firststep=firststep, g=g)
+            free=free, Ar=Ar, ca=ca, cb=cb, cc=cc, firststep=firststep, g=g)
 end
 
 """

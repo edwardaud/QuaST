@@ -49,9 +49,12 @@ two need 21 but 42 -- measured 0.14 s vs 0.23 s for the whole saddle solve),
 block `(Kp)_{i,a} = int 2 (deta/dp) eps(u):eps(v_i) phi_a` returned as `Kp`
 (`2N x np`) and `Kp_red = Cu' Kp Cp` (G163).  The Drucker-Prager saddle is then
 non-symmetric: the momentum block is `Bt + Kp_red` while the constraint rows
-have no pressure dependence.  Both options are only implemented for
-`deviatoric=false`, and both default to "off", which keeps the assembly bit
-identical to the historical one.
+have no pressure dependence.
+
+`t` (default `0.0`) is the physical time passed to any 3-argument `(x, y, t)`
+boundary or field closure (`eta_fun`, `fx`, `fz`, `uDx`, `uDz`, `mass_rho_mult`,
+`wall_u`, `wall_un`, `wall_t`, `wall_tn`).  Standard 2-argument `(x, y)`
+closures are passed through untouched with zero overhead.
 `elastic_stress` adds the 2b elastic force term: `nothing` (the default) leaves
 the load vector untouched; a `(txx, tyy, txy)` tuple of nodal Q2 stress
 components adds `-int tau : eps(v)` to the velocity rows, i.e. the weak form of

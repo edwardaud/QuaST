@@ -32,6 +32,8 @@ const _TOML_MESH_KEYS = Set(["p", "maxlevel", "cells_x", "cells_y", "uniform_lev
 const _TOML_PHYSICS_KEYS = Set([
     "Ra", "H", "H_half_life", "bc", "wall_bc",
     "Twall_top", "Twall_bot", "side_thermal", "Twall_left", "Twall_right",
+    "top_thermal", "bot_thermal", "qwall_top", "qwall_bot",
+    "robin_alpha_top", "robin_alpha_bot",
     "Di", "heating_adiabatic", "heating_dissipation",
     "rho_heating", "rho_cp", "rho_ref_weight",
     "compress_p", "compress_gamma", "deviatoric",
@@ -88,7 +90,8 @@ const _TOML_TRACER_KEYS = Set([
 ])
 
 const _TOML_SYMBOL_KEYS = Set([
-    "eta_law", "bc", "side_thermal", "latent_mode", "comp_rule", "weak_mode",
+    "eta_law", "bc", "side_thermal", "top_thermal", "bot_thermal",
+    "latent_mode", "comp_rule", "weak_mode",
     "maxwell_corotation", "eos", "seam", "linear", "stokes_scaling",
     "pic_mode", "pic_reject", "advection", "mass_form", "latent_scheme",
     "nu_undefined", "restart_physics", "symmetry", "transfer_mode",

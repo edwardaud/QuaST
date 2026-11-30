@@ -490,24 +490,24 @@ const G257_REF_UZ = [0.0, 0.0, 0.0, 9.499488123024632, 5.299472576614657, -2.099
     @test isempty(g257_report_msgs(logs_def))
 
     # ================================================================ (e) ===
-    # The paths that do not apply the normalisation refuse the combination.
+    # Stage U5: Newton now applies the eta_ref normalisation through the exact
+    # chain rule and matches converged Picard on the same eta_ref != 1 card.
     qt = g257_tree()
     ss = make_semstokes(qt, 2)
-    th0 = zeros(ss.su.N)
+    th0 = [0.05 * sinpi(y) * cospi(x) for (x, y) in ss.su.coords]
     pr_n = Params(Ra=1.0e3, H=0.0, eta_law=:expT, deta_T=1.0e2,
                   eta_ref=2.0, bc=:free)
-    err = try
-        run_semquad_simulation(qt, pr_n, th0; p=2, maxsteps=1,
-                               linear=:direct, pic_mode=:newton)
-        nothing
-    catch e
-        e
-    end
-    @test err isa ArgumentError
-    @test occursin("eta_ref", err.msg)
-    @test occursin("newton", lowercase(err.msg))
-    # The steady-state hand-off was removed with the steady solver; the Newton
-    # per-step path is the only remaining one that bypasses the normalisation.
+    rn_p = run_semquad_simulation(qt, pr_n, copy(th0); p=2, maxsteps=1,
+                                  dt0=1.0e-3, dtmax=1.0e-3, linear=:direct,
+                                  maxpic=20, pic_tol=1.0e-8, pic_mode=:picard,
+                                  verbose=false)
+    rn_n = run_semquad_simulation(qt, pr_n, copy(th0); p=2, maxsteps=1,
+                                  dt0=1.0e-3, dtmax=1.0e-3, linear=:direct,
+                                  maxpic=20, pic_tol=1.0e-8, pic_mode=:newton,
+                                  verbose=false)
+    @test all(isfinite, rn_n.theta) && all(isfinite, rn_n.ux)
+    @test maximum(abs, rn_n.theta .- rn_p.theta) < 1.0e-7
+    @test maximum(abs, rn_n.ux .- rn_p.ux) < 1.0e-5 * max(1.0, maximum(abs, rn_p.ux))
     # a malformed scale set is rejected before any work
     @test_throws ArgumentError run_semquad_simulation(qt, pr_n, th0; maxsteps=1,
         linear=:direct,

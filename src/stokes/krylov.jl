@@ -54,7 +54,8 @@ function fgmres_restarted(applyA, b::Vector{Float64};
                           precond=nothing, tol::Float64=1e-10,
                           maxit::Int=200, restart::Int=30,
                           x0::Union{Nothing,Vector{Float64}}=nothing,
-                          work::Union{Nothing,FGMRESWork}=nothing)
+                          work::Union{Nothing,FGMRESWork}=nothing,
+                          stagnation::Float64=0.0)
     n = length(b)
     x = x0 === nothing ? zeros(Float64, n) : copy(x0)
     nb = norm(b)
@@ -127,6 +128,12 @@ function fgmres_restarted(applyA, b::Vector{Float64};
         y = H[1:k_used, 1:k_used] \ g[1:k_used]
         mul!(dx, view(Z, :, 1:k_used), y)
         x .+= dx
+        if stagnation > 0.0 && true_rel > tol
+            # S16-style restart stagnation guard: if an entire restart cycle
+            # did not reduce the true residual by at least `stagnation`, stop
+            # rather than spinning to `maxit`.
+            (beta / nb) < stagnation * true_rel && break
+        end
     end
     return x, true_rel, nit
 end

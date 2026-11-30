@@ -40,10 +40,11 @@ function _semquad_energy_fixed_box!(fixed::Dict{Int,Float64}, sq::SemQuad,
         # theta_wall = Twall - Tad: zero for the Boussinesq base (Tad = Tbar,
         # Twall = 1 at the bottom and 0 at the top), non-zero once a reference
         # state shifts the base off the physical wall temperature.  A wall with a
-        # prescribed flux is left free; the flux enters the right-hand side.
-        y <= 1.0e-14 && flux_bot === nothing &&
+        # prescribed flux or Robin condition is left free; its boundary term
+        # enters the weak form below.
+        y <= 1.0e-14 && flux_bot === nothing && pr.bot_thermal === :fixed &&
             (fixed[g] = pr.Twall_bot - semquad_base_T(pr, y))
-        y >= 1.0 - 1.0e-14 && flux_top === nothing &&
+        y >= 1.0 - 1.0e-14 && flux_top === nothing && pr.top_thermal === :fixed &&
             (fixed[g] = pr.Twall_top - semquad_base_T(pr, y))
         if side_fixed
             x <= 1.0e-14 &&
@@ -99,9 +100,9 @@ function _semquad_energy_fixed_mapped!(fixed::Dict{Int,Float64},
             # (the annulus's radial log/H state); on the box-in-height
             # validation geometries this is exactly `semquad_base_T(pr, h)`.
             base = semquad_base_T(pr, g, x, y)
-            on_bot && flux_bot === nothing &&
+            on_bot && flux_bot === nothing && pr.bot_thermal === :fixed &&
                 (fixed[gid] = pr.Twall_bot - base)
-            on_top && flux_top === nothing &&
+            on_top && flux_top === nothing && pr.top_thermal === :fixed &&
                 (fixed[gid] = pr.Twall_top - base)
             if side_fixed
                 on_left && (fixed[gid] = pr.Twall_left - base)
@@ -193,4 +194,170 @@ function _add_semquad_wall_flux_mapped!(F::Vector{Float64}, g::AbstractGeometry,
         end
     end
     return F
+end
+
+# ---------------------------------------------------------------------------
+# Stage U5: Params-driven Neumann (`:flux`) and Robin (`:robin`) thermal BCs.
+#
+# Physical boundary condition on wall Gamma_w with outward unit normal n:
+#   -dT/dn = alpha * (T - Twall) + qwall     (alpha = 0 for :flux)
+#
+# Substituting T = Tbar + theta gives
+#   dtheta/dn = -alpha * theta + [alpha * (Twall - Tbar) - qwall - dTbar/dn],
+# where dTbar/dn = semquad_base_gradient(pr, g, x, y) * (grad_height(g, x, y) . n).
+# Moving -alpha * theta to the LHS adds the symmetric positive semidefinite
+# boundary mass matrix (K_rob)_ij = +alpha int_{Gamma_w} phi_i phi_j dS to K,
+# and adds F_bc_i = int_{Gamma_w} phi_i [alpha(Twall - Tbar) - qwall - dTbar/dn] dS
+# to F.  Both integrals use exact Gauss-Legendre face quadrature `make_fedata(p, p)`.
+# ---------------------------------------------------------------------------
+function _thermal_wall_params(pr::Params, wall::Symbol)
+    if wall === :top
+        kind = pr.top_thermal
+        qwall = pr.qwall_top
+        alpha = kind === :robin ? pr.robin_alpha_top : 0.0
+        Twall = pr.Twall_top
+    elseif wall === :bottom
+        kind = pr.bot_thermal
+        qwall = pr.qwall_bot
+        alpha = kind === :robin ? pr.robin_alpha_bot : 0.0
+        Twall = pr.Twall_bot
+    else
+        throw(ArgumentError("wall must be :top or :bottom"))
+    end
+    return kind, qwall, alpha, Twall
+end
+
+function _add_semquad_thermal_bc!(K::SparseMatrixCSC{Float64,Int},
+                                  F::Vector{Float64},
+                                  sq::SemQuad, qt::Quadtree,
+                                  pr::Params, wall::Symbol)
+    kind, qwall, alpha, Twall = _thermal_wall_params(pr, wall)
+    kind === :fixed && return K, F
+    g = sq.geom
+    n = sq.p + 1
+    fd = make_fedata(sq.p, sq.p)
+    IKr = Int[]; JKr = Int[]; VKr = Float64[]
+    if g isa CartesianBox
+        row = wall === :top ? n : 1
+        ny_out = wall === :top ? 1.0 : -1.0
+        y_wall = wall === :top ? 1.0 : 0.0
+        Tbar_w = semquad_base_T(pr, y_wall)
+        dTbar_dn = ny_out * semquad_base_gradient(pr, y_wall)
+        rhs_const = alpha * (Twall - Tbar_w) - qwall - dTbar_dn
+        for lf in sq.leaves
+            (wall === :top ? lf[3] == sq.ny0 * (1 << lf[1]) - 1 : lf[3] == 0) || continue
+            hx = leaf_hx(sq, lf[1])
+            ids = sq.elem[lf]
+            for qq in 1:fd.nq
+                wq = 0.5 * hx * fd.gl_w[qq]
+                wr = wq * rhs_const
+                for i in 1:n
+                    gi = ids[(row - 1) * n + i]
+                    pi = fd.phi_v[i, qq]
+                    F[gi] += wr * pi
+                    if alpha > 0.0
+                        wa = wq * alpha * pi
+                        for j in 1:n
+                            gj = ids[(row - 1) * n + j]
+                            push!(IKr, gi); push!(JKr, gj)
+                            push!(VKr, wa * fd.phi_v[j, qq])
+                        end
+                    end
+                end
+            end
+        end
+    else
+        side = wall === :top ? nu_wall_sides(g)[2] : nu_wall_sides(g)[1]
+        for lf in sq.leaves
+            _on_logical_wall(lf, side, sq) || continue
+            ids = sq.elem[lf]
+            fm = face_metric(g, sq, lf, side, fd)
+            for qq in 1:fd.nq
+                x, y = face_point(fm, qq)
+                nx, ny = face_normal(fm, qq)
+                wq = face_weight(fm, fd, qq)
+                Tbar_q = semquad_base_T(pr, g, x, y)
+                ghx, ghy = grad_height(g, x, y)
+                dTbar_dn = semquad_base_gradient(pr, g, x, y) * (ghx * nx + ghy * ny)
+                rhs_q = alpha * (Twall - Tbar_q) - qwall - dTbar_dn
+                wr = wq * rhs_q
+                for ii in 1:n
+                    gi = _logical_wall_node(ids, n, side, ii)
+                    pi = fd.phi_v[ii, qq]
+                    F[gi] += wr * pi
+                    if alpha > 0.0
+                        wa = wq * alpha * pi
+                        for jj in 1:n
+                            gj = _logical_wall_node(ids, n, side, jj)
+                            push!(IKr, gi); push!(JKr, gj)
+                            push!(VKr, wa * fd.phi_v[jj, qq])
+                        end
+                    end
+                end
+            end
+        end
+    end
+    if !isempty(IKr)
+        K = K + sparse(IKr, JKr, VKr, sq.N, sq.N)
+    end
+    return K, F
+end
+
+# Wall-integrated perturbation derivative `int_wall dtheta/dz dS` (or `dtheta/dr`
+# on mapped walls, positive upward matching `semquad_cbf_theta_flux`) evaluated
+# directly from the weak Neumann/Robin boundary law on non-`:fixed` walls.
+function _semquad_thermal_wall_flux(sq::SemQuad, pr::Params,
+                                    theta::Vector{Float64}, wall::Symbol)
+    kind, qwall, alpha, Twall = _thermal_wall_params(pr, wall)
+    kind === :fixed && throw(ArgumentError("_semquad_thermal_wall_flux called on a :fixed wall"))
+    g = sq.geom
+    n = sq.p + 1
+    fd = make_fedata(sq.p, sq.p)
+    s_out = 0.0
+    if g isa CartesianBox
+        row = wall === :top ? n : 1
+        ny_out = wall === :top ? 1.0 : -1.0
+        y_wall = wall === :top ? 1.0 : 0.0
+        Tbar_w = semquad_base_T(pr, y_wall)
+        dTbar_dn = ny_out * semquad_base_gradient(pr, y_wall)
+        rhs_const = alpha * (Twall - Tbar_w) - qwall - dTbar_dn
+        for lf in sq.leaves
+            (wall === :top ? lf[3] == sq.ny0 * (1 << lf[1]) - 1 : lf[3] == 0) || continue
+            hx = leaf_hx(sq, lf[1])
+            ids = sq.elem[lf]
+            for qq in 1:fd.nq
+                wq = 0.5 * hx * fd.gl_w[qq]
+                thq = 0.0
+                if alpha > 0.0
+                    for i in 1:n
+                        thq += theta[ids[(row - 1) * n + i]] * fd.phi_v[i, qq]
+                    end
+                end
+                s_out += wq * (-alpha * thq + rhs_const)
+            end
+        end
+    else
+        side = wall === :top ? nu_wall_sides(g)[2] : nu_wall_sides(g)[1]
+        for lf in sq.leaves
+            _on_logical_wall(lf, side, sq) || continue
+            ids = sq.elem[lf]
+            fm = face_metric(g, sq, lf, side, fd)
+            for qq in 1:fd.nq
+                x, y = face_point(fm, qq)
+                nx, ny = face_normal(fm, qq)
+                wq = face_weight(fm, fd, qq)
+                Tbar_q = semquad_base_T(pr, g, x, y)
+                ghx, ghy = grad_height(g, x, y)
+                dTbar_dn = semquad_base_gradient(pr, g, x, y) * (ghx * nx + ghy * ny)
+                thq = 0.0
+                if alpha > 0.0
+                    for ii in 1:n
+                        thq += theta[_logical_wall_node(ids, n, side, ii)] * fd.phi_v[ii, qq]
+                    end
+                end
+                s_out += wq * (-alpha * thq + alpha * (Twall - Tbar_q) - qwall - dTbar_dn)
+            end
+        end
+    end
+    return wall === :top ? s_out : -s_out
 end

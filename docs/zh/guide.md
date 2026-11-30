@@ -277,7 +277,7 @@ $$
 
 ### 四组逐壁数据
 
-库接口接受位置的函数 `(x, y) -> Float64`，参数卡只接受每面壁一个常量（空项表示 `nothing`，即沿用默认）。取值为 `nothing` 时：速度数据沿用全局闭合，牵引数据表示零牵引。参数卡只暴露后三组：`CASE_WALL_UN`、`CASE_WALL_T`、`CASE_WALL_TN`；`wall_u` 只能从库接口给出。
+库接口接受仅依赖位置的 `(x, y) -> Float64` 或含时间参数的 `(x, y, t) -> Float64` 闭包（`run_semquad_simulation` 在步末物理时刻 `t + dt` 求值，`solve_semquad_stokes_var` 通过关键字 `t` 求值；二元闭包原样透传、零额外开销，与既有路径逐位一致）；`eta_multiplier` 与 `rho_multiplier` 同样支持 `(x, y)` 或 `(x, y, t)`。参数卡只接受每面壁一个常量（空项表示 `nothing`，即沿用默认）。取值为 `nothing` 时：速度数据沿用全局闭合，牵引数据表示零牵引。参数卡只暴露后三组：`CASE_WALL_UN`、`CASE_WALL_T`、`CASE_WALL_TN`；`wall_u` 只能从库接口给出。
 
 | 数据 | 物理含义 | 允许的壁 | 约定 |
 |---|---|---|---|
@@ -285,6 +285,8 @@ $$
 | `wall_un` | 法向速度 | `:free`、`:rigid` | 全局分量，沿正坐标方向：竖直壁上为 `u_x`，水平壁上为 `u_y`；不是外法向通量。 |
 | `wall_t` | 总 Cauchy 牵引的切向分量 | `:free`、`:open` | 全局分量，沿正坐标方向：竖直壁上为 `t_y`，水平壁上为 `t_x`。 |
 | `wall_tn` | 总 Cauchy 牵引的法向分量 | 仅 `:open` | 全局分量，沿正坐标方向：竖直壁上为 `t_x`，水平壁上为 `t_y`。 |
+
+对顶/外壁与底/内壁的**热边界**，`Params.top_thermal` 与 `Params.bot_thermal` 可选 `:fixed`（固定温度 `T = Twall_*`，默认）、`:flux`（给定外法向热通量 `-dT/dn = qwall_*`，流出为正、流入为负；有限 `dt` 的瞬态双 Neumann 问题由质量阵保证适定，稳态双 Neumann 则拒绝）或 `:robin`（`-dT/dn = robin_alpha_* * (T - Twall_*) + qwall_*`，`robin_alpha_* >= 0`）。`:flux` 与 `:robin` 同时支持笛卡尔盒与映射几何（含 `PolarAnnulus`），在 AMR 传场中自动保留自由壁面节点值，并完整接入 `semquad_nu_cbf`、`pic_mode = :newton`、续算守护与 TOML 参数卡。
 
 ### 牵引是总 Cauchy 应力
 
@@ -332,7 +334,7 @@ $$
 
 ### 弯曲壁与映射几何
 
-圆环的壁是弯曲的，逐壁数据在 `(n, tau)` 壁坐标系里解释：`wall_un` 与 `wall_u` 分别是法向与切向速度，`wall_tn` 与 `wall_t` 分别是法向与切向牵引；`:free`、`:rigid`、`:open` 三种壁型在弯曲壁上都有实现。闭合环的接缝不是壁面，`wall_bc`、`wall_u`、`wall_un` 等四元组里的 `yminus` 与 `yplus` 两项在闭合环上不起作用；楔形（`seam = :wall`）支持 `side_thermal = :fixed`，闭合周期环拒绝 `side_thermal = :fixed`。参考态（`refstate`/EOS）、Maxwell 黏弹应力历史、`rho_multiplier`、`nu_cbf` 与 `extdiag` 均已打通映射几何与圆环；映射几何上仍保留的限制（`:schur_cg`/`:lagged`、`pic_mode = :newton`、`symmetry = :x`、笛卡尔 y 方向的 AMR 策略）清单与理由见本章「限制与故障排查」。
+圆环的壁是弯曲的，逐壁数据在 `(n, tau)` 壁坐标系里解释：`wall_un` 与 `wall_u` 分别是法向与切向速度，`wall_tn` 与 `wall_t` 分别是法向与切向牵引；`:free`、`:rigid`、`:open` 三种壁型在弯曲壁上都有实现。闭合环的接缝不是壁面，`wall_bc`、`wall_u`、`wall_un` 等四元组里的 `yminus` 与 `yplus` 两项在闭合环上不起作用；楔形（`seam = :wall`）支持 `side_thermal = :fixed`，闭合周期环拒绝 `side_thermal = :fixed`。参考态（`refstate`/EOS）、Maxwell 黏弹应力历史、`rho_multiplier`、`nu_cbf`、`extdiag` 与无矩阵 Newton–MG（`pic_mode = :newton`）均已打通映射几何与圆环；映射几何上仍保留的限制（`:schur_cg`/`:lagged`、`symmetry = :x`、笛卡尔 y 方向的 AMR 策略）清单与理由见本章「限制与故障排查」。
 
 ## 离散
 
@@ -367,7 +369,7 @@ b = 1+w,
 c = \frac{w^2}{1+w},
 $$
 
-第一步取 `a = b = 1/dt`、`c = 0`。参数卡取 `maxpic = 1`，即黏度滞后一步：一步之内唯一的流动求解使用步初温度，因此该步在黏度耦合上只有一阶精度，但结果完全确定。`maxpic > 1` 时步内做 Picard 迭代（`pic_tol` 判收敛、`pic_relax` 欠松弛、`pic_reject` 在贴限或残差变大时拒绝试步、`pic_adapt` 自适应松弛）；`pic_mode = :newton` 换成阻尼 Newton，失败时回退 Picard，但要求显式 `linear = :direct`，并拒绝参考态、可压缩动量项、`nu_cbf`、逐壁边界数据、`eta_ref != 1` 与 `eta_multiplier`，在实测算例上也比 Picard + 多重网格更慢，属于研究选项。
+第一步取 `a = b = 1/dt`、`c = 0`。参数卡取 `maxpic = 1`，即黏度滞后一步：一步之内唯一的流动求解使用步初温度，因此该步在黏度耦合上只有一阶精度，但结果完全确定。`maxpic > 1` 时步内做 Picard 迭代（`pic_tol` 判收敛、`pic_relax` 欠松弛、`pic_reject` 在贴限或残差变大时拒绝试步、`pic_adapt` 自适应松弛）；`pic_mode = :newton` 换成耦合残差上的阻尼 Newton–Krylov 求解并在失败时回退 Picard，现已支持 `linear = :direct`、`:mg`（无矩阵 `Kgeo`/`Kp` 切线 + 每步重建一次的 SPD Picard 多重网格与 Schur 预条件 + Eisenstat–Walker Choice 2 FGMRES，Fraters 等 2019；门禁 G304）与 `:auto`，并同时覆盖笛卡尔盒与映射几何（含 `PolarAnnulus`）以及 `eta_ref`、`eta_multiplier`、`rho_multiplier`、组分浮力与 `:flux`/`:robin` 热边界；仍拒绝参考态、可压缩动量项、`nu_cbf` 与非默认逐壁速度/牵引数据。
 
 步长按 CFL 规则从当前速度与网格更新：
 
@@ -393,7 +395,7 @@ $$
 
 ### 几何与映射的实现边界
 
-盒子的几何、装配、诊断与检查点算术保持历史实现逐位不变；映射几何走另一套内核，两者由同一组接口分派。验证几何 `AffineBox` 与 `CurvedBox` 用制造解把映射后的 Stokes、能量、诊断、多重网格与 AMR 都钉到解析阶或舍入误差。参考态（`refstate`/EOS）、Maxwell 黏弹应力历史（含 `:exact` 精确矩阵指数共转）、`rho_multiplier`、`nu_cbf`、`extdiag` 以及楔形 `side_thermal = :fixed` 均已打通映射几何；仍保留的映射几何限制在装配前拒绝：`:schur_cg`/`:lagged`、`pic_mode = :newton`、`symmetry = :x`、闭合环上的 `side_thermal = :fixed`，以及笛卡尔 y 方向的 AMR 策略。具体理由见本章「限制与故障排查」。
+盒子的几何、装配、诊断与检查点算术保持历史实现逐位不变；映射几何走另一套内核，两者由同一组接口分派。验证几何 `AffineBox` 与 `CurvedBox` 用制造解把映射后的 Stokes、能量、诊断、多重网格与 AMR 都钉到解析阶或舍入误差。参考态（`refstate`/EOS）、Maxwell 黏弹应力历史（含 `:exact` 精确矩阵指数共转）、`rho_multiplier`、`nu_cbf`、`extdiag`、无矩阵 Newton–MG（`pic_mode = :newton`）以及楔形 `side_thermal = :fixed` 均已打通映射几何；仍保留的映射几何限制在装配前拒绝：`:schur_cg`/`:lagged`、`symmetry = :x`、闭合环上的 `side_thermal = :fixed`，以及笛卡尔 y 方向的 AMR 策略。具体理由见本章「限制与故障排查」。
 
 ## 自适应网格
 

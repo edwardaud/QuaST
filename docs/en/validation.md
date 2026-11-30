@@ -250,7 +250,8 @@ What the solver cannot do is this list:
 - Full compressibility: Boussinesq or anelastic only.
 - Finite-strain elasticity: Maxwell only.
 - Distributed-memory parallelism: shared-memory threads only. This is the measured limit on the annulus benchmark: the published Firedrake-like mesh needs 66–72 GB at the measured memory per leaf, against the 25 GB this machine has.
-- Time-dependent boundary data: the per-wall data are functions of position, constant within a run.
+
+Time-dependent boundary and field closures `(x, y, t)` and `Params`-driven Neumann/Robin thermal boundary conditions are verified analytically and across AMR/mapped geometries in gate `G305`; matrix-free Newton–Krylov + GMG and mapped Newton are verified in `G304`.
 
 Several features are verified but not validated against independent data. No published comparison exists here for phase transitions with latent heat, yielding or strain weakening beyond the Tosi 5a limit cycle (5a adds yielding but no strain weakening), the curved-wall `:rigid` and `:open` conditions (the annulus benchmark is free slip only), internal heating $H \neq 0$, or the effect of AMR on a benchmark answer (the benchmark ladders use fixed, non-adaptive trees); the compressible anelastic TALA/ALA reference state is validated against King et al. (2010) above (G303). Those features are covered by analytic solutions and self-consistency identities — the sections above and the automated suite — not by published reference values. The viscoelastic section is verification for the same reason.
 

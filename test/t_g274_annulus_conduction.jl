@@ -586,11 +586,12 @@ end
         @test g274_accept(Params(Ra=100.0, H=0.0, eta_law=:expT, eta_b=0.0,
                                  bc=:rigid,
                                  rho_multiplier=(x, y) -> 1.0)) === nothing
-        # (vii) the mapped-geometry restrictions stage 0 already owns
+        # (vii) the mapped-geometry restrictions stage 0 already owns;
+        # Stage U5 unlocked mapped pic_mode=:newton (G304 owns full mapped
+        # Newton-direct and Newton-MG parity).
         e = g274_refusal(pr; symmetry=:x)
         @test e isa ArgumentError && occursin("symmetry", sprint(showerror, e))
-        e = g274_refusal(pr; pic_mode=:newton)
-        @test e isa ArgumentError && occursin("pic_mode", sprint(showerror, e))
+        @test g274_accept(pr; pic_mode=:newton, linear=:direct) === nothing
         # (viii) the ring is a legal geometry since stage 0.5c1, but only with a
         # *periodic* tree: the seam agreement is what the constructor/driver
         # refuse (the ring's own gates are G276).  The wedge is the bounded

@@ -8,6 +8,36 @@ public release: earlier development happened in a private repository.
 
 ### Added / Changed
 
+- Added **matrix-free Newton–Krylov + geometric multigrid (GMG)** (`src/stokes/kgeo_mf.jl`,
+  `src/driver/step_newton.jl`, gate G304), **time-dependent boundary/field closures
+  `(x, y, t)`**, and **`Params`-driven Neumann (`:flux`) / Robin (`:robin`) thermal
+  boundary conditions** (`src/physics/energy_bc.jl`, `src/physics/energy.jl`,
+  `src/diagnostics/flux.jl`, gate G305):
+  - Exported `SemQuadKGeoData`, `semquad_kgeo_data`, `semquad_apply_Kgeo!`, and
+    `semquad_apply_Ktan_red!` (`API_TIERS.advanced`, 100% documented) providing
+    exact matrix-free directional strain-rate tangent (`Kgeo`) and Drucker–Prager
+    pressure-derivative (`Kp`) operators on both `CartesianBox` and mapped
+    geometries (`PolarAnnulus`, `CurvedBox`, `AffineBox`).
+  - Wired `pic_mode = :newton` through `linear = :mg` and `:auto` using an SPD
+    Picard multigrid hierarchy + pressure Schur preconditioner built once per
+    Newton iteration (Fraters et al. 2019) and Eisenstat–Walker Choice 2 FGMRES,
+    and lifted previous Newton refusals for mapped geometries (`PolarAnnulus`),
+    `Params.eta_ref != 1`, and `Params.eta_multiplier`.
+  - Fixed three pre-existing correctness defects discovered during Stage U5
+    verification: exact full-space Newton momentum/continuity residuals on
+    constrained AMR hanging-node and curved free-slip spaces (`UPG-016`), mapped
+    geometry base temperature in `assemble_semquad_energy_latent_jvp` (`UPG-017`),
+    and conforming affine projection of the initial Newton iterate on pre-refined
+    AMR meshes (`UPG-020`).
+  - Extended `solve_semquad_stokes_var(...; t=0.0)` and `run_semquad_simulation`
+    so `wall_u`, `wall_un`, `wall_t`, `wall_tn`, `eta_multiplier`, and
+    `rho_multiplier` accept either 2-argument `(x, y)` (zero-overhead `===`
+    passthrough, bit-identical) or 3-argument `(x, y, t)` closures.
+  - Added `top_thermal`, `bot_thermal` (`:fixed | :flux | :robin`), `qwall_top`,
+    `qwall_bot`, `robin_alpha_top`, and `robin_alpha_bot` to `Params`,
+    `_run_config` / `_RESTART_PHYSICS_KEYS` (G245), TOML cards (G301), energy
+    assembly (box + mapped exact Gauss-Legendre face quadrature, transient
+    all-Neumann solvability, AMR free-wall preservation), and `semquad_nu_cbf`.
 - Added **reentrant `SolverContext` for concurrent multi-threaded solves**
   (`src/core/context.jl`, gate G302) and **external published literature
   benchmarks** (`examples/benchmark_external.jl`, gate G303):

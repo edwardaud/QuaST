@@ -338,7 +338,7 @@ Every per-wall entry defaults to `nothing`, so a card that sets nothing follows 
 
 ### The four data arrays
 
-Each data array is a tuple in the wall order, and each entry is either `nothing` or a function `(x, y) -> Float64`.
+Each data array is a tuple in the wall order, and each entry is either `nothing`, a position-only function `(x, y) -> Float64`, or a time-dependent function `(x, y, t) -> Float64` (evaluated at the step's physical time `t + dt` by `run_semquad_simulation`, or at keyword `t` by `solve_semquad_stokes_var`; 2-argument closures pass through unchanged with zero overhead). The same `(x, y)` / `(x, y, t)` convention also applies to `Params.eta_multiplier` and `Params.rho_multiplier`.
 
 | Field | Prescribes | Accepted on | Value convention |
 |---|---|---|---|
@@ -348,6 +348,8 @@ Each data array is a tuple in the wall order, and each entry is either `nothing`
 | `wall_tn` | Normal component of the total Cauchy traction, as a boundary load | `:open` only | `t_x` on a vertical wall, `t_y` on a horizontal wall |
 
 An unset `wall_u` or `wall_un` falls back to the legacy global wall-velocity closures; `run_semquad_simulation` passes zero closures, so on the driver path an unset entry is zero. An unset `wall_t` or `wall_tn` is zero traction.
+
+For the **thermal** top/outer and bottom/inner walls, `Params.top_thermal` and `Params.bot_thermal` select `:fixed` (Dirichlet `T = Twall_*`, default), `:flux` (prescribed outward normal heat flux `-dT/dn = qwall_*`, positive outward and negative inward; transient all-Neumann runs with finite `dt` are well-posed through the mass term while steady all-Neumann is refused), or `:robin` (`-dT/dn = robin_alpha_* * (T - Twall_*) + qwall_*` with `robin_alpha_* >= 0`). Both `:flux` and `:robin` work on `CartesianBox` and mapped geometries (including `PolarAnnulus`), preserve free wall values across AMR transfers, and are supported by `semquad_nu_cbf`, `pic_mode = :newton`, `_restart_guard`, and TOML cards.
 
 On a mapped geometry the data are interpreted in the wall frame rather than as global components: `wall_un` is `u.n`, `wall_u` is `u.tau`, and `wall_t`/`wall_tn` are the tangential and normal total-traction components in the same `(n, tau)` frame at the wall GLL node. On the annulus circles the outward normal is `-e_r` at the inner circle and `+e_r` at the outer one.
 
@@ -424,7 +426,7 @@ $$
 
 and the first step uses `a = b = 1/dt`, `c = 0`. The advection form is `:galerkin` by default; `:skew` is the skew-symmetric form the realistic card uses, and `:conservative` is also available. With latent heat on, the apparent capacity and the advective source are evaluated at the current iterate (`latent_scheme = :implicit`) or at the start-of-step temperature (`:lagged`); with `maxpic = 1` the two are the same sweep.
 
-Each step runs a Picard loop of up to `maxpic` iterations with tolerance `pic_tol`, under-relaxation `pic_relax` and optional rejection when a trial worsens the clamp fraction or the residual. With `maxpic = 1`, which is what the production card uses, viscosity is lagged: the single flow solve uses the start-of-step temperature, so the step is first order in the viscosity coupling and deterministic. `pic_mode = :newton` replaces the loop with a damped Newton on the coupled residual and falls back to Picard on failure; it is a research path that requires `linear = :direct`, refuses the reference state, the compressible mass form, `nu_cbf`, `eta_multiplier`, `eta_ref != 1` and non-default per-wall data, and is slower than Picard with multigrid on the measured cases.
+Each step runs a Picard loop of up to `maxpic` iterations with tolerance `pic_tol`, under-relaxation `pic_relax` and optional rejection when a trial worsens the clamp fraction or the residual. With `maxpic = 1`, which is what the production card uses, viscosity is lagged: the single flow solve uses the start-of-step temperature, so the step is first order in the viscosity coupling and deterministic. `pic_mode = :newton` replaces the loop with a damped Newton–Krylov solve on the coupled residual and falls back to Picard on failure. It supports `linear = :direct`, `linear = :mg` (matrix-free `Kgeo`/`Kp` tangent with an SPD Picard multigrid + Schur preconditioner built once per Newton iteration and Eisenstat–Walker Choice 2 FGMRES, Fraters et al. 2019; gate G304), and `linear = :auto`, works on both `CartesianBox` and mapped geometries (including `PolarAnnulus`), and applies `eta_ref`, `eta_multiplier`, `rho_multiplier`, compositional buoyancy, and `:flux`/`:robin` thermal BCs consistently. It still refuses the reference state, the compressible momentum term, `nu_cbf`, and non-default per-wall velocity/traction data.
 
 The step size follows
 

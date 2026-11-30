@@ -6,7 +6,7 @@ docstrings by `julia --project=. scripts/check_api.jl --write` and verified by
 
 ## Stability tiers and compatibility
 
-All 280 historical exports remain exported across the `0.2.x` line
+All 284 historical exports remain exported across the `0.2.x` line
 so no existing caller breaks. Exports are partitioned into five explicit
 stability tiers in `QuaST.API_TIERS`, and 7 non-exported
 qualified-access bindings are listed in `QuaST.PUBLIC_QUALIFIED_SYMBOLS` and
@@ -23,7 +23,7 @@ semantic-versioning and 1-minor-release deprecation rules, and
 |---|---|---:|---|
 | `:core` (Tier 1: Core) | `export` | 57 | Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` entry. |
 | `:geometry_physics` (Tier 2: Geometry and physics) | `export` | 118 | Stable in 0.2.x; geometry dispatch interface and physical constitutive closures. |
-| `:advanced` (Tier 3: Advanced) | `export` | 60 | Supported for library extensions and verification; lower-level assembly, KOp, AMR and cache helpers. |
+| `:advanced` (Tier 3: Advanced) | `export` | 64 | Supported for library extensions and verification; lower-level assembly, KOp, AMR and cache helpers. |
 | `:diagnostics_state` (Tier 4: Diagnostics and state) | `export` | 38 | Constants, caches and process-global diagnostic `Ref`s (read-only after calls; not thread-safe across concurrent solves). |
 | `:legacy_deprecated` (Tier 5: Legacy and deprecated) | `export` | 7 | Kept exported across 0.2.x for backward compatibility; deprecated names follow a 1-minor-release removal window. |
 | Qualified `public` | `QuaST.<name>` | 7 | Documented qualified API (`Base.ispublic` on Julia 1.11+); not brought into scope by `using QuaST`. |
@@ -241,7 +241,7 @@ Stable in 0.2.x; geometry dispatch interface and physical constitutive closures.
 | `weak_zone_factor` | function | Multiplier on the viscosity for a straight weak zone between the points `a` and `b`, the cheap stand-in for a plate boundary: material within `halfwidth` of the segment keeps… |
 | `yield_active` | function | True when any Drucker-Prager parameter is set (all defaults are inert). |
 
-## Tier 3: Advanced (`:advanced`, 60 exports)
+## Tier 3: Advanced (`:advanced`, 64 exports)
 
 Supported for library extensions and verification; lower-level assembly, KOp, AMR and cache helpers.
 
@@ -251,6 +251,7 @@ Supported for library extensions and verification; lower-level assembly, KOp, AM
 | `FEData` | type | Precomputed 1-D reference-element tables on `[-1, 1]` for a `Q_p` / `Q_q` Taylor–Hood element pair: the velocity and pressure GLL rules (`gll_v`, `gll_p`), `nq`-point… |
 | `GLLRule` | type | 1-D Gauss–Lobatto–Legendre (GLL) nodal rule of polynomial degree `p` (`p + 1` nodes on `[-1, 1]`), storing `p`, the sorted `nodes`, quadrature `weights`, and barycentric… |
 | `LocalBalance` | type | Reusable work-queue state of `rebalance_local!`: the FIFO of leaf ids (parallel to `QuadFaceTable.ids`), a `queued` bit per live id, a reusable neighbour buffer, the parents of… |
+| `SemQuadKGeoData` | type | Precomputed per-quadrature-point data for the matrix-free strain-rate Jacobian `K_geo` on either `SemQuadKOp` or `SemQuadKOpMapped`: |
 | `SemQuadKOp` | type | Leaf-local geometry and 1-D basis data for the matrix-free velocity stiffness. `ids[:, lf]` are the velocity-node ids of leaf `lf` in the assembler's `(j-1)*n + i` order,… |
 | `SemQuadKOpMapped` | type | Leaf-local data of the mapped matrix-free velocity stiffness (cut 5). |
 | `SemQuadKWork` | type | Preallocated scratch for `semquad_apply_K!`; one per operator, reused by every smoother sweep so the apply does not allocate. |
@@ -288,7 +289,9 @@ Supported for library extensions and verification; lower-level assembly, KOp, AM
 | `refine_where!` | function | Refine every leaf for which `pred(level, ix, iy)` is true, iterating until no leaf qualifies (the predicate is re-evaluated on the new children). |
 | `reset_semquad_mg_level_stats!` | function | Reset the per-level cache counters (`SEMQUAD_MG_LEVEL_STATS`). |
 | `semquad_apply_K!` | function | Matrix-free `out .= K(eta) * v` for the unconstrained quadtree velocity stiffness on `qt` (the operator `solve_semquad_stokes_var` assembles), with `v` the full `2*N` velocity… |
+| `semquad_apply_Kgeo!` | function | Apply the unconstrained matrix-free strain-rate Jacobian `scale * K_geo * v` on either `SemQuadKOp` (box) or `SemQuadKOpMapped` (mapped geometry). |
 | `semquad_apply_Kred!` | function | Constrained apply `out .= Cu' * K * (Cu * v)` on the reduced (free-dof) velocity space, i.e. exactly `Kred * v` without ever forming `Kred = Cu' * K * Cu`. `Cu` is the velocity… |
+| `semquad_apply_Ktan_red!` | function | Apply the constrained reduced Newton velocity tangent operator `out .= Cu' * (K(etav) + scale * K_geo) * (Cu * v)` completely matrix-free. |
 | `semquad_choose_linear` | function | Production path selector behind `linear=:auto` (S6). `saddle_dofs` is the total number of velocity + pressure unknowns (`2*Nu + Np`, the convention of the measured table in the… |
 | `semquad_combined_jump` | function | The theta and velocity jump indicators combined so that neither field can dominate the other by its raw magnitude. |
 | `semquad_constraints` | function | Hanging-node constraints of the space `sq` on tree `qt`. The box body is the historical one; a mapped geometry uses the logical method below. |
@@ -297,6 +300,7 @@ Supported for library extensions and verification; lower-level assembly, KOp, AM
 | `semquad_ev_field` | function | Elementwise entropy-viscosity field (one value per leaf, in `sq.leaves` order) exactly as the steady operator of the energy step computes it: `theta_prev = theta` and `dt_ratio =`… |
 | `semquad_geometry_cache_stats` | function | Diagnostics for the gates/docs: the number of live entries, how many of them have the leaf-metric / curvature / face tables built, and the total cached leaf records. |
 | `semquad_gradient_jump` | function | Per-leaf indicator `(h/2) * int_face [du.n]^2 ds` summed over interior faces, plus `(h/2) * int_boundary (du.n)^2 ds` on the domain boundary. |
+| `semquad_kgeo_data` | function | Precompute the matrix-free strain-rate tangent data `SemQuadKGeoData` from the base velocity `u` (length `2 * op.N`) and strain-rate derivative closure `geo_coef(x, y, edot)`. |
 | `semquad_kop` | function | Build (or fetch from cache) the leaf-local data of the matrix-free `K`. |
 | `semquad_mass` | function | Global SEM mass matrix on `sq`, assembled with a `p+2` quadrature rule. |
 | `semquad_mg_level_cache_bytes` | function | Approximate bytes held by the per-level cache (`Base.summarysize` of the cached level objects, including their trees, spaces, `Cu` and transfers). |
