@@ -92,3 +92,38 @@ function maxwell_stress_corotate(txx::Float64, tyy::Float64, txy::Float64,
             tyy - 2.0 * dt * wxy * txy,
             txy + dt * wxy * (tyy - txx))
 end
+
+"""
+    maxwell_stress_corotate_exact(txx, tyy, txy, wxy, dt) -> (txx', tyy', txy')
+
+Exact 2-D matrix-exponential Jaumann co-rotation `exp(dt W) tau exp(-dt W)` of
+the symmetric in-plane stress tensor `tau = [txx txy; txy tyy]` under spin
+`W = [0 wxy; -wxy 0]`.
+
+Decomposing `tau` into its mean `m = (txx + tyy)/2` and traceless components
+`a = (txx - tyy)/2`, `b = txy`, the exact orthogonal similarity transform is a
+planar rotation by angle `theta = 2 dt wxy`:
+
+    a' =  cos(2 dt wxy) a + sin(2 dt wxy) b
+    b' = -sin(2 dt wxy) a + cos(2 dt wxy) b
+    (txx', tyy', txy') = (m + a', m - a', b').
+
+Unlike the Revision-2 linearised increment [`maxwell_stress_corotate`](@ref)
+(`1 + dt ad_W`), this preserves both the trace (`txx' + tyy' == txx + tyy`) and
+the Frobenius norm (`a'^2 + b'^2 == a^2 + b^2`) to machine precision for
+arbitrarily large rotation angles `2 |wxy| dt`, agreeing with
+[`maxwell_stress_corotate`](@ref) to `O((2 dt wxy)^2)` at small angles.
+Selected in [`Params`](@ref) via `maxwell_corotation = :exact` (default
+`:linear` keeps the historical Revision-2 path bit-identical).
+"""
+function maxwell_stress_corotate_exact(txx::Float64, tyy::Float64,
+                                       txy::Float64, wxy::Float64, dt::Float64)
+    ang = 2.0 * dt * wxy
+    ang == 0.0 && return (txx, tyy, txy)
+    s, c = sincos(ang)
+    m = 0.5 * (txx + tyy)
+    a = 0.5 * (txx - tyy)
+    a_rot = c * a + s * txy
+    b_rot = -s * a + c * txy
+    return (m + a_rot, m - a_rot, b_rot)
+end

@@ -258,5 +258,9 @@ struct Params
     # why a rescaled law must rescale this with it).  Default 1.0 is the
     # historical convention and skips the wrapper, bit for bit.
     eta_ref::Float64
+    # Maxwell co-rotation scheme: `:linear` (default, Revision-2 `1 + dt ad_W`,
+    # bit-identical to all historical runs) or `:exact` (norm- and
+    # trace-preserving 2x2 matrix exponential `exp(dt ad_W)`).
+    maxwell_corotation::Symbol
 end
 

@@ -6,7 +6,7 @@ docstrings by `julia --project=. scripts/check_api.jl --write` and verified by
 
 ## Stability tiers and compatibility
 
-All 257 historical exports remain exported across the `0.2.x` line
+All 258 historical exports remain exported across the `0.2.x` line
 so no existing caller breaks. Exports are partitioned into five explicit
 stability tiers in `QuaST.API_TIERS`, and 7 non-exported
 qualified-access bindings are listed in `QuaST.PUBLIC_QUALIFIED_SYMBOLS` and
@@ -22,7 +22,7 @@ semantic-versioning and 1-minor-release deprecation rules, and
 | Surface | Access | Count | Stability contract |
 |---|---|---:|---|
 | `:core` (Tier 1: Core) | `export` | 43 | Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` entry. |
-| `:geometry_physics` (Tier 2: Geometry and physics) | `export` | 109 | Stable in 0.2.x; geometry dispatch interface and physical constitutive closures. |
+| `:geometry_physics` (Tier 2: Geometry and physics) | `export` | 110 | Stable in 0.2.x; geometry dispatch interface and physical constitutive closures. |
 | `:advanced` (Tier 3: Advanced) | `export` | 60 | Supported for library extensions and verification; lower-level assembly, KOp, AMR and cache helpers. |
 | `:diagnostics_state` (Tier 4: Diagnostics and state) | `export` | 38 | Constants, caches and process-global diagnostic `Ref`s (read-only after calls; not thread-safe across concurrent solves). |
 | `:legacy_deprecated` (Tier 5: Legacy and deprecated) | `export` | 7 | Kept exported across 0.2.x for backward compatibility; deprecated names follow a 1-minor-release removal window. |
@@ -102,7 +102,7 @@ Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` ent
 | `transfer_semquad` | function | Move a continuous quadtree SEM field from mesh `old` onto mesh `new`. |
 | `wall_graded_tree` | function | Uniform tree at `base`, then geometric wall refinement: a leaf at distance `d` from the nearest wall is refined while its level is below `min(wall_level, base +`… |
 
-## Tier 2: Geometry and physics (`:geometry_physics`, 109 exports)
+## Tier 2: Geometry and physics (`:geometry_physics`, 110 exports)
 
 Stable in 0.2.x; geometry dispatch interface and physical constitutive closures.
 
@@ -162,6 +162,7 @@ Stable in 0.2.x; geometry dispatch interface and physical constitutive closures.
 | `logical_map` | function | The global map from the global logical coordinate `(S,T) in [0,1] x [0,1]` to physical coordinates. `S`/`T` are the normalised logical coordinates `element_map` builds from the… |
 | `maxwell_force_stress` | function | The previous step's deviatoric stress as the momentum equation sees it (2b step 2), i.e. the elastic force term `div(tau)` of ASPECT's viscoelastic formulation. |
 | `maxwell_stress_corotate` | function | The objective (co-rotational, Jaumann) part of the Maxwell stress update: the in-plane components of `tau + dt*(W tau - tau W)` for the deviatoric stress `tau = [txx txy; txy`… |
+| `maxwell_stress_corotate_exact` | function | Exact 2-D matrix-exponential Jaumann co-rotation `exp(dt W) tau exp(-dt W)` of the symmetric in-plane stress tensor `tau = [txx txy; txy tyy]` under spin `W = [0 wxy; -wxy 0]`. |
 | `maxwell_stress_exact` | function | The continuous solution of the same equation from rest, |
 | `maxwell_stress_exact_corotational` | function | The continuous solution from rest of the objective Maxwell equation |
 | `maxwell_stress_step` | function | One backward-Euler step of the Maxwell relaxation |

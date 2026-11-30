@@ -379,23 +379,11 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
                 "the :none Schur path has no mapped equivalent.  Pass " *
                 "schur_precond=:mass (the default)."))
         end
-        (geo_u === nothing && dp_u === nothing && elastic_stress === nothing) ||
+        (geo_u === nothing && dp_u === nothing) ||
             throw(ArgumentError("a mapped geometry ($gname) does not support " *
-                "the strain-rate Jacobian (geo_u), the pressure-derivative " *
-                "block (dp_u) or the elastic force (elastic_stress) in cut 2: " *
-                "their elements still run the box-only leaf kernel.  Use a " *
-                "CartesianBox geometry for those."))
-        # Stage 0.5b2: `:free` walls and `wall_un` are supported on a mapped
-        # geometry (the general curved-wall rows of
-        # `stokes/wall_constraints.jl`); the wall-frame semantics are
-        # `wall_un = u.n` and `wall_u = u.tau`, documented in that file.  No
-        # per-wall-kind restriction remains here.
-        mass_rho_mult === nothing ||
-            throw(ArgumentError("a mapped geometry ($gname) does not support " *
-                "the Cartesian density multiplier (mass_rho_mult): its " *
-                "gradient is a finite-difference hook clamped to [0,1]^2, " *
-                "which has no mapped meaning.  Use a height-dependent " *
-                "reference state (mass_rho/mass_drho) instead."))
+                "the strain-rate Jacobian (geo_u) or the pressure-derivative " *
+                "block (dp_u) yet: their elements still run the box-only leaf " *
+                "kernel.  Use a CartesianBox geometry for those."))
     end
     # BFBT weight: the exact restricted diagonal
     # `diag(Cu' M_u(sqrt(eta)) Cu)` is the shipped default on the matrix-free
@@ -560,6 +548,30 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
     fixed, cons2, u0, Cu, free, wd = _semquad_velocity_boundary(
         ss, geom, su, qt, bmask, resolved_wall_bc, wall_u, wall_un, uDx, uDz,
         fd, n, nu, Nu2)
+    # Mapped rotation-gauge compatibility with Maxwell elastic loads: the
+    # continuum internal stress load `-int (a tau^n):eps(v) dV` has identically
+    # zero net torque (eps(Z) == 0 for rigid rotation Z = (-y, x)), so any
+    # nonzero discrete `Z_h' * fv_el` is a curved-element O(h^p) quadrature
+    # defect.  Check the external load (body forces + tractions) untouched so
+    # genuine torque imbalances (G275) are still refused, then project out only
+    # the discrete torque defect of `fv_el` before forming `fr`.
+    if wd.gauge === :rotation && elastic_stress !== nothing
+        fv_el = _semquad_elastic_load_mapped(geom, su, fd, elastic_stress)
+        _semquad_check_rotation_load(su, fv .- fv_el, wd.gauge)
+        ztf_el = 0.0
+        nz_el = 0.0
+        @inbounds for (gid, pt) in enumerate(su.coords)
+            zx = -pt[2]
+            zy = pt[1]
+            ztf_el += fv_el[gid] * zx + fv_el[nu + gid] * zy
+            nz_el += zx * zx + zy * zy
+        end
+        alpha_el = ztf_el / nz_el
+        @inbounds for (gid, pt) in enumerate(su.coords)
+            fv[gid] -= alpha_el * (-pt[2])
+            fv[nu + gid] -= alpha_el * pt[1]
+        end
+    end
     # BC stage 3: is there an `:open` wall?  It decides the pressure gauge (pin
     # only when *no* wall is open; the net-flux/well-posedness checks ran in the
     # boundary preparation above).

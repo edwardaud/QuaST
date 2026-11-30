@@ -35,7 +35,7 @@ The full suite:
 julia --project=. --threads=8 test/runtests.jl
 ```
 
-The suite has 217 gate files. Its canonical record — the latest recorded totals,
+The suite has 218 gate files. Its canonical record — the latest recorded totals,
 date, wall time, thread count, the two documented `broken` entries and the
 untracked log path — is [test/README.md](test/README.md); link that page rather
 than keeping a second record. Quoted from it, the last recorded full-suite run

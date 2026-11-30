@@ -164,7 +164,8 @@ function _advance_maxwell_stress!(txx::Vector{Float64}, tyy::Vector{Float64},
                                   txy::Vector{Float64}, sq::SemQuad,
                                   ux::Vector{Float64}, uz::Vector{Float64},
                                   dt::Float64, eta::Vector{Float64},
-                                  G::Float64)
+                                  G::Float64;
+                                  corotation::Symbol=:linear)
     length(eta) == sq.N ||
         throw(ArgumentError("eta node field has $(length(eta)) entries, mesh " *
                             "needs $(sq.N)"))
@@ -172,6 +173,8 @@ function _advance_maxwell_stress!(txx::Vector{Float64}, tyy::Vector{Float64},
         throw(ArgumentError("Maxwell stress fields have lengths " *
                             "($(length(txx)), $(length(tyy)), " *
                             "$(length(txy))), mesh needs $(sq.N)"))
+    corotation in (:linear, :exact) ||
+        throw(ArgumentError("corotation must be :linear or :exact, got :$corotation"))
     # `G <= 0` is off, not "elastic with zero modulus": the scalar kernel would
     # return its input, but the co-rotational increment is not scaled by G and
     # would still rotate the state.  Keep the disabled path from touching it.
@@ -180,6 +183,7 @@ function _advance_maxwell_stress!(txx::Vector{Float64}, tyy::Vector{Float64},
     G <= 0.0 && return nothing
     eps = semquad_strain_rate_components(sq, ux, uz)
     wxy = semquad_spin_component(sq, ux, uz)
+    use_exact = corotation === :exact
     # Co-rotation validity band (G254).  Maxima over the domain of the three
     # per-step rotations; `resolved_rotation = 2|W| min(dt, tau_M)` is the one
     # compared against the bound (see `MAXWELL_COROTATION_BOUND`).
@@ -195,10 +199,12 @@ function _advance_maxwell_stress!(txx::Vector{Float64}, tyy::Vector{Float64},
         # it).
         tr = eps.exx[g] + eps.ezz[g]
         # Objective part: rotate the old stress with the material before the
-        # backward-Euler relaxation (`maxwell_stress_corotate` has the component
-        # derivation; the xy sign is the one that is easy to get backwards).
-        rxx, ryy, rxy = maxwell_stress_corotate(txx[g], tyy[g], txy[g],
-                                                wxy[g], dt)
+        # backward-Euler relaxation.  `:linear` is the historical Revision-2
+        # path (`1 + dt ad_W`, bit-identical); `:exact` applies the norm- and
+        # trace-preserving 2x2 matrix exponential `exp(dt ad_W)`.
+        rxx, ryy, rxy = use_exact ?
+            maxwell_stress_corotate_exact(txx[g], tyy[g], txy[g], wxy[g], dt) :
+            maxwell_stress_corotate(txx[g], tyy[g], txy[g], wxy[g], dt)
         txx[g] = maxwell_stress_step(rxx, eps.exx[g] - tr / 3.0, dt, eta[g], G)
         tyy[g] = maxwell_stress_step(ryy, eps.ezz[g] - tr / 3.0, dt, eta[g], G)
         txy[g] = maxwell_stress_step(rxy, eps.exz[g], dt, eta[g], G)

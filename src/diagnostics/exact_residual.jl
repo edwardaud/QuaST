@@ -110,6 +110,23 @@ function semquad_exact_residual(sq::SemQuad, qt::Quadtree, pr::Params,
     g = sq.geom
     if !(g isa CartesianBox)
         rhs -= _semquad_base_curvature_integral(g, sq, pr)
+    elseif pr.refstate !== nothing
+        # With an adiabatic reference state, the box energy assembly adds
+        # `+semquad_base_laplacian(pr, y)` to `F`, so the exact identity
+        # subtracts its volume integral just like the mapped path above.
+        # `refstate === nothing` skips this branch verbatim (bit-identical).
+        fd_c = make_fedata(sq.p, sq.p - 1)
+        curv_box = 0.0
+        for lf in sq.leaves
+            hx = leaf_hx(sq, lf[1]); hy = leaf_hy(sq, lf[1])
+            y0 = lf[3] * hy
+            for qy in 1:fd_c.nq, qx in 1:fd_c.nq
+                y = y0 + 0.5 * (fd_c.gl_x[qy] + 1.0) * hy
+                w = 0.25 * hx * hy * fd_c.gl_w[qx] * fd_c.gl_w[qy]
+                curv_box += w * semquad_base_laplacian(pr, y)
+            end
+        end
+        rhs -= curv_box
     end
     # The `R/A` normalisation is the Nusselt-unit "area": the box keeps
     # `total_area(qt)` bit for bit (height 1 makes the area equal the wall

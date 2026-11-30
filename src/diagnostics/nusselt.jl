@@ -236,7 +236,8 @@ function _semquad_nu_walls_mapped(g::PolarAnnulus, sq::SemQuad,
                             "-dTbar/dr > 0 at both radii (the per-wall " *
                             "Q_ref(r_wall) normalisation of ANNULUS_REFS " *
                             "§6.5)."))
-    return (top_ref - st / wt) / top_ref, (bot_ref + sb / wb) / bot_ref
+    bot_off, top_off = _semquad_base_wall_offsets(pr, g)
+    return (top_off - st / wt) / top_ref, (bot_off + sb / wb) / bot_ref
 end
 
 function _semquad_nu_energy_mapped(g::AbstractGeometry, sq::SemQuad,

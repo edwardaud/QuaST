@@ -446,6 +446,7 @@ function _semquad_assemble_block_mapped!(buf::SemQuadAsmBuf, cfg::SemQuadAsmCfg,
     a2 = cfg.a2
     deviatoric = cfg.deviatoric
     mf_path = cfg.mf_path
+    elastic = cfg.elastic
     IK = buf.IK; JK = buf.JK; VK = buf.VK
     IB = buf.IB; JB = buf.JB; VB = buf.VB
     fv = buf.fv
@@ -485,6 +486,23 @@ function _semquad_assemble_block_mapped!(buf::SemQuadAsmBuf, cfg::SemQuadAsmCfg,
             for k in 1:nv
                 floc[k] += w * fxv * phi[k]
                 floc[nv + k] += w * fzv * phi[k]
+            end
+            # Mapped 2b elastic force load `-int (a tau^n) : eps(v) dV` in
+            # physical Cartesian coordinates (identical weak form to the box
+            # kernel; works identically on direct and matrix-free MG paths).
+            if elastic !== nothing
+                txx_q = 0.0; tyy_q = 0.0; txy_q = 0.0
+                @inbounds for k in 1:nv
+                    p_k = phi[k]
+                    gk = uids[k]
+                    txx_q += elastic[1][gk] * p_k
+                    tyy_q += elastic[2][gk] * p_k
+                    txy_q += elastic[3][gk] * p_k
+                end
+                @inbounds for k in 1:nv
+                    floc[k] -= w * (txx_q * gx[k] + txy_q * gz[k])
+                    floc[nv + k] -= w * (tyy_q * gz[k] + txy_q * gx[k])
+                end
             end
             if !mf_path
                 if deviatoric
@@ -638,11 +656,10 @@ function _semquad_assemble_blocks(g::AbstractGeometry, nt::Int,
                                   su::SemQuad, sp::SemQuad,
                                   eta_fun::Function, fx::Function, fz::Function,
                                   fd::FEData, pleaves::Set{NTuple{3,Int}})
-    (cfg.geo_u === nothing && cfg.dp_u === nothing && cfg.elastic === nothing) ||
+    (cfg.geo_u === nothing && cfg.dp_u === nothing) ||
         throw(ArgumentError("the mapped Stokes leaf assembly does not implement " *
-                            "the strain-rate Jacobian (geo_u), the " *
-                            "pressure-derivative block (dp_u) or the elastic " *
-                            "force (elastic_stress) in cut 2; use a " *
+                            "the strain-rate Jacobian (geo_u) or the " *
+                            "pressure-derivative block (dp_u) yet; use a " *
                             "CartesianBox geometry for those, or drop the " *
                             "keyword."))
     nleaf = length(su.leaves)

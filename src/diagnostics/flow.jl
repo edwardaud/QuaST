@@ -30,7 +30,7 @@ function semquad_base_advection_integral(sq::SemQuad, qt::Quadtree, pr::Params,
                 k = (j - 1) * n + i
                 uzq += uz[ids[k]] * fd.phi_v[i, qx] * fd.phi_v[j, qy]
             end
-            s += w * uzq * dTbar(y, pr.H)
+            s += w * uzq * semquad_base_gradient(pr, y)
         end
     end
     return s

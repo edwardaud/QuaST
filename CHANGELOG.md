@@ -8,6 +8,36 @@ public release: earlier development happened in a private repository.
 
 ### Added / Changed
 
+- Completed **mapped geometry × existing physics orthogonality** across
+  `AffineBox`, `CurvedBox`, and `PolarAnnulus` (both `:wall` wedges and
+  `:periodic` rings):
+  - **Reference state & EOS (`Params.refstate`)**: enabled analytic,
+    Adams–Williamson, and Murnaghan EOS reference states (TALA and ALA,
+    including `compress_p`, `rho_ref_weight`, `heating_adiabatic`, and
+    `heating_dissipation`) on mapped geometries and `PolarAnnulus`. Separated
+    additive base wall gradients (`_semquad_base_wall_offsets`) from conductive
+    Nusselt denominators (`semquad_base_wall_refs`) so pure radial conduction
+    gives `Nu = 1` even when `Tsurf = 0`; fixed `_annulus_ic_theta` scaling for
+    non-default `Twall_top`/`Twall_bot`; preserved nonzero wall perturbation
+    targets (`Twall - base_T`) across `initial_refine` and in-loop AMR passes;
+    fixed missing adiabatic base-curvature integral in mapped `closure` and box
+    `semquad_exact_residual`, and fixed box `semquad_base_advection_integral`
+    to use `semquad_base_gradient(pr, y)` (leaving `refstate === nothing`
+    bit-identical).
+  - **Mapped Maxwell viscoelasticity & exact 2×2 co-rotation**: implemented the
+    mapped weak elastic load `-int (a tau^n) : eps(v) dV` in
+    `_semquad_assemble_block_mapped!` (direct and matrix-free MG) with
+    rotation-gauge elastic torque-defect projection (keeping genuine external
+    torque refusal intact); added exported `maxwell_stress_corotate_exact` and
+    `Params.maxwell_corotation = :linear | :exact` (default `:linear`,
+    bit-identical) wired into `_run_config` and `_RESTART_PHYSICS_KEYS`.
+  - **Mapped `rho_multiplier`, annulus diagnostics & wedge thermal BCs**:
+    unlocked spatially varying `rho_multiplier(x, y)` in mapped
+    `semquad_stokes_B` and `semquad_stokes_Pcm`; unlocked `nu_cbf = true` and
+    `extdiag = true` on `PolarAnnulus` (consistent with `nu_undefined = :nan`
+    above `H_crit`); unlocked `side_thermal = :fixed` on `:wall` wedges while
+    enforcing periodic-ring refusal in both driver and direct
+    `solve_semquad_energy`. Added gate G299 and updated G272/G274.
 - Formalised the public API boundary, repaired corrupted docstrings, and achieved
   100% docstring coverage across all 257 exported and 7 qualified-public
   symbols (`QuaST.API_TIERS` partitions exports into five stability tiers

@@ -266,7 +266,7 @@ The two limits are the behaviour: for $G\Delta t \gg \eta$ the stress relaxes wi
 
 **The cap changes the problem, not just the cost.** Wherever the material viscosity is well above $G\Delta t$ it is flattened toward it, so the contrast the Stokes solve sees collapses: at the developed production state a material contrast of `3.3e6` came out as an effective contrast of about `5e2`, and that arm ran 33% cheaper. The machinery itself costs about 1% of a step, and a checkpoint grows by the three stress fields (1.730 MB to 2.679 MB at the production state). A viscoelastic card is therefore a softer, different problem with different diagnostics, not its `G = 0` twin plus memory; the driver prints the material and effective ranges and contrasts once at the first stress step and once at the end of the run.
 
-The linearised co-rotation is valid while `2*|W|*min(dt, tau_M)` is small; `MAXWELL_COROTATION_BOUND = 0.1` quantifies "small". The driver reports the run maxima of `2*|W|*dt`, `2*tau_M*|W|` and the per-step rotation once per run, and warns once at the first step outside the band. It is an accuracy band, not a stability limit: reduce `dt` to get back inside. `regime_report = false` and `corotation_guard = false` silence the two reports without changing a number.
+The linearised co-rotation (`maxwell_corotation = :linear`, the default) is valid while `2*|W|*min(dt, tau_M)` is small; `MAXWELL_COROTATION_BOUND = 0.1` quantifies "small". The driver reports the run maxima of `2*|W|*dt`, `2*tau_M*|W|` and the per-step rotation once per run, and warns once at the first step outside the band. It is an accuracy band, not a stability limit: reduce `dt` to get back inside, or select `maxwell_corotation = :exact` to integrate the rotation by the exact 2×2 matrix exponential (`maxwell_stress_corotate_exact`), which preserves trace and Frobenius norm to machine precision at arbitrary rotation angle. `regime_report = false` and `corotation_guard = false` silence the two reports without changing a number.
 
 The stress history is a tensor state carried on the mesh, not a free surface or topography: the code has no moving top boundary, and the sticky-air density hook does not produce surface relief.
 
@@ -596,8 +596,8 @@ The tables below are the lookup: the driver keywords of `run_semquad_simulation`
 | `mg_smoothing`, `mg_omega` | `:auto`, `nothing` | V-cycle schedule and smoothing factor; `nothing` uses the schedule's own value. |
 | `mg_tol`, `mg_threads` | `1e-10`, `1` | Outer multigrid tolerance and thread count; `:auto` overrides the thread count to `min(8, nthreads)`. |
 | `mg_pressure_eta_tol` | `1.0` | Rebuild threshold of the cached pressure block when the sampled viscosity drifts. |
-| `nu_cbf` | `false` | Append the consistent-boundary-flux Nusselt pair to the history. Refused on the annulus history. |
-| `extdiag` | `false` | Append the exact energy-identity residual `resid_A` to the history. Refused on the annulus history. |
+| `nu_cbf` | `false` | Append the consistent-boundary-flux Nusselt pair to the history (box and mapped geometries, including `PolarAnnulus`). |
+| `extdiag` | `false` | Append the exact energy-identity residual `resid_A` to the history (box and mapped geometries, including `PolarAnnulus`). |
 | `nu_undefined` | `:refuse` | What the history does when the mapped per-wall Nusselt pair is undefined: `:refuse` or `:nan`. |
 | `corotation_guard`, `regime_report` | `true`, `true` | Report the co-rotation validity band and the Maxwell viscosity regime; inert at `shear_modulus = 0`. |
 | `eta_ref_scale` | `nothing` | Dimensional scale set `(rho, g, alpha, dT, d, kappa)` for the `eta_ref` report; with it the report also prints `eta_0` in Pa s. |
@@ -646,6 +646,7 @@ The tables below are the lookup: the driver keywords of `run_semquad_simulation`
 | `weak_f`, `weak_eps_ref`, `weak_heal_time`, `weak_mode` | `1.0`, `0.0`, `Inf`, `:rate` | Strain-weakening residual factor, reference plastic strain, healing time and accumulation mode. |
 | `latent_L`, `latent_mode` | `0.0`, `:global` | Latent coefficient of the historical mode and the `:global`/`:per_phase` switch. |
 | `shear_modulus` | `0.0` | Nondimensional elastic shear modulus `G`; `0` disables viscoelasticity. |
+| `maxwell_corotation` | `:linear` | Co-rotational Jaumann integration mode: `:linear` (default, first-order) or `:exact` (2×2 matrix exponential `maxwell_stress_corotate_exact`, zero norm drift). |
 | `supg`, `div_penalty` | `0.0`, `0.0` | Stored but unwired; no solver path reads them. |
 
 `Params` validates the law and the card when it is constructed:
@@ -849,8 +850,8 @@ The [validation scope](validation.md#scope-and-limits) is the full list of what 
 | Limit or symptom | What it means | What to do |
 |---|---|---|
 | Three dimensions, a spherical shell, a free surface, compositional fields, melt, tabulated material properties | Outside the model class. | [Validation §Scope](validation.md#scope-and-limits). |
-| A keyword refused on any mapped geometry | The mapped path supports `linear = :direct`, `:mg` and `:auto`, `pic_mode = :picard`, `symmetry = :none`, `shear_modulus = 0`, `refstate = nothing`, `rho_multiplier = nothing`, and none of the Cartesian-y AMR policies (`top_wall_level`, `hotspot_*`, `zero_side_eta`). | Drop the keyword or run the box. |
-| A keyword refused on the annulus | `side_thermal = :fixed`, `nu_cbf` and `extdiag` are refused on the annulus card; the two circles are the only walls. | Keep the wedge cuts insulating, and use the per-wall Nusselt pair instead of the CBF columns. |
+| A keyword refused on any mapped geometry | The mapped path supports `linear = :direct`, `:mg` and `:auto`, `pic_mode = :picard`, `symmetry = :none`, `refstate`/EOS, `shear_modulus > 0` (`maxwell_corotation = :linear`/`:exact`), `rho_multiplier`, `nu_cbf`, `extdiag`, and none of the Cartesian-y AMR policies (`top_wall_level`, `hotspot_*`, `zero_side_eta`). | Drop the unsupported keyword or run the box. |
+| A keyword refused on the periodic annulus | `side_thermal = :fixed` is supported on `:wall` wedges but refused on `:periodic` rings because the periodic seam is an interior identification, not a boundary wall. | Keep `side_thermal = :insulating` on a closed ring, or use a `:wall` wedge. |
 | `annulus` card refused at setup | `R1 - R0` must be 1, the tree seam must match the geometry, and a closed ring needs `Phi = 2*pi` with a periodic tree. | Build the card as [Governing equations](#the-2-d-polar-annulus) describes. |
 | Nusselt pair refused on the annulus | The H-inclusive base flux reverses at the inner circle above `H_crit ~ 2.4127`. | Keep `H` below the limit, or pass `nu_undefined = :nan` for a demonstration that does not use the pair. |
 | A Nusselt number that moves with resolution | The wall value is a one-sided gradient inside a boundary layer thinner than the wall element. | Use the wall rule, keep at least two (preferably four) wall cells across the layer, and run a resolution check before quoting. |

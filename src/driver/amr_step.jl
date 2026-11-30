@@ -72,7 +72,8 @@ function _amr_step!(ss::SemStokes, qt::Quadtree, theta::Vector{Float64},
                     chi, chi_prev, chi_iter, txx, tyy, txy,
                     weak::Bool, stress::Bool, linear::Symbol,
                     tprof::Union{Nothing,Vector{Float64}},
-                    profile_steps::Bool, verbose::Bool)
+                    profile_steps::Bool, verbose::Bool,
+                    zero_walls::Bool=true)
     tp = profile_steps ? time_ns() : 0
     old_sq = sq
     ss, theta, theta_prev, nr = semquad_amr_passes!(
@@ -97,7 +98,8 @@ function _amr_step!(ss::SemStokes, qt::Quadtree, theta::Vector{Float64},
         # was reading an undefined local and throwing on the first AMR
         # cycle -- G234 pins a real `amr_every=1` velocity cycle).
         ux=ux, uz=uz,
-        indicator=amr_indicator)
+        indicator=amr_indicator,
+        zero_walls=zero_walls)
     # The pass wrote `LAST_AMR_STATS` and `LAST_AMR_BALANCED`; snapshot
     # them before the verbose print below reads them.
     snapshot!(diag)

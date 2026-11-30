@@ -235,4 +235,8 @@ using QuaST
     # public API stability tiers, Julia 1.11+ `public` (1.10-safe), 100% public
     # docstring coverage, @ref/encoding hygiene and docs/api.md sync (G298)
     include("t_g298_public_api.jl")
+    # Stage U1: mapped geometry x existing physics orthogonality (refstate/EOS,
+    # Maxwell viscoelasticity + exact 2x2 co-rotation, rho_multiplier, annulus
+    # nu_cbf/extdiag, wedge side_thermal=:fixed and wall-target AMR) (G299)
+    include("t_g299_mapped_physics_orthogonality.jl")
 end

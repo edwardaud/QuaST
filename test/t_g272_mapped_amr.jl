@@ -1018,12 +1018,12 @@ end
     @test all(isfinite, res.theta)
 
     # ---- (d.4) the still-refused mapped paths name their missing piece ----
-    qt = g272_tree(2)
-    ss = make_semstokes(qt, 2; geom=gcur)
-    th0 = zeros(Float64, ss.su.N)
+    qt_r = g272_tree(2)
+    ss_r = make_semstokes(qt_r, 2; geom=gcur)
+    th0_r = zeros(Float64, ss_r.su.N)
     dt1 = 1.0e-4
     function g272_refusal(g; kw...)
-        return run_semquad_simulation(qt, pr, th0; geom=g, p=2, tstop=dt1,
+        return run_semquad_simulation(qt_r, pr, th0_r; geom=g, p=2, tstop=dt1,
                                       dt0=dt1, dtmax=dt1, maxsteps=1,
                                       amr_every=0, initial_refine=0,
                                       maxpic=1, verbose=false, kw...)
@@ -1048,21 +1048,17 @@ end
         @test err isa ArgumentError
         @test occursin(needle, msg)
     end
-    # the Maxwell stress advance is mapped, but the elastic force load into the
-    # Stokes rhs is still box-only; the driver refuses it with that reason
+    # Stage U1 lifted the mapped Maxwell refusal (G299 owns the full mapped
+    # viscoelasticity verification): the elastic force load is now assembled on
+    # mapped geometries too, so `shear_modulus > 0` runs cleanly on CurvedBox.
     pr_max = Params(Ra=1.0e3, H=0.0, bc=:rigid, eta_law=:expT, deta_T=1.0,
                     shear_modulus=1.0)
-    err = try
+    res_max = try
         g272_driver_run(gcur; nsteps=2, pr_run=pr_max)
-        nothing
     catch e
         e
     end
-    msg = err === nothing ? "" : sprint(showerror, err)
-    @printf("G272 d.4 refusal maxwell     : %s\n",
-            err === nothing ? "NO ERROR" : first(replace(msg, "\n" => " "), 110))
-    @test err isa ArgumentError
-    @test occursin("Maxwell stress", msg)
+    @test !(res_max isa Exception)
     # the driver must accept a mapped `initial_refine`+`amr_every` card: the
     # run above does; this asserts the two old refusals are really gone
     err = try

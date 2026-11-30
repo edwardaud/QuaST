@@ -238,12 +238,12 @@ $$
 其余物理开关默认都关闭，默认算例也不启用：
 
 - `mass_form = :boussinesq`（库默认 `:anelastic`）：质量守恒形式。滞弹性质量形式与参考态、绝热加热等一起使用。
-- `refstate`：绝热参考态（EOS 剖面或绝热梯度）；`nothing` 表示只用传导基态。参考态不接受映射几何，圆环上必须保持 `nothing`。
+- `refstate`：绝热参考态（EOS 剖面或绝热梯度）；`nothing` 表示只用传导基态。同时支持盒子与映射几何（含 `PolarAnnulus` 楔形与闭合圆环）。
 - `Di`、`heating_adiabatic`、`heating_dissipation`：耗散数与绝热加热、耗散加热开关；`Di = 0` 时两项都不产生源项。
 - `rho_heating`、`rho_cp`：按 `rho = 1-T` 加权的能量源与质量项。
-- `side_thermal`：侧壁的热条件，`:insulating`（默认）或 `:fixed`（两侧壁固定为 `Twall_left`、`Twall_right`）。
+- `side_thermal`：侧壁的热条件，`:insulating`（默认）或 `:fixed`（两侧壁固定为 `Twall_left`、`Twall_right`；圆环楔形 `seam = :wall` 上可用，闭合周期环 `seam = :periodic` 上因接缝为内部拓扑而非壁面而拒绝）。
 - `H_half_life`：放射性生热按 `H*2^(-t/H_half_life)` 衰减，`Inf` 保持恒定；衰减源只能用 Picard 时间推进。
-- `eta_multiplier`、`rho_multiplier`：在定律黏度与密度上乘一个位置的函数，是弱区与轻密度顶层（sticky air）的钩子；映射几何拒绝 `rho_multiplier`。
+- `eta_multiplier`、`rho_multiplier`：在定律黏度与密度上乘一个位置的函数，是弱区与轻密度顶层（sticky air）的钩子；两者均同时支持盒子与映射几何。
 - `deviatoric`：应力与剪切加热是否用偏量应变率。
 
 这些字段的默认值、参数卡取值与相互约束见本章「参数参考」。
@@ -320,7 +320,7 @@ $$
 
 ### 弯曲壁与映射几何
 
-圆环的壁是弯曲的，逐壁数据在 `(n, tau)` 壁坐标系里解释：`wall_un` 与 `wall_u` 分别是法向与切向速度，`wall_tn` 与 `wall_t` 分别是法向与切向牵引；`:free`、`:rigid`、`:open` 三种壁型在弯曲壁上都有实现。闭合环的接缝不是壁面，`wall_bc`、`wall_u`、`wall_un` 等四元组里的 `yminus` 与 `yplus` 两项在闭合环上不起作用。映射几何上还有一组与实现覆盖有关的配置限制（`:schur_cg`/`:lagged`、`pic_mode = :newton`、`symmetry = :x`、Maxwell 应力历史、参考态、`rho_multiplier`、`side_thermal = :fixed`、笛卡尔 y 方向的 AMR 策略、`nu_cbf`、`extdiag`），完整清单与理由见本章「限制与故障排查」。
+圆环的壁是弯曲的，逐壁数据在 `(n, tau)` 壁坐标系里解释：`wall_un` 与 `wall_u` 分别是法向与切向速度，`wall_tn` 与 `wall_t` 分别是法向与切向牵引；`:free`、`:rigid`、`:open` 三种壁型在弯曲壁上都有实现。闭合环的接缝不是壁面，`wall_bc`、`wall_u`、`wall_un` 等四元组里的 `yminus` 与 `yplus` 两项在闭合环上不起作用；楔形（`seam = :wall`）支持 `side_thermal = :fixed`，闭合周期环拒绝 `side_thermal = :fixed`。参考态（`refstate`/EOS）、Maxwell 黏弹应力历史、`rho_multiplier`、`nu_cbf` 与 `extdiag` 均已打通映射几何与圆环；映射几何上仍保留的限制（`:schur_cg`/`:lagged`、`pic_mode = :newton`、`symmetry = :x`、笛卡尔 y 方向的 AMR 策略）清单与理由见本章「限制与故障排查」。
 
 ## 离散
 
@@ -381,7 +381,7 @@ $$
 
 ### 几何与映射的实现边界
 
-盒子的几何、装配、诊断与检查点算术保持历史实现逐位不变；映射几何走另一套内核，两者由同一组接口分派。验证几何 `AffineBox` 与 `CurvedBox` 用制造解把映射后的 Stokes、能量、诊断、多重网格与 AMR 都钉到解析阶或舍入误差。映射几何上不支持的配置不是「尚未实现」，而是当前实现下不正确或没有门禁覆盖，驱动在装配之前就拒绝：`:schur_cg`/`:lagged`、`pic_mode = :newton`、`symmetry = :x`、Maxwell 应力历史、参考态、`rho_multiplier`、`side_thermal = :fixed`、笛卡尔 y 方向的 AMR 策略、`nu_cbf` 与 `extdiag`。具体理由见本章「限制与故障排查」。
+盒子的几何、装配、诊断与检查点算术保持历史实现逐位不变；映射几何走另一套内核，两者由同一组接口分派。验证几何 `AffineBox` 与 `CurvedBox` 用制造解把映射后的 Stokes、能量、诊断、多重网格与 AMR 都钉到解析阶或舍入误差。参考态（`refstate`/EOS）、Maxwell 黏弹应力历史（含 `:exact` 精确矩阵指数共转）、`rho_multiplier`、`nu_cbf`、`extdiag` 以及楔形 `side_thermal = :fixed` 均已打通映射几何；仍保留的映射几何限制在装配前拒绝：`:schur_cg`/`:lagged`、`pic_mode = :newton`、`symmetry = :x`、闭合环上的 `side_thermal = :fixed`，以及笛卡尔 y 方向的 AMR 策略。具体理由见本章「限制与故障排查」。
 
 ## 自适应网格
 
@@ -586,7 +586,7 @@ $$
 | `refstate`、`deviatoric` | `nothing`、false | 不使用参考态，不做偏量投影。 |
 | `bc`、`wall_bc`、`wall_un`、`wall_t`、`wall_tn` | `:free`；逐壁字段来自 `CASE_WALL_*` | 四壁自由滑移，逐壁覆盖见「边界条件」。 |
 | `latent_mode`、`latent_L` | `:per_phase`、0.11 | 逐相变潜热；`latent_L` 只在 `:global` 模式使用。 |
-| `shear_modulus` | 0（关闭） | Maxwell 剪切模量 `G`。 |
+| `shear_modulus`、`maxwell_corotation` | 0（关闭）、`:linear` | Maxwell 剪切模量 `G` 及共转积分模式（`:linear` 一阶线性化或 `:exact` 精确 2×2 矩阵指数）。 |
 | `eta_law`、`comp_rule` | `:composite`、`:isostress` | 扩散–位错复合流变与等应力组合。 |
 | `comp_Ad`、`comp_As`、`comp_Ed`、`comp_Es`、`comp_n`、`eta_T0`、`comp_eps_min` | 见「流变」 | 复合律参数。 |
 | `eta_min`、`eta_max` | `1e-4`、`1e4` | 黏度绝对上下界。 |
@@ -749,7 +749,7 @@ frame,step,t,dt,N,leaves,nlev,Tmin,Tmax,Tmean,Nu_top,Nu_bot,Vrms,umax,eta_min,et
 - **黏弹卡是另一个问题。** `G > 0` 会压低有效黏度对比，不要拿它和 `G = 0` 孪生卡的诊断量直接比（见「控制方程」）。
 - **圆环的 Nu 对不是处处有定义。** `H` 超过 `H_crit` 时逐壁对按构造无定义，只能拒绝或填 `NaN`（见「控制方程」）。
 - **弯曲壁的压力钉是正则化。** 在圆环自由滑移壁上，节点钉值的精确性是实测的（丢掉的那条连续性方程小到舍入量级），不是先验的规范。
-- **映射几何有一组不支持的配置。** 它们不是「没实现」而是当前实现下不正确或没有门禁覆盖，驱动在装配前拒绝：`:schur_cg`/`:lagged`、`pic_mode = :newton`、`symmetry = :x`、Maxwell 应力历史、参考态、`rho_multiplier`、`side_thermal = :fixed`、笛卡尔 y 方向的 AMR 策略（`top_wall_level`、热点规则、`zero_side_eta`）、`nu_cbf`、`extdiag`；圆环还要求间隙为 1。
+- **映射几何仍保留少数配置限制。** 参考态（`refstate`/EOS）、Maxwell 黏弹应力历史（含 `:exact` 精确矩阵指数共转）、`rho_multiplier`、`nu_cbf`、`extdiag` 与楔形 `side_thermal = :fixed` 已打通映射几何；驱动仍会在装配前拒绝 `:schur_cg`/`:lagged`、`pic_mode = :newton`、`symmetry = :x`、闭合环上的 `side_thermal = :fixed` 以及笛卡尔 y 方向的 AMR 策略（`top_wall_level`、热点规则、`zero_side_eta`）；圆环还要求间隙为 1。
 - **部分物理只做过代码验证、没有独立数据对照。** TALA/anelastic 参考态、带潜热的相变、屈服与应变弱化、弯曲壁的刚性与开壁条件、内部加热，以及自适应对基准答案的影响，都由解析解与自洽恒等式覆盖，而不是由已发表参考值覆盖；清单见[验证](validation.md#适用范围与限制)。
 
 ### 故障排查

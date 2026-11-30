@@ -209,16 +209,24 @@ function _semquad_nu_cbf_mapped(g::AbstractGeometry, sq::SemQuad,
     return top_ref - st / wt, bot_ref - sb / wb
 end
 
-# Annulus override: the benchmark Nusselt pair divides each wall's perturbation
-# flux by that wall's own conductive reference (the same definition
+# Annulus override: the benchmark Nusselt pair divides each wall's total wall
+# heat flux by that wall's own conductive reference (the same definition
 # `_semquad_nu_walls_mapped(g::PolarAnnulus, ...)` implements), so the CBF pair
-# is `(top_ref - st/wt)/top_ref` and `(bot_ref + sb/wb)/bot_ref` with
+# is `(top_off - st/wt)/top_ref` and `(bot_off - sb/wb)/bot_ref` with
 # `sb = -flux_bottom` (the upward-positive CBF convention).
 function _semquad_nu_cbf_mapped(g::PolarAnnulus, sq::SemQuad, qt::Quadtree,
                                 pr::Params, theta::Vector{Float64},
                                 ux::Vector{Float64}, uz::Vector{Float64};
                                 ev_field::Union{Nothing,Vector{Float64}}=nothing,
                                 kwargs...)
+    bot_ref, top_ref = semquad_base_wall_refs(pr, g)
+    (top_ref > 0.0 && bot_ref > 0.0) ||
+        throw(ArgumentError("the annulus CBF Nusselt normalisation needs a " *
+                            "positive conductive reference flux at both walls " *
+                            "(-dTbar/dr = ($bot_ref, $top_ref) at r = " *
+                            "($(g.R0), $(g.R1))); with H = $(pr.H) the " *
+                            "internal heating has changed the sign of the " *
+                            "radial base flux at a wall."))
     st = semquad_cbf_theta_flux(sq, qt, pr, theta, ux, uz; wall=:top,
                                 ev_field=ev_field, kwargs...)
     sb = semquad_cbf_theta_flux(sq, qt, pr, theta, ux, uz; wall=:bottom,
@@ -226,6 +234,6 @@ function _semquad_nu_cbf_mapped(g::PolarAnnulus, sq::SemQuad, qt::Quadtree,
     sideb, sidet = nu_wall_sides(g)
     wt = boundary_measure(g, sq, sidet)
     wb = boundary_measure(g, sq, sideb)
-    bot_ref, top_ref = semquad_base_wall_refs(pr, g)
-    return (top_ref - st / wt) / top_ref, (bot_ref - sb / wb) / bot_ref
+    bot_off, top_off = _semquad_base_wall_offsets(pr, g)
+    return (top_off - st / wt) / top_ref, (bot_off - sb / wb) / bot_ref
 end

@@ -91,7 +91,8 @@ function semquad_amr_passes!(ss::SemStokes, qt::Quadtree,
                              # AMR cycle of every `:velocity`/`:both` run (G234
                              # now pins that they are passed and used).
                              ux::Union{Nothing,Vector{Float64}}=nothing,
-                             uz::Union{Nothing,Vector{Float64}}=nothing)
+                             uz::Union{Nothing,Vector{Float64}}=nothing,
+                             zero_walls::Bool=true)
     passes >= 1 || throw(ArgumentError("passes must be >= 1"))
     amr_hysteresis >= 0 ||
         throw(ArgumentError("amr_hysteresis must be >= 0"))
@@ -324,9 +325,9 @@ function semquad_amr_passes!(ss::SemStokes, qt::Quadtree,
         nc += nc0
         ss2 = make_semstokes(qt, ss.p; geom=ss.su.geom)
         theta = transfer_semquad(sq, theta, ss2.su; mode=transfer_mode,
-                                 zero_walls=true, qt_new=qt)
+                                 zero_walls=zero_walls, qt_new=qt)
         theta_prev = transfer_semquad(sq, theta_prev, ss2.su;
-                                      mode=transfer_mode, zero_walls=true,
+                                      mode=transfer_mode, zero_walls=zero_walls,
                                       qt_new=qt)
         if indicator !== :theta
             # A multi-pass velocity / combined cycle must see the velocity on

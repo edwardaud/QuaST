@@ -108,6 +108,7 @@ end
     return semquad_base_T(pr, height(g, x, y))
 end
 @inline function semquad_base_T(pr, g::PolarAnnulus, x::Float64, y::Float64)
+    pr.refstate === nothing || return semquad_Tad(pr.refstate, height(g, x, y))
     return _annulus_Tbar(pr, g, hypot(x, y))
 end
 
@@ -125,19 +126,23 @@ end
 end
 @inline function semquad_base_gradient(pr, g::PolarAnnulus, x::Float64,
                                        y::Float64)
+    pr.refstate === nothing || return semquad_dTad_dz(pr.refstate, height(g, x, y))
     return _annulus_dTbar_dr(pr, g, hypot(x, y))
 end
 
 """
     semquad_base_wall_refs(pr, g) -> (bottom_ref, top_ref)
 
-The wall base gradients `-dTbar/dh` at the physical bottom/inner (`h = 0`) and
-top/outer (`h = 1`) walls, i.e. the conductive reference flux the wall Nusselt
-pair is normalised by.  Generic mapped/box method: the quadratic-in-`h` base
-state evaluated at `h = 0`/`1`.  The annulus evaluates the log/H profile at the
-exact radii `R0`/`R1` (where `-dTbar/dr = 1/(R0 |ln f|)` and `1/(R1 |ln f|)` at
-`H = 0`, recovering the ANNULUS_REFS multipliers `r_wall |ln f| / ΔT` once
-inverted).  The caller (`semquad_nu_walls`) owns the sign/scale convention.
+The conductive reference wall gradients `-dTbar/dh` at the physical
+bottom/inner (`h = 0`) and top/outer (`h = 1`) walls that the wall Nusselt pair
+normalises by.  Generic mapped/box method: the quadratic-in-`h` conductive base
+state evaluated at `h = 0`/`1`.  The annulus evaluates the radial log/H
+conduction profile at the exact radii `R0`/`R1` (where `-dTbar/dr =
+1/(R0 |ln f|)` and `1/(R1 |ln f|)` at `H = 0`, recovering the benchmark
+multipliers `r_wall |ln f| / ΔT` once inverted).  When `Params.refstate` is
+active, the subtracted base state is the adiabat (`_semquad_base_wall_offsets`),
+while the Nusselt denominator stays this conductive reference so pure
+conduction gives `Nu = 1` even when `Tsurf = 0`.
 """
 @inline function semquad_base_wall_refs(pr, g::AbstractGeometry)
     return (-semquad_base_gradient(pr, 0.0), -semquad_base_gradient(pr, 1.0))
@@ -147,20 +152,33 @@ end
             -_annulus_dTbar_dr(pr, g, g.R1))
 end
 
-# `lap(Tbar) + H` for the annulus: the exact steady radial conduction state has
-# `lap(Tbar) = -H` identically (see the section header), so the absorbed source
-# is exactly zero, not the round-off of the generic `Tbar''|grad h|^2 + Tbar'
-# lap h` formula.  A reference state is not wired for a mapped geometry (the
-# driver refuses it); refusing here too keeps a direct assembly call honest
-# instead of silently dropping the adiabat's curvature.
+"""
+    _semquad_base_wall_offsets(pr, g) -> (bottom_off, top_off)
+
+Additive base-state wall gradients `-dT_base/dh` at `h = 0` and `h = 1` used to
+reconstruct the total wall temperature gradient `-dT/dh = (-dT_base/dh) -
+dtheta/dh` from the perturbation `theta = T - T_base`.  Identical to
+`semquad_base_wall_refs(pr, g)` when `pr.refstate === nothing`, and equal to
+`(-dTad/dh(0), -dTad/dh(1))` when a reference state is active.
+"""
+@inline function _semquad_base_wall_offsets(pr, g::AbstractGeometry)
+    if pr.refstate !== nothing
+        return (-semquad_dTad_dz(pr.refstate, 0.0),
+                -semquad_dTad_dz(pr.refstate, 1.0))
+    end
+    return semquad_base_wall_refs(pr, g)
+end
+
+# `lap(T_base) + H` for the annulus: without a reference state the steady
+# radial conduction profile satisfies `lap(Tbar) = -H` identically (zero
+# round-off).  With a reference state `T_base = Tad(h)` (`h = r - R0`,
+# `|grad h| = 1`, `lap(h) = 1/r`), the exact 2-D polar Laplacian is
+# `Tad''(h) + Tad'(h)/r`.
 @inline function _mapped_base_curvature(pr, g::PolarAnnulus, x, y)
-    pr.refstate === nothing ||
-        throw(ArgumentError("the annulus base state does not support " *
-                            "Params.refstate: the radial log/conductive " *
-                            "profile is the Boussinesq base state (the " *
-                            "reference-state adiabat is box-only in stage " *
-                            "0.5b1)"))
-    return 0.0
+    pr.refstate === nothing && return 0.0
+    h = height(g, x, y)
+    return semquad_base_laplacian(pr, h) +
+           semquad_base_gradient(pr, h) * height_laplacian(g, x, y)
 end
 
 # ---------------------------------------------------------------------------
@@ -225,8 +243,11 @@ re-samples after every AMR cycle (`theta_ic`).
 """
 function _annulus_ic_theta(kind::Symbol, g::PolarAnnulus, pr::Params,
                            x::Float64, y::Float64)
-    return _annulus_ic_total(kind, g, x, y) -
-           semquad_base_T(pr, g, x, y)
+    T_ic = _annulus_ic_total(kind, g, x, y)
+    if pr.Twall_bot != 1.0 || pr.Twall_top != 0.0
+        T_ic = pr.Twall_top + (pr.Twall_bot - pr.Twall_top) * T_ic
+    end
+    return T_ic - semquad_base_T(pr, g, x, y)
 end
 
 # The geometry dispatch costs inference budget exactly like the stage-0.5a

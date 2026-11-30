@@ -507,23 +507,53 @@ end
         e = g274_refusal(pr; annulus_R1=2.5)
         @test e isa ArgumentError && occursin("R1 - R0 = 1",
                                               sprint(showerror, e))
-        # (iii) the wedge has no Cartesian side-temperature control
-        e = g274_refusal(Params(Ra=100.0, H=0.0, eta_law=:expT, eta_b=0.0,
-                                bc=:rigid, side_thermal=:fixed))
-        @test e isa ArgumentError && occursin("side_thermal",
-                                              sprint(showerror, e))
-        # (iv) box-only diagnostic families
-        e = g274_refusal(pr; nu_cbf=true)
-        @test e isa ArgumentError && occursin("nu_cbf", sprint(showerror, e))
-        e = g274_refusal(pr; extdiag=true)
-        @test e isa ArgumentError && occursin("extdiag", sprint(showerror, e))
+        ss0 = make_semstokes(qt0, 2; geom=g274_geom())
+        function g274_accept(prcard; kwargs...)
+            opts = merge(ann, (; kwargs...))
+            try
+                run_semquad_simulation(qt0, prcard, zeros(ss0.su.N);
+                                       opts..., p=2, maxsteps=0, tstop=0.0,
+                                       dt0=1.0e-3, linear=:direct,
+                                       verbose=false)
+                return nothing
+            catch e
+                return e
+            end
+        end
+        # (iii) Stage U1 lifted the wedge side_thermal=:fixed refusal (G299 owns
+        # the full wedge verification); only the periodic ring still refuses it
+        # because the periodic seam is an interior identification, not a wall.
+        e_wedge_side = g274_accept(Params(Ra=100.0, H=0.0, eta_law=:expT,
+                                          eta_b=0.0, bc=:rigid,
+                                          side_thermal=:fixed))
+        @test e_wedge_side === nothing
+        g_ring = PolarAnnulus(G274_R0, G274_R1, 2.0 * pi; seam=:periodic)
+        qt_ring = Quadtree(1; cells_x=1, cells_y=4, seam=:periodic)
+        ss_ring = make_semstokes(qt_ring, 2; geom=g_ring)
+        e_ring_side = try
+            run_semquad_simulation(qt_ring,
+                                   Params(Ra=100.0, H=0.0, eta_law=:expT,
+                                          eta_b=0.0, bc=:rigid,
+                                          side_thermal=:fixed),
+                                   zeros(ss_ring.su.N); geom=g_ring, p=2,
+                                   tstop=0.0, dt0=1.0e-3, maxsteps=0,
+                                   linear=:direct, verbose=false)
+            nothing
+        catch e2
+            e2
+        end
+        @test e_ring_side isa ArgumentError &&
+              occursin("side_thermal", sprint(showerror, e_ring_side))
+        # (iv) Stage U1 lifted the annulus nu_cbf / extdiag refusals (G299 owns
+        # the annulus diagnostic verification).
+        @test g274_accept(pr; nu_cbf=true) === nothing
+        @test g274_accept(pr; extdiag=true) === nothing
         # (v) the stage-0.5b1 rigid-only restriction is LIFTED by stage 0.5b2
         # (G275 owns the curved-wall rows): the default `bc = :free` annulus
         # card is now accepted, and so is a per-wall `:open` card (the derived
         # pressure gauge).  What is still refused is the pure-traction card (all
         # four walls :open), by the solver's well-posedness rule.  The 0.5b1
         # rigid-wall configuration itself stays covered by (d) above.
-        ss0 = make_semstokes(qt0, 2; geom=g274_geom())
         free_res = try
             run_semquad_simulation(qt0,
                                    Params(Ra=100.0, H=0.0, eta_law=:expT,
@@ -547,19 +577,15 @@ end
         end
         @test open_res isa ArgumentError &&
               occursin("open", sprint(showerror, open_res))
-        # (vi) the reference state / density hook stay refused on a mapped
-        # geometry in this stage (the annulus base state is the Boussinesq
-        # radial conduction state; a TALA/ALA annulus is a later stage)
-        e = g274_refusal(Params(Ra=100.0, H=0.0, eta_law=:expT, eta_b=0.0,
-                                bc=:rigid,
-                                refstate=SemRefState(Tsurf=0.0)))
-        @test e isa ArgumentError && occursin("reference state",
-                                              sprint(showerror, e))
-        e = g274_refusal(Params(Ra=100.0, H=0.0, eta_law=:expT, eta_b=0.0,
-                                bc=:rigid,
-                                rho_multiplier=(x, y) -> 1.0))
-        @test e isa ArgumentError && occursin("rho_multiplier",
-                                              sprint(showerror, e))
+        # (vi) Stage U1 lifted the mapped reference-state and rho_multiplier
+        # refusals (G299 owns the annulus TALA/ALA/EOS and rho_multiplier
+        # verification): both are now accepted on PolarAnnulus.
+        @test g274_accept(Params(Ra=100.0, H=0.0, eta_law=:expT, eta_b=0.0,
+                                 bc=:rigid,
+                                 refstate=SemRefState(Tsurf=0.0))) === nothing
+        @test g274_accept(Params(Ra=100.0, H=0.0, eta_law=:expT, eta_b=0.0,
+                                 bc=:rigid,
+                                 rho_multiplier=(x, y) -> 1.0)) === nothing
         # (vii) the mapped-geometry restrictions stage 0 already owns
         e = g274_refusal(pr; symmetry=:x)
         @test e isa ArgumentError && occursin("symmetry", sprint(showerror, e))

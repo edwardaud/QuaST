@@ -138,3 +138,67 @@ function _semquad_check_rotation_load(su::SemQuad, fv::Vector{Float64},
         "annulus buoyancy `Ra theta e_r` is), or leave a rigid wall that can " *
         "exert a torque.  Test: _semquad_check_rotation_load, G275."))
 end
+
+"""
+    _semquad_elastic_load_mapped(g, su, fd, elastic) -> Vector{Float64}
+
+Assemble only the mapped Maxwell elastic-force contribution
+`-int (a tau^n) : eps(v) dV` onto an unreduced velocity load vector.  Used
+solely when `gauge === :rotation && elastic !== nothing` so the solver can
+check external torque balance (`fv - fv_el`) untouched and project out only the
+spurious `O(h^p)` curved-element discrete torque defect of the internal
+symmetric stress divergence (whose continuum torque vanishes identically because
+`eps((-y, x)) == 0`).
+"""
+function _semquad_elastic_load_mapped(g::AbstractGeometry, su::SemQuad,
+                                     fd::FEData,
+                                     elastic::NTuple{3,Vector{Float64}})
+    n = su.p + 1
+    nv = n * n
+    nu = su.N
+    fv_el = zeros(Float64, 2 * nu)
+    table = _geom_cache(g, su, fd)
+    lmvec = table.lm
+    lmvec === nothing && (lmvec = _ensure_leaf_metrics!(table))
+    metrics = if table.leaves == su.leaves
+        lmvec::Vector{MappedLeafMetric}
+    else
+        MappedLeafMetric[lmvec[table.index[lf]] for lf in su.leaves]
+    end
+    phi = Vector{Float64}(undef, nv)
+    gx = Vector{Float64}(undef, nv)
+    gz = Vector{Float64}(undef, nv)
+    floc = Vector{Float64}(undef, 2 * nv)
+    txx, tyy, txy = elastic
+    for (ileaf, lf) in enumerate(su.leaves)
+        uids = su.elem[lf]
+        lm = metrics[ileaf]
+        fill!(floc, 0.0)
+        for qy in 1:fd.nq, qx in 1:fd.nq
+            w = quad_measure(lm, fd, qx, qy)
+            @inbounds for j in 1:n, i in 1:n
+                k = (j - 1) * n + i
+                phi[k] = fd.phi_v[i, qx] * fd.phi_v[j, qy]
+                gx[k], gz[k] = basis_grad(lm, fd, qx, qy, i, j)
+            end
+            txx_q = 0.0; tyy_q = 0.0; txy_q = 0.0
+            @inbounds for k in 1:nv
+                p_k = phi[k]
+                gk = uids[k]
+                txx_q += txx[gk] * p_k
+                tyy_q += tyy[gk] * p_k
+                txy_q += txy[gk] * p_k
+            end
+            @inbounds for k in 1:nv
+                floc[k] -= w * (txx_q * gx[k] + txy_q * gz[k])
+                floc[nv + k] -= w * (tyy_q * gz[k] + txy_q * gx[k])
+            end
+        end
+        @inbounds for k in 1:nv
+            gid = uids[k]
+            fv_el[gid] += floc[k]
+            fv_el[nu + gid] += floc[nv + k]
+        end
+    end
+    return fv_el
+end

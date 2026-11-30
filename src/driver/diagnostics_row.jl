@@ -147,7 +147,9 @@ function _step_diagnostics(sq::SemQuad, qt::Quadtree, pr::Params,
         lbm = semquad_heat_budget(sq, qt, pr, theta; phases=phases,
                                   ux=ux, uz=uz, eta_fun=eta_for_energy)
         Aphys = total_measure(g, sq)
-        closure_nolatent = (lbm.base_adv - lbm.flux) / Aphys
+        base_curv = pr.refstate === nothing ? 0.0 :
+                    _semquad_base_curvature_integral(g, sq, pr)
+        closure_nolatent = (lbm.base_adv - lbm.flux - base_curv) / Aphys
         closure = closure_nolatent
         lgd = lbm.latent_dgdt
         lgd === nothing || (closure += (lgd::Float64) / Aphys)
@@ -185,18 +187,22 @@ function _step_diagnostics(sq::SemQuad, qt::Quadtree, pr::Params,
     if nu_cbf
         # consistent boundary flux (see semquad_flux.jl): appended only when
         # requested, so the default history stays 18 wide
-        rho_ref_cbf = (pr.rho_ref_weight && pr.refstate !== nothing) ?
-                      (y -> semquad_rho(pr.refstate, y) * pr.refstate.cp) : nothing
-        ntc, nbc = semquad_nu_cbf(sq, qt, pr, theta, ux, uz;
-                                  advection=advection,
-                                  ev_field=ev_field,
-                                  rho_heating=pr.rho_heating,
-                                  rho_cp=pr.rho_cp,
-                                  heating_adiabatic=pr.heating_adiabatic,
-                                  heating_dissipation=pr.heating_dissipation,
-                                  eta_fun=eta_for_energy,
-                                  rho_ref=rho_ref_cbf,
-                                  phases=phases)
+        if nu_undefined === :nan && !_nu_pair_defined(sq.geom, pr)
+            ntc, nbc = NaN, NaN
+        else
+            rho_ref_cbf = (pr.rho_ref_weight && pr.refstate !== nothing) ?
+                          (y -> semquad_rho(pr.refstate, y) * pr.refstate.cp) : nothing
+            ntc, nbc = semquad_nu_cbf(sq, qt, pr, theta, ux, uz;
+                                      advection=advection,
+                                      ev_field=ev_field,
+                                      rho_heating=pr.rho_heating,
+                                      rho_cp=pr.rho_cp,
+                                      heating_adiabatic=pr.heating_adiabatic,
+                                      heating_dissipation=pr.heating_dissipation,
+                                      eta_fun=eta_for_energy,
+                                      rho_ref=rho_ref_cbf,
+                                      phases=phases)
+        end
         push!(row, ntc)
         push!(row, nbc)
     end

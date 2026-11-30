@@ -253,7 +253,8 @@ export AbstractGeometry, CartesianBox, AffineBox, CurvedBox, PolarAnnulus,
        semquad_weakening_source_g, semquad_weakening_jvp,
        solve_semquad_weakening, semquad_weak_stats,
        maxwell_stress_step, maxwell_stress_exact, maxwell_force_stress,
-       maxwell_stress_corotate, maxwell_stress_exact_corotational,
+       maxwell_stress_corotate, maxwell_stress_corotate_exact,
+       maxwell_stress_exact_corotational,
        semquad_spin_component
 
 # Tier 3 (:advanced) — low-level GLL/FE/quadtree primitives, assembly,
@@ -365,7 +366,8 @@ const API_TIERS = (
         :semquad_weakening_source_g, :semquad_weakening_jvp,
         :solve_semquad_weakening, :semquad_weak_stats,
         :maxwell_stress_step, :maxwell_stress_exact, :maxwell_force_stress,
-        :maxwell_stress_corotate, :maxwell_stress_exact_corotational,
+        :maxwell_stress_corotate, :maxwell_stress_corotate_exact,
+        :maxwell_stress_exact_corotational,
         :semquad_spin_component,
     ),
     advanced = (

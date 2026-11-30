@@ -71,6 +71,12 @@ function _semquad_energy_fixed_mapped!(fixed::Dict{Int,Float64},
     # *other* logical pair (the Cartesian x sides on a validation geometry; the
     # wedge cuts on the annulus, which the driver refuses).
     sideb, sidet = nu_wall_sides(g)
+    if side_fixed && _geom_periodic(g)
+        throw(ArgumentError("side_thermal=:fixed is not defined on a periodic " *
+                            "geometry ($(geometry_name(g))): the periodic seam " *
+                            "is an interior identification, not a boundary wall.  " *
+                            "Keep side_thermal=:insulating on a periodic ring."))
+    end
     sides_left = (sideb === :xminus || sidet === :xminus) ?
                  (:yminus, :yplus) : (:xminus, :xplus)
     for lf in sq.leaves

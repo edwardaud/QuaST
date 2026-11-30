@@ -132,22 +132,15 @@ end
 # evaluated as a function of the physical **height** `h = height(g,x,y)` (the
 # annulus generalisation of "a function of y", GEOM_DESIGN §2.7/§6.4):
 # `grad rho = rho'(h) * grad h` with the geometry's `grad_height`.
-#
-# Cut-2 scope: `rho_mult` is refused.  It is a Cartesian `(x,y)` multiplier
-# whose gradient is differentiated by central differences clamped to the unit
-# box (`min(x+hd,1.0)`, `max(x-hd,0.0)`, see the box body below); that clamp has
-# no mapped-geometry meaning, and the density-hook gradient is annulus-stage
-# physics wiring.  Refusing it is better than evaluating a box-only gradient at
-# mapped points.
+# Mapped divergence operator `B` with optional reference density `rho_fun(h)`
+# and spatial multiplier `rho_mult(x, y)`.  When `rho_mult !== nothing`, its
+# physical gradient is computed by reference-space central differences mapped
+# via `element_map` and transformed by `J^{-T}` (`lm.jinv`), keeping every
+# probe strictly inside the physical element on any curved geometry.
 function _semquad_stokes_B(g::AbstractGeometry, ss, qt::Quadtree;
                            rho_fun::Union{Nothing,Function}=nothing,
                            drho_fun::Union{Nothing,Function}=nothing,
                            rho_mult::Union{Nothing,Function}=nothing)
-    rho_mult === nothing ||
-        throw(ArgumentError("semquad_stokes_B: rho_mult (the Cartesian " *
-            "density multiplier with its finite-difference gradient) is " *
-            "box-only; a mapped geometry has no clamps to [0,1]^2.  Pass " *
-            "rho_fun/drho_fun (functions of the physical height) instead."))
     su = ss.su
     sp = ss.sp
     p = su.p
@@ -161,6 +154,8 @@ function _semquad_stokes_B(g::AbstractGeometry, ss, qt::Quadtree;
     sizehint!(I, np * 4 * n * n)
     sizehint!(J, np * 4 * n * n)
     sizehint!(V, np * 4 * n * n)
+    has_drho = drho_fun !== nothing || rho_mult !== nothing
+    hd = 1.0e-6
     for lf in su.leaves
         lm = leaf_metric(g, su, lf, fd)
         uids = su.elem[lf]
@@ -177,6 +172,28 @@ function _semquad_stokes_B(g::AbstractGeometry, ss, qt::Quadtree;
                 ghx, ghy = grad_height(g, x, y)
                 drho_dx = dr * ghx
                 drho_dy = dr * ghy
+            elseif rho_mult !== nothing && rho_fun !== nothing
+                hp = min(h + hd, 1.0); hm = max(h - hd, 0.0)
+                dr = (rho_fun(hp) - rho_fun(hm)) / (hp - hm)
+                ghx, ghy = grad_height(g, x, y)
+                drho_dx = dr * ghx
+                drho_dy = dr * ghy
+            end
+            if rho_mult !== nothing
+                m = rho_mult(x, y)
+                xi = fd.gl_x[qx]; eta = fd.gl_x[qy]
+                xp1, yp1 = element_map(g, su, lf, xi + hd, eta)
+                xm1, ym1 = element_map(g, su, lf, xi - hd, eta)
+                xp2, yp2 = element_map(g, su, lf, xi, eta + hd)
+                xm2, ym2 = element_map(g, su, lf, xi, eta - hd)
+                dm_dxi = (rho_mult(xp1, yp1) - rho_mult(xm1, ym1)) / (2.0 * hd)
+                dm_deta = (rho_mult(xp2, yp2) - rho_mult(xm2, ym2)) / (2.0 * hd)
+                idx = _leaf_metric_index(lm, qx, qy)
+                dmx = lm.jinv[1][idx] * dm_dxi + lm.jinv[2][idx] * dm_deta
+                dmy = lm.jinv[3][idx] * dm_dxi + lm.jinv[4][idx] * dm_deta
+                drho_dx = drho_dx * m + rho * dmx
+                drho_dy = drho_dy * m + rho * dmy
+                rho *= m
             end
             for b in 1:nq1, a in 1:nq1
                 pq = fd.phi_p[a, qx] * fd.phi_p[b, qy]
@@ -189,7 +206,7 @@ function _semquad_stokes_B(g::AbstractGeometry, ss, qt::Quadtree;
                     c = w * rho * pq
                     push!(I, piq); push!(J, uj); push!(V, c * dpx)
                     push!(I, piq); push!(J, nu + uj); push!(V, c * dpy)
-                    if drho_fun !== nothing
+                    if has_drho
                         # div(rho u) = rho div u + u.grad rho
                         push!(I, piq); push!(J, uj)
                         push!(V, w * pq * drho_dx * ph)
@@ -325,11 +342,6 @@ function _semquad_stokes_Pcm(g::AbstractGeometry, ss, qt::Quadtree;
                              rho_mult::Union{Nothing,Function}=nothing)
     components in (:z, :both) ||
         throw(ArgumentError("components must be :z or :both"))
-    rho_mult === nothing ||
-        throw(ArgumentError("semquad_stokes_Pcm: rho_mult (the Cartesian " *
-            "density multiplier with its finite-difference gradient) is " *
-            "box-only; a mapped geometry has no clamps to [0,1]^2.  Pass " *
-            "rho_fun (a function of the physical height) instead."))
     su = ss.su
     sp = ss.sp
     p = su.p
@@ -349,6 +361,7 @@ function _semquad_stokes_Pcm(g::AbstractGeometry, ss, qt::Quadtree;
             x, y = quad_point(lm, su, lf, fd, qx, qy)
             h = height(g, x, y)
             c = w * Di * gamma * (rho_fun === nothing ? 1.0 : rho_fun(h))
+            rho_mult === nothing || (c *= rho_mult(x, y))
             gvx, gvy = gravity(g, x, y)
             for b in 1:nq1, a in 1:nq1
                 pq = fd.phi_p[a, qx] * fd.phi_p[b, qy]

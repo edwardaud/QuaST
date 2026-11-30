@@ -42,7 +42,8 @@ function Params(; Ra::Real=1.0e4, H::Real=0.0, H_half_life::Real=Inf,
                 yield_c_grad::Real=0.0, yield_mu_grad::Real=0.0,
                 weak_f::Real=1.0, weak_eps_ref::Real=0.0,
                 weak_heal_time::Real=Inf, weak_mode::Symbol=:rate,
-                eta_ref::Real=1.0)
+                eta_ref::Real=1.0,
+                maxwell_corotation::Symbol=:linear)
     eta_law in (:const, :expT, :expTz, :arrhenius, :tosi, :composite) ||
         throw(ArgumentError("eta_law must be :const, :expT, :expTz, " *
                             ":arrhenius, :tosi or :composite"))
@@ -59,6 +60,9 @@ function Params(; Ra::Real=1.0e4, H::Real=0.0, H_half_life::Real=Inf,
     (isfinite(shear_modulus) && shear_modulus >= 0.0) ||
         throw(ArgumentError("shear_modulus must be finite and >= 0 (0 disables " *
                             "the viscoelastic relaxation)"))
+    maxwell_corotation in (:linear, :exact) ||
+        throw(ArgumentError("maxwell_corotation must be :linear or :exact, " *
+                            "got :$maxwell_corotation"))
     # The reference viscosity of the Rayleigh number must be a positive finite
     # number in the law's units: it divides every law viscosity in the flow
     # solve, so a zero or negative value has no physical meaning.
@@ -330,6 +334,7 @@ function Params(; Ra::Real=1.0e4, H::Real=0.0, H_half_life::Real=Inf,
            comp_rule,
            Float64(yield_c_grad), Float64(yield_mu_grad),
            Float64(weak_f), Float64(weak_eps_ref), Float64(weak_heal_time),
-           weak_mode, NTuple{4,Symbol}(wall_bc), Float64(eta_ref))
+           weak_mode, NTuple{4,Symbol}(wall_bc), Float64(eta_ref),
+           maxwell_corotation)
 end
 

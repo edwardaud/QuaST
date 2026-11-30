@@ -388,20 +388,6 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                 "mapped Newton tangent is implemented additively " *
                                 "in cut 3 but has no mapped gate (cut-3 design " *
                                 "entry C9).  Pass pic_mode=:picard."))
-        # The Maxwell *advance* is mapped by cut 6 (strain-rate components and
-        # spin are routed through the geometry), but the elastic force load it
-        # assembles into the Stokes right-hand side is still the box-only leaf
-        # kernel of cut 2 (`solve_var_core.jl` refuses `elastic_stress` on a
-        # mapped space).  Keep the driver refusal so a mapped viscoelastic card
-        # fails before setup with the reason, not deep in the solve.
-        !stress ||
-            throw(ArgumentError("a mapped geometry ($gname) does not support " *
-                                "the Maxwell stress history in stage 0 cut 6: " *
-                                "the advance is mapped, but the elastic force " *
-                                "load it feeds into the Stokes right-hand side " *
-                                "is still the box-only leaf kernel of cut 2 " *
-                                "(the mapped elastic load belongs to the " *
-                                "annulus stage).  Pass shear_modulus=0."))
         (top_wall_level == 0 && hotspot_weight == 0.0 &&
          hotspot_min_level == 0 && !zero_side_eta) ||
             throw(ArgumentError("a mapped geometry ($gname) does not support " *
@@ -413,29 +399,10 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                 "mapped AMR works in `height`.  Pass " *
                                 "top_wall_level=0, hotspot_weight=0.0, " *
                                 "hotspot_min_level=0 and zero_side_eta=false."))
-        pr.refstate === nothing ||
-            throw(ArgumentError("a mapped geometry ($gname) does not support " *
-                                "a reference state in stage 0.5b1: the mapped " *
-                                "base state is the geometry's Boussinesq " *
-                                "conductive profile (the annulus implements the " *
-                                "radial log/H state), while a reference state is " *
-                                "an adiabat in `height` whose rho/alpha buoyancy " *
-                                "weighting is not wired for a mapped geometry.  " *
-                                "Keep refstate = nothing on the annulus; a " *
-                                "TALA/ALA annulus is a later stage."))
-        pr.rho_multiplier === nothing ||
-            throw(ArgumentError("a mapped geometry ($gname) does not support " *
-                                "Params.rho_multiplier in stage 0.5b1: its " *
-                                "Cartesian finite-difference hook has no mapped " *
-                                "meaning (see the cut-2 density-hook refusal in " *
-                                "solve_var_core.jl), and the annulus keeps the " *
-                                "refusal: a mapped density must be a " *
-                                "height/reference-state density, which is itself " *
-                                "not wired in this stage."))
     end
     if geom isa PolarAnnulus
         # ------------------------------------------------------------------
-        # Stage 0.5b1: the annulus physics contract and its restrictions.
+        # Stage 0.5b1 / Stage U1: the annulus physics contract.
         # ------------------------------------------------------------------
         # * The closures take the nondimensional height h in [0,1]: the gap is
         #   the length unit of Ra and of every depth law (ANNULUS_REFS §4.1/§4.4,
@@ -451,70 +418,18 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                 "$(geom.R0), R1 = $(geom.R1); build the card with " *
                                 "gap-1 radii (the published benchmark is " *
                                 "R0 = 1.22, R1 = 2.22)."))
-        # * A wedge has no Cartesian side walls: the two radial cuts are
-        #   symmetry cuts with the natural (insulating) condition.  `:fixed`
-        #   would impose a Cartesian Twall_left/right on a radial cut, which is
-        #   not a physical boundary condition of the annulus.  The ring has no
-        #   angular boundary at all, so the same restriction applies (the seam
-        #   sides are not walls and the temperature is periodic there).
-        pr.side_thermal === :insulating ||
-            throw(ArgumentError("the annulus does not support " *
-                                "side_thermal=:fixed: the wedge's radial sides " *
-                                "are symmetry cuts with the natural insulating " *
-                                "condition, not Cartesian side walls with a " *
-                                "prescribed temperature (the ring's seam is not " *
-                                "a boundary at all).  Keep " *
-                                "side_thermal=:insulating."))
-        # * Stage 0.5b2: every wall kind is wired on the curved annulus walls.
-        #   `:free` is the general `n.u = g` line row (free slip: zero normal
-        #   velocity, natural zero tangential traction), `:rigid` is the
-        #   wall-frame Dirichlet data `u = un*n + ut*tau` (`wall_u`/`wall_un` are
-        #   `u.tau`/`u.n` on a mapped geometry), and `:open` is the natural
-        #   traction condition with the derived (unpinned) pressure gauge and the
-        #   `wall_t`/`wall_tn` data in the `(n,tau)` frame.  Stage 0.5c1 adds the
-        #   ring: `geom.seam = :periodic` with a `seam = :periodic` tree has only
-        #   the two circles as walls (the seam sides are not in the boundary
-        #   mask, so `bc`/`wall_bc`/`wall_u`/`wall_un` entries 3-4 are inert), and
-        #   the free-slip ring is the configuration where the solid-body rotation
-        #   gauge and the pressure pin coexist.
-        # * `nu_cbf` and `extdiag` are diagnostic *definition* refusals, not
-        #   box-arithmetic ones (stage-0.5 fix campaign F2/F3/F7): the CBF
-        #   family now selects the mapped wall rows (`nu_wall_sides`) and the
-        #   per-wall base references (`semquad_base_wall_refs`), and the
-        #   exact residual already runs on an annulus state with the generic
-        #   mapped normalisation (top-wall measure) and the mapped base
-        #   curvature.  They stay out of the annulus *history* because the
-        #   benchmark Nusselt definition is the per-wall pointwise pair that
-        #   G274/G277 gate (ANNULUS_REFS §6.2/§6.5), and the generic mapped
-        #   `resid_A`/CBF units are not the per-wall benchmark units.
-        nu_cbf &&
-            throw(ArgumentError("the annulus keeps nu_cbf out of the run " *
-                                "history in this stage: the CBF family is " *
-                                "mapped now (its wall rows come from " *
-                                "nu_wall_sides and its references from " *
-                                "semquad_base_wall_refs; G279 gates the " *
-                                "annulus flux pair against the analytic " *
-                                "conduction flux), but the benchmark Nusselt " *
-                                "definition of the annulus history is the " *
-                                "per-wall pointwise pair in columns 3/4 " *
-                                "(ANNULUS_REFS §6.2/§6.5), which G274/G277 " *
-                                "gate; the CBF columns are a generic mapped " *
-                                "diagnostic, not the published normalisation.  " *
-                                "Pass nu_cbf=false."))
-        extdiag &&
-            throw(ArgumentError("the annulus keeps extdiag out of the run " *
-                                "history in this stage: the exact residual is " *
-                                "a generic mapped diagnostic (it normalises by " *
-                                "the top-wall measure `_nusselt_area` and " *
-                                "subtracts the mapped base curvature; it runs " *
-                                "on an annulus state), while the annulus " *
-                                "history uses the per-wall benchmark Nusselt " *
-                                "normalisation (ANNULUS_REFS §6.2/§6.5).  This " *
-                                "is a definition/units choice, not a " *
-                                "box-arithmetic restriction.  Pass " *
-                                "extdiag=false; the benchmark checks are the " *
-                                "per-wall Nu pair and the H-inclusive flux " *
-                                "identity."))
+        # * A closed periodic ring has no angular boundary at all (the seam
+        #   sides are an interior identification, not walls), so
+        #   `side_thermal=:fixed` is topologically undefined on a ring.  A
+        #   bounded wedge (`seam=:wall`) has two physical radial boundaries and
+        #   supports both `:insulating` and `:fixed`.
+        if _geom_periodic(geom) && pr.side_thermal !== :insulating
+            throw(ArgumentError("a periodic annulus ring does not support " *
+                                "side_thermal=:fixed: the periodic seam is an " *
+                                "interior identification, not a boundary wall.  " *
+                                "Keep side_thermal=:insulating on a ring (or " *
+                                "use a bounded wedge with seam=:wall)."))
+        end
     end
     # One warning per run, before any setup work, when the opt-in `:nan` mode is
     # actually needed.  This is a property of (geometry, H), not of a step: the
@@ -723,6 +638,12 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
     # further down, passed explicitly to every cycle (the `initial_refine` cycle,
     # `_amr_step!`) and to both checkpoint writes, and returned in the result as
     # `cooldown`.
+    # Standard Boussinesq walls have `Twall - base_T == 0` identically; keep the
+    # historical `zero_walls=true` path bit-for-bit there, and preserve nonzero
+    # wall targets (`Twall - base_T`, e.g. with a reference state or custom wall
+    # temperatures) across `initial_refine` and in-loop AMR passes.
+    zero_walls_theta = (pr.refstate === nothing && pr.Twall_bot == 1.0 &&
+                        pr.Twall_top == 0.0)
     cooldown_state = AmrCooldown()
     if restart === nothing
         # `initial_refine` runs the balanced cycle -- the only adaptive policy --
@@ -820,16 +741,32 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         ss2 = make_semstokes(qt, p; geom=geom)
         if theta_ic === nothing
             theta = transfer_semquad(sq, theta, ss2.su; mode=transfer_mode,
-                                     zero_walls=true, qt_new=qt)
+                                     zero_walls=zero_walls_theta, qt_new=qt)
         else
             theta = [Float64(theta_ic(x, y)) for (x, y) in ss2.su.coords]
             # The wall of a mapped geometry is a level set of the physical
             # height (cut 3 convention); on the box the accessor is `y` exactly.
-            for gid in 1:ss2.su.N
-                x = ss2.su.coords[gid][1]
-                y = ss2.su.coords[gid][2]
-                h = geom isa CartesianBox ? y : height(geom, x, y)
-                (h <= 1.0e-14 || h >= 1.0 - 1.0e-14) && (theta[gid] = 0.0)
+            # Only force zero on walls whose perturbation target `Twall - base`
+            # is zero (standard Boussinesq); with a reference state or custom
+            # wall temperatures, preserve `theta_ic`'s wall values verbatim.
+            if zero_walls_theta
+                for gid in 1:ss2.su.N
+                    x = ss2.su.coords[gid][1]
+                    y = ss2.su.coords[gid][2]
+                    h = geom isa CartesianBox ? y : height(geom, x, y)
+                    (h <= 1.0e-14 || h >= 1.0 - 1.0e-14) && (theta[gid] = 0.0)
+                end
+            else
+                for gid in 1:ss2.su.N
+                    x = ss2.su.coords[gid][1]
+                    y = ss2.su.coords[gid][2]
+                    h = geom isa CartesianBox ? y : height(geom, x, y)
+                    wall = h <= 1.0e-14 ? pr.Twall_bot :
+                           (h >= 1.0 - 1.0e-14 ? pr.Twall_top : NaN)
+                    isnan(wall) && continue
+                    target = wall - semquad_base_T(pr, geom, x, y)
+                    target == 0.0 && (theta[gid] = 0.0)
+                end
             end
             all(isfinite, theta) ||
                 throw(ArgumentError("theta_ic returned a non-finite value"))
@@ -1722,7 +1659,8 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         if stress && eta_base_probe[] !== nothing
             eta_nodes = _nodal_eta(eta_base_probe[], sq)
             band = _advance_maxwell_stress!(txx, tyy, txy, sq, ux, uz, dt,
-                                            eta_nodes, pr.shear_modulus)
+                                            eta_nodes, pr.shear_modulus;
+                                            corotation=pr.maxwell_corotation)
             # G255: the Maxwell regime, reported once at the first step that has
             # a stress update.  The stress update has just built the *material*
             # nodal viscosity and this step's `dt`, which are exactly the two
@@ -1740,9 +1678,11 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                 end
             end
             # G254: accumulate the validity-band maxima and warn once, at the
-            # first step that leaves the band.  `band` is `nothing` only for
-            # G <= 0, which the `stress` guard already excludes; the explicit
-            # check keeps this a pure diagnostic either way.
+            # first step that leaves the band (only for the linearised Jaumann
+            # step `:linear`; `:exact` integrates the rotation by the exact 2x2
+            # matrix exponential with zero norm drift).  `band` is `nothing`
+            # only for G <= 0, which the `stress` guard already excludes; the
+            # explicit check keeps this a pure diagnostic either way.
             if corotation_guard && band !== nothing
                 corot_band = (two_w_dt=max(corot_band.two_w_dt, band.two_w_dt),
                               two_taum_w=max(corot_band.two_taum_w,
@@ -1750,7 +1690,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                               resolved_rotation=max(corot_band.resolved_rotation,
                                                     band.resolved_rotation))
                 corot_band_steps += 1
-                if !corot_band_warned &&
+                if pr.maxwell_corotation === :linear && !corot_band_warned &&
                    band.resolved_rotation > MAXWELL_COROTATION_BOUND
                     corot_band_warned = true
                     @warn _corotation_band_warning(step + 1, t + dt,
@@ -1836,12 +1776,29 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                              chi=chi, chi_prev=chi_prev, chi_iter=chi_iter,
                              txx=txx, tyy=tyy, txy=txy,
                              weak=weak, stress=stress, linear=linear,
+                             zero_walls=zero_walls_theta,
                              tprof=tprof, profile_steps=profile_steps,
                              verbose=verbose)
             ss = amr.ss
             theta = amr.theta
             theta_prev = amr.theta_prev
             sq = amr.sq
+            if !zero_walls_theta
+                # Snap the newly transferred Dirichlet wall nodes to the exact
+                # `Twall - base_T` target so curved-wall interpolation leaves
+                # zero boundary drift (leave `theta_prev` as transferred so a
+                # cold-started first step keeps its true previous level).
+                for gid in 1:sq.N
+                    x = sq.coords[gid][1]
+                    y = sq.coords[gid][2]
+                    h = geom isa CartesianBox ? y : height(geom, x, y)
+                    if h <= 1.0e-14
+                        theta[gid] = pr.Twall_bot - semquad_base_T(pr, geom, x, y)
+                    elseif h >= 1.0 - 1.0e-14
+                        theta[gid] = pr.Twall_top - semquad_base_T(pr, geom, x, y)
+                    end
+                end
+            end
             chi = amr.chi
             chi_prev = amr.chi_prev
             chi_iter = amr.chi_iter
