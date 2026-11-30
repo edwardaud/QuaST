@@ -239,4 +239,8 @@ using QuaST
     # Maxwell viscoelasticity + exact 2x2 co-rotation, rho_multiplier, annulus
     # nu_cbf/extdiag, wedge side_thermal=:fixed and wall-target AMR) (G299)
     include("t_g299_mapped_physics_orthogonality.jl")
+    # Stage U2: thermochemical composition fields & Lagrangian PIC tracers
+    # (RK2/RK4 advection, periodic ring seam wrap, bounded P2G projection,
+    # AMR relocation/population control, van Keken 1997 RTI, HDF5 round-trip) (G300)
+    include("t_g300_thermochemical_tracers.jl")
 end

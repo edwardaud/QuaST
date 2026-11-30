@@ -234,7 +234,7 @@ What the solver cannot do is this list:
 
 - Three dimensions: the mesh is a 2-D quadtree, the elements are 2-D tensor-product elements, and the Stokes solver assembles two velocity components and one pressure.
 - Any geometry other than a Cartesian box or the 2-D polar annulus: no spherical shell, no 3-D spherical geometry, no dipping interface, no non-axis-aligned wall other than the annulus circles, and no free surface or topography.
-- Compositional fields or tracers, and therefore no chemical buoyancy; no melt transport.
+- Melt transport (thermochemical composition fields and chemical buoyancy are supported via Lagrangian PIC tracers; see [guide §Governing equations](guide.md#thermochemical-composition-and-pic-tracers)).
 - Pressure- and temperature-dependent material properties from a table.
 - Full compressibility: Boussinesq or anelastic only.
 - Finite-strain elasticity: Maxwell only.

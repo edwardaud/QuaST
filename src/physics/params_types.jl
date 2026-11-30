@@ -262,5 +262,13 @@ struct Params
     # bit-identical to all historical runs) or `:exact` (norm- and
     # trace-preserving 2x2 matrix exponential `exp(dt ad_W)`).
     maxwell_corotation::Symbol
+    # Thermochemical composition coupling (Stage U2, PIC tracers):
+    # - `comp_B`: compositional buoyancy ratio `B = drho_C / (rho0 alpha dT)`;
+    #   enters the momentum load as `-Ra * comp_B * C * grad(h)` (dense C=1
+    #   sinks for B > 0).  Default `0.0` disables compositional buoyancy.
+    # - `deta_C`: compositional viscosity factor; scales material viscosity by
+    #   `deta_C^C` (`exp(C * log(deta_C))`).  Default `1.0` disables coupling.
+    comp_B::Float64
+    deta_C::Float64
 end
 

@@ -270,6 +270,18 @@ The linearised co-rotation (`maxwell_corotation = :linear`, the default) is vali
 
 The stress history is a tensor state carried on the mesh, not a free surface or topography: the code has no moving top boundary, and the sticky-air density hook does not produce surface relief.
 
+### Thermochemical composition and PIC tracers
+
+Lagrangian particle-in-cell (PIC) tracers (`TracerSwarm`, initialised by `init_tracers`) carry one or more compositional fields `C_k` (typically in `[0, 1]`) across `CartesianBox`, `AffineBox`, `CurvedBox`, and `PolarAnnulus` (both `:wall` wedges and `:periodic` rings with automatic azimuthal seam wrapping). Passing `tracers = swarm` to `run_semquad_simulation` activates compositional buoyancy and compositional viscosity coupling:
+
+$$
+\mathbf f_{\mathrm{comp}} = -\mathrm{Ra}\sum_k B_k\,C_k\,\nabla h,
+\qquad
+\eta_{\mathrm{eff}} = \eta\,\prod_k \left(\Delta\eta_{C,k}\right)^{C_k},
+$$
+
+where single-field cards set `Params.comp_B` and `Params.deta_C` (default `0.0` and `1.0`, bit-identical when `tracers === nothing`), and multi-field cards may pass vectors `comp_B_fields` and `deta_C_fields` to the driver. Tracers are advected each step with `advect_tracers!` (`tracer_scheme = :rk2 | :rk4`, optional `tracer_substeps`), projected onto the GLL scalar mesh by `project_tracers_to_semquad` (`tracer_projection = :lumped | :cell_average`, strictly non-negative partition-of-unity weights with hanging-node `C^0` conformity and zero overshoot/undershoot), relocated and population-controlled across AMR (`relocate_tracers!`, `control_tracer_population!`, `tracer_min_per_leaf`, `tracer_max_per_leaf`), and checkpointed additively in HDF5 (`tracer_x`, `tracer_y`, `tracer_C`, `tracer_names`) for bitwise-identical restarts. `semquad_entrainment` measures the fraction of dense material lifted above a reference height `z_cut` (van Keken et al. 1997; Tackley & King 2003).
+
 ### The 2-D polar annulus
 
 The annulus map is `r = R0 + (R1 - R0)*S`, `phi = Phi*T` on the logical square, and the radial height is `h = r - R0`. The physics closures take the nondimensional height `h` in `[0,1]`, so the gap must be one, `R1 - R0 = 1`; the gap is the length unit of `Ra` and of every depth law. The default shape is `R0 = 1.22`, `R1 = 2.22`, a quarter wedge (`Phi = pi/2`, `seam = :wall`); the benchmark and demonstration card pass `Phi = 2*pi` and `seam = :periodic` for the closed ring, which needs a quadtree built with `seam = :periodic`.
@@ -790,6 +802,7 @@ The HDF5 file holds the state needed to continue the trajectory:
 | `ev` | Optional entropy-viscosity field, one value per leaf. |
 | `weak`, `weak_prev` | Optional strain-weakening field at its two levels. |
 | `cooldown_no_refine`, `cooldown_no_coarsen` | Optional AMR hysteresis state, one column per leaf key, plus the integer `cooldown_cycle`. |
+| `tracer_x`, `tracer_y`, `tracer_C`, `tracer_names` | Optional Lagrangian PIC tracer coordinates, composition matrix (`nfields x nparticles`), and field names; written when `tracers !== nothing`. |
 | Attributes | `format_version`, `quast_version`, `t`, `dt`, `dt_prev`, `step`, `p`, `maxlevel`, `nx0`, `ny0`, `Lx`, `seam`, `cooldown_cycle`, `velocity_stale`, free-form metadata (`meta`), and `config`: the trajectory-affecting settings as newline-separated `key=value` strings. |
 
 A checkpoint is about 2 MB at the production state, and about 2.7 MB with a Maxwell stress history. `velocity_stale` marks a final checkpoint whose last step ran an AMR cycle: the stored velocity is a diagnostic re-solve, and a restart zeroes it so the trajectory continues from the state the uninterrupted run would have had.
@@ -849,7 +862,7 @@ The [validation scope](validation.md#scope-and-limits) is the full list of what 
 
 | Limit or symptom | What it means | What to do |
 |---|---|---|
-| Three dimensions, a spherical shell, a free surface, compositional fields, melt, tabulated material properties | Outside the model class. | [Validation §Scope](validation.md#scope-and-limits). |
+| Three dimensions, a spherical shell, a free surface, melt, tabulated material properties | Outside the model class. | [Validation §Scope](validation.md#scope-and-limits). |
 | A keyword refused on any mapped geometry | The mapped path supports `linear = :direct`, `:mg` and `:auto`, `pic_mode = :picard`, `symmetry = :none`, `refstate`/EOS, `shear_modulus > 0` (`maxwell_corotation = :linear`/`:exact`), `rho_multiplier`, `nu_cbf`, `extdiag`, and none of the Cartesian-y AMR policies (`top_wall_level`, `hotspot_*`, `zero_side_eta`). | Drop the unsupported keyword or run the box. |
 | A keyword refused on the periodic annulus | `side_thermal = :fixed` is supported on `:wall` wedges but refused on `:periodic` rings because the periodic seam is an interior identification, not a boundary wall. | Keep `side_thermal = :insulating` on a closed ring, or use a `:wall` wedge. |
 | `annulus` card refused at setup | `R1 - R0` must be 1, the tree seam must match the geometry, and a closed ring needs `Phi = 2*pi` with a periodic tree. | Build the card as [Governing equations](#the-2-d-polar-annulus) describes. |

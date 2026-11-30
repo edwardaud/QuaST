@@ -43,7 +43,9 @@ function Params(; Ra::Real=1.0e4, H::Real=0.0, H_half_life::Real=Inf,
                 weak_f::Real=1.0, weak_eps_ref::Real=0.0,
                 weak_heal_time::Real=Inf, weak_mode::Symbol=:rate,
                 eta_ref::Real=1.0,
-                maxwell_corotation::Symbol=:linear)
+                maxwell_corotation::Symbol=:linear,
+                comp_B::Real=0.0,
+                deta_C::Real=1.0)
     eta_law in (:const, :expT, :expTz, :arrhenius, :tosi, :composite) ||
         throw(ArgumentError("eta_law must be :const, :expT, :expTz, " *
                             ":arrhenius, :tosi or :composite"))
@@ -309,6 +311,10 @@ function Params(; Ra::Real=1.0e4, H::Real=0.0, H_half_life::Real=Inf,
         isfinite(eta_min) ||
             throw(ArgumentError("yielding requires a finite eta_min"))
     end
+    isfinite(comp_B) ||
+        throw(ArgumentError("comp_B must be finite, got $comp_B"))
+    (isfinite(deta_C) && deta_C > 0.0) ||
+        throw(ArgumentError("deta_C must be finite and > 0, got $deta_C"))
     Params(Float64(Ra), Float64(H), Float64(H_half_life), eta_law,
            Float64(deta_T),
            Float64(eta_b), Float64(eta_c), Float64(eta_E), Float64(eta_T0),
@@ -335,6 +341,6 @@ function Params(; Ra::Real=1.0e4, H::Real=0.0, H_half_life::Real=Inf,
            Float64(yield_c_grad), Float64(yield_mu_grad),
            Float64(weak_f), Float64(weak_eps_ref), Float64(weak_heal_time),
            weak_mode, NTuple{4,Symbol}(wall_bc), Float64(eta_ref),
-           maxwell_corotation)
+           maxwell_corotation, Float64(comp_B), Float64(deta_C))
 end
 

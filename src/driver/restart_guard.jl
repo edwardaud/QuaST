@@ -77,6 +77,7 @@ const _RESTART_PHYSICS_KEYS = (
     "yield_c_grad", "yield_mu_grad",
     "weak_f", "weak_eps_ref", "weak_heal_time", "weak_mode", "weak_chi0",
     "shear_modulus", "maxwell_corotation", "deviatoric",
+    "comp_B", "deta_C",
     # phase transitions, latent heat and reference-state physics
     "phases", "latent_L", "latent_mode",
     "refstate", "ref_Tsurf", "ref_alpha", "ref_cp", "ref_g", "ref_rho0",
@@ -308,6 +309,8 @@ function _run_config(pr::Params;
     run_config["physics_revision"] = PHYSICS_REVISION
     run_config["shear_modulus"] = pr.shear_modulus
     run_config["maxwell_corotation"] = pr.maxwell_corotation
+    run_config["comp_B"] = pr.comp_B
+    run_config["deta_C"] = pr.deta_C
     # The Rayleigh-number reference viscosity divides every law viscosity in the
     # flow solve, so it changes the trajectory like any other physics parameter
     # (G257).  Old checkpoints do not carry the key and are resumed with the

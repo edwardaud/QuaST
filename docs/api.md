@@ -6,7 +6,7 @@ docstrings by `julia --project=. scripts/check_api.jl --write` and verified by
 
 ## Stability tiers and compatibility
 
-All 258 historical exports remain exported across the `0.2.x` line
+All 266 historical exports remain exported across the `0.2.x` line
 so no existing caller breaks. Exports are partitioned into five explicit
 stability tiers in `QuaST.API_TIERS`, and 7 non-exported
 qualified-access bindings are listed in `QuaST.PUBLIC_QUALIFIED_SYMBOLS` and
@@ -22,7 +22,7 @@ semantic-versioning and 1-minor-release deprecation rules, and
 | Surface | Access | Count | Stability contract |
 |---|---|---:|---|
 | `:core` (Tier 1: Core) | `export` | 43 | Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` entry. |
-| `:geometry_physics` (Tier 2: Geometry and physics) | `export` | 110 | Stable in 0.2.x; geometry dispatch interface and physical constitutive closures. |
+| `:geometry_physics` (Tier 2: Geometry and physics) | `export` | 118 | Stable in 0.2.x; geometry dispatch interface and physical constitutive closures. |
 | `:advanced` (Tier 3: Advanced) | `export` | 60 | Supported for library extensions and verification; lower-level assembly, KOp, AMR and cache helpers. |
 | `:diagnostics_state` (Tier 4: Diagnostics and state) | `export` | 38 | Constants, caches and process-global diagnostic `Ref`s (read-only after calls; not thread-safe across concurrent solves). |
 | `:legacy_deprecated` (Tier 5: Legacy and deprecated) | `export` | 7 | Kept exported across 0.2.x for backward compatibility; deprecated names follow a 1-minor-release removal window. |
@@ -102,7 +102,7 @@ Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` ent
 | `transfer_semquad` | function | Move a continuous quadtree SEM field from mesh `old` onto mesh `new`. |
 | `wall_graded_tree` | function | Uniform tree at `base`, then geometric wall refinement: a leaf at distance `d` from the nearest wall is refined while its level is below `min(wall_level, base +`… |
 
-## Tier 2: Geometry and physics (`:geometry_physics`, 110 exports)
+## Tier 2: Geometry and physics (`:geometry_physics`, 118 exports)
 
 Stable in 0.2.x; geometry dispatch interface and physical constitutive closures.
 
@@ -120,12 +120,15 @@ Stable in 0.2.x; geometry dispatch interface and physical constitutive closures.
 | `MappedLeafMetric` | type | The mapped metric: flat leaf-major arrays over the `nq x nq` quadrature points, built once per `(geometry, leaf, p, nq)` and only read in the kernel loops. `jinv[1..4]` are the… |
 | `PolarAnnulus` | type | Stage 0.5a geometry: the 2-D polar annulus `R0 <= r <= R1`, `0 <= phi <= Φ`, a wedge of the plane with an inner and an outer circular wall and (for the wedge) two radial seam… |
 | `Tbar` | function | 1-D Cartesian steady conductive base temperature profile `(1 - z) + (H / 2) * z * (1 - z)` for internal heating rate `H` on `z in [0, 1]`. |
+| `TracerSwarm` | type | Lagrangian Particle-in-Cell (PIC) tracer swarm carrying `nfields >= 1` compositional fields on a QuaST quadtree mesh (`CartesianBox` or any mapped `AbstractGeometry`, including… |
+| `advect_tracers!` | function | Advect all particles of `swarm` in physical coordinates `(x, y)` through the velocity field `(ux, uz)` on `sq` over time step `dt` using midpoint RK2 (`scheme = :rk2`, default)… |
 | `basis_grad` | function | Physical gradient of the tensor-product basis function `(i,j)` at the quadrature point `(qx,qy)`. |
 | `boundaries` | function | The logical boundary registry, in `(:xminus, :xplus, :yminus, :yplus)` order. |
 | `boundary_measure` | function | Physical length of one logical boundary side, integrated with the GLL wall rule the box wall bodies use (E8). |
 | `composite_Tnd` | function | Nondimensional absolute temperature used by the `:composite` Arrhenius exponents: `T + eta_T0`, optionally floored at `comp_Tcut` (`0` = no floor). `T` is the code's… |
 | `composite_inv_eta` | function | The two inverse viscosities of the `:composite` law evaluated at the total strain rate, i.e. the `comp_rule = :isostrain` combination: |
 | `composite_isostress_state` | function | Solve the isostress partition of the two creep mechanisms at one quadrature point -- ASPECT's `diffusion_dislocation` law and the `comp_rule = :isostress` default: |
+| `control_tracer_population!` | function | Enforce per-leaf particle count bounds `[min_per_leaf, max_per_leaf]` on `sq` (typically called after AMR refinement or coarsening). |
 | `dTbar` | function | Vertical derivative `dTbar/dz = -1 + (H / 2) * (1 - 2z)` of `Tbar`. |
 | `depth` | function | Physical nondimensional depth `1 - height(g, x, y)` measured downward from the top/outer boundary. |
 | `deta_composite_at` | function | Analytic derivatives of `:composite`, in the same nondimensional units as `eta_composite_at`. The two combination rules have different derivatives. |
@@ -150,6 +153,7 @@ Stable in 0.2.x; geometry dispatch interface and physical constitutive closures.
 | `gravity_magnitude` | function | Nondimensional gravitational acceleration magnitude `\|g\|` at `(x, y)`. |
 | `height` | function | Physical vertical/radial height coordinate `h(x, y)` in `[0, 1]` used by depth-dependent physics closures (`y` on `CartesianBox`, `r - R0` on `PolarAnnulus`). |
 | `height_laplacian` | function | Physical Laplacian `div(grad height)` at `(x, y)` (`0.0` on a box, `1/r` on a 2-D `PolarAnnulus`). |
+| `init_tracers` | function | Seed a `TracerSwarm` over all leaves of `sq` (box or mapped geometry). |
 | `jacobian_inverse` | function | `J^{-T}` of `element_jacobian`, in row-major component order `(xi_x, eta_x, xi_y, eta_y)`. |
 | `leaf_measure` | function | Physical 2-D measure of one leaf. |
 | `leaf_metric` | function | The mapped leaf metric of a non-box geometry at the `fd.nq x fd.nq` quadrature points (the map, Jacobian and inverse are evaluated once per point; the kernels only index the… |
@@ -178,8 +182,11 @@ Stable in 0.2.x; geometry dispatch interface and physical constitutive closures.
 | `phase_dgamma_dz` | function | `dGamma/dz` (analytic). |
 | `phase_gamma` | function | Phase fraction `Gamma` in [0,1]. |
 | `phase_latent_coefficient` | function | The latent-heat coefficient of one transition in the nondimensional units of the energy equation, from ASPECT's entropy change of a phase transition… |
+| `project_tracers_to_leaves` | function | Compute the arithmetic cell average (Tackley & King 2003 tracer-ratio average) of compositional field `field` on every leaf of `sq`. Leaves with zero particles receive `fallback`. |
+| `project_tracers_to_semquad` | function | Project compositional field `field` of `swarm` onto the `SemQuad` nodal space `sq` with hanging-node conformity enforced on `qt`. |
 | `quad_point` | function | Physical quadrature point. The box method is the historical point map (GEOM_DESIGN E3); the mapped method returns the precomputed array entry. |
 | `quad_weight` | function | Volume weight of quadrature point `(qx,qy)`: `det J` for a mapped metric, the stored `wfac` for a box metric (which the caller multiplies by the rule weights), i.e. the… |
+| `relocate_tracers!` | function | Re-assign every particle's cached owner leaf `swarm.leaf` on `sq` (required after AMR refinement/coarsening or after loading a checkpoint). |
 | `semquad_Tad` | function | Adiabatic temperature at height `z` (0 = bottom, 1 = top). |
 | `semquad_alpha` | function | Reference thermal expansivity `alpha(z)` at height `z in [0, 1]`. |
 | `semquad_base_T` | function | Base-state temperature used where the full T is needed (adiabatic heating). |
@@ -193,6 +200,7 @@ Stable in 0.2.x; geometry dispatch interface and physical constitutive closures.
 | `semquad_deta_tosi` | function | Analytic derivatives of the Tosi viscosity with respect to the strain-rate invariant `eps_II = sqrt(0.5 edot:edot)` and temperature, in the same nondimensional units as… |
 | `semquad_dp_deta_T` | function | Temperature derivative of the visco-plastic viscosity, `d eta / d T`: the viscous branch's `deta_dT_at` when the viscous branch wins, zero in the plastic branch (the yield stress… |
 | `semquad_drho_dz` | function | `drho/dz` of the reference state (EOS: from the integrated equation of state). |
+| `semquad_entrainment` | function | Entrainment diagnostic of a compositional field `C_field` (van Keken et al. 1997; Tackley & King 2003): |
 | `semquad_eta_at` | function | Viscosity at `(x,y)` used by the quadtree convection loop: |
 | `semquad_eta_tosi` | function | Tosi viscoplastic viscosity at absolute temperature `T`, strain-rate invariant `eps_II = sqrt(0.5 edot:edot)` and height `y`. |
 | `semquad_latent_active` | function | `true` when the energy equation must carry the latent-heat terms: a non-empty `phases` list and a non-zero coefficient (`latent_L` in `:global` mode, at least one per-phase… |

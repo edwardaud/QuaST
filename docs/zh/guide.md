@@ -28,7 +28,7 @@ $$
 
 ### 能力边界
 
-本页描述实现里实际存在的方程与配置，不描述计划中的功能。这个求解器有意不覆盖的内容——三维、球壳、自由表面、组分场、熔体、分布式内存等——其唯一清单在[验证](validation.md#适用范围与限制)的「这个求解器不能做什么」一节，其他页面都指向那里。
+本页描述实现里实际存在的方程与配置，不描述计划中的功能。这个求解器有意不覆盖的内容——三维、球壳、自由表面、熔体、分布式内存等——其唯一清单在[验证](validation.md#适用范围与限制)的「这个求解器不能做什么」一节，其他页面都指向那里。
 
 ## 控制方程
 
@@ -232,6 +232,18 @@ $$
 **这个封顶改变物理区域。** 凡是远大于 `G*dt` 的黏度都被压向 `G*dt`，材料对比度中较硬的一端被削掉。实测的一轮成熟生产状态（第 20 000 步，`G*dt = 1.485`）把材料黏度对比度 `3.3e6` 压到有效约 `5e2`，同一原因下那一轮便宜了 33%。所以黏弹卡是一个**更软、也不同**的问题，它的诊断量不是它 `G = 0` 孪生卡的那一套；只要 `shear_modulus > 0`，驱动会在第一个推进应力的步和运行结束时报告材料与有效黏度的范围、对比度和该步的 `G*dt/eta`，并说明由此产生的对比度塌缩。
 
 **代价与适用范围。** 黏弹机制本身很便宜：生产卡上实测约占一步的 1%，检查点因三个应力场精确增加到基准的约 1.55 倍。共转项按整步线性化 `1 + dt*W` 施加，只在 `2*|W|*min(dt, tauM)` 很小时有效，`MAXWELL_COROTATION_BOUND = 0.1` 把「很小」量化；驱动在第一个越界的步警告一次，但运行继续——这是精度带，不是稳定性限制。应力更新使用该步实际走过的 `dt`，在变步长序列上具有一阶一致性，因此没有固定弹性步长选项。应力历史是网格上的张量状态，不是自由表面，也不是地形：本代码没有运动的上边界，黏弹卡不是地形观测量。
+
+### 热-化学组分与 PIC 示踪粒子
+
+拉格朗日粒子-网格（PIC）示踪粒子模块（`TracerSwarm`，由 `init_tracers` 初始化）支持在 `CartesianBox`、`AffineBox`、`CurvedBox` 与 `PolarAnnulus`（含 `:wall` 楔形与自动处理角向周期接缝的 `:periodic` 闭合圆环）上携带一个或多个组分场 `C_k`（通常取值 `[0, 1]`）。向 `run_semquad_simulation` 传入 `tracers = swarm` 即可开启化学浮力与组分黏度耦合：
+
+$$
+\mathbf f_{\mathrm{comp}} = -\mathrm{Ra}\sum_k B_k\,C_k\,\nabla h,
+\qquad
+\eta_{\mathrm{eff}} = \eta\,\prod_k \left(\Delta\eta_{C,k}\right)^{C_k},
+$$
+
+单组分卡使用 `Params.comp_B` 与 `Params.deta_C`（默认 `0.0` 与 `1.0`，`tracers === nothing` 时与既有路径逐位一致）；多组分卡可传 `comp_B_fields` 与 `deta_C_fields` 向量。每步由 `advect_tracers!` 推进粒子（`tracer_scheme = :rk2 | :rk4`、可选 `tracer_substeps`），经 `project_tracers_to_semquad` 投影至 GLL 标量网格（`tracer_projection = :lumped | :cell_average`，严格非负单位分解权重并施加悬挂节点 `C^0` 约束，零过冲/下冲），在 AMR 后通过 `relocate_tracers!` 与 `control_tracer_population!` 自动重定位并控制每叶粒子数（`tracer_min_per_leaf`、`tracer_max_per_leaf`），并按只增不破的方式写入 HDF5 检查点（`tracer_x`、`tracer_y`、`tracer_C`、`tracer_names`）实现逐位一致续算。`semquad_entrainment` 计算致密层抬升超过 `z_cut` 的卷吸份额（van Keken 等 1997；Tackley & King 2003）。
 
 ### 其他热与质量形式
 
@@ -689,6 +701,7 @@ frame,step,t,dt,N,leaves,nlev,Tmin,Tmax,Tmean,Nu_top,Nu_bot,Vrms,umax,eta_min,et
 | `weak`、`weak_prev` | 可选，两个层的应变弱化场。 |
 | `txx`、`tyy`、`txy` | 可选，三个 Maxwell 偏应力分量；`shear_modulus = 0` 时不存在。 |
 | `cooldown_no_refine`、`cooldown_no_coarsen` | 可选，平衡循环的迟滞状态。 |
+| `tracer_x`、`tracer_y`、`tracer_C`、`tracer_names` | 可选，拉格朗日 PIC 示踪粒子坐标、组分矩阵与名称；`tracers !== nothing` 时写出。 |
 | 属性 | `format_version`、`quast_version`、`t`、`dt`、`dt_prev`、`step`、`p`、`maxlevel`、`nx0`、`ny0`、`Lx`、`seam`、`cooldown_cycle`、`velocity_stale`、自由格式元数据，以及 `config`：影响轨迹的设置，写成按换行分隔的 `key=value` 字符串。 |
 
 `velocity_stale` 标记最后一步是自适应步的收尾检查点：里面存的速度只是诊断性重解，重启时会被清零。`restart_from` 会在第一步之前用检查点内容替换网格、`p` 和初始状态；`checkpoint_path` 让续算写到自己的文件；`maxsteps` 与 `tstop` 始终按绝对量解释。
@@ -740,7 +753,7 @@ frame,step,t,dt,N,leaves,nlev,Tmin,Tmax,Tmean,Nu_top,Nu_bot,Vrms,umax,eta_min,et
 
 ### 方法本身的限制
 
-能力边界（三维、球壳、自由表面、组分、MPI 等）的唯一清单在[验证](validation.md#适用范围与限制)的「这个求解器不能做什么」一节。本节只讲这套离散与实现自身的数值限制，每条只给结论和归属章节：
+能力边界（三维、球壳、自由表面、熔体、MPI 等）的唯一清单在[验证](validation.md#适用范围与限制)的「这个求解器不能做什么」一节。本节只讲这套离散与实现自身的数值限制，每条只给结论和归属章节：
 
 - **基准证据对应固定网格。** 收敛阶梯与跨代码对照用的是固定非自适应树；自适应改变的是分辨率分布，没有对基准答案做过已发表的敏感性研究。引用自适应结果时先做一次分辨率检查。
 - **名义 Ra 不是内部 Ra。** 材料黏度跨越多个数量级，`Ra = 1e5` 描述标定点，引用时必须带上 `Ra_interior` 或同约定说明（见「控制方程」）。

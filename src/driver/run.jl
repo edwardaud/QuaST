@@ -147,6 +147,18 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                 checkpoint_path::String="",
                                 checkpoint_every::Int=0,
                                 checkpoint_meta::AbstractDict=Dict{String,Any}(),
+                                # Stage U2: thermochemical PIC tracer particles.
+                                # Default `nothing` skips every tracer path bit
+                                # for bit.
+                                tracers::Union{Nothing,TracerSwarm}=nothing,
+                                tracer_scheme::Symbol=:rk2,
+                                tracer_projection::Symbol=:lumped,
+                                tracer_clamp::Union{Nothing,Tuple{Float64,Float64}}=nothing,
+                                tracer_min_per_leaf::Int=0,
+                                tracer_max_per_leaf::Int=0,
+                                tracer_substeps::Int=1,
+                                comp_B_fields::Union{Nothing,Vector{Float64}}=nothing,
+                                deta_C_fields::Union{Nothing,Vector{Float64}}=nothing,
                                 # Stage 0 cut 1: the geometry/mapping layer.
                                 # The box default keeps every historical card
                                 # bitwise unchanged; a mapped geometry (a
@@ -158,6 +170,14 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
     pr.eta_law in (:expT, :expTz, :arrhenius, :tosi, :composite) ||
         throw(ArgumentError("run_semquad_simulation requires eta_law=:expT, " *
                             ":expTz, :arrhenius, :tosi or :composite"))
+    tracer_scheme in (:rk2, :rk4) ||
+        throw(ArgumentError("tracer_scheme must be :rk2 or :rk4, got :$tracer_scheme"))
+    tracer_projection in (:lumped, :cell_average) ||
+        throw(ArgumentError("tracer_projection must be :lumped or :cell_average, got :$tracer_projection"))
+    tracer_substeps >= 1 ||
+        throw(ArgumentError("tracer_substeps must be >= 1, got $tracer_substeps"))
+    tracer_min_per_leaf >= 0 && tracer_max_per_leaf >= 0 ||
+        throw(ArgumentError("tracer_min_per_leaf and tracer_max_per_leaf must be >= 0"))
     steady_window >= 1 ||
         throw(ArgumentError("steady_window must be >= 1"))
     # Stage 0.5c1: the periodic seam is a tree feature and the closing map a
@@ -932,6 +952,50 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
             txy = zeros(Float64, sq.N)
         end
     end
+    # Stage U2: thermochemical PIC tracer swarm & projected nodal fields.
+    # `swarm === nothing` skips every tracer code path bit for bit.
+    swarm = nothing
+    comp_fields = nothing
+    comp_B_vec = Float64[]
+    log_deta_C_vec = Float64[]
+    comp_buoy_active = false
+    comp_eta_active = false
+    if restart !== nothing && hasproperty(restart, :tracers) &&
+       restart.tracers !== nothing
+        swarm = copy(restart.tracers)
+    elseif tracers !== nothing
+        swarm = copy(tracers)
+    end
+    if swarm !== nothing
+        ncomp = size(swarm.C, 1)
+        if comp_B_fields !== nothing
+            length(comp_B_fields) == ncomp ||
+                throw(ArgumentError("comp_B_fields has $(length(comp_B_fields)) entries, " *
+                                    "swarm has $ncomp fields"))
+            comp_B_vec = Float64.(comp_B_fields)
+        else
+            comp_B_vec = zeros(Float64, ncomp)
+            comp_B_vec[1] = pr.comp_B
+        end
+        if deta_C_fields !== nothing
+            length(deta_C_fields) == ncomp ||
+                throw(ArgumentError("deta_C_fields has $(length(deta_C_fields)) entries, " *
+                                    "swarm has $ncomp fields"))
+            all(v -> isfinite(v) && v > 0.0, deta_C_fields) ||
+                throw(ArgumentError("all deta_C_fields entries must be finite and > 0"))
+            log_deta_C_vec = log.(Float64.(deta_C_fields))
+        else
+            log_deta_C_vec = zeros(Float64, ncomp)
+            log_deta_C_vec[1] = log(pr.deta_C)
+        end
+        comp_buoy_active = any(v -> v != 0.0, comp_B_vec)
+        comp_eta_active = any(v -> v != 0.0, log_deta_C_vec)
+        relocate_tracers!(swarm, sq)
+        comp_fields = [project_tracers_to_semquad(swarm, sq, qt; field=m,
+                                                  method=tracer_projection,
+                                                  clamp_bounds=tracer_clamp)
+                       for m in 1:ncomp]
+    end
     edot_field = nothing
     eta_for_energy = nothing
     W_last = 0.0; U_last = 0.0; bal_last = 0.0
@@ -1088,6 +1152,21 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
             mulf = pr.eta_multiplier
             eta_fun = (x, y) -> base_eta(x, y) * mulf(x, y)
         end
+        # Stage U2: compositional viscosity factor `prod_m deta_C_m^(C_m(x,y))`.
+        # Skipped completely when `comp_fields === nothing` or all factors are 1.
+        if comp_eta_active && comp_fields !== nothing
+            base_ceta = eta_fun
+            cf_eta = comp_fields
+            ldc = log_deta_C_vec
+            eta_fun = (x, y) -> begin
+                exponent = 0.0
+                @inbounds for m in eachindex(ldc)
+                    ldc[m] == 0.0 && continue
+                    exponent += ldc[m] * _semquad_eval_at(sq, cf_eta[m], x, y, leaves)
+                end
+                base_ceta(x, y) * exp(exponent)
+            end
+        end
         # G257: the Rayleigh-number reference viscosity.  `eta_ref` is the
         # viscosity the Ra is defined with, in the units the law returns, so the
         # flow solve uses eta/eta_ref in the same wrapper chain as the weak-zone
@@ -1144,7 +1223,21 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         # is force-free (checked by the annulus hydrostatic gate).  Density hook
         # (G248) and phase-transition anomalies are inside the same upward
         # scalar, so they follow `grad h` too.
-        fx, fz = _semquad_buoyancy_load(pr, geom, Tfun, phases)
+        comp_buoy_fn = nothing
+        if comp_buoy_active && comp_fields !== nothing
+            cf_b = comp_fields
+            cbv = comp_B_vec
+            comp_buoy_fn = (x, y) -> begin
+                s = 0.0
+                @inbounds for m in eachindex(cbv)
+                    cbv[m] == 0.0 && continue
+                    s += cbv[m] * _semquad_eval_at(sq, cf_b[m], x, y, leaves)
+                end
+                s
+            end
+        end
+        fx, fz = _semquad_buoyancy_load(pr, geom, Tfun, phases;
+                                        comp_buoy=comp_buoy_fn)
         # Keep the viscosity closure of the state this solve *used*, so the
         # Stokes-failure diagnostic can report the eta range without rebuilding
         # it from a later state (the error is raised after `solve_flow!`).
@@ -1700,6 +1793,12 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                 end
             end
         end
+        # Stage U2: advect Lagrangian PIC tracers with this step's converged
+        # velocity and finalized `dt` BEFORE `_amr_step!` zeroes `ux`/`uz`.
+        if swarm !== nothing
+            advect_tracers!(swarm, sq, ux, uz, dt; scheme=tracer_scheme,
+                            substeps=tracer_substeps)
+        end
         # Keep a handle on the second BDF2 level of the step that just finished:
         # `theta_prev` is overwritten below, and the opt-in exact-residual
         # diagnostic needs theta^(n-1) (no copy; the array is not mutated).
@@ -1811,6 +1910,21 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
             edot_field = amr.edot_field
             ev_field = amr.ev_field
             velocity_stale = amr.velocity_stale
+            if swarm !== nothing
+                relocate_tracers!(swarm, sq)
+                if tracer_min_per_leaf > 0 || tracer_max_per_leaf > 0
+                    control_tracer_population!(swarm, sq;
+                                               min_per_leaf=tracer_min_per_leaf,
+                                               max_per_leaf=tracer_max_per_leaf,
+                                               seed=42 + step)
+                end
+            end
+        end
+        if swarm !== nothing
+            comp_fields = [project_tracers_to_semquad(swarm, sq, qt; field=m,
+                                                      method=tracer_projection,
+                                                      clamp_bounds=tracer_clamp)
+                           for m in 1:size(swarm.C, 1)]
         end
 
         # The step that just finished used `dt`; that is also the BDF2
@@ -1835,7 +1949,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                t=t, dt=dt, dt_prev=dt_prev, step=step, p=p,
                                config=run_config, meta=checkpoint_meta,
                                ev=ev_field, weak=chi, weak_prev=chi_prev,
-                               txx=txx, tyy=tyy, txy=txy,
+                               txx=txx, tyy=tyy, txy=txy, tracers=swarm,
                                cooldown=cooldown_state)
         end
 
@@ -1909,7 +2023,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                            t=t, dt=dt, dt_prev=dt_prev, step=step, p=p,
                            config=run_config, meta=checkpoint_meta,
                            ev=ev_field, weak=chi, weak_prev=chi_prev,
-                           txx=txx, tyy=tyy, txy=txy,
+                           txx=txx, tyy=tyy, txy=txy, tracers=swarm,
                            cooldown=cooldown_state,
                            velocity_stale=final_velocity_stale)
     end
@@ -1961,6 +2075,9 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
             txx=txx, tyy=tyy, txy=txy,
             # Final AMR hysteresis state (state, not configuration): the two
             # cooldown dicts and the cycle counter the driver owned for this run.
-            cooldown=cooldown_state)
+            cooldown=cooldown_state,
+            # Stage U2: thermochemical PIC tracer swarm and projected nodal
+            # compositional fields (`nothing` unless `tracers` was supplied).
+            tracers=swarm, comp=comp_fields)
 end
 

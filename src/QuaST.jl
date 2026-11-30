@@ -19,6 +19,7 @@ using LinearAlgebra
 using SparseArrays
 using HDF5
 using Printf
+using Random
 
 # ---------------------------------------------------------------------------
 # Include order.  `include` is textual insertion into the module body, so the
@@ -110,6 +111,7 @@ include("physics/maxwell_force.jl")
 include("physics/maxwell_softening.jl")
 include("physics/weakening.jl")
 include("physics/phase_buoyancy.jl")
+include("physics/tracers.jl")
 
 # -- AMR policy (needs the quadtree only) ------------------------------------
 # `amr/balanced.jl` is split along its top-level boundaries into the cooldown
@@ -255,7 +257,10 @@ export AbstractGeometry, CartesianBox, AffineBox, CurvedBox, PolarAnnulus,
        maxwell_stress_step, maxwell_stress_exact, maxwell_force_stress,
        maxwell_stress_corotate, maxwell_stress_corotate_exact,
        maxwell_stress_exact_corotational,
-       semquad_spin_component
+       semquad_spin_component,
+       TracerSwarm, init_tracers, advect_tracers!, relocate_tracers!,
+       control_tracer_population!, project_tracers_to_leaves,
+       project_tracers_to_semquad, semquad_entrainment
 
 # Tier 3 (:advanced) — low-level GLL/FE/quadtree primitives, assembly,
 # matrix-free operators, AMR indicators, Picard/Newton helpers, and caches.
@@ -369,6 +374,9 @@ const API_TIERS = (
         :maxwell_stress_corotate, :maxwell_stress_corotate_exact,
         :maxwell_stress_exact_corotational,
         :semquad_spin_component,
+        :TracerSwarm, :init_tracers, :advect_tracers!, :relocate_tracers!,
+        :control_tracer_population!, :project_tracers_to_leaves,
+        :project_tracers_to_semquad, :semquad_entrainment,
     ),
     advanced = (
         :GLLRule, :gll_rule, :gauss_legendre, :legendre_with_derivs,

@@ -48,10 +48,11 @@ frames and `history.csv` are written by the case scripts, not here.
   datasets/attributes. The tree is stored as the `leaves` dataset plus
   `maxlevel`/`nx0`/`ny0`/`Lx`/`seam` attributes, not as an object;
   `checkpoint_tree.jl` rebuilds and validates it.
-- Optional state (EV field, weakening, Maxwell stress, cooldown) is written only
-  when present, so old files and `shear_modulus = 0` runs stay byte-identical,
-  and the reader accepts the absence. A present but wrong-shaped dataset is
-  refused with a named `ArgumentError`.
+- Optional state (EV field, weakening, Maxwell stress, cooldown, PIC tracer
+  swarms via `tracer_x`/`tracer_y`/`tracer_C`/`tracer_names`) is written only
+  when present, so old files and `shear_modulus = 0` / `tracers = nothing` runs
+  stay byte-identical, and the reader accepts the absence. A present but
+  wrong-shaped dataset is refused with a named `ArgumentError`.
 - Writer and reader are one contract: change a dataset name, shape or attribute
   in `checkpoint.jl` and its reader in the same edit. `checkpoint_cooldown.jl`
   and `checkpoint_tree.jl` are the two independent pieces of that reading.

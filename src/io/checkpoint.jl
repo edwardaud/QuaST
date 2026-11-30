@@ -207,6 +207,7 @@ function save_semquad_state(path::AbstractString, qt::Quadtree,
                             txx::Union{Nothing,AbstractVector{<:Real}}=nothing,
                             tyy::Union{Nothing,AbstractVector{<:Real}}=nothing,
                             txy::Union{Nothing,AbstractVector{<:Real}}=nothing,
+                            tracers::Union{Nothing,TracerSwarm}=nothing,
                             cooldown::Union{Nothing,AmrCooldown}=nothing,
                             velocity_stale::Bool=false)
     leaves = sort(collect(qt.leaves))
@@ -273,6 +274,12 @@ function save_semquad_state(path::AbstractString, qt::Quadtree,
         txx !== nothing && (f["txx"] = collect(Float64, txx))
         tyy !== nothing && (f["tyy"] = collect(Float64, tyy))
         txy !== nothing && (f["txy"] = collect(Float64, txy))
+        if tracers !== nothing
+            f["tracer_x"] = collect(Float64, tracers.x)
+            f["tracer_y"] = collect(Float64, tracers.y)
+            f["tracer_C"] = collect(Float64, tracers.C)
+            f["tracer_names"] = collect(String, tracers.names)
+        end
         if cooldown !== nothing
             # Optional `:balanced` hysteresis state (empty dict -> no dataset).
             isempty(cooldown.no_refine) ||
@@ -474,6 +481,35 @@ function load_semquad_state(path::AbstractString)
         txy === nothing || length(txy) == ntheta ||
             throw(ArgumentError("checkpoint txy Maxwell stress field has " *
                                 "$(length(txy)) entries, the state has $ntheta"))
+        tracers = nothing
+        if haskey(f, "tracer_x")
+            tx = _require_real_vector(f, "tracer_x", path)
+            ty = _require_real_vector(f, "tracer_y", path)
+            length(ty) == length(tx) ||
+                throw(ArgumentError("checkpoint `tracer_y` has $(length(ty)) entries, " *
+                                    "`tracer_x` has $(length(tx))"))
+            haskey(f, "tracer_C") ||
+                throw(ArgumentError("checkpoint $path has `tracer_x` without `tracer_C`"))
+            tC_raw = _read_dataset_raw(f, "tracer_C", path)
+            (tC_raw isa AbstractMatrix{<:Real} && !(eltype(tC_raw) <: Bool) &&
+             size(tC_raw, 2) == length(tx) && size(tC_raw, 1) >= 1) ||
+                throw(ArgumentError("checkpoint $path has malformed `tracer_C` dataset " *
+                                    "(expected nfields x $(length(tx)) real matrix)"))
+            tC = Matrix{Float64}(tC_raw)
+            tnames = if haskey(f, "tracer_names")
+                raw_n = _read_dataset_raw(f, "tracer_names", path)
+                raw_n isa AbstractVector{<:AbstractString} ||
+                    throw(ArgumentError("checkpoint $path has malformed `tracer_names` dataset"))
+                String[String(s) for s in raw_n]
+            else
+                ["C$i" for i in 1:size(tC, 1)]
+            end
+            length(tnames) == size(tC, 1) ||
+                throw(ArgumentError("checkpoint `tracer_names` length ($(length(tnames))) " *
+                                    "!= nfields ($(size(tC, 1)))"))
+            tracers = TracerSwarm(collect(Float64, tx), collect(Float64, ty),
+                                  tC, fill((0, 0, 0), length(tx)), tnames)
+        end
         cfg = haskey(attrs, "config") ?
               parse_config_string(_as_string_attr(attrs["config"], "config", path)) :
               Dict{String,String}()
@@ -505,6 +541,7 @@ function load_semquad_state(path::AbstractString)
          txx = txx,
          tyy = tyy,
          txy = txy,
+         tracers = tracers,
          cooldown = cool,
          velocity_stale = vstale,
          format_version = fmt_ver)

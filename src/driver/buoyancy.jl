@@ -29,7 +29,8 @@
 # `Tfun` is the perturbation `theta` interpolant; `phases` empty skips the phase
 # closure entirely (bit-identical to the pre-phase behaviour).
 function _semquad_buoyancy_load(pr::Params, geom::G, Tfun::F,
-                                phases::Vector{PhaseTransition}) where {G<:AbstractGeometry,F<:Function}
+                                phases::Vector{PhaseTransition};
+                                comp_buoy::Union{Nothing,Function}=nothing) where {G<:AbstractGeometry,F<:Function}
     rmul = pr.rho_multiplier
     if geom isa CartesianBox
         # Historical box body, verbatim (see `run.jl` before stage 0.5b1): the
@@ -49,6 +50,20 @@ function _semquad_buoyancy_load(pr::Params, geom::G, Tfun::F,
                 ((x, y) -> pr.Ra * semquad_rho(rs, y) * semquad_alpha(rs, y) *
                            rmul(x, y) * Tfun(x, y))
         end
+        if comp_buoy !== nothing
+            fz_th = fz
+            cb = comp_buoy
+            if pr.refstate === nothing
+                fz = rmul === nothing ?
+                    ((x, y) -> fz_th(x, y) - pr.Ra * cb(x, y)) :
+                    ((x, y) -> fz_th(x, y) - pr.Ra * rmul(x, y) * cb(x, y))
+            else
+                rs = pr.refstate
+                fz = rmul === nothing ?
+                    ((x, y) -> fz_th(x, y) - pr.Ra * semquad_rho(rs, y) * cb(x, y)) :
+                    ((x, y) -> fz_th(x, y) - pr.Ra * semquad_rho(rs, y) * rmul(x, y) * cb(x, y))
+            end
+        end
         if !isempty(phases)
             fz_thermal = fz
             fz = (x, y) -> fz_thermal(x, y) +
@@ -56,10 +71,7 @@ function _semquad_buoyancy_load(pr::Params, geom::G, Tfun::F,
         end
         return ((x, y) -> 0.0, fz)
     end
-    # Mapped geometry: the same upward scalar, projected on `grad h`.  The
-    # reference-state density/expansivity (TALA/ALA) is not wired for a mapped
-    # geometry (the driver refuses `pr.refstate` there); the branch is kept so a
-    # direct call cannot silently drop it.
+    # Mapped geometry: the same upward scalar, projected on `grad h`.
     g = geom
     scalar = if pr.refstate === nothing
         rmul === nothing ? ((x, y) -> pr.Ra * Tfun(x, y)) :
@@ -72,6 +84,20 @@ function _semquad_buoyancy_load(pr::Params, geom::G, Tfun::F,
             ((x, y) -> pr.Ra * semquad_rho(rs, height(g, x, y)) *
                        semquad_alpha(rs, height(g, x, y)) * rmul(x, y) *
                        Tfun(x, y))
+    end
+    if comp_buoy !== nothing
+        s_th = scalar
+        cb = comp_buoy
+        if pr.refstate === nothing
+            scalar = rmul === nothing ?
+                ((x, y) -> s_th(x, y) - pr.Ra * cb(x, y)) :
+                ((x, y) -> s_th(x, y) - pr.Ra * rmul(x, y) * cb(x, y))
+        else
+            rs = pr.refstate
+            scalar = rmul === nothing ?
+                ((x, y) -> s_th(x, y) - pr.Ra * semquad_rho(rs, height(g, x, y)) * cb(x, y)) :
+                ((x, y) -> s_th(x, y) - pr.Ra * semquad_rho(rs, height(g, x, y)) * rmul(x, y) * cb(x, y))
+        end
     end
     if !isempty(phases)
         s_thermal = scalar

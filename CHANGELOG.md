@@ -8,6 +8,27 @@ public release: earlier development happened in a private repository.
 
 ### Added / Changed
 
+- Added **thermochemical composition fields and Lagrangian PIC tracer particles**
+  (`src/physics/tracers.jl`, gate G300):
+  - Exported `TracerSwarm`, `init_tracers`, `advect_tracers!`,
+    `relocate_tracers!`, `control_tracer_population!`,
+    `project_tracers_to_leaves`, `project_tracers_to_semquad`, and
+    `semquad_entrainment` (`API_TIERS.geometry_physics`, 100% documented).
+  - Supports multi-field composition arrays on `CartesianBox`, `AffineBox`,
+    `CurvedBox`, and `PolarAnnulus` (both `:wall` wedges and `:periodic` rings
+    with automatic seam wrapping), O(1) leaf-hint localization, RK2/RK4
+    advection with optional substeps, strictly bound-preserving `Q_1`-on-GLL
+    lumped and cell-average particle-to-node projection with hanging-node
+    `C^0` conformity, and post-AMR relocation and population control (insertion
+    on refinement, deterministic thinning on coarsening).
+  - Added `Params.comp_B` (compositional buoyancy ratio) and `Params.deta_C`
+    (compositional viscosity factor `deta_C^C`), wired into `_run_config` and
+    `_RESTART_PHYSICS_KEYS`, plus driver keywords `tracers`, `tracer_scheme`,
+    `tracer_projection`, `tracer_clamp`, `tracer_min_per_leaf`,
+    `tracer_max_per_leaf`, `tracer_substeps`, `comp_B_fields`, and
+    `deta_C_fields`, and additive optional HDF5 checkpoint datasets
+    (`tracer_x`, `tracer_y`, `tracer_C`, `tracer_names`) with bitwise-identical
+    restarts; completely inert and bit-identical when `tracers === nothing`.
 - Completed **mapped geometry × existing physics orthogonality** across
   `AffineBox`, `CurvedBox`, and `PolarAnnulus` (both `:wall` wedges and
   `:periodic` rings):
