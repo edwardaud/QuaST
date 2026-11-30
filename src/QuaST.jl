@@ -20,6 +20,8 @@ using SparseArrays
 using HDF5
 using Printf
 using Random
+using Base64
+using TOML
 
 # ---------------------------------------------------------------------------
 # Include order.  `include` is textual insertion into the module body, so the
@@ -190,6 +192,8 @@ include("io/checkpoint_cooldown.jl")
 include("io/checkpoint_config.jl")
 include("io/checkpoint_tree.jl")
 include("io/checkpoint.jl")
+include("io/export_vtk.jl")
+include("io/toml_card.jl")
 include("diagnostics/nusselt.jl")
 include("diagnostics/flow.jl")
 include("diagnostics/budget.jl")
@@ -212,6 +216,10 @@ export run_semquad_simulation, Params, PhaseTransition, TosiLaw,
        Quadtree, refine!, coarsen!, balance!, wall_graded_tree,
        SemQuad, make_semquad, SemStokes, make_semstokes,
        save_semquad_state, load_semquad_state, CHECKPOINT_FORMAT_VERSION,
+       export_vtu, export_vtu_tracers, export_pvd,
+       export_xdmf, export_xdmf_series,
+       TOML_CARD_SCHEMA_VERSION, parse_toml_card, load_toml_card,
+       save_toml_card, make_card_mesh,
        solve_semquad_stokes_var, solve_semquad_energy,
        amr_cycle_balanced!, AmrCooldown, semquad_amr_passes!,
        refine_wall_to_min!, semquad_enforce_leaf_budget!,
@@ -328,6 +336,10 @@ const API_TIERS = (
         :Quadtree, :refine!, :coarsen!, :balance!, :wall_graded_tree,
         :SemQuad, :make_semquad, :SemStokes, :make_semstokes,
         :save_semquad_state, :load_semquad_state, :CHECKPOINT_FORMAT_VERSION,
+        :export_vtu, :export_vtu_tracers, :export_pvd,
+        :export_xdmf, :export_xdmf_series,
+        :TOML_CARD_SCHEMA_VERSION, :parse_toml_card, :load_toml_card,
+        :save_toml_card, :make_card_mesh,
         :solve_semquad_stokes_var, :solve_semquad_energy,
         :amr_cycle_balanced!, :AmrCooldown, :semquad_amr_passes!,
         :refine_wall_to_min!, :semquad_enforce_leaf_budget!,

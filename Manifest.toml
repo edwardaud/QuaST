@@ -2,7 +2,7 @@
 
 julia_version = "1.12.7"
 manifest_format = "2.0"
-project_hash = "e5f8f3dd452c7c46caea6562f79091b0dee8d719"
+project_hash = "9389e37aee4a4d09cfb8aa0b7d3f2bb4108136c5"
 
 [[deps.ArgTools]]
 uuid = "0dad84c5-d112-42e6-8d28-ef12dabb789f"
@@ -220,10 +220,10 @@ uuid = "de0858da-6303-5e67-8744-51eddeeeb8d7"
 version = "1.11.0"
 
 [[deps.QuaST]]
-deps = ["HDF5", "LinearAlgebra", "Printf", "Random", "SHA", "SparseArrays", "Test"]
+deps = ["Base64", "HDF5", "LinearAlgebra", "Printf", "Random", "SHA", "SparseArrays", "TOML", "Test"]
 path = "."
 uuid = "4a934f96-4962-41bf-a203-184953d15cc7"
-version = "0.1.0"
+version = "0.2.0"
 
 [[deps.Random]]
 deps = ["SHA"]

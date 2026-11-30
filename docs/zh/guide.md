@@ -686,6 +686,16 @@ frame,step,t,dt,N,leaves,nlev,Tmin,Tmax,Tmean,Nu_top,Nu_bot,Vrms,umax,eta_min,et
 
 单个 HDF5 文件，每 `checkpoint_every` 步写一次，结束时再写一次，始终写到同一路径（`$CASE_OUT/spinup.h5`、`frozen.h5`、`resume.h5` 等）。内容见下一章「重启与 checkpoint」。
 
+### ParaView 可视化导出（VTU / PVD / HDF5+XDMF）与 TOML 参数卡
+
+求解器内置面向 ParaView、VisIt 与 PyVista 的标准格式导出（同时支持盒子、2:1 平衡 AMR 网格与弯曲周期 `PolarAnnulus` 圆环）以及声明式 TOML 参数卡（基于 Julia 标准库 `TOML` 与 `Base64`，零新增第三方依赖）：
+
+- `export_vtu(path, sq; fields, vectors, cell_fields, p_field, sp, mode=:auto, encoding=:binary)`：写出标准 VTK XML `.vtu` 非结构化网格（`p = 2` 自动使用 9 节点二阶 `VTK_BIQUADRATIC_QUAD` 类型 `28`，任意 `p >= 2` 支持 `p x p` 双线性 `VTK_QUAD` 类型 `9` 细分），自动将 `sp` 上的压力 `p_field` 插值到 `sq` 节点、写出三分量向量 `(vx, vy, 0.0)` 并附带 `"leaf_level"` 单元层级数据。
+- `export_vtu_tracers(path, swarm)`：将 `TracerSwarm` 导出为 `VTK_VERTEX`（类型 `1`）点云 `.vtu`，含全部组分场与 `"leaf_level"`。
+- `export_pvd(path, entries)`：写出 ParaView `.pvd` 时间序列索引。
+- `export_xdmf(h5_path, xdmf_path, sq; ...)` 与 `export_xdmf_series(xdmf_path, snapshots)`：写出 C 序布局 `(N, 3)` / `(ncells, k)` 的 HDF5 重数据与 XDMF v2.0（`Quadrilateral_9`/`Quadrilateral`）轻量 XML，支持跨 AMR 网格变化的时间序列。
+- `parse_toml_card`、`load_toml_card`、`save_toml_card` 与 `make_card_mesh`：提供严格校验的声明式 TOML 参数卡（`TOML_CARD_SCHEMA_VERSION = 1`），覆盖 `[meta]`、`[geometry]`、`[mesh]`、`[physics]`、`[rheology]`、`[tosi]`、`[refstate]`、`[[phases]]`、`[driver]`、`[amr]` 与 `[tracers]`，未知键直接报错并支持往返序列化。
+
 ## 重启与 checkpoint
 
 ### 检查点内容

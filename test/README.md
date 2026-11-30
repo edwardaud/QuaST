@@ -12,7 +12,7 @@ line in one process.
 Recorded full-suite totals: **147 364 total / 147 362 passed / 0 failed / 2 broken**, 28 m 51.6 s on 8 threads, on 2026-11-30.
 
 This is the canonical (non-superseded) record of a full-suite run; the public pages link here
-for the full record. The tree has 219 gate files
+for the full record. The tree has 220 gate files
 and `runtests.jl` includes each of them exactly once.
 The run's log is untracked
 on the machine that produced it: `out_julia/annulus_realistic/full_suite_hardening_final.log`
@@ -45,8 +45,8 @@ testset.
 
 ## Gate families
 
-The 219 files group by the subsystem they mostly exercise; a gate that spans two
-layers is listed once, under the layer it drives. The file counts sum to 219.
+The 220 files group by the subsystem they mostly exercise; a gate that spans two
+layers is listed once, under the layer it drives. The file counts sum to 220.
 
 | Subsystem | Gate numbers | What it pins | Files |
 |---|---|---|---:|
@@ -57,7 +57,7 @@ layers is listed once, under the layer it drives. The file counts sum to 219.
 | Linear solvers | G152–G153, G159, G174–G177, G180–G181, G183–G184, G187–G188, G190–G191, G202, G205, G207, G217–G225, G289 | `:auto` selection and fallback; matrix-free hierarchy and V-cycle; pressure preconditioners and S1 solves; kernel specialisation and threading pins; multigrid convergence | 28 |
 | Boundary conditions and regional cases | G113, G121, G138, G235–G236, G238, G241, G243, G258–G265 | Per-wall free, rigid and open conditions; prescribed normal velocity and traction; gauge handling; channel and subduction-style cases | 16 |
 | Geometry, mapping and annulus | G266–G279, G290, G292–G293, G299 | Affine and curved maps; mapped operators, diagnostics, transfer, AMR and mapped-physics orthogonality (refstate/EOS, Maxwell, rho_multiplier, annulus nu_cbf/extdiag, wedge side_thermal); polar annulus geometry and benchmarks; ASPECT state import; demonstration frame stream | 18 |
-| Guards, restart, API and configuration | G245, G252, G281–G288, G291, G298 | Non-finite and positive-input guards; restart guard, configuration keys and physics revision; restart physics policy; tiered public API, docstrings and reference sync | 12 |
+| Guards, restart, API and configuration | G245, G252, G281–G288, G291, G298, G301 | Non-finite and positive-input guards; restart guard, configuration keys and physics revision; restart physics policy; tiered public API, docstrings and reference sync; VTU/PVD/HDF5+XDMF export and TOML parameter cards | 13 |
 
 ## Broken entries
 
@@ -103,6 +103,6 @@ a bare checkout.
 ## History
 
 The suite has grown with the code: the first recorded cut had 185 gate files and
-the current tree has 219. Earlier assertion totals are superseded by the
+the current tree has 220. Earlier assertion totals are superseded by the
 recorded run above. Gate numbers are not renumbered when files retire, which is
-why the file count is lower than the highest gate number (G300).
+why the file count is lower than the highest gate number (G301).

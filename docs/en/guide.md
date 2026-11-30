@@ -782,7 +782,17 @@ The program writes to stdout and stderr; `run.log` is a shell redirect and is no
 
 ### Checkpoints
 
-A run writes an HDF5 checkpoint when `checkpoint_path` is set, every `checkpoint_every` steps and once at the end. The content and the restart rules are in [Restart and checkpoints](#restart-and-checkpoints). Nothing else is written by the driver: the frames, the history file and the log belong to the card or the shell.
+A run writes an HDF5 checkpoint when `checkpoint_path` is set, every `checkpoint_every` steps and once at the end. The content and the restart rules are in [Restart and checkpoints](#restart-and-checkpoints).
+
+### ParaView export (VTU / PVD / HDF5+XDMF) and TOML parameter cards
+
+For direct analysis in ParaView, VisIt, or PyVista on both box and mapped geometries (including 2:1-balanced AMR meshes and curved `PolarAnnulus` periodic rings):
+
+- `export_vtu(path, sq; fields, vectors, cell_fields, p_field, sp, mode=:auto, encoding=:binary)` writes standard VTK XML UnstructuredGrid files (`VTK_BIQUADRATIC_QUAD` type `28` at `p = 2` and `p x p` bilinear `VTK_QUAD` type `9` sub-cells for general `p >= 2`), automatically interpolating Taylor–Hood pressure `p_field` from `sp` onto `sq` nodes, writing 3-component vectors `(vx, vy, 0.0)`, and tagging `"leaf_level"` CellData.
+- `export_vtu_tracers(path, swarm)` writes a `VTK_VERTEX` (type `1`) point cloud for `TracerSwarm` with every compositional field and `"leaf_level"`.
+- `export_pvd(path, entries)` writes a ParaView `.pvd` collection for `.vtu` time series.
+- `export_xdmf(h5_path, xdmf_path, sq; ...)` and `export_xdmf_series(xdmf_path, snapshots)` write paired HDF5 heavy data (C-order `(N, 3)` / `(ncells, k)`) and XDMF v2.0 `Quadrilateral_9`/`Quadrilateral` XML metadata supporting varying AMR meshes across timesteps.
+- `parse_toml_card`, `load_toml_card`, `save_toml_card`, and `make_card_mesh` provide strictly validated declarative TOML parameter cards (`TOML_CARD_SCHEMA_VERSION = 1`, stdlib `TOML`, zero third-party deps) covering `[meta]`, `[geometry]`, `[mesh]`, `[physics]`, `[rheology]`, `[tosi]`, `[refstate]`, `[[phases]]`, `[driver]`, `[amr]`, and `[tracers]`.
 
 ## Restart and checkpoints
 

@@ -8,6 +8,26 @@ public release: earlier development happened in a private repository.
 
 ### Added / Changed
 
+- Added **standard VTU / PVD / HDF5+XDMF visualisation export** and
+  **declarative stdlib TOML parameter cards** (`src/io/export_vtk.jl`,
+  `src/io/toml_card.jl`, gate G301; zero third-party dependencies — added Julia
+  stdlibs `Base64` and `TOML` to `Project.toml`):
+  - Exported `export_vtu` (exact 9-node `VTK_BIQUADRATIC_QUAD` type `28` for
+    `p = 2` and `p × p` bilinear `VTK_QUAD` type `9` for general `p ≥ 2`,
+    inline base64 binary or ASCII XML, automatic leaf-local `Q_{p-1} -> Q_p`
+    pressure interpolation, 3-component VTK vectors, `leaf_level` & per-leaf
+    CellData), `export_vtu_tracers` (`VTK_VERTEX` type `1` point clouds for
+    `TracerSwarm`), `export_pvd` (ParaView time-series collections),
+    `export_xdmf` (paired HDF5 heavy data in C-order `(N, 3)` / `(ncells, k)` +
+    XDMF v2.0 `Quadrilateral_9` / `Quadrilateral` XML), and `export_xdmf_series`
+    (temporal collections supporting varying AMR meshes across steps).
+  - Exported `TOML_CARD_SCHEMA_VERSION`, `parse_toml_card`, `load_toml_card`,
+    `save_toml_card`, and `make_card_mesh` (`API_TIERS.core`, 100% documented):
+    strictly validated schema covering `[meta]`, `[geometry]`, `[mesh]`,
+    `[physics]`, `[rheology]`, `[tosi]`, `[refstate]`, `[[phases]]`, `[driver]`,
+    `[amr]`, and `[tracers]`, native TOML `inf`/`-inf` support, deterministic
+    round-tripping, and explicit refusal of unknown keys or unserializable Julia
+    closures unless `ignore_closures = true`.
 - Added **thermochemical composition fields and Lagrangian PIC tracer particles**
   (`src/physics/tracers.jl`, gate G300):
   - Exported `TracerSwarm`, `init_tracers`, `advect_tracers!`,

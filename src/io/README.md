@@ -1,20 +1,23 @@
 # io
 
-HDF5 checkpoint and restart. `save_semquad_state`/`load_semquad_state` write and
-read the complete quadtree state as one deterministic file so a run resumes
-bit-identically: the tree, the two BDF2 temperature levels, velocity and
-pressure, the entropy-viscosity field, the optional weakening and Maxwell
-fields, the AMR cooldown, the scalars and the run configuration. Visualisation
-frames and `history.csv` are written by the case scripts, not here.
+HDF5 checkpoint/restart, standard ParaView/XDMF visualisation export, and
+declarative stdlib TOML parameter cards. `save_semquad_state`/`load_semquad_state`
+write and read the complete quadtree state as one deterministic file so a run
+resumes bit-identically. `export_vtu`, `export_vtu_tracers`, `export_pvd`,
+`export_xdmf`, and `export_xdmf_series` export meshes, fields, and PIC tracer
+swarms directly for ParaView/VisIt/PyVista. `parse_toml_card`/`load_toml_card`/
+`save_toml_card`/`make_card_mesh` handle strictly validated TOML parameter cards.
 
 ## Files
 
 | File | Lines | Responsibility |
 |---|---:|---|
-| `checkpoint.jl` | 512 | `CHECKPOINT_FORMAT_VERSION`, `save_semquad_state`/`load_semquad_state`: the schema-versioned HDF5 state and its validating reader. |
+| `checkpoint.jl` | 549 | `CHECKPOINT_FORMAT_VERSION`, `save_semquad_state`/`load_semquad_state`: the schema-versioned HDF5 state and its validating reader. |
 | `checkpoint_config.jl` | 24 | Canonical `key=value` spelling of run settings and the parser of the stored `config` string. |
 | `checkpoint_cooldown.jl` | 63 | Deterministic (sorted `4 x n` Int64 matrix) datasets for the balanced-cycle cooldown, and their validating reader. |
 | `checkpoint_tree.jl` | 58 | Validates the stored leaf table and rebuilds the `Quadtree` a checkpoint describes. |
+| `export_vtk.jl` | 773 | Standard VTK XML (`.vtu` `VTK_BIQUADRATIC_QUAD`/`VTK_QUAD`/`VTK_VERTEX`, `.pvd`) and paired HDF5+XDMF v2.0 (`Quadrilateral_9`/`Quadrilateral`, temporal series) exporters. |
+| `toml_card.jl` | 654 | Strictly validated declarative stdlib `TOML` parameter card parser, round-trip writer, and mesh builder (`TOML_CARD_SCHEMA_VERSION = 1`). |
 
 ## Schema versioning and migration policy
 

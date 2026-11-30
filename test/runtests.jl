@@ -243,4 +243,7 @@ using QuaST
     # (RK2/RK4 advection, periodic ring seam wrap, bounded P2G projection,
     # AMR relocation/population control, van Keken 1997 RTI, HDF5 round-trip) (G300)
     include("t_g300_thermochemical_tracers.jl")
+    # Stage U3: standard VTU / PVD / HDF5+XDMF export and declarative stdlib
+    # TOML parameter cards (G301)
+    include("t_g301_vtk_xdmf_toml.jl")
 end
