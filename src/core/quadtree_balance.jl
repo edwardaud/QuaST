@@ -142,7 +142,7 @@ function mirror_close!(qt::Quadtree; max_level::Int=qt.maxlevel,
         capped = rounds >= maxiter
     end
     ok = mirror_defect(qt) == 0
-    LAST_MIRROR_CLOSE[] = (refined=refined, ok=ok, rounds=rounds, capped=capped)
+    current_context().last_mirror_close[] = (refined=refined, ok=ok, rounds=rounds, capped=capped)
     return refined, ok
 end
 
@@ -420,7 +420,7 @@ silently -- the repair path for a damaged tree remains `mirror_close!`.
 budget pass blocks all of them, so a quartet the rebalance undid is never
 re-merged (the S16 spin).
 """
-function rebalance_local!(qt::Quadtree, st::LocalBalance=LOCAL_BALANCE;
+function rebalance_local!(qt::Quadtree, st::LocalBalance=current_context().local_balance;
                           seeds::Tuple=(), symmetry::Symbol=:none,
                           all_violations::Bool=false)
     symmetry in (:none, :x) ||

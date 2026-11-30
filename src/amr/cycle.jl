@@ -512,14 +512,14 @@ function amr_cycle_balanced!(qt::Quadtree, eta::Dict{NTuple{3,Int},Float64};
     mirror_ok = true
     if symmetry === :x
         _, mirror_ok = mirror_close!(qt; max_level=max_level)
-        mirror_rounds = LAST_MIRROR_CLOSE[].rounds
+        mirror_rounds = current_context().last_mirror_close[].rounds
         balance_ok = balance!(qt; symmetry=:x) && balance_ok
     end
     recirc = 0
     for p in mergedp
         p in qt.leaves || (recirc += 1)
     end
-    LAST_AMR_BALANCED[] = (refined=nr, coarsened=nc, exchanged=nex,
+    current_context().last_amr_balanced[] = (refined=nr, coarsened=nc, exchanged=nex,
                            n=length(qt.leaves), want=want,
                            eligible=length(qkid), dropped=dropped,
                            tau_r=tau_r, tau_c=tau_c, tau_h=tau_h,

@@ -103,12 +103,13 @@ function _lagged_solve!(S::SparseMatrixCSC, rhs::Vector{Float64}, key::UInt64;
     Ss = Ds * S * Ds
     brhs = Ds * rhs
 
-    st = STALE_SADDLE[]
+    ctx = current_context()
+    st = ctx.stale_saddle[]
     refactored = false
     if force_refactor || st === nothing || st.key != key
         st = StaleSaddle(key, lu(Ss), st === nothing ? 1 : st.nfac + 1)
-        STALE_SADDLE[] = st
-        SEMSTOKES_LAGGED_REFACTORS[] += 1
+        ctx.stale_saddle[] = st
+        ctx.lagged_refactors[] += 1
         refactored = true
     end
     F = st.F
@@ -124,16 +125,16 @@ function _lagged_solve!(S::SparseMatrixCSC, rhs::Vector{Float64}, key::UInt64;
     # Stokes tolerance (1e-6), otherwise refactor.
     if !(rn <= 1.0e-6)
         st = StaleSaddle(key, lu(Ss), st.nfac + 1)
-        STALE_SADDLE[] = st
-        SEMSTOKES_LAGGED_REFACTORS[] += 1
+        ctx.stale_saddle[] = st
+        ctx.lagged_refactors[] += 1
         refactored = true
         x = Ds * (st.F \ brhs)
         r = rhs - S * x
         rn = norm(r) / max(norm(rhs), 1.0)
         nit = -1
     end
-    LAST_SEMSTOKES_LAGGED_ITERS[] = nit
-    LAST_SEMSTOKES_LAGGED_REFACTOR[] = refactored
+    ctx.last_lagged_iters[] = nit
+    ctx.last_lagged_refactor[] = refactored
     return x, rn
 end
 
@@ -327,7 +328,7 @@ function _shift_ladder_solve(S::SparseMatrixCSC, rhs::Vector{Float64};
     # a NaN was silently accepted as "not bad" (`NaN > tol` is false).
     r = isfinite(r) ? r : Inf
     if !(r > bad_tol) && !(r > accept_tol)
-        LAST_SEMSTOKES_LADDER_PHASE[] = :healthy
+        current_context().last_ladder_phase[] = :healthy
         return x, r, 0.0, 0, nothing
     end
     dmax = maximum(abs, diag(S)) + 1.0
@@ -366,7 +367,7 @@ function _shift_ladder_solve(S::SparseMatrixCSC, rhs::Vector{Float64};
             end
         end
         if rbest < r && rbest <= accept_tol
-            LAST_SEMSTOKES_LADDER_PHASE[] = :tiny
+            current_context().last_ladder_phase[] = :tiny
             return xbest, rbest, shbest, 0, rungs
         end
     end
@@ -447,7 +448,7 @@ function _shift_ladder_solve(S::SparseMatrixCSC, rhs::Vector{Float64};
         end
     end
     phase = rbest <= accept_tol ? phase : :fail
-    LAST_SEMSTOKES_LADDER_PHASE[] = phase
+    current_context().last_ladder_phase[] = phase
     return xbest, rbest, shbest, nref, rungs
 end
 

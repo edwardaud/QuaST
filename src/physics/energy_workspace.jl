@@ -110,13 +110,15 @@ const _SEMQUAD_ENERGY_BUF_CACHE = Dict{Int,Vector{SemQuadEnergyBuf}}()
 const _SEMQUAD_ENERGY_BUF_USED = Ref(0)
 
 function _semquad_energy_buf(nleaf::Int, nv::Int, N::Int)
-    length(_SEMQUAD_ENERGY_BUF_CACHE) > 4 && empty!(_SEMQUAD_ENERGY_BUF_CACHE)
-    pool = get!(() -> SemQuadEnergyBuf[], _SEMQUAD_ENERGY_BUF_CACHE, nv)
-    idx = _SEMQUAD_ENERGY_BUF_USED[] + 1
+    ctx = current_context()
+    cache = ctx.energy_buf_cache
+    length(cache) > 4 && empty!(cache)
+    pool = get!(() -> SemQuadEnergyBuf[], cache, nv)
+    idx = ctx.energy_buf_used[] + 1
     if idx > length(pool)
         push!(pool, _semquad_energy_buf_alloc(nleaf, nv, N))
     end
-    _SEMQUAD_ENERGY_BUF_USED[] = idx
+    ctx.energy_buf_used[] = idx
     buf = pool[idx]
     cap = nv * nv * nleaf
     empty!(buf.IM); sizehint!(buf.IM, cap)

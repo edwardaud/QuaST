@@ -751,6 +751,8 @@ frame,step,t,dt,N,leaves,nlev,Tmin,Tmax,Tmean,Nu_top,Nu_bot,Vrms,umax,eta_min,et
 
 实测线程收益：八线程下完整求解相对单线程的加速是 1.30 到 1.42 倍，V 循环本身是 1.77 到 2.05 倍；差值来自外迭代中串行的部分。需要逐位可复现时固定用 `linear = :direct`，并保持相同的线程数。
 
+**并发参数扫描（`SolverContext`）。** 若要在同一 Julia 进程内用 `Threads.@spawn` 并发运行多个独立算例（如跨 Rayleigh 数或流变参数的批量扫描），为每个任务创建独立的 `SolverContext()`：向 `run_semquad_simulation` 传入 `context = SolverContext()`，或用 `with_solver_context(ctx) do ... end` 包裹底层求解调用。全部 59 项内部缓存、工作区与诊断计数器均按上下文隔离（`current_context()`、`reset_solver_context!`），并发任务不共享可变全局状态，且结果与串行运行逐位一致；未启用自定义上下文时直接走 `DEFAULT_CONTEXT` 零开销快路径。
+
 ### 内存
 
 生产状态下（10 000 叶上限）的实测进程峰值常驻内存：八线程多重网格路径约 1.3 GB，直接分解约 2.4 GB；两者都包含 Julia 运行时和已加载的状态。默认运行应预留 2 GB 空闲内存，固定直接路径时预留 3 GB。多重网格路径除了更省内存，在默认卡上也是更快的路径（同一次 A/B 中 500 步的干净步时约 2.8 s 对 4.4 s；这里的「干净」指不写帧，带帧与自适应的整段平均更高）。

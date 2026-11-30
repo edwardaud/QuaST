@@ -849,6 +849,8 @@ The realistic card ships three seed modes for the common intentional changes: `f
 
 Start Julia with `--threads=N`. The matrix-free V-cycle is the only part of the production path that uses the Julia thread pool; the direct factorisation is serial UMFPACK, and the energy assembly has its own optional threading that the driver keeps serial. `linear = :auto` sets `mg_threads = min(8, Threads.nthreads())`, so more than eight threads add nothing on that path. An explicit `linear = :mg` keeps `mg_threads = 1` unless the caller sets it. At one thread the auto path warns once and runs the V-cycle serially.
 
+**Concurrent parameter sweeps (`SolverContext`).** To run independent simulations concurrently in one Julia process (e.g., `Threads.@spawn` parameter sweeps across Rayleigh numbers or rheologies), give each task its own `SolverContext()`: pass `context = SolverContext()` to `run_semquad_simulation`, or wrap direct solver calls in `with_solver_context(ctx) do ... end`. Every internal cache, workspace, and diagnostic counter is isolated per context (`current_context()`, `reset_solver_context!`), so concurrent tasks do not race on global state and reproduce serial runs bit for bit; when no custom context is active, calls route to `DEFAULT_CONTEXT` with zero overhead.
+
 The measured production numbers on eight threads, at the 10 000-leaf state, are:
 
 | Measurement | Value |

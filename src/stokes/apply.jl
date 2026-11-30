@@ -104,8 +104,9 @@ function _semquad_region_run!(body::F, r::SemQuadParRegion) where {F}
     r.arrive[] = 0
     r.stop[] = 0
     r.err[] = nothing
-    SEMQUAD_MG_FORKS[] += 1
-    SEMQUAD_MG_FORK_TASKS[] += r.nt - 1
+    ctx = current_context()
+    ctx.mg_forks[] += 1
+    ctx.mg_fork_tasks[] += r.nt - 1
     Threads.@sync begin
         for w in 2:r.nt
             Threads.@spawn _semquad_region_worker!(r, w)
@@ -127,7 +128,7 @@ function _semquad_phase!(r::SemQuadParRegion, f::F, nc::Int) where {F}
         f(1, 1)
         return nothing
     end
-    SEMQUAD_MG_PHASES[] += 1
+    current_context().mg_phases[] += 1
     r.job[] = f
     r.nc[] = nc
     r.chunk[] = 0
@@ -283,8 +284,9 @@ function _semquad_apply_K_raw_threaded!(out::Vector{Float64}, op::AbstractSemQua
                                        bounds[c + 1] - 1, elx, elz)
         end
     else
-        SEMQUAD_MG_FORKS[] += 1
-        SEMQUAD_MG_FORK_TASKS[] += par.nt
+        ctx = current_context()
+        ctx.mg_forks[] += 1
+        ctx.mg_fork_tasks[] += par.nt
         counter = Threads.Atomic{Int}(0)
         Threads.@sync for w in 1:par.nt
             Threads.@spawn begin
@@ -452,13 +454,14 @@ function _semquad_apply_Kred_region!(out::Vector{Float64}, op::AbstractSemQuadKO
                                      v::AbstractVector{Float64},
                                      work::SemQuadKWork, par::SemQuadKPar,
                                      region::SemQuadParRegion)
-    if SEMQUAD_MG_REGION_CU[]
+    rcu = current_context().mg_region_cu[]
+    if rcu
         _semquad_spmv_region!(work.full, Cut, v, par.nt, region)
     else
         mul!(work.full, Cu, v)
     end
     _semquad_apply_K_raw_region!(work.op_out, op, etav, work.full, par, region)
-    if SEMQUAD_MG_REGION_CU[]
+    if rcu
         _semquad_spmv_at_region!(out, Cu, work.op_out, par.nt, region)
     else
         mul!(out, transpose(Cu), work.op_out)

@@ -35,9 +35,10 @@ function _semquad_asm_thread_count(assemble_threads::Int)
         throw(ArgumentError("assemble_threads must be >= 1"))
     assemble_threads == 1 && return 1
     nproc = Threads.nthreads()
+    ctx = current_context()
     if nproc == 1
-        if !_SEMQUAD_ASM_NO_THREADS_WARNED[]
-            _SEMQUAD_ASM_NO_THREADS_WARNED[] = true
+        if !ctx.asm_no_threads_warned[]
+            ctx.asm_no_threads_warned[] = true
             @warn "assemble_threads=$(assemble_threads) requested, but Julia " *
                   "was started with 1 thread; falling back to serial assembly. " *
                   "Start Julia with --threads=N (or JULIA_NUM_THREADS=N) for " *
@@ -46,8 +47,8 @@ function _semquad_asm_thread_count(assemble_threads::Int)
         return 1
     end
     nt = min(assemble_threads, nproc)
-    if nt < assemble_threads && !_SEMQUAD_ASM_CLAMP_WARNED[]
-        _SEMQUAD_ASM_CLAMP_WARNED[] = true
+    if nt < assemble_threads && !ctx.asm_clamp_warned[]
+        ctx.asm_clamp_warned[] = true
         @warn "assemble_threads=$(assemble_threads) exceeds " *
               "Threads.nthreads()=$(nproc); using $nt blocks" maxlog=1
     end

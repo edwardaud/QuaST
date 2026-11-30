@@ -311,6 +311,7 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
     # only O(1) node counts and the fixed 33x33-grid eta sample (measured cost);
     # an explicit `:direct`/`:mg` call skips this
     # block entirely and runs exactly as before (bitwise for `:direct`).
+    ctx = current_context()
     if linear === :auto
         auto_choice, auto_threads = _semquad_resolve_auto(ss, eta_fun;
                                                           schur_precond=schur_precond)
@@ -328,7 +329,7 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
         # *inside* an auto MG solve, and recording `:none` there would hide the
         # selector's decision (it broke the auto diagnostics until S7).
         assemble_only !== false ||
-            (LAST_SEMSTOKES_AUTO_CHOICE[] =
+            (ctx.last_auto_choice[] =
                  (choice=:none,
                   reason=get(_SEMSTOKES_AUTO_OFF_REASONS, linear,
                              "linear not :auto (auto not requested)"),
@@ -413,7 +414,7 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
                             "assembly; it requires linear=:mg with " *
                             "mg_operator=:matrixfree (got linear=$linear, " *
                             "mg_operator=$mg_operator)"))
-    LAST_SEMSTOKES_VEL_CG_ITERS[] = 0
+    ctx.last_vel_cg_iters[] = 0
     p = ss.p; q = ss.q
     su = ss.su; sp = ss.sp
     nu = su.N; np = sp.N
@@ -494,7 +495,7 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
     if mf_path
         K = nothing
     else
-        SEMSTOKES_K_ASSEMBLIES[] += 1
+        ctx.k_assemblies[] += 1
         K = sparse(IK, JK, VK, Nu2, Nu2)
     end
     Kgeo = geo_u === nothing ? nothing : sparse(IG, JG, VG, Nu2, Nu2)
@@ -534,8 +535,8 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
     # solve resolves it again (`:none` on the box and on every configuration
     # whose wall rows exclude the rigid-body modes).  Two Ref writes, no
     # allocation and no arithmetic on the box path.
-    LAST_SEMSTOKES_ROTATION_GAUGE[] = :none
-    LAST_SEMSTOKES_ROTATION_SHIFT[] = 0.0
+    ctx.last_rotation_gauge[] = :none
+    ctx.last_rotation_shift[] = 0.0
     # The boundary preparation is a **function barrier dispatched on the
     # concrete geometry** (see `_semquad_velocity_boundary`): the box method is
     # the cut-2 boundary block verbatim and the mapped method builds the general
@@ -593,11 +594,11 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
     # count is the second, structural observation of the same decision).
     pf = Dict{Int,Float64}()
     if any_open
-        LAST_SEMSTOKES_PRESSURE_GAUGE[] = :none
+        ctx.last_pressure_gauge[] = :none
     else
         pfree0 = setdiff(1:np, collect(keys(cons_p)))
         isempty(pfree0) || (pf[first(pfree0)] = 0.0)
-        LAST_SEMSTOKES_PRESSURE_GAUGE[] = :pin
+        ctx.last_pressure_gauge[] = :pin
     end
     p0, Cp, _ = _affine_constraint(np, cons_p, pf)
 
@@ -728,10 +729,10 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
     nit = 0
     # Every solve resets the direct-path shift record, so it describes this
     # solve only (a `:mg`/`:schur_cg`/`:lagged` solve reports "no shift").
-    LAST_SEMSTOKES_SHIFT[] = 0.0
-    LAST_SEMSTOKES_REFINE_ITERS[] = 0
-    LAST_SEMSTOKES_LADDER[] = nothing
-    LAST_SEMSTOKES_LADDER_PHASE[] = nothing
+    ctx.last_shift[] = 0.0
+    ctx.last_refine_iters[] = 0
+    ctx.last_ladder[] = nothing
+    ctx.last_ladder_phase[] = nothing
     if linear === :schur_cg
         # Saddle [Kred (-CpB'); (-CpB) 0] with Bs = -CpB, Bt = Bs':
         #   Kred u + Bt p = fr,   Bs u = gr,
@@ -818,7 +819,7 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
                                     vel_tol=mg_vel_tol,
                                     vel_maxit=mg_vel_maxit,
                                     applyK=mfapplyK)
-        LAST_SEMSTOKES_VEL_CG_ITERS[] = cgiters
+        ctx.last_vel_cg_iters[] = cgiters
         ufree = sol[1:nf]
         pfree = sol[(nf + 1):nftot]
         relres > 1.0e-5 &&
@@ -833,13 +834,13 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
         # cycles the stale factor is a good preconditioner.
         key = _saddle_key(qt, geom, ss.su.p, bc, nf, nfp)
         sol, rn = _lagged_solve!(S, rhs, key; tol=1.0e-8, maxit=25)
-        LAST_SEMSTOKES_REGULARIZED[] = false
+        ctx.last_regularized[] = false
         if rn > 1.0e-8
             dmax = maximum(abs, diag(S)) + 1.0
             Ssh = S + (1.0e-12 * dmax) * I
             sol, rn = _lagged_solve!(Ssh, rhs, key; tol=1.0e-8, maxit=6,
                                      force_refactor=true)
-            LAST_SEMSTOKES_REGULARIZED[] = true
+            ctx.last_regularized[] = true
         end
         ufree = sol[1:nf]
         pfree = sol[nf+1:end]
@@ -887,7 +888,7 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
             r_un = isfinite(r_un) ? r_un : Inf
             if !(r_un > 1.0e-8) && !(r_un > stokes_accept_tol)
                 sol, sh, nref, rungs = x_un, 0.0, 0, nothing
-                LAST_SEMSTOKES_LADDER_PHASE[] = :healthy
+                ctx.last_ladder_phase[] = :healthy
             else
                 # The congruence S -> D*S*D, rhs -> D*rhs leaves the solution
                 # unchanged (`x = D*y`); it changes only the arithmetic of the
@@ -906,8 +907,8 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
                 if r_sc <= 1.0e-6 && r_sc <= stokes_accept_tol
                     sol, sh, nref = sol_scaled, 0.0, 0
                     rungs = Any[(0.0, r_un), (:equilibrated, r_sc)]
-                    LAST_SEMSTOKES_LADDER_PHASE[] = :equilibrated
-                    LAST_SEMSTOKES_SCALED[] += 1
+                    ctx.last_ladder_phase[] = :equilibrated
+                    ctx.last_scaled[] += 1
                 else
                     sol, _, sh, nref, rungs =
                         _shift_ladder_solve(S, rhs; accept_tol=stokes_accept_tol,
@@ -921,10 +922,10 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
                                     lost_tol=stokes_lost_tol,
                                     bad_tol=1.0e-8, resid=rel)
         end
-        LAST_SEMSTOKES_REGULARIZED[] = sh > 0.0
-        LAST_SEMSTOKES_SHIFT[] = sh
-        LAST_SEMSTOKES_REFINE_ITERS[] = nref
-        LAST_SEMSTOKES_LADDER[] = rungs
+        ctx.last_regularized[] = sh > 0.0
+        ctx.last_shift[] = sh
+        ctx.last_refine_iters[] = nref
+        ctx.last_ladder[] = rungs
         ufree = sol[1:nf]
         pfree = sol[nf+1:end]
     end
@@ -940,9 +941,9 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
     end
     r2 = Bs * ufree - gr
     rden = max(norm(fr), norm(gr), 1.0)
-    LAST_SEMSTOKES_RESIDUAL[] = max(norm(r1), norm(r2)) / rden
-    LAST_SEMSTOKES_RESID_SPLIT[] = (vel=norm(r1) / rden, div=norm(r2) / rden)
-    LAST_SEMSTOKES_SCHUR_ITERS[] = nit
+    ctx.last_residual[] = max(norm(r1), norm(r2)) / rden
+    ctx.last_resid_split[] = (vel=norm(r1) / rden, div=norm(r2) / rden)
+    ctx.last_schur_iters[] = nit
     u = u0 + Cu * ufree
     pv = p0 + Cp * pfree
     if return_system
@@ -956,7 +957,7 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
     # the momentum residual is unchanged provided the load had no net torque,
     # which `_semquad_check_rotation_load` verified above.
     if wd.gauge === :rotation
-        LAST_SEMSTOKES_ROTATION_SHIFT[] =
+        ctx.last_rotation_shift[] =
             _semquad_project_rotation!(u, geom, su)
     end
     return u, pv, fixed, cons2, cons_p

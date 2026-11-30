@@ -1033,6 +1033,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
     # `Params.eta_ref == 1.0` (the historical convention) nothing is sampled and
     # nothing is logged, so the default path stays bit-identical.
     eta_ref_reported = Ref(false)
+    run_ctx = current_context()
 
     function solve_flow!(; stokes_scaling::Symbol=:none)
         leaves = Set(sq.leaves)
@@ -1117,7 +1118,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                     end
                     ed = semquad_strain_rate_at(sq, ux, uz, x, y, leaves)
                     e, cl = eta_composite_at(T, ed, h, pr)
-                    pic_diag && _count_eta_clamp(cl)
+                    pic_diag && _count_eta_clamp(cl, run_ctx)
                     e
                 end
             else
@@ -1137,7 +1138,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                     end
                     ed = _semquad_eval_at(sq, edot_field, x, y, leaves)
                     e, cl = eta_composite_at(T, ed, h, pr)
-                    pic_diag && _count_eta_clamp(cl)
+                    pic_diag && _count_eta_clamp(cl, run_ctx)
                     e
                 end
             end
@@ -1300,11 +1301,11 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         # fraction of the run.
         if pr.eta_ref != 1.0 && !eta_ref_reported[]
             eta_ref_reported[] = true
-            calls_before = _SEMQUAD_ETA_CALLS[]
-            clamp_before = _SEMQUAD_ETA_CLAMP[]
+            calls_before = run_ctx.eta_calls[]
+            clamp_before = run_ctx.eta_clamp[]
             stats = _eta_ref_field_stats(sq, qt, eta_fun, pr)
-            _SEMQUAD_ETA_CALLS[] = calls_before
-            _SEMQUAD_ETA_CLAMP[] = clamp_before
+            run_ctx.eta_calls[] = calls_before
+            run_ctx.eta_clamp[] = clamp_before
             @info _eta_ref_message(pr, stats, step + 1, t, false,
                                    eta_ref_scale)
         end
@@ -1391,8 +1392,8 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         return _ve_soften_eta_factory(mk, pr.shear_modulus, dt)
     end
 
-    SEMQUAD_STEP_PROFILE[] = profile_steps ? Any[] : nothing
-    SEMQUAD_PIC_DIAG[] = pic_diag ? Any[] : nothing
+    run_ctx.step_profile[] = profile_steps ? Any[] : nothing
+    run_ctx.pic_diag[] = pic_diag ? Any[] : nothing
     # Fresh `:auto` bookkeeping for this run.  `LAST_SEMSTOKES_AUTO_CHOICE` is a
     # process-global Ref, and a run that performs no Stokes solve (maxsteps=0)
     # would otherwise leave a *previous* run's `:mg` decision visible to the
@@ -1400,7 +1401,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
     # "no auto solve happened in this run", which the caller maps to
     # `:direct`; the first real solve overwrites it with its own decision.
     linear === :auto &&
-        (LAST_SEMSTOKES_AUTO_CHOICE[] = _SEMSTOKES_AUTO_CHOICE_NONE)
+        (run_ctx.last_auto_choice[] = _SEMSTOKES_AUTO_CHOICE_NONE)
     # `pic_reject` needs the previous iterate's flow state; the buffers are
     # re-allocated after an AMR cycle changes `sq.N`.
     pic_reject_any = pic_reject && maxpic > 1
@@ -1462,7 +1463,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                 copyto!(uz_saved, uz)
                 copyto!(pv_saved, pv)
             end
-            pic_diag && (_SEMQUAD_ETA_CLAMP[] = 0; _SEMQUAD_ETA_CALLS[] = 0)
+            pic_diag && (run_ctx.eta_clamp[] = 0; run_ctx.eta_calls[] = 0)
             solve_flow!(stokes_scaling=stokes_scaling)
             # The solve wrote the `LAST_SEMSTOKES_*` out-parameters; snapshot
             # them before the outcome block below reads them.
@@ -1602,8 +1603,8 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                     weak && (chi_iter = nrs.chi)
                     nrs.ev_field === nothing || (ev_field = copy(nrs.ev_field))
                     push!(pic_changes, nrs.change)
-                    step_clamp = pic_diag && _SEMQUAD_ETA_CALLS[] > 0 ?
-                                 _SEMQUAD_ETA_CLAMP[] / _SEMQUAD_ETA_CALLS[] :
+                    step_clamp = pic_diag && run_ctx.eta_calls[] > 0 ?
+                                 run_ctx.eta_clamp[] / run_ctx.eta_calls[] :
                                  NaN
                     step_res = diag.residual
                     newton_done = true
@@ -1670,8 +1671,8 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
             push!(pic_changes, change)
             # Clamp fraction and Stokes residual of the state this iteration
             # started from (the eta field is the one `solve_flow!` assembled).
-            step_clamp = pic_diag && _SEMQUAD_ETA_CALLS[] > 0 ?
-                         _SEMQUAD_ETA_CLAMP[] / _SEMQUAD_ETA_CALLS[] : NaN
+            step_clamp = pic_diag && run_ctx.eta_calls[] > 0 ?
+                         run_ctx.eta_clamp[] / run_ctx.eta_calls[] : NaN
             step_res = diag.residual
             if pic_div_window > 0 &&
                picard_diverging(pic_changes; window=pic_div_window,
@@ -1718,7 +1719,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
             change < pic_tol && break
         end
         if pic_diag
-            push!(SEMQUAD_PIC_DIAG[],
+            push!(run_ctx.pic_diag[],
                   (step=step, mode=newton_done ? :newton : :picard,
                    iters=newton_done ? newton_iters : length(pic_changes),
                    changes=copy(pic_changes), rejects=n_reject,
@@ -1982,7 +1983,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         end
 
         if tprof !== nothing
-            push!(SEMQUAD_STEP_PROFILE[],
+            push!(run_ctx.step_profile[],
                   (step=step, t=t, dt=dt, leaves=length(qt.leaves), N=sq.N,
                    stokes=tprof[1], work=tprof[2], energy=tprof[3],
                    diag=tprof[4], amr=tprof[5], callback=tprof[6],

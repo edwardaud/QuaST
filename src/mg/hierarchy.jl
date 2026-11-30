@@ -37,9 +37,10 @@ function _semquad_mg_thread_count(mg_threads::Int)
     mg_threads >= 1 || throw(ArgumentError("mg_threads must be >= 1"))
     mg_threads == 1 && return 1
     nproc = Threads.nthreads()
+    ctx = current_context()
     if nproc == 1
-        if !_SEMQUAD_MG_NO_THREADS_WARNED[]
-            _SEMQUAD_MG_NO_THREADS_WARNED[] = true
+        if !ctx.mg_no_threads_warned[]
+            ctx.mg_no_threads_warned[] = true
             @warn "mg_threads=$(mg_threads) requested, but Julia was started " *
                   "with 1 thread; falling back to the serial V-cycle. Start " *
                   "Julia with --threads=N (or JULIA_NUM_THREADS=N) for the " *
@@ -48,8 +49,8 @@ function _semquad_mg_thread_count(mg_threads::Int)
         return 1
     end
     nt = min(mg_threads, nproc)
-    if nt < mg_threads && !_SEMQUAD_MG_CLAMP_WARNED[]
-        _SEMQUAD_MG_CLAMP_WARNED[] = true
+    if nt < mg_threads && !ctx.mg_clamp_warned[]
+        ctx.mg_clamp_warned[] = true
         @warn "mg_threads=$(mg_threads) exceeds Threads.nthreads()=$(nproc); " *
               "using $nt leaf blocks" maxlog=1
     end

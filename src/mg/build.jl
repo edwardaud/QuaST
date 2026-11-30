@@ -23,12 +23,14 @@ function _semquad_mg_geometry(ss::SemStokes, qt::Quadtree, p::Int,
     key = (p, qt.nx0, qt.ny0, qt.Lx, bc, deviatoric, wall_bc,
            length(qt.leaves), hash(qt.leaves), gstamp, qt.seam,
            coarsen_layers, coarsen_factor, coarse_direct_max, geom_assembly)
-    if haskey(SEMQUAD_MG_CACHE, key)
-        cached = SEMQUAD_MG_CACHE[key]::SemQuadMGGeom
+    ctx = current_context()
+    mg_cache = ctx.mg_cache
+    if haskey(mg_cache, key)
+        cached = mg_cache[key]::SemQuadMGGeom
         Set(cached.qts[end].leaves) == Set(qt.leaves) && return cached
     end
-    reuse = SEMQUAD_MG_LEVEL_CACHE[]
-    stats = SEMQUAD_MG_LEVEL_STATS
+    reuse = ctx.mg_level_cache[]
+    stats = ctx.mg_level_stats
     stats.builds += 1
     empty!(stats.last_rebuilt)
     empty!(stats.last_reused)
@@ -55,7 +57,7 @@ function _semquad_mg_geometry(ss::SemStokes, qt::Quadtree, p::Int,
             lkey = SemQuadMGLevelKey(idx, nleaf, stamps[idx], p, q.nx0, q.ny0,
                                      q.Lx, bc, deviatoric, wall_bc, gstamp,
                                      q.seam)
-            got = get(SEMQUAD_MG_CACHE, lkey, nothing)
+            got = get(mg_cache, lkey, nothing)
             if got isa SemQuadMGLevel
                 lv = got
                 stats.hits += 1
@@ -148,7 +150,7 @@ function _semquad_mg_geometry(ss::SemStokes, qt::Quadtree, p::Int,
     geo = SemQuadMGGeom(p, L, qt.Lx, qt.nx0, qt.ny0, bc, deviatoric,
                         ss.su.geom, qts, sss, Cus, Cuts, Ps, nfs, free_rows,
                         coarse_direct)
-    SEMQUAD_MG_CACHE[key] = geo
+    mg_cache[key] = geo
     return geo
 end
 
@@ -417,8 +419,9 @@ function make_semquad_mg(ss::SemStokes, qt::Quadtree, p::Int, bc::Symbol,
     sc = [zeros(Float64, geo.nfs[k]) for k in 1:(L + 1)]
     sr = [zeros(Float64, geo.nfs[k]) for k in 1:(L + 1)]
     sy = [zeros(Float64, geo.nfs[k]) for k in 1:(L + 1)]
+    ctx = current_context()
     sched, om, auto_heavy = _mg_smoothing_profile(smoothing, geo, omega)
-    LAST_SEMSTOKES_MG_PROFILE[] = (sched, om)
+    ctx.last_mg_profile[] = (sched, om)
     pre_v, post_v = if sched === :uniform || pre isa AbstractVector ||
                        post isa AbstractVector
         # Explicit per-level vectors are accepted with any resolved schedule
@@ -464,7 +467,7 @@ function make_semquad_mg(ss::SemStokes, qt::Quadtree, p::Int, bc::Symbol,
         ecs[k] = zeros(Float64, geo.nfs[k - 1])
         pys[k] = zeros(Float64, geo.nfs[k])
     end
-    _SEMT = SEMQUAD_MG_LEVEL_STATS
+    _SEMT = ctx.mg_level_stats
     _SEMT.last_build_s = (time_ns() - _t_build0) / 1.0e9
     _SEMT.total_build_s += _SEMT.last_build_s
     return SemQuadMG(geo, A, D, cA, cycles, pre_v, post_v, om, smoother,

@@ -344,7 +344,7 @@ function semquad_amr_passes!(ss::SemStokes, qt::Quadtree,
         ss = ss2
         sq = ss2.su
     end
-    LAST_AMR_STATS[] = (refined=nr, coarsened=nc, merged=merged_total,
-                        leaves=length(qt.leaves))
+    current_context().last_amr_stats[] = (refined=nr, coarsened=nc, merged=merged_total,
+                                          leaves=length(qt.leaves))
     return ss, theta, theta_prev, nr
 end

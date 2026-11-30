@@ -622,9 +622,12 @@ function _semquad_assemble_blocks(::CartesianBox, nt::Int, cfg::SemQuadAsmCfg,
         bufs[t] = _semquad_asm_buf(cnt, nv, npq, Nu2; has_K=has_K,
                                    has_geo=has_geo, has_dp=has_dp)
     end
-    Threads.@threads :static for t in 1:nt
-        _semquad_assemble_block!(bufs[t], cfg, su, sp, su.leaves, los[t],
-                                 his[t], eta_fun, fx, fz, fd, pleaves)
+    ctx = current_context()
+    Threads.@threads for t in 1:nt
+        _with_ctx_if_custom(ctx) do
+            _semquad_assemble_block!(bufs[t], cfg, su, sp, su.leaves, los[t],
+                                     his[t], eta_fun, fx, fz, fd, pleaves)
+        end
     end
     fv = zeros(Float64, Nu2)
     for t in 1:nt
@@ -705,9 +708,12 @@ function _semquad_assemble_blocks(g::AbstractGeometry, nt::Int,
         bufs[t] = _semquad_asm_buf(cnt, nv, npq, Nu2; has_K=has_K,
                                    has_geo=false, has_dp=false)
     end
-    Threads.@threads :static for t in 1:nt
-        _semquad_assemble_block_mapped!(bufs[t], cfg, metrics, su, sp, su.leaves,
-                                        los[t], his[t], eta_fun, fx, fz, fd)
+    ctx = current_context()
+    Threads.@threads for t in 1:nt
+        _with_ctx_if_custom(ctx) do
+            _semquad_assemble_block_mapped!(bufs[t], cfg, metrics, su, sp, su.leaves,
+                                            los[t], his[t], eta_fun, fx, fz, fd)
+        end
     end
     fv = zeros(Float64, Nu2)
     for t in 1:nt

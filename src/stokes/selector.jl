@@ -179,8 +179,9 @@ not worth it on this machine, 4/8 are.  A single-threaded process falls back to
 """
 function semquad_auto_mg_threads()
     nt = min(SEMQUAD_AUTO_MG_MAX_THREADS, Threads.nthreads())
-    if nt == 1 && !_SEMQUAD_AUTO_SERIAL_WARNED[]
-        _SEMQUAD_AUTO_SERIAL_WARNED[] = true
+    ctx = current_context()
+    if nt == 1 && !ctx.auto_serial_warned[]
+        ctx.auto_serial_warned[] = true
         @warn "linear=:auto selected the matrix-free MG, but Julia was " *
               "started with 1 thread: using the serial V-cycle " *
               "(mg_threads=1). Start Julia with --threads=$SEMQUAD_AUTO_MG_MAX_THREADS " *
@@ -217,7 +218,7 @@ function _semquad_resolve_auto(ss::SemStokes, eta_fun::Function;
         mg_threads = semquad_auto_mg_threads()
         reason *= "; using mg_operator=:matrixfree, mg_threads=$mg_threads"
     end
-    LAST_SEMSTOKES_AUTO_CHOICE[] =
+    current_context().last_auto_choice[] =
         (choice=choice, reason=reason, saddle_dofs=dofs, contrast=contrast,
          samples=(SEMQUAD_AUTO_CONTRAST_GRID + 1)^2, sample_ms=sample_ms,
          mg_threads=mg_threads)

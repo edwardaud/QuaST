@@ -41,7 +41,7 @@ const LAST_BUDGET_PASS = Ref((merged=0, scans=0, guard=0, reached=true,
                                      local_capped::Bool=false,
                                      entry_21::Bool=true,
                                      unsplittable::Int=0)
-    LAST_BUDGET_PASS[] = (merged=merged, scans=scans, guard=guard,
+    current_context().last_budget_pass[] = (merged=merged, scans=scans, guard=guard,
                           reached=reached, capped=capped, splits=splits,
                           tests=tests, local_capped=local_capped,
                           entry_21=entry_21, unsplittable=unsplittable)
@@ -126,7 +126,7 @@ function semquad_enforce_leaf_budget!(qt::Quadtree, eta::Dict{NTuple{3,Int},Floa
     guard = 0
     scans = 0
     # Local rebalance state (reused across merges) + the entry precondition.
-    st = LOCAL_BALANCE
+    st = current_context().local_balance
     entry21 = _tree_is_21(qt)
     splits_total = 0
     tests_total = 0

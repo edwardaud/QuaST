@@ -177,6 +177,11 @@ include("driver/diagnostics_row.jl")
 # solver/AMR diagnostic out-parameters.  It names only the value types of the
 # Refs defined in `stokes/` and `amr/` above.
 include("driver/run_diagnostics.jl")
+# Stage U4: reentrant per-solve `SolverContext` isolating all 59 mutable
+# process-level caches, scratch pools, switches, warn flags, and diagnostic
+# Refs (included right after `driver/run_diagnostics.jl` so every cached type
+# and Ref already exists and `DEFAULT_CONTEXT` aliases them identically).
+include("core/context.jl")
 # Stage 2 of the `RunState` refactor: the AMR block of the time loop as one
 # function.  It calls `semquad_amr_passes!`, `transfer_semquad`, `snapshot!`
 # and the MG tree-cache drop, so it comes after `run_diagnostics.jl`.
@@ -220,6 +225,8 @@ export run_semquad_simulation, Params, PhaseTransition, TosiLaw,
        export_xdmf, export_xdmf_series,
        TOML_CARD_SCHEMA_VERSION, parse_toml_card, load_toml_card,
        save_toml_card, make_card_mesh,
+       SolverContext, with_solver_context, current_context,
+       reset_solver_context!,
        solve_semquad_stokes_var, solve_semquad_energy,
        amr_cycle_balanced!, AmrCooldown, semquad_amr_passes!,
        refine_wall_to_min!, semquad_enforce_leaf_budget!,
@@ -340,6 +347,8 @@ const API_TIERS = (
         :export_xdmf, :export_xdmf_series,
         :TOML_CARD_SCHEMA_VERSION, :parse_toml_card, :load_toml_card,
         :save_toml_card, :make_card_mesh,
+        :SolverContext, :with_solver_context, :current_context,
+        :reset_solver_context!,
         :solve_semquad_stokes_var, :solve_semquad_energy,
         :amr_cycle_balanced!, :AmrCooldown, :semquad_amr_passes!,
         :refine_wall_to_min!, :semquad_enforce_leaf_budget!,

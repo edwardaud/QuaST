@@ -432,7 +432,7 @@ function _semquad_velocity_boundary(ss::SemStokes, geom::AbstractGeometry,
         fixed[k] = v
     end
     if wd.gauge === :rotation
-        LAST_SEMSTOKES_ROTATION_GAUGE[] = :rotation
+        current_context().last_rotation_gauge[] = :rotation
     end
     if any(w -> w === :open, resolved_wall_bc)
         # The rigid-mode analysis ran inside the wall-row pass, which knows the

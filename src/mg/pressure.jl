@@ -235,8 +235,9 @@ function semquad_mg_pressure_precond(ss::SemStokes, Cu, Cp, Bs, Bt, Kred,
     bfbt_s1_solve in (:chol, :level, :cg_diag, :cg_ichol) ||
         throw(ArgumentError("bfbt_s1_solve must be :chol, :level, :cg_diag or " *
                             ":cg_ichol"))
-    LAST_SEMSTOKES_PRESSURE_REUSED[] = false
-    LAST_SEMSTOKES_PRESSURE_JUMP[] = 0.0
+    ctx = current_context()
+    ctx.last_pressure_reused[] = false
+    ctx.last_pressure_jump[] = 0.0
     use_cache = cache && key !== nothing
     # One sampling pass serves both the `:auto` decision and the cache metric.
     esamp = (use_cache || mode === :auto) ?
@@ -247,7 +248,7 @@ function semquad_mg_pressure_precond(ss::SemStokes, Cu, Cp, Bs, Bt, Kred,
     end
     pscale = scale == 0.0 ? (pmode === :lsc ? 0.1 : pmode === :bfbt ? 0.4 : 1.0) :
              scale
-    st = SEMQUAD_PRESSURE_CACHE[]
+    st = ctx.pressure_cache[]
     if use_cache && st !== nothing && st.key == key && st.mode === pmode &&
        st.weight === weight && st.dweight === bfbt_d && st.pscale == pscale &&
        st.s1solve === bfbt_s1_solve && st.s1tol == bfbt_s1_tol &&
@@ -256,10 +257,10 @@ function semquad_mg_pressure_precond(ss::SemStokes, Cu, Cp, Bs, Bt, Kred,
         @inbounds for i in eachindex(esamp)
             jump = max(jump, abs(esamp[i] / st.eta[i] - 1.0))
         end
-        LAST_SEMSTOKES_PRESSURE_JUMP[] = jump
+        ctx.last_pressure_jump[] = jump
         if jump <= eta_tol
-            SEMSTOKES_PRESSURE_REUSES[] += 1
-            LAST_SEMSTOKES_PRESSURE_REUSED[] = true
+            ctx.pressure_reuses[] += 1
+            ctx.last_pressure_reused[] = true
             Fp = st.Fp
             # A cached matrix-free S2 holds the *previous* `Kred`; rebind it to
             # the current physics so a stale cache does not also hold a stale
@@ -267,7 +268,7 @@ function semquad_mg_pressure_precond(ss::SemStokes, Cu, Cp, Bs, Bt, Kred,
             if Fp isa NamedTuple && Fp.S2 === nothing && applyK !== nothing
                 Fp = merge(Fp, (applyK=applyK, Kred=nothing))
             end
-            LAST_SEMSTOKES_PRESSURE_MODE[] =
+            ctx.last_pressure_mode[] =
                 Fp isa NamedTuple ? Fp.kind : st.mode
             return Fp, st.pscale
         end
@@ -285,13 +286,13 @@ function semquad_mg_pressure_precond(ss::SemStokes, Cu, Cp, Bs, Bt, Kred,
                                                  applyK=applyK)
     if use_cache
         n = st === nothing ? 1 : st.builds + 1
-        SEMQUAD_PRESSURE_CACHE[] = SemQuadPressureCache(key, pmode, pscale,
-                                                        weight, bfbt_d,
-                                                        bfbt_s1_solve, bfbt_s1_tol,
-                                                        esamp, Fp, n)
+        ctx.pressure_cache[] = SemQuadPressureCache(key, pmode, pscale,
+                                                    weight, bfbt_d,
+                                                    bfbt_s1_solve, bfbt_s1_tol,
+                                                    esamp, Fp, n)
     end
-    SEMSTOKES_PRESSURE_BUILDS[] += 1
-    LAST_SEMSTOKES_PRESSURE_MODE[] = Fp isa NamedTuple ? Fp.kind : pmode
+    ctx.pressure_builds[] += 1
+    ctx.last_pressure_mode[] = Fp isa NamedTuple ? Fp.kind : pmode
     return Fp, pscale
 end
 

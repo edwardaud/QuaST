@@ -145,11 +145,12 @@ function solve_semquad_stokes(ss::SemStokes, qt::Quadtree,
     nf = size(Cu, 2); nfp = size(Cp, 2)
     Bs = -CpB
     Bt = sparse(transpose(Bs))
+    ctx = current_context()
     nit = 0
-    LAST_SEMSTOKES_SHIFT[] = 0.0
-    LAST_SEMSTOKES_REFINE_ITERS[] = 0
-    LAST_SEMSTOKES_LADDER[] = nothing
-    LAST_SEMSTOKES_LADDER_PHASE[] = nothing
+    ctx.last_shift[] = 0.0
+    ctx.last_refine_iters[] = 0
+    ctx.last_ladder[] = nothing
+    ctx.last_ladder_phase[] = nothing
     if linear === :schur_cg
         # Saddle [Kred (-CpB'); (-CpB) 0] with Bs = -CpB, Bt = Bs':
         #   Kred u + Bt p = fr,   Bs u = gr,
@@ -197,13 +198,13 @@ function solve_semquad_stokes(ss::SemStokes, qt::Quadtree,
             # iterative refinement; refactor only on a cache miss / stall.
             key = _saddle_key(qt, ss.su.p, bc, nf, nfp)
             sol, rn = _lagged_solve!(S, rhs, key; tol=1.0e-8, maxit=25)
-            LAST_SEMSTOKES_REGULARIZED[] = false
+            ctx.last_regularized[] = false
             if rn > 1.0e-6
                 dmax = maximum(abs, diag(S)) + 1.0
                 Ssh = S + (1.0e-12 * dmax) * I
                 sol, rn = _lagged_solve!(Ssh, rhs, key; tol=1.0e-8, maxit=6,
                                          force_refactor=true)
-                LAST_SEMSTOKES_REGULARIZED[] = true
+                ctx.last_regularized[] = true
             end
         else
             sol = S \ rhs
@@ -214,7 +215,7 @@ function solve_semquad_stokes(ss::SemStokes, qt::Quadtree,
             bad = norm(Kred * sol[1:nf] + Bt * sol[(nf + 1):(nf + nfp)] - fr) >
                   1.0e-8 * rden0 ||
                   norm(Bs * sol[1:nf] - gr) > 1.0e-8 * rden0
-            LAST_SEMSTOKES_REGULARIZED[] = bad
+            ctx.last_regularized[] = bad
             if bad
                 dmax = maximum(abs, diag(S)) + 1.0
                 sol = (S + (1.0e-12 * dmax) * I) \ rhs
@@ -229,8 +230,8 @@ function solve_semquad_stokes(ss::SemStokes, qt::Quadtree,
     r1 = Kred * ufree + Bt * pfree - fr
     r2 = Bs * ufree - gr
     rden = max(norm(fr), norm(gr), 1.0)
-    LAST_SEMSTOKES_RESIDUAL[] = max(norm(r1), norm(r2)) / rden
-    LAST_SEMSTOKES_SCHUR_ITERS[] = nit
+    ctx.last_residual[] = max(norm(r1), norm(r2)) / rden
+    ctx.last_schur_iters[] = nit
     u = u0 + Cu * ufree
     pv = p0 + Cp * pfree
     return u, pv, fixed, cons2, cons_p

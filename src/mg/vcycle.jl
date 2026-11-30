@@ -80,7 +80,7 @@ const SEMQUAD_MG_REGION_CU = Ref(true)
 
 """Effective worker count for a length-`n` vector op (`nt <= 1` stays serial)."""
 @inline function _semquad_mg_nt(n::Int, nt::Int)
-    return (nt <= 1 || n <= SEMQUAD_MG_SERIAL_DOFS[]) ? 1 : nt
+    return (nt <= 1 || n <= current_context().mg_serial_dofs[]) ? 1 : nt
 end
 
 """`r[lo:hi] .= b[lo:hi] .- y[lo:hi]` (one chunk of `_semquad_td_sub!`)."""
@@ -108,7 +108,7 @@ function _semquad_td_sub!(r::Vector{Float64}, b::Vector{Float64},
                           y::Vector{Float64}, nt::Int,
                           region::Union{Nothing,SemQuadParRegion}=nothing)
     n = length(r)
-    if nt <= 1 || n <= SEMQUAD_MG_SERIAL_DOFS[]
+    if nt <= 1 || n <= current_context().mg_serial_dofs[]
         _semquad_td_sub_chunk!(r, b, y, 1, n)
         return r
     end
@@ -133,7 +133,7 @@ function _semquad_td_jacobi!(x::Vector{Float64}, r::Vector{Float64},
                              D::Vector{Float64}, omega::Float64, nt::Int,
                              region::Union{Nothing,SemQuadParRegion}=nothing)
     n = length(x)
-    if nt <= 1 || n <= SEMQUAD_MG_SERIAL_DOFS[]
+    if nt <= 1 || n <= current_context().mg_serial_dofs[]
         _semquad_td_jacobi_chunk!(x, r, D, omega, 1, n)
         return x
     end
@@ -165,7 +165,7 @@ instead of forking per call (S6).
                                     region::Union{Nothing,SemQuadParRegion}=nothing)
     if mg.operator === :sparse
         mul!(y, mg.A[lev], x)
-    elseif mg.threads > 1 && mg.geo.nfs[lev] > SEMQUAD_MG_SERIAL_DOFS[]
+    elseif mg.threads > 1 && mg.geo.nfs[lev] > current_context().mg_serial_dofs[]
         if region === nothing
             _semquad_apply_Kred_threaded!(y, mg.mfops[lev]::AnySemQuadKOp,
                                           mg.geo.Cus[lev],
@@ -269,7 +269,7 @@ function _semquad_mg_restrict!(rc::Vector{Float64},
     # `SEMQUAD_MG_REGION_TRANSFER[] = false` restores
     # the per-size serial decision for the A/B; the chunk body is the same, so
     # both settings are bitwise the serial `mul!` (G224).
-    nt = (region !== nothing && SEMQUAD_MG_REGION_TRANSFER[]) ? nt :
+    nt = (region !== nothing && current_context().mg_region_transfer[]) ? nt :
          _semquad_mg_nt(nc, nt)
     if nt <= 1
         _semquad_restrict_chunk!(rc, P, r, 1, nc)
@@ -312,7 +312,7 @@ function _semquad_mg_prolong!(y::Vector{Float64},
                               region::Union{Nothing,SemQuadParRegion}=nothing)
     fill!(y, 0.0)
     nf = length(y)
-    nt = (region !== nothing && SEMQUAD_MG_REGION_TRANSFER[]) ? nt :
+    nt = (region !== nothing && current_context().mg_region_transfer[]) ? nt :
          _semquad_mg_nt(nf, nt)
     if nt <= 1
         _semquad_prolong_chunk!(y, Pt, e, 1, nf)
@@ -336,8 +336,9 @@ end
 
 """True when level `lev` runs its ops threaded (worker count and dof threshold)."""
 @inline function _semquad_mg_threaded_level(mg::SemQuadMG, lev::Int)
-    return SEMQUAD_MG_REGION[] && mg.threads > 1 &&
-           mg.geo.nfs[lev] > SEMQUAD_MG_SERIAL_DOFS[]
+    ctx = current_context()
+    return ctx.mg_region[] && mg.threads > 1 &&
+           mg.geo.nfs[lev] > ctx.mg_serial_dofs[]
 end
 
 function _semquad_mg_vcycle!(x::Vector{Float64}, b::Vector{Float64},

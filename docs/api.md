@@ -6,7 +6,7 @@ docstrings by `julia --project=. scripts/check_api.jl --write` and verified by
 
 ## Stability tiers and compatibility
 
-All 276 historical exports remain exported across the `0.2.x` line
+All 280 historical exports remain exported across the `0.2.x` line
 so no existing caller breaks. Exports are partitioned into five explicit
 stability tiers in `QuaST.API_TIERS`, and 7 non-exported
 qualified-access bindings are listed in `QuaST.PUBLIC_QUALIFIED_SYMBOLS` and
@@ -21,7 +21,7 @@ semantic-versioning and 1-minor-release deprecation rules, and
 
 | Surface | Access | Count | Stability contract |
 |---|---|---:|---|
-| `:core` (Tier 1: Core) | `export` | 53 | Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` entry. |
+| `:core` (Tier 1: Core) | `export` | 57 | Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` entry. |
 | `:geometry_physics` (Tier 2: Geometry and physics) | `export` | 118 | Stable in 0.2.x; geometry dispatch interface and physical constitutive closures. |
 | `:advanced` (Tier 3: Advanced) | `export` | 60 | Supported for library extensions and verification; lower-level assembly, KOp, AMR and cache helpers. |
 | `:diagnostics_state` (Tier 4: Diagnostics and state) | `export` | 38 | Constants, caches and process-global diagnostic `Ref`s (read-only after calls; not thread-safe across concurrent solves). |
@@ -52,7 +52,7 @@ after at least one minor release:
 | `QuaST.check_seam_compat` | function | Refuse a tree/geometry pair whose seam topologies disagree. |
 | `QuaST.quad_measure` | function | The fully weighted quadrature volume measure `\|det J\| * gl_w[qx] * gl_w[qy]` — the single quantity a volume quadrature loop sums. |
 
-## Tier 1: Core (`:core`, 53 exports)
+## Tier 1: Core (`:core`, 57 exports)
 
 Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` entry.
 
@@ -67,11 +67,13 @@ Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` ent
 | `SemRefProfile` | type | Integrated 1-D self-consistent adiabatic equation-of-state (EOS) reference profile on `z in [0, 1]` (`eos = :adams_williamson` or `:murnaghan`), storing cubic-Hermite nodal… |
 | `SemRefState` | type | Adiabatic reference state for the quadtree SEM path: |
 | `SemStokes` | type | Paired Taylor–Hood `Q_p` / `Q_{p-1}` spectral-element spaces on a `Quadtree`: velocity/temperature polynomial degree `p`, pressure degree `q = p - 1`, velocity scalar space… |
+| `SolverContext` | type | Isolated, reentrant execution context owning private copies of all QuaST mutable caches, scratch workspaces, tuning switches, one-shot warning flags, and diagnostic out-parameter… |
 | `TOML_CARD_SCHEMA_VERSION` | constant | Current schema version integer (`1`) for QuaST declarative TOML parameter cards read and written by `parse_toml_card`, `load_toml_card`, and `save_toml_card`. |
 | `TosiLaw` | type | Tosi et al. (2015) viscoplastic law (their equations 6-8), in absolute units, together with the reference viscosity used to make it nondimensional: |
 | `amr_cycle_balanced!` | function | One AMR cycle of the balanced policy, the only adaptive policy. |
 | `balance!` | function | Refine leaves until every face neighbor differs by at most one level. |
 | `coarsen!` | function | Merge four siblings into their parent. Returns false if they are not all leaves. |
+| `current_context` | function | Return the `SolverContext` bound to the current Julia task (via `with_solver_context`), or `QuaST.DEFAULT_CONTEXT` when no custom context is active. |
 | `export_pvd` | function | Write a ParaView Collection (`.pvd`) XML file referencing a sequence of `(timestep, filepath)` tuples (for `.vtu` mesh or tracer time series). |
 | `export_vtu` | function | Write a standard VTK XML UnstructuredGrid (`.vtu`) file for the spectral-element space `sq` (box or mapped geometry, including curved `PolarAnnulus` rings and 2:1-balanced AMR… |
 | `export_vtu_tracers` | function | Write a VTK XML UnstructuredGrid (`.vtu`) point cloud (`VTK_VERTEX`, cell type `1`) containing all particles of `swarm`, their `(x, y, 0.0)` positions, every compositional field… |
@@ -85,6 +87,7 @@ Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` ent
 | `parse_toml_card` | function | Parse and strictly validate a QuaST TOML parameter card string (using Julia's standard-library `TOML` parser). |
 | `refine!` | function | Split one leaf into four children. Returns false at `maxlevel`. |
 | `refine_wall_to_min!` | function | Refine leaves whose centers lie within `strip` of the bottom/top walls until they reach at least `min_level`, then balance. |
+| `reset_solver_context!` | function | Clear all cached geometry, face-pair, multigrid, pressure, energy-buffer, lagged-saddle, matrix-free `KOp`, and FGMRES workspaces owned by `ctx`, and reset its cumulative… |
 | `run_semquad_simulation` | function | Run the 2-D Boussinesq convection loop on a quadtree. `theta0` is the perturbation on the conductive base `Tbar` and must vanish on the top/bottom walls (the energy solve imposes… |
 | `save_semquad_state` | function | Write a schema-versioned (`format_version = CHECKPOINT_FORMAT_VERSION`) HDF5 checkpoint of the quadtree SEM state. |
 | `save_toml_card` | function | Serialize a QuaST parameter card to a deterministic TOML v1.0 file that round-trips cleanly through `load_toml_card`. |
@@ -111,6 +114,7 @@ Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` ent
 | `solve_semquad_stokes_var` | function | Variable-viscosity quadtree Taylor-Hood Stokes solve. The weak form is |
 | `transfer_semquad` | function | Move a continuous quadtree SEM field from mesh `old` onto mesh `new`. |
 | `wall_graded_tree` | function | Uniform tree at `base`, then geometric wall refinement: a leaf at distance `d` from the nearest wall is refined while its level is below `min(wall_level, base +`… |
+| `with_solver_context` | function | Execute `f()` with `ctx` bound as the active `SolverContext` for the current task (restoring any outer context on return or exception). |
 
 ## Tier 2: Geometry and physics (`:geometry_physics`, 118 exports)
 

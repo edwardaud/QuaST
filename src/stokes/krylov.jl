@@ -232,11 +232,12 @@ on the 1024-leaf blob tree and costs ~0.1 s of page faults per solve, so it is
 kept across solves (see `FGMRESWork`).
 """
 function _semquad_fgmres_work(n::Int, m::Int)
-    w = SEMQUAD_FGMRES_WORK[]
+    ctx = current_context()
+    w = ctx.fgmres_work[]
     if w === nothing || !(w isa FGMRESWork) || size(w.V, 1) != n ||
        size(w.V, 2) != m + 1
         w = FGMRESWork(n, m)
-        SEMQUAD_FGMRES_WORK[] = w
+        ctx.fgmres_work[] = w
     end
     return w
 end

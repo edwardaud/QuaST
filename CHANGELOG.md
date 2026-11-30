@@ -8,6 +8,36 @@ public release: earlier development happened in a private repository.
 
 ### Added / Changed
 
+- Added **reentrant `SolverContext` for concurrent multi-threaded solves**
+  (`src/core/context.jl`, gate G302) and **external published literature
+  benchmarks** (`examples/benchmark_external.jl`, gate G303):
+  - Exported `SolverContext`, `with_solver_context`, `current_context`, and
+    `reset_solver_context!` (`API_TIERS.core`, 100% documented), and added the
+    `context::Union{Nothing,SolverContext}=nothing` keyword to
+    `run_semquad_simulation`. All 59 mutable solver caches, workspaces, and
+    diagnostic counters are isolated per `SolverContext`, with
+    `DEFAULT_CONTEXT` aliasing the legacy module globals (`===`) for 100%
+    backward compatibility and zero fast-path overhead when no custom context
+    is active.
+  - Fixed three intra-solve concurrency hazards caught during multi-threaded
+    verification: guarded mapped geometry caches (`geom_lock`) and pre-warmed
+    `leaf_metric`/`map_curvature` before threaded loops (`UPG-014`), converted
+    viscosity-clamp counters to `Threads.Atomic{Int}` (`UPG-015`), and switched
+    5 loop-index-isolated `Threads.@threads :static` block assemblers to
+    `:dynamic` so concurrent `Threads.@spawn` simulations run safely and
+    reproduce serial references bit for bit (`UPG-018`).
+  - Added `examples/benchmark_external.jl`, provenance record
+    `benchmarks/results/quast-external-benchmarks_u4.md`, and automated gate
+    `G303` validating **King et al. (2010)** 2-D compressible convection (TALA
+    and ALA at `Ra = 1e4`, `Di = 0.25, 0.50`: `ALA Di=0.25` lands at
+    `Nu_cbf = 4.415`, `Vrms = 39.96`, `<T>-Ts = 0.515`, `work_bal = 9.9e-4`),
+    **Davies et al. (2022) Case 2.3** (`BA_Ra103_vv_FS`, `eta = 1000^(-T)`,
+    damped steady relaxation at `16 x 192` lands at `Nu_T = 5.115` [+0.25%],
+    `Nu_B = 5.108` [-0.26%], `Vrms = 79.31` [-0.40%], `<T> = 0.5793` [-0.46%]
+    against published ASPECT ref-7 `1536 x 128`), and **van Keken et al.
+    (1997)** Rayleigh–Taylor Cases 1a & 1b (`Case 1a L5`: `Vrms_peak = 0.003122`
+    [+1.0% vs `0.00309`] at `t_peak = 218.8`; `Case 1b`: `t_peak = 77.0`,
+    `Vrms_peak = 0.00958`).
 - Added **standard VTU / PVD / HDF5+XDMF visualisation export** and
   **declarative stdlib TOML parameter cards** (`src/io/export_vtk.jl`,
   `src/io/toml_card.jl`, gate G301; zero third-party dependencies — added Julia

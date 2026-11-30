@@ -151,7 +151,7 @@ const SEMQUAD_MG_LEVEL_STATS = SemQuadMGLevelStats(0, 0, 0, 0, Int[], Int[],
 
 """Reset the per-level cache counters (`SEMQUAD_MG_LEVEL_STATS`)."""
 function reset_semquad_mg_level_stats!()
-    s = SEMQUAD_MG_LEVEL_STATS
+    s = current_context().mg_level_stats
     s.builds = 0
     s.hits = 0
     s.misses = 0
@@ -182,7 +182,7 @@ end
 """Number of per-level entries currently held by `SEMQUAD_MG_CACHE`."""
 function _semquad_mg_level_count()
     n = 0
-    for k in keys(SEMQUAD_MG_CACHE)
+    for k in keys(current_context().mg_cache)
         k isa SemQuadMGLevelKey && (n += 1)
     end
     return n
@@ -192,7 +192,7 @@ end
 cached level objects, including their trees, spaces, `Cu` and transfers)."""
 function semquad_mg_level_cache_bytes()
     tot = 0
-    for (k, v) in SEMQUAD_MG_CACHE
+    for (k, v) in current_context().mg_cache
         k isa SemQuadMGLevelKey && (tot += Base.summarysize(v))
     end
     return tot
@@ -206,7 +206,7 @@ Snapshot of the per-level cache for the docs/probes: cumulative `builds`,
 last build, the number of cached levels and their memory footprint.
 """
 function semquad_mg_level_cache_stats()
-    s = SEMQUAD_MG_LEVEL_STATS
+    s = current_context().mg_level_stats
     return (builds=s.builds, hits=s.hits, misses=s.misses,
             prolongations=s.prolongations,
             cached_levels=_semquad_mg_level_count(),
@@ -220,11 +220,12 @@ end
 (one live entry per level: an AMR trajectory never needs more, and the cache
 stays bounded by the hierarchy depth)."""
 function _semquad_mg_level_cache_put!(k::SemQuadMGLevelKey, lv::SemQuadMGLevel)
-    for kk in collect(keys(SEMQUAD_MG_CACHE))
+    cache = current_context().mg_cache
+    for kk in collect(keys(cache))
         kk isa SemQuadMGLevelKey || continue
-        kk.idx == k.idx && !(kk == k) && delete!(SEMQUAD_MG_CACHE, kk)
+        kk.idx == k.idx && !(kk == k) && delete!(cache, kk)
     end
-    SEMQUAD_MG_CACHE[k] = lv
+    cache[k] = lv
     return lv
 end
 
@@ -234,9 +235,10 @@ AMR cycle, where the old code called `empty!`: the tree changed, so the
 per-tree geometry is stale, but a level whose own leaf set survived is still
 exactly the level a from-scratch build would produce."""
 function _semquad_mg_drop_tree_entries!()
-    for k in collect(keys(SEMQUAD_MG_CACHE))
+    cache = current_context().mg_cache
+    for k in collect(keys(cache))
         k isa SemQuadMGLevelKey && continue
-        delete!(SEMQUAD_MG_CACHE, k)
+        delete!(cache, k)
     end
     return nothing
 end

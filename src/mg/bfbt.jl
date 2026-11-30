@@ -315,9 +315,16 @@ function _semquad_bfbt_diag_exact(su::SemQuad,
         _semquad_bfbt_diag_block!(works[1], g, su, wfun, fd, rc, rv, rn,
                                   su.leaves, los[1], his[1])
     else
-        Threads.@threads :static for b in 1:nb
-            _semquad_bfbt_diag_block!(works[b], g, su, wfun, fd, rc, rv, rn,
-                                      su.leaves, los[b], his[b])
+        ctx = current_context()
+        # Pre-warm mapped leaf metrics before spawning worker threads (UPG-014).
+        if !(g isa CartesianBox) && nleaf > 0
+            leaf_metric(g, su, su.leaves[1], fd)
+        end
+        Threads.@threads for b in 1:nb
+            _with_ctx_if_custom(ctx) do
+                _semquad_bfbt_diag_block!(works[b], g, su, wfun, fd, rc, rv, rn,
+                                          su.leaves, los[b], his[b])
+            end
         end
     end
     d = works[1].d

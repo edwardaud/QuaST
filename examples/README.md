@@ -22,6 +22,7 @@ the scripts themselves document their arguments, settings and outputs.
 | [`annulus_realistic_demo.jl`](annulus_realistic_demo.jl) | The production card on the closed 2-D ring, for the tracked QuaST-vs-ASPECT clip; the card and physics helpers are in [`annulus_realistic_card.jl`](annulus_realistic_card.jl). |
 | [`annulus_benchmark.jl`](annulus_benchmark.jl) | The published isoviscous 2-D annulus benchmark (Davies et al. 2022 / ASPECT), with the steady-relaxation mode and the `demo` preset of the earlier isoviscous clip. |
 | [`benchmark_cases.jl`](benchmark_cases.jl) | One entry point for the published Blankenbach 1a-2b and Tosi 1/5a cases at a chosen level, with the wall rule as a knob. |
+| [`benchmark_external.jl`](benchmark_external.jl) | External published benchmarks for compressible convection (King et al. 2010 TALA/ALA), variable-viscosity annulus convection (Davies et al. 2022 Case 2.3), and thermochemical Rayleigh–Taylor instability (van Keken et al. 1997 Cases 1a & 1b). |
 | [`run_blob_kelly_1024.jl`](run_blob_kelly_1024.jl) | The 25-frame `Ra = 1e8` blob regression that pins the adaptive path. |
 | [`channel_flow_2d.jl`](channel_flow_2d.jl) | The regional-channel demonstration: prescribed inflow, no-slip walls and an open outflow carrying the exact traction, against plane Poiseuille. |
 | [`subduction_2d.jl`](subduction_2d.jl) | The regional kinematic thermal case, with `validate`, `rheology`, `phases`, `full` and `converge` modes. |

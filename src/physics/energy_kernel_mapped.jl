@@ -227,7 +227,8 @@ function _semquad_assemble_energy_blocks_mapped(nt::Int,
     n = sq.p + 1
     nv = n * n
     nleaf = length(sq.leaves)
-    _SEMQUAD_ENERGY_BUF_USED[] = 0
+    ctx = current_context()
+    ctx.energy_buf_used[] = 0
     fd_ev = (cfg.ev > 0.0 && cfg.ev_field === nothing) ?
             make_fedata(sq.p, sq.p) : nothing
     d2tab = fd_ev === nothing ? Vector{Vector{Float64}}() :
@@ -241,6 +242,15 @@ function _semquad_assemble_energy_blocks_mapped(nt::Int,
                 IK=buf.IK, JK=buf.JK, VK=buf.VK,
                 IC=buf.IC, JC=buf.JC, VC=buf.VC, F=copy(buf.F))
     end
+    # Pre-warm mapped metric/curvature tables before spawning worker threads
+    # (fixes UPG-014 intra-solve geom_cache lazy-init race and ensures hot hits).
+    if nleaf > 0
+        leaf_metric(g, sq, sq.leaves[1], fd)
+        if fd_ev !== nothing
+            leaf_metric(g, sq, sq.leaves[1], fd_ev)
+            map_curvature(g, sq, sq.leaves[1], fd_ev)
+        end
+    end
     bufs = Vector{SemQuadEnergyBuf}(undef, nt)
     los = Vector{Int}(undef, nt)
     his = Vector{Int}(undef, nt)
@@ -253,10 +263,12 @@ function _semquad_assemble_energy_blocks_mapped(nt::Int,
         off += cnt
         bufs[t] = _semquad_energy_buf(cnt, nv, sq.N)
     end
-    Threads.@threads :static for t in 1:nt
-        _semquad_assemble_energy_block_mapped!(bufs[t], cfg, g, sq, sq.leaves,
-                                               los[t], his[t], fd, leaves,
-                                               fd_ev, d2tab)
+    Threads.@threads for t in 1:nt
+        _with_ctx_if_custom(ctx) do
+            _semquad_assemble_energy_block_mapped!(bufs[t], cfg, g, sq, sq.leaves,
+                                                   los[t], his[t], fd, leaves,
+                                                   fd_ev, d2tab)
+        end
     end
     F = zeros(Float64, sq.N)
     for t in 1:nt

@@ -312,6 +312,7 @@ function run_semquad_simulation(qt::Quadtree, pr::Params,
                                 # Phi = 2*pi); `:periodic` is the closed ring and
                                 # needs annulus_Phi = 2*pi and a periodic tree.
                                 annulus_seam::Symbol=:wall,
+                                context::Union{Nothing,SolverContext}=nothing,
                                 kwargs...)
     # The knob is resolved before the implementation body, which is dispatched
     # on the concrete geometry type: a concrete `G` keeps every geometry
@@ -321,6 +322,11 @@ function run_semquad_simulation(qt::Quadtree, pr::Params,
     # design uses for the mapped kernels.
     g = _resolve_run_geometry(geom, annulus_R0, annulus_R1, annulus_Phi,
                               annulus_seam)
+    if context !== nothing
+        return with_solver_context(context) do
+            _run_semquad_simulation(qt, pr, theta0, g; kwargs...)
+        end
+    end
     return _run_semquad_simulation(qt, pr, theta0, g; kwargs...)
 end
 

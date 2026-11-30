@@ -78,16 +78,17 @@ a producer call (`solve_flow!`, the per-step Newton, an AMR pass), never once
 per step, because the producers overwrite the Refs in place.
 """
 function snapshot!(d::RunDiagnostics)
-    d.residual = LAST_SEMSTOKES_RESIDUAL[]
-    d.resid_split = LAST_SEMSTOKES_RESID_SPLIT[]
-    d.shift = LAST_SEMSTOKES_SHIFT[]
-    d.refine_iters = LAST_SEMSTOKES_REFINE_ITERS[]
-    d.ladder = LAST_SEMSTOKES_LADDER[]
-    d.schur_iters = LAST_SEMSTOKES_SCHUR_ITERS[]
-    d.scaled = LAST_SEMSTOKES_SCALED[]
-    d.auto_choice = LAST_SEMSTOKES_AUTO_CHOICE[]
-    d.amr_stats = LAST_AMR_STATS[]
-    d.amr_balanced = LAST_AMR_BALANCED[]
+    ctx = current_context()
+    d.residual = ctx.last_residual[]
+    d.resid_split = ctx.last_resid_split[]
+    d.shift = ctx.last_shift[]
+    d.refine_iters = ctx.last_refine_iters[]
+    d.ladder = ctx.last_ladder[]
+    d.schur_iters = ctx.last_schur_iters[]
+    d.scaled = ctx.last_scaled[]
+    d.auto_choice = ctx.last_auto_choice[]
+    d.amr_stats = ctx.last_amr_stats[]
+    d.amr_balanced = ctx.last_amr_balanced[]
     return d
 end
 
@@ -122,11 +123,11 @@ const SEMQUAD_PIC_DIAG = Ref{Any}(nothing)
 # (+ the work/dissipation evaluation) and `_SEMQUAD_ETA_CLAMP` how many of them
 # hit `eta_min`/`eta_max`.  They are scratch state of the driver, reset at the
 # start of every nonlinear iteration; they never enter an arithmetic expression.
-const _SEMQUAD_ETA_CLAMP = Ref(0)
-const _SEMQUAD_ETA_CALLS = Ref(0)
+const _SEMQUAD_ETA_CLAMP = Threads.Atomic{Int}(0)
+const _SEMQUAD_ETA_CALLS = Threads.Atomic{Int}(0)
 
-@inline function _count_eta_clamp(clipped::Bool)
-    clipped && (_SEMQUAD_ETA_CLAMP[] += 1)
-    _SEMQUAD_ETA_CALLS[] += 1
+@inline function _count_eta_clamp(clipped::Bool, ctx=current_context())
+    clipped && Threads.atomic_add!(ctx.eta_clamp, 1)
+    Threads.atomic_add!(ctx.eta_calls, 1)
     return nothing
 end

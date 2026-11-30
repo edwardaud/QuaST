@@ -246,4 +246,10 @@ using QuaST
     # Stage U3: standard VTU / PVD / HDF5+XDMF export and declarative stdlib
     # TOML parameter cards (G301)
     include("t_g301_vtk_xdmf_toml.jl")
+    # Stage U4-A: reentrant SolverContext isolating all 59 mutable globals +
+    # concurrent multi-threaded simulations & UPG-014/015 threading fixes (G302)
+    include("t_g302_solver_context_reentrant.jl")
+    # Stage U4-B: external published literature benchmarks (King et al. 2010
+    # TALA/ALA, Davies et al. 2022 Case 2.3, van Keken et al. 1997 Cases 1a/1b) (G303)
+    include("t_g303_external_benchmarks.jl")
 end

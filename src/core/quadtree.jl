@@ -697,11 +697,16 @@ without testing physical coordinate intervals).  Used by
 `face_pairs(qt, geom)` for all non-box geometries.
 """
 function face_pairs_logical(qt::Quadtree)
+    ctx = current_context()
     key = _logical_face_pair_key(qt)
-    cached = get(LOGICAL_FACE_PAIR_CACHE, key, nothing)
+    cached = lock(ctx.logical_face_lock) do
+        get(ctx.logical_face_pair_cache, key, nothing)
+    end
     cached === nothing || return cached
     out = _build_face_pairs_logical(qt)
-    LOGICAL_FACE_PAIR_CACHE[key] = out
+    lock(ctx.logical_face_lock) do
+        ctx.logical_face_pair_cache[key] = out
+    end
     return out
 end
 

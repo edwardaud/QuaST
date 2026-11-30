@@ -245,7 +245,8 @@ function _semquad_assemble_energy_blocks_box(nt::Int, cfg::SemQuadEnergyCfg,
     n = sq.p + 1
     nv = n * n
     nleaf = length(sq.leaves)
-    _SEMQUAD_ENERGY_BUF_USED[] = 0
+    ctx = current_context()
+    ctx.energy_buf_used[] = 0
     # EV quadrature data: `make_fedata(p, p)` ran once per *leaf* inside
     # `semquad_ev_cell_stats` (a GLL Newton iteration + a Gauss-Legendre
     # `eigen` + 6 matrices per leaf, 57.8 MB and 44 ms per assembly on the
@@ -280,9 +281,11 @@ function _semquad_assemble_energy_blocks_box(nt::Int, cfg::SemQuadEnergyCfg,
         off += cnt
         bufs[t] = _semquad_energy_buf(cnt, nv, sq.N)
     end
-    Threads.@threads :static for t in 1:nt
-        _semquad_assemble_energy_block!(bufs[t], cfg, sq, sq.leaves, los[t],
-                                        his[t], fd, leaves, fd_ev, d2tab)
+    Threads.@threads for t in 1:nt
+        _with_ctx_if_custom(ctx) do
+            _semquad_assemble_energy_block!(bufs[t], cfg, sq, sq.leaves, los[t],
+                                            his[t], fd, leaves, fd_ev, d2tab)
+        end
     end
     F = zeros(Float64, sq.N)
     for t in 1:nt

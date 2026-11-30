@@ -500,12 +500,16 @@ a volume table).
 function _mapped_face_metric(g::AbstractGeometry, lay, lf::NTuple{3,Int},
                              side::Symbol, qs::Vector{Float64})
     t = _geom_cache_nq(g, lay, length(qs))
-    slot = get(t.fm, (side, length(qs)), nothing)
-    if slot === nothing || slot[1] != qs
-        _ensure_face_metrics!(t, side, qs)
-        slot = t.fm[(side, length(qs))]
+    key = (side, length(qs))
+    ctx = current_context()
+    slot = lock(ctx.geom_lock) do
+        get(t.fm, key, nothing)
     end
-    fms = slot[2]
+    fms = if slot === nothing || slot[1] != qs
+        _ensure_face_metrics!(t, side, qs)
+    else
+        slot[2]
+    end
     return fms[t.index[lf]]
 end
 
@@ -791,10 +795,13 @@ identity, so correctness never depends on calling it (invalidation rule in the
 section header).  It returns the number of entries dropped.
 """
 function empty_semquad_geometry_cache!()
-    n = length(SEMQUAD_GEOM_CACHE)
-    empty!(SEMQUAD_GEOM_CACHE)
-    SEMQUAD_GEOM_CACHE_LAST[] = nothing
-    return n
+    ctx = current_context()
+    return lock(ctx.geom_lock) do
+        n = length(ctx.geom_cache)
+        empty!(ctx.geom_cache)
+        ctx.geom_cache_last[] = nothing
+        return n
+    end
 end
 
 """
@@ -805,16 +812,19 @@ the leaf-metric / curvature / face tables built, and the total cached leaf
 records.  Read-only; never allocates on the production path.
 """
 function semquad_geometry_cache_stats()
-    n = length(SEMQUAD_GEOM_CACHE)
-    nlm = 0; nmc = 0; nfm = 0; nleaf = 0
-    for (_, e) in SEMQUAD_GEOM_CACHE
-        e.lm === nothing || (nlm += 1)
-        e.mc === nothing || (nmc += 1)
-        nfm += length(e.fm)
-        nleaf += length(e.leaves)
+    ctx = current_context()
+    return lock(ctx.geom_lock) do
+        n = length(ctx.geom_cache)
+        nlm = 0; nmc = 0; nfm = 0; nleaf = 0
+        for (_, e) in ctx.geom_cache
+            e.lm === nothing || (nlm += 1)
+            e.mc === nothing || (nmc += 1)
+            nfm += length(e.fm)
+            nleaf += length(e.leaves)
+        end
+        return (entries=n, metric_tables=nlm, curvature_tables=nmc,
+                face_tables=nfm, leaves=nleaf)
     end
-    return (entries=n, metric_tables=nlm, curvature_tables=nmc,
-            face_tables=nfm, leaves=nleaf)
 end
 
 # Degree of the space the layout belongs to: a `SemQuad` has `p`, a bare
@@ -827,31 +837,34 @@ end
 end
 
 @inline function _geom_cache_nq(g::AbstractGeometry, lay, nq::Int)
-    t = SEMQUAD_GEOM_CACHE_LAST[]
+    ctx = current_context()
+    t = ctx.geom_cache_last[]
     if t isa GeometryCacheEntry && t.geom === g && t.lay === lay && t.nq == nq
         return t::GeometryCacheEntry
     end
-    return _geom_cache_slow(g, lay, nq)
+    return _geom_cache_slow(ctx, g, lay, nq)
 end
 
-function _geom_cache_slow(g::AbstractGeometry, lay, nq::Int)
+function _geom_cache_slow(ctx, g::AbstractGeometry, lay, nq::Int)
     key = GeometryCacheKey(geometry_stamp(g), _leafset_hash(lay.leaves),
                            length(lay.leaves), lay.nx0, lay.ny0,
                            Float64(lay.Lx), _layout_p(lay), nq)
-    t = get(SEMQUAD_GEOM_CACHE, key, nothing)
-    if t === nothing
-        leaves = sort(collect(lay.leaves))
-        index = Dict{NTuple{3,Int},Int}()
-        sizehint!(index, length(leaves))
-        @inbounds for (li, lf) in enumerate(leaves)
-            index[lf] = li
+    return lock(ctx.geom_lock) do
+        t = get(ctx.geom_cache, key, nothing)
+        if t === nothing
+            leaves = sort(collect(lay.leaves))
+            index = Dict{NTuple{3,Int},Int}()
+            sizehint!(index, length(leaves))
+            @inbounds for (li, lf) in enumerate(leaves)
+                index[lf] = li
+            end
+            t = GeometryCacheEntry(key, g, lay, leaves, index, nq, nothing,
+                                   nothing, Dict{Tuple{Symbol,Int},Any}())
+            ctx.geom_cache[key] = t
         end
-        t = GeometryCacheEntry(key, g, lay, leaves, index, nq, nothing,
-                               nothing, Dict{Tuple{Symbol,Int},Any}())
-        SEMQUAD_GEOM_CACHE[key] = t
+        ctx.geom_cache_last[] = t
+        return t::GeometryCacheEntry
     end
-    SEMQUAD_GEOM_CACHE_LAST[] = t
-    return t::GeometryCacheEntry
 end
 
 # A rule of `nq` points; the metric build only reads `nq` and `gl_x` (the same
@@ -859,36 +872,53 @@ end
 _geom_rule(nq::Int) = make_fedata(2, 2; nq=nq)
 
 function _ensure_leaf_metrics!(t::GeometryCacheEntry)
-    t.lm === nothing || return t.lm
-    fd = _geom_rule(t.nq)
-    lm = Vector{MappedLeafMetric}(undef, length(t.leaves))
-    @inbounds for li in eachindex(t.leaves)
-        lm[li] = _build_mapped_leaf_metric(t.geom, t.lay, t.leaves[li], fd)
+    lm0 = t.lm
+    lm0 === nothing || return lm0
+    ctx = current_context()
+    return lock(ctx.geom_lock) do
+        t.lm === nothing || return t.lm
+        fd = _geom_rule(t.nq)
+        lm = Vector{MappedLeafMetric}(undef, length(t.leaves))
+        @inbounds for li in eachindex(t.leaves)
+            lm[li] = _build_mapped_leaf_metric(t.geom, t.lay, t.leaves[li], fd)
+        end
+        t.lm = lm
+        return lm
     end
-    t.lm = lm
-    return lm
 end
 
 function _ensure_map_curvatures!(t::GeometryCacheEntry)
-    t.mc === nothing || return t.mc
-    fd = _geom_rule(t.nq)
-    mc = Vector{MappedMapCurvature}(undef, length(t.leaves))
-    @inbounds for li in eachindex(t.leaves)
-        mc[li] = _build_mapped_map_curvature(t.geom, t.lay, t.leaves[li], fd)
+    mc0 = t.mc
+    mc0 === nothing || return mc0
+    ctx = current_context()
+    return lock(ctx.geom_lock) do
+        t.mc === nothing || return t.mc
+        fd = _geom_rule(t.nq)
+        mc = Vector{MappedMapCurvature}(undef, length(t.leaves))
+        @inbounds for li in eachindex(t.leaves)
+            mc[li] = _build_mapped_map_curvature(t.geom, t.lay, t.leaves[li], fd)
+        end
+        t.mc = mc
+        return mc
     end
-    t.mc = mc
-    return mc
 end
 
 function _ensure_face_metrics!(t::GeometryCacheEntry, side::Symbol,
                                qs::Vector{Float64})
-    key = (side, length(qs))
-    fms = Vector{MappedFaceMetric}(undef, length(t.leaves))
-    @inbounds for li in eachindex(t.leaves)
-        fms[li] = _build_mapped_face_metric(t.geom, t.lay, t.leaves[li], side, qs)
+    ctx = current_context()
+    return lock(ctx.geom_lock) do
+        key = (side, length(qs))
+        slot = get(t.fm, key, nothing)
+        if slot !== nothing && slot[1] == qs
+            return slot[2]
+        end
+        fms = Vector{MappedFaceMetric}(undef, length(t.leaves))
+        @inbounds for li in eachindex(t.leaves)
+            fms[li] = _build_mapped_face_metric(t.geom, t.lay, t.leaves[li], side, qs)
+        end
+        t.fm[key] = (copy(qs), fms)
+        return fms
     end
-    t.fm[key] = (copy(qs), fms)
-    return fms
 end
 
 # ---------------------------------------------------------------------------

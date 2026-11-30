@@ -291,13 +291,14 @@ operation, as before.
 """
 function semquad_kop(ss::SemStokes, qt::Quadtree; deviatoric::Bool=false)
     key = _semquad_kop_key(ss, qt, deviatoric)
-    if haskey(SEMQUAD_KOP_CACHE, key)
-        return SEMQUAD_KOP_CACHE[key]::AnySemQuadKOp
+    cache = current_context().kop_cache
+    if haskey(cache, key)
+        return cache[key]::AnySemQuadKOp
     end
     op = ss.su.geom isa CartesianBox ?
          _semquad_kop_box(ss, qt, deviatoric) :
          _semquad_kop_mapped(ss, qt, deviatoric)
-    SEMQUAD_KOP_CACHE[key] = op
+    cache[key] = op
     return op
 end
 
@@ -739,7 +740,7 @@ function _semquad_kn_blk_core!(out::Union{Vector{Float64},Nothing},
     # `Float64`s, so the result is bitwise (G225).  `SEMQUAD_MG_ETA_LANES =
     # false` picks the gather form for the A/B; a plain `Vector` field has no
     # table and always takes it.
-    if etav isa SemQuadEtaLane && SEMQUAD_MG_ETA_LANES[]
+    if etav isa SemQuadEtaLane && current_context().mg_eta_lanes[]
         return _semquad_kn_blk_body!(out, elx, elz, op, etav.lane, v, scr,
                                      lo, hi, nbmax, Val(N), Val(STORE),
                                      Val(true))
@@ -954,7 +955,7 @@ function _semquad_kn_blk_mapped_core!(out::Union{Vector{Float64},Nothing},
                                       scr::SemQuadKScratch, lo::Int, hi::Int,
                                       nbmax::Int, ::Val{N},
                                       ::Val{STORE}) where {N,STORE}
-    if etav isa SemQuadEtaLane && SEMQUAD_MG_ETA_LANES[]
+    if etav isa SemQuadEtaLane && current_context().mg_eta_lanes[]
         return _semquad_kn_blk_mapped_body!(out, elx, elz, op, etav.lane, v,
                                             scr, lo, hi, nbmax, Val(N),
                                             Val(STORE), Val(true))
@@ -1106,8 +1107,9 @@ function _semquad_td_run!(f::F, nt::Int, nchunks::Int) where {F}
         end
         return nothing
     end
-    SEMQUAD_MG_FORKS[] += 1
-    SEMQUAD_MG_FORK_TASKS[] += nt
+    ctx = current_context()
+    ctx.mg_forks[] += 1
+    ctx.mg_fork_tasks[] += nt
     counter = Threads.Atomic{Int}(0)
     Threads.@sync for _ in 1:nt
         Threads.@spawn begin

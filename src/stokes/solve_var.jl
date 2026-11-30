@@ -378,23 +378,24 @@ function solve_semquad_stokes_var(ss::SemStokes, qt::Quadtree,
     end
     # Reset the selector record so a throw *before* the resolution (argument
     # validation) cannot be mistaken for an MG failure of this solve.
-    LAST_SEMSTOKES_AUTO_CHOICE[] = _SEMSTOKES_AUTO_CHOICE_NONE
+    ctx = current_context()
+    ctx.last_auto_choice[] = _SEMSTOKES_AUTO_CHOICE_NONE
     res = try
         _solve_semquad_stokes_var_core(ss, qt, eta_fun, fx, fz, uDx, uDz; core...)
     catch err
         err isa InterruptException && rethrow()
-        ch = LAST_SEMSTOKES_AUTO_CHOICE[]
+        ch = ctx.last_auto_choice[]
         ch.choice === :mg || rethrow()
         return _solve_semquad_stokes_var_fallback(
             ss, qt, eta_fun, fx, fz, uDx, uDz, core, ch,
             "the MG solve threw $(typeof(err)): $(sprint(showerror, err))")
     end
     get(core, :assemble_only, false) !== false && return res
-    ch = LAST_SEMSTOKES_AUTO_CHOICE[]
-    if ch.choice === :mg && !(LAST_SEMSTOKES_RESIDUAL[] <= ftol)  # also NaN
+    ch = ctx.last_auto_choice[]
+    if ch.choice === :mg && !(ctx.last_residual[] <= ftol)  # also NaN
         return _solve_semquad_stokes_var_fallback(
             ss, qt, eta_fun, fx, fz, uDx, uDz, core, ch,
-            @sprintf("true residual %.3e > auto_fallback_tol %.1e (saddle_dofs=%d, contrast=%.4g)", LAST_SEMSTOKES_RESIDUAL[],
+            @sprintf("true residual %.3e > auto_fallback_tol %.1e (saddle_dofs=%d, contrast=%.4g)", ctx.last_residual[],
                      ftol, ch.saddle_dofs, ch.contrast))
     end
     return res
