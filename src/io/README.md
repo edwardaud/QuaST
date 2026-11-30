@@ -11,7 +11,7 @@ frames and `history.csv` are written by the case scripts, not here.
 
 | File | Lines | Responsibility |
 |---|---:|---|
-| `checkpoint.jl` | 501 | `CHECKPOINT_FORMAT_VERSION`, `save_semquad_state`/`load_semquad_state`: the schema-versioned HDF5 state and its validating reader. |
+| `checkpoint.jl` | 512 | `CHECKPOINT_FORMAT_VERSION`, `save_semquad_state`/`load_semquad_state`: the schema-versioned HDF5 state and its validating reader. |
 | `checkpoint_config.jl` | 24 | Canonical `key=value` spelling of run settings and the parser of the stored `config` string. |
 | `checkpoint_cooldown.jl` | 63 | Deterministic (sorted `4 x n` Int64 matrix) datasets for the balanced-cycle cooldown, and their validating reader. |
 | `checkpoint_tree.jl` | 58 | Validates the stored leaf table and rebuilds the `Quadtree` a checkpoint describes. |

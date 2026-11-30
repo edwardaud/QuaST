@@ -13,21 +13,21 @@ AMR policy live in the other folders.
 |---|---:|---|
 | `constraints.jl` | 218 | Hanging-node constraint matrix `C` and the affine-constraint builder (`_affine_constraint`, with fixed dofs and offsets) shared by the solves and the energy/weakening steps. |
 | `eval.jl` | 310 | Point evaluation of a quadtree SEM field (leaf search) and the reference-space evaluate/gradient primitives, with a reusable Lagrange workspace. |
-| `fe.jl` | 42 | `FEData`: GLL nodes for the nodal basis, Gauss–Legendre points for quadrature, and the 1-D Lagrange tables at those points. |
+| `fe.jl` | 58 | `FEData`: GLL nodes for the nodal basis, Gauss–Legendre points for quadrature, and the 1-D Lagrange tables at those points. |
 | `geometry_map.jl` | 312 | Global logical coordinates, the point map/inverse/Jacobian and leaf location (`global_logical`, `leaf_ref`, `locate_leaf*`, `logical_map`, `element_*`). |
-| `geometry_measures.jl` | 450 | Physical height/depth/gradient/Laplacian/gravity, the physical leaf and boundary measures and normal sizes, and the wall-node helpers. |
-| `geometry_metrics.jl` | 874 | Leaf and face metrics, the quadrature-loop accessors, map curvature, and the metric cache (`SEMQUAD_GEOM_CACHE`) keyed by `geometry_stamp`. |
+| `geometry_measures.jl` | 490 | Physical height/depth/gradient/Laplacian/gravity, the physical leaf and boundary measures and normal sizes, and the wall-node helpers. |
+| `geometry_metrics.jl` | 894 | Leaf and face metrics, the quadrature-loop accessors, map curvature, and the metric cache (`SEMQUAD_GEOM_CACHE`) keyed by `geometry_stamp`. |
 | `geometry_polar_annulus.jl` | 409 | `PolarAnnulus`: the annular map, its inverse/Jacobian/Hessian, radial height and gravity, circle boundaries, canonical identity and the inference-budget block. |
-| `geometry_topology.jl` | 162 | The logical boundary registry (`LogicalBoundary`, `boundaries`), perimeters, and the tree/geometry seam check `check_seam_compat`. |
-| `geometry_types.jl` | 184 | `AbstractGeometry`, the `CartesianBox`/`AffineBox`/`CurvedBox` types and their canonical identity (`geometry_identity`, `geometry_name`). |
-| `gll.jl` | 286 | GLL nodes and weights, the Legendre recurrence, the barycentric Lagrange basis and derivatives, and the Gauss–Legendre rule. |
+| `geometry_topology.jl` | 161 | The logical boundary registry (`LogicalBoundary`, `boundaries`), perimeters, and the tree/geometry seam check `check_seam_compat`. |
+| `geometry_types.jl` | 190 | `AbstractGeometry`, the `CartesianBox`/`AffineBox`/`CurvedBox` types and their canonical identity (`geometry_identity`, `geometry_name`). |
+| `gll.jl` | 299 | GLL nodes and weights, the Legendre recurrence, the barycentric Lagrange basis and derivatives, and the Gauss–Legendre rule. |
 | `guards.jl` | 124 | Named, allocation-free finite/positive input guards for the assembly and driver entry points. |
 | `parallel.jl` | 56 | Thread-count resolution and deterministic per-block buffer concatenation for the threaded leaf assemblies. |
 | `poisson.jl` | 111 | Verification-only SIPG/Nitsche Poisson assembler and its constrained solve. |
-| `quadtree.jl` | 769 | The leaf type and split/merge primitives, neighbour and face-pair queries with their caches, and the wall-graded builder. |
+| `quadtree.jl` | 777 | The leaf type and split/merge primitives, neighbour and face-pair queries with their caches, and the wall-graded builder. |
 | `quadtree_balance.jl` | 502 | The 2:1 balancer `balance!`, the local `LocalBalance` worklist, and the x-mirror closure (`mirror_close!`, `LAST_MIRROR_CLOSE`). |
 | `quadtree_table.jl` | 349 | Maintenance and queries of the flat face table that answers the quadtree topology requests. |
-| `semquad.jl` | 226 | `SemQuad`: the continuous `Q_p` space and its constructor, the mass matrix and the velocity-mass assembly. |
+| `semquad.jl` | 240 | `SemQuad`: the continuous `Q_p` space and its constructor, the mass matrix and the velocity-mass assembly. |
 | `transfer.jl` | 217 | Nodal restriction and L2 projection between quadtree SEM meshes, box and mapped. |
 | `wall_strip.jl` | 77 | Physical wall-strip predicates (`_amr_wall_leaf`, `_amr_center_height`, `_amr_in_wall_strip`) used by the AMR wall policy, box and mapped. |
 

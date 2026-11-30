@@ -8,8 +8,8 @@ parameter reference are in the [guide](en/guide.md).
 
 `src/` is one Julia module. `src/QuaST.jl` fixes the include order and the
 export list; every other file is included by it. The eight folders hold 112
-Julia files and 32 141 lines; with `QuaST.jl` (288 lines) the module is 113
-files and 32 429 lines after the layout refactor (the numbers below are
+Julia files and 32 656 lines; with `QuaST.jl` (442 lines) the module is 113
+files and 33 098 lines (the numbers below are exact
 `wc -l`), and `QuaST.jl` is the 113th file. The discrete objects are
 Taylor–Hood `p`/`p - 1` pairs on Gauss–Legendre–Lobatto nodes, integrated with
 Gauss–Legendre quadrature at `p + 2` points per direction and no mass lumping;
@@ -45,14 +45,14 @@ folder can feed more than one layer: `stokes/` and `physics/` feed two layers,
 
 | Folder | Files | Lines | Layers | What belongs there |
 |---|---:|---:|---|---|
-| `core/` | 19 | 5 678 | 1, geometry, one verification operator | GLL/quadrature, `FEData`, guards, quadtree + face table + balancer, the six geometry files, wall-strip predicates, `SemQuad`/mass/constraints, evaluation, transfer, threading, Poisson verification |
-| `physics/` | 30 | 5 639 | 5, plus energy discretization and the annular geometry/base state | `Params` (types/validation/base), `EOS` profile/refstate, constitutive/η/plastic/weak-zone laws, phases/latent, energy assembly/kernels/step/BC/JVP, entropy viscosity, Maxwell kernels/reports, weakening, phase buoyancy, `annulus_base.jl` |
-| `stokes/` | 18 | 7 937 | 3 and 4 | `SemStokes`, reference/leaf assembly, variable assembly, boundary loads, velocity BC, wall rows, rotation gauge, matrix-free operator/applies, Jacobi diagonal, direct solve, Krylov, selector, solve paths |
-| `mg/` | 9 | 3 334 | 4 | Hierarchy model and transfer construction, level cache, operator build, V-cycle, pressure block, BFBT diagonal, S1 inner solve, saddle orchestration |
-| `amr/` | 10 | 2 264 | 3 (indicator) and 6 (policy) | Gradient-jump indicator, leaf primitives, hard budget, coarsening gate/plan, cooldown, cap-aware fallback, balanced cycle, AMR pass, wall refinement |
-| `driver/` | 16 | 5 222 | 6 | Public API, buoyancy load, step control, time loop, Picard/Newton steps, strain-rate/Maxwell state and reports, restart guard, diagnostics row, run diagnostics, AMR step |
-| `io/` | 4 | 468 | 6 | HDF5 checkpoint, config codec, cooldown datasets, tree rebuild |
-| `diagnostics/` | 6 | 1 599 | 6 | Nusselt/wall flux, flow/volume, energy budget, exact residual, level statistics, consistent boundary flux |
+| `core/` | 19 | 5 794 | 1, geometry, one verification operator | GLL/quadrature, `FEData`, guards, quadtree + face table + balancer, the six geometry files, wall-strip predicates, `SemQuad`/mass/constraints, evaluation, transfer, threading, Poisson verification |
+| `physics/` | 30 | 5 655 | 5, plus energy discretization and the annular geometry/base state | `Params` (types/validation/base), `EOS` profile/refstate, constitutive/η/plastic/weak-zone laws, phases/latent, energy assembly/kernels/step/BC/JVP, entropy viscosity, Maxwell kernels/reports, weakening, phase buoyancy, `annulus_base.jl` |
+| `stokes/` | 18 | 8 051 | 3 and 4 | `SemStokes`, reference/leaf assembly, variable assembly, boundary loads, velocity BC, wall rows, rotation gauge, matrix-free operator/applies, Jacobi diagonal, direct solve, Krylov, selector, solve paths |
+| `mg/` | 9 | 3 398 | 4 | Hierarchy model and transfer construction, level cache, operator build, V-cycle, pressure block, BFBT diagonal, S1 inner solve, saddle orchestration |
+| `amr/` | 10 | 2 272 | 3 (indicator) and 6 (policy) | Gradient-jump indicator, leaf primitives, hard budget, coarsening gate/plan, cooldown, cap-aware fallback, balanced cycle, AMR pass, wall refinement |
+| `driver/` | 16 | 5 231 | 6 | Public API, buoyancy load, step control, time loop, Picard/Newton steps, strain-rate/Maxwell state and reports, restart guard, diagnostics row, run diagnostics, AMR step |
+| `io/` | 4 | 657 | 6 | HDF5 checkpoint, config codec, cooldown datasets, tree rebuild |
+| `diagnostics/` | 6 | 1 598 | 6 | Nusselt/wall flux, flow/volume, energy budget, exact residual, level statistics, consistent boundary flux |
 
 Outside the module are the `examples/` cards, the `test/` gates and runner,
 the `benchmarks/` timings and archived records, the `scripts/` campaign and

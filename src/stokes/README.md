@@ -16,17 +16,17 @@ machinery are in `mg/`.
 | `assembly_var.jl` | 709 | Leaf-parallel variable-viscosity assembly with a deterministic per-block COO merge. |
 | `boundary_loads.jl` | 435 | Prescribed `wall_t`/`wall_tn` tractions as boundary-face RHS loads, with their direct-call validators. |
 | `diag.jl` | 384 | Element and reduced Jacobi diagonals, leaf stiffness and the dense coarse operator the MG hierarchy needs. |
-| `direct.jl` | 428 | Sparse direct saddle solve: stale-factor cache, scaling, shift ladder and iterative refinement. |
+| `direct.jl` | 453 | Sparse direct saddle solve: stale-factor cache, scaling, shift ladder and iterative refinement. |
 | `kop.jl` | 1123 | The matrix-free velocity stiffness: operator types (box/mapped), the cached operator build with sampled eta, and the leaf/block kernels. |
 | `krylov.jl` | 242 | Restarted GMRES and flexible GMRES with optional right preconditioning and a reusable workspace. |
 | `operators.jl` | 369 | The quadrature divergence matrix `B` (density and `rho_multiplier` aware) and the compressibility block `Pcm`. |
 | `rotation_gauge.jl` | 140 | Angular-momentum projection onto the rigid-rotation mode and the torque-balance load check. |
-| `selector.jl` | 303 | The `linear=:auto` rule, its constants and thread cap, and the viscosity-contrast sampler. |
-| `solve_const.jl` | 282 | The legacy constant-viscosity reference-matrix solve and `semstokes_eval`; box only. |
+| `selector.jl` | 309 | The `linear=:auto` rule, its constants and thread cap, and the viscosity-contrast sampler. |
+| `solve_const.jl` | 288 | The legacy constant-viscosity reference-matrix solve and `semstokes_eval`; box only. |
 | `solve_var.jl` | 403 | Public variable-viscosity entry `solve_semquad_stokes_var`: resolves `:auto` and calls the core solve. |
 | `solve_var_core.jl` | 951 | The body of every linear path: assembly glue, MG wiring, direct/MG branches and the acceptance test. |
 | `solve_var_fallback.jl` | 25 | The `:auto` safety net that redoes an unacceptable MG solve with the direct path. |
-| `state.jl` | 97 | `SemStokes` (Q_p velocity, Q_{p-1} pressure) and the `LAST_SEMSTOKES_*` out-parameter records. |
+| `state.jl` | 174 | `SemStokes` (Q_p velocity, Q_{p-1} pressure) and the `LAST_SEMSTOKES_*` out-parameter records. |
 | `velocity_bc.jl` | 472 | Wall-index map, normal-flux check, rigid-mode well-posedness, fixed-DOF lifting and the composed `_semquad_velocity_boundary` barrier. |
 | `wall_constraints.jl` | 564 | Curved-wall linear rows for `:free`/`:rigid`/`:open`, hanging-node merge, the no-wall sentinel and the rigid-mode nullspace. |
 

@@ -2,8 +2,8 @@
 
 One Julia module. `QuaST.jl` fixes the include order and the export list, every
 other file is loaded by it, and nothing under `src/` runs on its own. The tree
-is eight folders holding 112 files plus `QuaST.jl` (288 lines): 113 files and
-32 429 lines. The six layers below say what may call what; the folders group
+is eight folders holding 112 files plus `QuaST.jl` (442 lines): 113 files and
+33 098 lines. The six layers below say what may call what; the folders group
 the files by the object they act on. Read
 [architecture](../docs/architecture.md) for the include order, the dependency
 rules and the path of one time step.
@@ -23,14 +23,14 @@ rules and the path of one time step.
 
 | Folder | Files | Lines | Read it for |
 |---|---:|---:|---|
-| [core/](core/README.md) | 19 | 5 678 | quadrature, quadtree, geometry, the `Q_p` space and constraints |
-| [physics/](physics/README.md) | 30 | 5 639 | parameter card, material laws, energy operators, the Maxwell update |
-| [stokes/](stokes/README.md) | 18 | 7 937 | Taylor–Hood assembly, matrix-free operator, boundary rows, solves |
-| [mg/](mg/README.md) | 9 | 3 334 | multigrid hierarchy, V-cycle, pressure preconditioner, saddle Krylov |
-| [amr/](amr/README.md) | 10 | 2 264 | gradient-jump indicator and the balanced adaptivity policy |
-| [driver/](driver/README.md) | 16 | 5 222 | time loop, Picard/Newton, restart guard, public API |
-| [io/](io/README.md) | 4 | 468 | HDF5 checkpoint and restart |
-| [diagnostics/](diagnostics/README.md) | 6 | 1 599 | Nusselt, flow/volume, energy budget, exact residual, boundary flux |
+| [core/](core/README.md) | 19 | 5 794 | quadrature, quadtree, geometry, the `Q_p` space and constraints |
+| [physics/](physics/README.md) | 30 | 5 655 | parameter card, material laws, energy operators, the Maxwell update |
+| [stokes/](stokes/README.md) | 18 | 8 051 | Taylor–Hood assembly, matrix-free operator, boundary rows, solves |
+| [mg/](mg/README.md) | 9 | 3 398 | multigrid hierarchy, V-cycle, pressure preconditioner, saddle Krylov |
+| [amr/](amr/README.md) | 10 | 2 272 | gradient-jump indicator and the balanced adaptivity policy |
+| [driver/](driver/README.md) | 16 | 5 231 | time loop, Picard/Newton, restart guard, public API |
+| [io/](io/README.md) | 4 | 657 | HDF5 checkpoint and restart |
+| [diagnostics/](diagnostics/README.md) | 6 | 1 598 | Nusselt, flow/volume, energy budget, exact residual, boundary flux |
 
 ## Notes
 

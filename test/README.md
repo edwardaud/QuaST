@@ -9,14 +9,13 @@ line in one process.
 
 ## Recorded run
 
-Recorded full-suite totals: **146 217 total / 146 215 passed / 0 failed / 2 broken**, 34 m 42.5 s on 8 threads, on 2026-11-29.
+Recorded full-suite totals: **147 364 total / 147 362 passed / 0 failed / 2 broken**, 28 m 51.6 s on 8 threads, on 2026-11-30.
 
 This is the canonical (non-superseded) record of a full-suite run; the public pages link here
 for the full record. The tree has 217 gate files
-and `runtests.jl` includes each of them exactly once (G297–G298 were added after
-the 2026-11-29 full-suite record above and are pending the next full-suite refresh).
+and `runtests.jl` includes each of them exactly once.
 The run's log is untracked
-on the machine that produced it: `out_julia/annulus_realistic/full_suite_docs_final.log`
+on the machine that produced it: `out_julia/annulus_realistic/full_suite_hardening_final.log`
 (the `out_julia/` tree is git-ignored), so it is not part of the repository.
 
 `scripts/check_counts.jl` (run by hand, not part of the suite) checks the

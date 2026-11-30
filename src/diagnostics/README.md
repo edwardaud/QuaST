@@ -10,7 +10,7 @@ physical height. None of these changes the state; the driver assembles the
 
 | File | Lines | Responsibility |
 |---|---:|---|
-| `budget.jl` | 525 | Work/dissipation and the heat budget including latent and adiabatic terms, box and mapped. |
+| `budget.jl` | 524 | Work/dissipation and the heat budget including latent and adiabatic terms, box and mapped. |
 | `exact_residual.jl` | 123 | The exact constrained residual of the energy solve and the mapped base-curvature integral it subtracts. |
 | `flow.jl` | 367 | Base-state advection, theta^2 div u, max divergence, surface velocity, Vrms and mean temperature, box and mapped. |
 | `flux.jl` | 231 | Consistent boundary flux (CBF) of the temperature equation and the CBF Nusselt number. |

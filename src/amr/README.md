@@ -11,7 +11,7 @@ assembles no operator, and the in-loop entry point `_amr_step!` lives in
 
 | File | Lines | Responsibility |
 |---|---:|---|
-| `amr_pass.jl` | 341 | `semquad_amr_passes!`: one adaptive pass (indicator, Dörfler marking, coarsening/wall rule/balance, transfer) and the `LAST_AMR_STATS` record. |
+| `amr_pass.jl` | 349 | `semquad_amr_passes!`: one adaptive pass (indicator, Dörfler marking, coarsening/wall rule/balance, transfer) and the `LAST_AMR_STATS` record. |
 | `budget.jl` | 261 | `semquad_enforce_leaf_budget!`: merges legal low-error quartets down to `max_leaves` and records `LAST_BUDGET_PASS`. |
 | `cap_fallback.jl` | 123 | Opt-in max-level Dörfler fallback: a pure marking transform for when the marked prefix sits entirely at the level cap. |
 | `coarsen_gate.jl` | 89 | The 2:1-aware merge gate (`_coarsening_allowed`, `_merge_allowed`). |

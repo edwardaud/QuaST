@@ -14,9 +14,9 @@ factorisation of the fine saddle.
 |---|---:|---|
 | `bfbt.jl` | 466 | Leaf-local exact BFBT pressure diagonal and the weighted mass diagonal it needs, with per-block scratch. |
 | `build.jl` | 474 | `make_semquad_mg`: the geometry-aware hierarchy cache key, per-level operator assembly and the coarsest factorisation. |
-| `hierarchy.jl` | 225 | The hierarchy data model (`SemQuadMG`, `SemQuadMGGeom`), the per-tree cache and the smoothing/V-cycle configuration. |
-| `levelcache.jl` | 265 | The topology-only per-level cache that survives an AMR cycle, its statistics and its tree-entry drop. |
-| `pressure.jl` | 469 | The cached w-BFBT pressure-block approximate inverse: mode/eta-tolerance selection, builders and the pressure-block applies. |
+| `hierarchy.jl` | 229 | The hierarchy data model (`SemQuadMG`, `SemQuadMGGeom`), the per-tree cache and the smoothing/V-cycle configuration. |
+| `levelcache.jl` | 280 | The topology-only per-level cache that survives an AMR cycle, its statistics and its tree-entry drop. |
+| `pressure.jl` | 514 | The cached w-BFBT pressure-block approximate inverse: mode/eta-tolerance selection, builders and the pressure-block applies. |
 | `s1solve.jl` | 588 | Inner `S1` solves of the pressure block: exact Cholesky, level-scheduled triangular solves, and a CG/IC path. |
 | `saddle.jl` | 175 | CG on the SPD velocity block and the flexible outer GMRES on the reduced saddle. |
 | `transfer.jl` | 227 | Coarse-tree construction, level trees, free rows and the box/mapped prolongation matrices. |

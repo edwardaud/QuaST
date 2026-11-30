@@ -12,7 +12,7 @@ of those belongs here.
 | File | Lines | Responsibility |
 |---|---:|---|
 | `annulus_base.jl` | 240 | Geometry-dispatched base state: the annular radial log/H profile, wall references, mapped base curvature, and the `:firedrake`/`:aspect` annular initial conditions. |
-| `constitutive.jl` | 458 | Viscosity bounds (`_clip_eta`) and the closed-form laws `:expT`, `:expTz`, `:arrhenius`, `:composite`, with their derivatives and the isostress inversion. |
+| `constitutive.jl` | 464 | Viscosity bounds (`_clip_eta`) and the closed-form laws `:expT`, `:expTz`, `:arrhenius`, `:composite`, with their derivatives and the isostress inversion. |
 | `energy.jl` | 134 | `solve_semquad_energy`: the BDF2/backward-Euler energy step, box and mapped. |
 | `energy_assembly.jl` | 154 | `assemble_semquad_energy`: the public entry that selects the box or mapped block assembler and builds the sparse operators. |
 | `energy_bc.jl` | 190 | Energy boundary terms: the Dirichlet lifting map and the prescribed wall-flux right-hand side, box and mapped. |
@@ -21,7 +21,7 @@ of those belongs here.
 | `energy_latent_jvp.jl` | 265 | The latent-heat directional derivative (JVP) of the energy operator for the Newton path, box and mapped. |
 | `energy_workspace.jl` | 135 | Energy-assembly workspace types (scratch, buffers, config) and the deterministic buffer pool. |
 | `entropy_viscosity.jl` | 451 | Entropy-viscosity globals, cell statistics, the EV field and the EV Nusselt number, box and mapped. |
-| `eos_profile.jl` | 197 | `SemRefProfile`: the EOS-integrated reference state (Adams–Williamson/Murnaghan) and its profile accessors. |
+| `eos_profile.jl` | 207 | `SemRefProfile`: the EOS-integrated reference state (Adams–Williamson/Murnaghan) and its profile accessors. |
 | `eta_laws.jl` | 319 | The quadtree viscosity closures `semquad_eta_at` and their analytic derivatives, the SPD factor and the pressure/chi derivative hooks. |
 | `eta_plastic.jl` | 223 | Drucker–Prager plastic branch: yield stress, plastic strain rate and the visco-plastic viscosity, plus the yield/weak predicates. |
 | `eta_weak_zone.jl` | 52 | The multiplicative weak-zone factor. |
@@ -32,12 +32,12 @@ of those belongs here.
 | `maxwell_reference.jl` | 86 | The analytic Maxwell solutions the gates converge to. |
 | `maxwell_regime.jl` | 87 | Material versus effective viscosity regime of a viscoelastic run (measurement only). |
 | `maxwell_softening.jl` | 42 | The `eta_eff` softening of a Newton viscosity factory, with its chain-rule derivatives. |
-| `params_base.jl` | 4 | `Tbar`/`dTbar`: the scalar internally heated conduction base profiles. |
+| `params_base.jl` | 17 | `Tbar`/`dTbar`: the scalar internally heated conduction base profiles. |
 | `params_types.jl` | 262 | `Params`: the parameter card type and its field-level documentation. |
 | `params_validation.jl` | 335 | The `Params` keyword constructor: defaults, all card validation and the wall-BC rules; throw order and messages are frozen. |
 | `phase.jl` | 204 | `PhaseTransition`, the phase function and its temperature/depth derivatives, and the latent coefficient. |
 | `phase_buoyancy.jl` | 76 | The phase-anomaly buoyancy load (the base state is subtracted), box and mapped. |
-| `refstate.jl` | 192 | `SemRefState` and the adiabat/rho/alpha/cp accessors, the scalar base `T` and its gradient/Laplacian, plus the mapped-curvature interface. |
+| `refstate.jl` | 210 | `SemRefState` and the adiabat/rho/alpha/cp accessors, the scalar base `T` and its gradient/Laplacian, plus the mapped-curvature interface. |
 | `revision.jl` | 87 | `PHYSICS_REVISION` (the behaviour version checked at restart) and `PHYSICS_REVISION_LOG` (structured revision history). |
 | `tosi_law.jl` | 135 | The Tosi et al. (2015) viscoplastic law and its derivatives. |
 | `weakening.jl` | 350 | Strain weakening: the advected chi field, its BDF2 step/source/JVP and the `d eta/d chi` block. |
