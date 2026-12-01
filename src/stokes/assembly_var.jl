@@ -293,6 +293,14 @@ function _semquad_assemble_block!(buf::SemQuadAsmBuf, cfg::SemQuadAsmCfg,
                 edot = sqrt(max(0.5 * (exd * exd + ezd * ezd +
                                        2.0 * exz * exz), 0.0))
                 deta_q = edot > 0.0 ? geo_coef(x, y, edot) : 0.0
+                if deviatoric
+                    tr3 = (exd + ezd) * (1.0 / 3.0)
+                    dxd = exd - tr3
+                    dzd = ezd - tr3
+                else
+                    dxd = exd
+                    dzd = ezd
+                end
                 # ASPECT `Utilities::compute_spd_factor` (stabilization): with a
                 # strongly weakening law (Drucker-Prager plastic branch has
                 # deta/dedot = -eta/edot) the geometric term can cancel the
@@ -302,15 +310,15 @@ function _semquad_assemble_block!(buf::SemQuadAsmBuf, cfg::SemQuadAsmCfg,
                 # unstabilized operator bit for bit.
                 if geo_spd_safety > 0.0 && deta_q != 0.0
                     d_a = spd_factor(etaq, deta_q, edot, exd, ezd, exz,
-                                     exd, ezd, exz; safety=geo_spd_safety)
+                                     dxd, dzd, exz; safety=geo_spd_safety)
                 else
                     d_a = 1.0
                 end
                 gc = edot > 0.0 ? d_a * deta_q / edot : 0.0
                 if gc != 0.0
                     for k in 1:nv
-                        Tux_k = exd * gx[k] + exz * gz[k]
-                        Tuz_k = ezd * gz[k] + exz * gx[k]
+                        Tux_k = dxd * gx[k] + exz * gz[k]
+                        Tuz_k = dzd * gz[k] + exz * gx[k]
                         for l in 1:nv
                             Dux_l = exd * gx[l] + exz * gz[l]
                             Duz_l = ezd * gz[l] + exz * gx[l]
@@ -324,7 +332,7 @@ function _semquad_assemble_block!(buf::SemQuadAsmBuf, cfg::SemQuadAsmCfg,
             end
             if dp_u !== nothing
                 # Pressure-derivative block: Kp_{i,a} = int 2 (deta/dp)
-                # eps(u):eps(v_i) phi_a.  The strain rate is the one that
+                # eps'(u):eps(v_i) phi_a.  The strain rate is the one that
                 # enters the viscosity, i.e. of `dp_u` at this quadrature point.
                 duxdx = 0.0; duxdy = 0.0; duzdx = 0.0; duzdy = 0.0
                 for k in 1:nv
@@ -340,14 +348,22 @@ function _semquad_assemble_block!(buf::SemQuadAsmBuf, cfg::SemQuadAsmCfg,
                 dp_p = _semquad_eval_at(sp, dp_pfield, x, y, pleaves)
                 dp_c = dp_coef(x, y, dp_edot, dp_p)
                 if dp_c != 0.0
+                    if deviatoric
+                        tr3 = (dp_exd + dp_ezd) * (1.0 / 3.0)
+                        dp_dxd = dp_exd - tr3
+                        dp_dzd = dp_ezd - tr3
+                    else
+                        dp_dxd = dp_exd
+                        dp_dzd = dp_ezd
+                    end
                     for b in 1:(q + 1), a in 1:(q + 1)
                         lp = (b - 1) * (q + 1) + a
                         psp = fd.phi_p[a, qx] * fd.phi_p[b, qy]
                         for k in 1:nv
                             Kploc[k, lp] += 2.0 * dp_c * psp *
-                                            (dp_exd * gx[k] + dp_exz * gz[k]) * w
+                                            (dp_dxd * gx[k] + dp_exz * gz[k]) * w
                             Kploc[nv + k, lp] += 2.0 * dp_c * psp *
-                                                 (dp_ezd * gz[k] + dp_exz * gx[k]) * w
+                                                 (dp_dzd * gz[k] + dp_exz * gx[k]) * w
                         end
                     end
                 end
@@ -553,17 +569,25 @@ function _semquad_assemble_block_mapped!(buf::SemQuadAsmBuf, cfg::SemQuadAsmCfg,
                 edot = sqrt(max(0.5 * (exd * exd + ezd * ezd +
                                        2.0 * exz * exz), 0.0))
                 deta_q = edot > 0.0 ? geo_coef(x, y, edot) : 0.0
+                if deviatoric
+                    tr3 = (exd + ezd) * (1.0 / 3.0)
+                    dxd = exd - tr3
+                    dzd = ezd - tr3
+                else
+                    dxd = exd
+                    dzd = ezd
+                end
                 if geo_spd_safety > 0.0 && deta_q != 0.0
                     d_a = spd_factor(etaq, deta_q, edot, exd, ezd, exz,
-                                     exd, ezd, exz; safety=geo_spd_safety)
+                                     dxd, dzd, exz; safety=geo_spd_safety)
                 else
                     d_a = 1.0
                 end
                 gc = edot > 0.0 ? d_a * deta_q / edot : 0.0
                 if gc != 0.0
                     for k in 1:nv
-                        Tux_k = exd * gx[k] + exz * gz[k]
-                        Tuz_k = ezd * gz[k] + exz * gx[k]
+                        Tux_k = dxd * gx[k] + exz * gz[k]
+                        Tuz_k = dzd * gz[k] + exz * gx[k]
                         for l in 1:nv
                             Dux_l = exd * gx[l] + exz * gz[l]
                             Duz_l = ezd * gz[l] + exz * gx[l]
@@ -594,14 +618,22 @@ function _semquad_assemble_block_mapped!(buf::SemQuadAsmBuf, cfg::SemQuadAsmCfg,
                 end
                 dp_c = dp_coef(x, y, dp_edot, dp_p)
                 if dp_c != 0.0
+                    if deviatoric
+                        tr3 = (dp_exd + dp_ezd) * (1.0 / 3.0)
+                        dp_dxd = dp_exd - tr3
+                        dp_dzd = dp_ezd - tr3
+                    else
+                        dp_dxd = dp_exd
+                        dp_dzd = dp_ezd
+                    end
                     for b in 1:(q + 1), a in 1:(q + 1)
                         lp = (b - 1) * (q + 1) + a
                         psp = fd.phi_p[a, qx] * fd.phi_p[b, qy]
                         for k in 1:nv
                             Kploc[k, lp] += 2.0 * dp_c * psp *
-                                            (dp_exd * gx[k] + dp_exz * gz[k]) * w
+                                            (dp_dxd * gx[k] + dp_exz * gz[k]) * w
                             Kploc[nv + k, lp] += 2.0 * dp_c * psp *
-                                                 (dp_ezd * gz[k] + dp_exz * gx[k]) * w
+                                                 (dp_dzd * gz[k] + dp_exz * gx[k]) * w
                         end
                     end
                 end

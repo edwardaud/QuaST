@@ -214,20 +214,24 @@ of the per-step Newton: the chi basis is the scalar
 layout is the `Kp` one with the pressure test function replaced by `phi_j`.
 """
 function assemble_semquad_deta_chi(sq::SemQuad, qt::Quadtree, coef::Function,
-                                   u::Vector{Float64})
+                                   u::Vector{Float64};
+                                   deviatoric::Bool=false)
     # Cut 3: dispatch on the stored geometry.  The box body below is the
     # historical arithmetic (no `su.geom` read inside it); the mapped method
     # evaluates the strain rate with the chain-rule basis gradients and the
     # coefficient at the mapped quadrature point.
     sq.geom isa CartesianBox &&
-        return _assemble_semquad_deta_chi_box(sq, qt, coef, u)
-    return _assemble_semquad_deta_chi_mapped(sq.geom, sq, qt, coef, u)
+        return _assemble_semquad_deta_chi_box(sq, qt, coef, u;
+                                              deviatoric=deviatoric)
+    return _assemble_semquad_deta_chi_mapped(sq.geom, sq, qt, coef, u;
+                                             deviatoric=deviatoric)
 end
 
-# Historical box body, character for character.
+# Historical box body, character for character when `deviatoric == false`.
 function _assemble_semquad_deta_chi_box(sq::SemQuad, qt::Quadtree,
                                         coef::Function,
-                                        u::Vector{Float64})
+                                        u::Vector{Float64};
+                                        deviatoric::Bool=false)
     N = sq.N
     p = sq.p
     n = p + 1
@@ -265,14 +269,20 @@ function _assemble_semquad_deta_chi_box(sq::SemQuad, qt::Quadtree,
                             0.0))
             c = coef(x, y, edot)
             c == 0.0 && continue
+            if deviatoric
+                tr3 = (exd + ezd) * (1.0 / 3.0)
+                dxd = exd - tr3; dzd = ezd - tr3
+            else
+                dxd = exd; dzd = ezd
+            end
             for j in 1:nv
                 gj = ids[j]
                 wc = 2.0 * c * w
                 for k in 1:nv
                     ph = wc * phi[j]
                     g = ids[k]
-                    push!(I, g); push!(J, gj); push!(V, ph * (exd * gx[k] + exz * gz[k]))
-                    push!(I, N + g); push!(J, gj); push!(V, ph * (ezd * gz[k] + exz * gx[k]))
+                    push!(I, g); push!(J, gj); push!(V, ph * (dxd * gx[k] + exz * gz[k]))
+                    push!(I, N + g); push!(J, gj); push!(V, ph * (dzd * gz[k] + exz * gx[k]))
                 end
             end
         end
@@ -281,12 +291,13 @@ function _assemble_semquad_deta_chi_box(sq::SemQuad, qt::Quadtree,
 end
 
 # Mapped body (cut 3): the same `(Kchi)_{i,j} = int 2 (d eta/d chi)
-# eps(u):eps(v_i) phi_j` block with the mapped quadrature measure, the
+# eps'(u):eps(v_i) phi_j` block with the mapped quadrature measure, the
 # chain-rule physical basis gradients, and the coefficient evaluated at the
 # mapped physical point.  `u` keeps the [ux; uz] layout of the velocity space.
 function _assemble_semquad_deta_chi_mapped(g::AbstractGeometry, sq::SemQuad,
                                            qt::Quadtree, coef::Function,
-                                           u::Vector{Float64})
+                                           u::Vector{Float64};
+                                           deviatoric::Bool=false)
     N = sq.N
     p = sq.p
     n = p + 1
@@ -321,14 +332,20 @@ function _assemble_semquad_deta_chi_mapped(g::AbstractGeometry, sq::SemQuad,
                             0.0))
             c = coef(x, y, edot)
             c == 0.0 && continue
+            if deviatoric
+                tr3 = (exd + ezd) * (1.0 / 3.0)
+                dxd = exd - tr3; dzd = ezd - tr3
+            else
+                dxd = exd; dzd = ezd
+            end
             for j in 1:nv
                 gj = ids[j]
                 wc = 2.0 * c * w
                 for k in 1:nv
                     ph = wc * phi[j]
                     gg = ids[k]
-                    push!(I, gg); push!(J, gj); push!(V, ph * (exd * gx[k] + exz * gz[k]))
-                    push!(I, N + gg); push!(J, gj); push!(V, ph * (ezd * gz[k] + exz * gx[k]))
+                    push!(I, gg); push!(J, gj); push!(V, ph * (dxd * gx[k] + exz * gz[k]))
+                    push!(I, N + gg); push!(J, gj); push!(V, ph * (dzd * gz[k] + exz * gx[k]))
                 end
             end
         end

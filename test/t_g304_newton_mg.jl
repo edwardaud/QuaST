@@ -313,13 +313,14 @@ using Test, QuaST, LinearAlgebra, SparseArrays
         @test norm(Cd * tha - dC_fd * tha) / max(norm(dC_fd * tha), 1.0e-30) < 1.0e-6
         @test norm(Fd - dF_fd) / max(norm(dF_fd), 1.0e-30) < 1.0e-6
 
-        # UPG-021: matrix-free Kgeo/Kp refuse deviatoric=true (matching sparse)
+        # Stage V1: matrix-free Kgeo/Kp now support deviatoric=true (3-D tr/3)
         op_dev = semquad_kop(ss, qt; deviatoric=true)
         u_dev = zeros(2 * ss.su.N)
-        @test_throws ArgumentError semquad_kgeo_data(
-            op_dev, u_dev, (x, y, ed) -> 0.0)
-        @test_throws ArgumentError QuaST._semquad_kp_data(
+        kg_dev = semquad_kgeo_data(op_dev, u_dev, (x, y, ed) -> 0.0)
+        @test !kg_dev.has_geo
+        kp_dev = QuaST._semquad_kp_data(
             op_dev, ss.sp, u_dev, zeros(ss.sp.N), (x, y, ed, p) -> 0.0)
+        @test !kp_dev.has_kp
 
         # UPG-022: CurvedBox with H != 0 keeps energy JVP strictly linear (J(0) == 0)
         gc = CurvedBox(0.1, 1.0)
@@ -345,13 +346,23 @@ using Test, QuaST, LinearAlgebra, SparseArrays
         @test all(d -> !d.fallback, SEMQUAD_PIC_DIAG[])
         @test maximum(abs, rc_nmg.theta .- rc_pic.theta) < 1.0e-7
 
-        # UPG-023: semquad_step_newton rejects non-default per-wall fields on direct call
+        # Stage V1: semquad_step_newton now supports per-wall :open directly
+        # (box mesh with an open side wall and rigid bottom wall)
+        qto = Quadtree(2; cells_x=2, cells_y=2)
+        for lf in collect(qto.leaves)
+            refine!(qto, lf)
+        end
+        balance!(qto)
+        sso = make_semstokes(qto, 2)
+        tho0 = [0.05 * sinpi(y) * cospi(x) for (x, y) in sso.su.coords]
         pr_pw = Params(Ra=1.0e3, H=0.0, eta_law=:expT, deta_T=1.0,
-                       wall_bc=(:free, :open, :free, :free))
+                       wall_bc=(:free, :open, :rigid, :free))
         mk_triv = (th, uf, pf=nothing) -> ((x, y) -> 1.0, (x, y) -> 0.0, nothing)
-        @test_throws ArgumentError semquad_step_newton(
-            ss, qt, pr_pw, copy(th0), copy(th0), zeros(ss.su.N), zeros(ss.su.N),
-            zeros(ss.sp.N), mk_triv; dt=1.0e-3, dt_prev=1.0e-3, firststep=true,
-            linear=:mg)
+        nrs_pw = semquad_step_newton(
+            sso, qto, pr_pw, copy(tho0), copy(tho0), zeros(sso.su.N),
+            zeros(sso.su.N), zeros(sso.sp.N), mk_triv; dt=1.0e-3,
+            dt_prev=1.0e-3, firststep=true, linear=:mg)
+        @test nrs_pw.converged
+        @test all(isfinite, nrs_pw.theta)
     end
 end

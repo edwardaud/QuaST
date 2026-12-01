@@ -64,12 +64,20 @@ handle it with their own eta-drift tolerance / iterative-refinement acceptance
 silently-changing input this key was missing.
 """
 function _saddle_key(qt::Quadtree, geom::AbstractGeometry, p::Int, bc::Symbol,
-                     nf::Int, nfp::Int)
+                     nf::Int, nfp::Int;
+                     wall_bc::NTuple{4,Symbol}=(:same, :same, :same, :same),
+                     nonsym_tag::UInt64=UInt64(0))
     h = hash((p, bc, nf, nfp, geometry_stamp(geom)))
     lvs = collect(qt.leaves)
     sort!(lvs)
     for lf in lvs
         h = hash(lf, h)
+    end
+    if wall_bc !== (:same, :same, :same, :same)
+        h = hash(wall_bc, h)
+    end
+    if nonsym_tag != UInt64(0)
+        h = hash(nonsym_tag, h)
     end
     return h
 end

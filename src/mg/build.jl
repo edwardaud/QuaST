@@ -360,7 +360,8 @@ function make_semquad_mg(ss::SemStokes, qt::Quadtree, p::Int, bc::Symbol,
             asm1 = solve_semquad_stokes_var(geo.sss[1], geo.qts[1], eta_fun,
                                             (x, y) -> 0.0, (x, y) -> 0.0,
                                             (x, y) -> 0.0, (x, y) -> 0.0;
-                                            bc=bc, deviatoric=deviatoric,
+                                            bc=bc, wall_bc=wall_bc,
+                                            deviatoric=deviatoric,
                                             assemble_only=true)
             A1 = SparseMatrixCSC{Float64,Int}(sparse(asm1.Kred))
             cA = cholesky(Symmetric(A1); check=false)
@@ -392,7 +393,8 @@ function make_semquad_mg(ss::SemStokes, qt::Quadtree, p::Int, bc::Symbol,
                 asm = solve_semquad_stokes_var(geo.sss[k], geo.qts[k], eta_fun,
                                                (x, y) -> 0.0, (x, y) -> 0.0,
                                                (x, y) -> 0.0, (x, y) -> 0.0;
-                                               bc=bc, deviatoric=deviatoric,
+                                               bc=bc, wall_bc=wall_bc,
+                                               deviatoric=deviatoric,
                                                assemble_only=true)
                 A[k] = SparseMatrixCSC{Float64,Int}(sparse(asm.Kred))
             end

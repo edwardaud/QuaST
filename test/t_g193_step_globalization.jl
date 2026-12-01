@@ -233,11 +233,16 @@ end
     # ---- (8) guards -------------------------------------------------------
     @test_throws ArgumentError g193_run(pr, th0; pic_mode=:newton,
                                         linear=:schur_cg)
-    # The Drucker-Prager plastic branch used to be rejected here; it is now
-    # linearised exactly (Kp block and the d eta/d chi block) and covered by
-    # t_g195/t_g196.  The guard
-    # checked here is the CBF one, which the Newton still does not linearise.
-    @test_throws ArgumentError g193_run(pr, th0; pic_mode=:newton, nu_cbf=true)
+    # Stage V1: nu_cbf is now supported on pic_mode=:newton and agrees with Picard
+    r_cbf_p = g193_run(pr, th0; maxpic=25, pic_tol=1.0e-9, pic_mode=:picard,
+                       nu_cbf=true).r
+    r_cbf_n = g193_run(pr, th0; maxpic=25, pic_tol=1.0e-9, pic_mode=:newton,
+                       nu_cbf=true).r
+    @test maximum(abs, r_cbf_n.theta .- r_cbf_p.theta) < 1.0e-7
+    @test norm(r_cbf_n.history[end] .- r_cbf_p.history[end]) /
+          max(norm(r_cbf_p.history[end]), 1.0) < 1.0e-6
+    @test maximum(abs, r_cbf_n.history[end][(end - 1):end] .-
+                       r_cbf_p.history[end][(end - 1):end]) < 1.0e-5
     @test_throws ArgumentError g193_run(pr, th0; pic_mode=:bogus)
     @test_throws ArgumentError g193_run(pr, th0; pic_reject_clamp=1.5)
     @test_throws ArgumentError g193_run(pr, th0; pic_reject_res=0.5)

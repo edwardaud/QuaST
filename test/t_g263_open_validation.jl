@@ -552,21 +552,17 @@ const G263_REF = (
     @test QuaST._wall_value_marker(prck2.wall_tn) == "none,none,none,custom"
     rm(ckpath; force=true)
 
-    # ---- (e) the per-step Newton path refuses per-wall data --------------
-    errn = try
-        run_semquad_simulation(qtck, prck, copy(thck); ckkw...,
-                               pic_mode=:newton)
-        nothing
-    catch e
-        e
-    end
-    @test errn isa ArgumentError
-    msgn = errn isa ArgumentError ? sprint(showerror, errn) : ""
-    @test occursin("pic_mode=:newton ignores", msgn)
-    @test occursin(":open", msgn)
-    @test occursin("wall_bc", msgn)
-    # the default per-wall configuration is still legal on the Newton path (the
-    # refusal is about the silently ignored data, not about Newton itself)
+    # ---- (e) Stage V1: per-step Newton now supports per-wall / :open BCs ----
+    rn_open = run_semquad_simulation(qtck, prck, copy(thck); ckkw...,
+                                     maxpic=10, pic_tol=1.0e-9,
+                                     pic_mode=:newton)
+    rp_open = run_semquad_simulation(qtck, prck, copy(thck); ckkw...,
+                                     maxpic=10, pic_tol=1.0e-9,
+                                     pic_mode=:picard)
+    @test all(isfinite, rn_open.ux)
+    @test maximum(abs, rn_open.ux .- rp_open.ux) < 1.0e-7
+    @test maximum(abs, rn_open.pv .- rp_open.pv) < 1.0e-7
+    # the default per-wall configuration remains legal on the Newton path
     prn0 = Params(Ra=0.0, H=0.0, eta_law=:expT, deta_T=1.0, bc=:free)
     rn0 = run_semquad_simulation(qtck, prn0, copy(thck); ckkw...,
                                  pic_mode=:newton)

@@ -43,7 +43,8 @@ function _semquad_jvp_ku(sq::SemQuad, q::Int, pr::Params,
     uloc = zeros(Float64, 2nv)
     outl = zeros(Float64, 2nv)
     out = zeros(Float64, 2 * N)
-    a2 = 2.0
+    a2 = pr.deviatoric ? (4.0 / 3.0) : 2.0
+    c2 = 2.0 / 3.0
     for lf in sq.leaves
         hx = leaf_hx(sq, lf[1]); hy = leaf_hy(sq, lf[1])
         x0 = lf[2] * hx; y0 = lf[3] * hy
@@ -68,12 +69,22 @@ function _semquad_jvp_ku(sq::SemQuad, q::Int, pr::Params,
             deta = deta_T_fun === nothing ? deta_dT_at(T, y, pr) :
                    deta_T_fun(x0 + 0.5 * (fd.gl_x[qx] + 1.0) * hx, y)
             etaq = deta * dTq
-            for k in 1:nv, l in 1:nv
-                Kloc[k, l] += etaq * (a2 * gx[k] * gx[l] + gz[k] * gz[l]) * w
-                Kloc[nv + k, nv + l] += etaq * (a2 * gz[k] * gz[l] +
-                                                gx[k] * gx[l]) * w
-                Kloc[k, nv + l] += etaq * (gz[k] * gx[l]) * w
-                Kloc[nv + k, l] += etaq * (gx[k] * gz[l]) * w
+            if pr.deviatoric
+                for k in 1:nv, l in 1:nv
+                    Kloc[k, l] += etaq * (a2 * gx[k] * gx[l] + gz[k] * gz[l]) * w
+                    Kloc[nv + k, nv + l] += etaq * (a2 * gz[k] * gz[l] +
+                                                    gx[k] * gx[l]) * w
+                    Kloc[k, nv + l] += etaq * (gz[k] * gx[l] - c2 * gx[k] * gz[l]) * w
+                    Kloc[nv + k, l] += etaq * (gx[k] * gz[l] - c2 * gz[k] * gx[l]) * w
+                end
+            else
+                for k in 1:nv, l in 1:nv
+                    Kloc[k, l] += etaq * (a2 * gx[k] * gx[l] + gz[k] * gz[l]) * w
+                    Kloc[nv + k, nv + l] += etaq * (a2 * gz[k] * gz[l] +
+                                                    gx[k] * gx[l]) * w
+                    Kloc[k, nv + l] += etaq * (gz[k] * gx[l]) * w
+                    Kloc[nv + k, l] += etaq * (gx[k] * gz[l]) * w
+                end
             end
         end
         for k in 1:nv
@@ -113,7 +124,8 @@ function _semquad_jvp_ku_mapped(g::AbstractGeometry, sq::SemQuad, q::Int,
     uloc = zeros(Float64, 2nv)
     outl = zeros(Float64, 2nv)
     out = zeros(Float64, 2 * N)
-    a2 = 2.0
+    a2 = pr.deviatoric ? (4.0 / 3.0) : 2.0
+    c2 = 2.0 / 3.0
     for lf in sq.leaves
         ids = sq.elem[lf]
         lm = leaf_metric(g, sq, lf, fd)
@@ -132,20 +144,29 @@ function _semquad_jvp_ku_mapped(g::AbstractGeometry, sq::SemQuad, q::Int,
             end
             # Stage 0.5b1: the geometry's conductive base state (the annulus's
             # radial log/H profile; the box-in-height validation maps keep the
-            # historical `Tbar(h,H)`).  The mapped Newton path is refused by the
-            # driver in this stage, so this is only reachable by a direct call.
+            # historical `Tbar(h,H)`).
             T = semquad_base_T(pr, g, x, y) + Tq
             # `deta_T_fun` overrides the built-in d eta/d T of the temperature
             # laws; it is a function of the physical point on both paths.
             deta = deta_T_fun === nothing ? deta_dT_at(T, h, pr) :
                    deta_T_fun(x, y)
             etaq = deta * dTq
-            for k in 1:nv, l in 1:nv
-                Kloc[k, l] += etaq * (a2 * gx[k] * gx[l] + gz[k] * gz[l]) * w
-                Kloc[nv + k, nv + l] += etaq * (a2 * gz[k] * gz[l] +
-                                                gx[k] * gx[l]) * w
-                Kloc[k, nv + l] += etaq * (gz[k] * gx[l]) * w
-                Kloc[nv + k, l] += etaq * (gx[k] * gz[l]) * w
+            if pr.deviatoric
+                for k in 1:nv, l in 1:nv
+                    Kloc[k, l] += etaq * (a2 * gx[k] * gx[l] + gz[k] * gz[l]) * w
+                    Kloc[nv + k, nv + l] += etaq * (a2 * gz[k] * gz[l] +
+                                                    gx[k] * gx[l]) * w
+                    Kloc[k, nv + l] += etaq * (gz[k] * gx[l] - c2 * gx[k] * gz[l]) * w
+                    Kloc[nv + k, l] += etaq * (gx[k] * gz[l] - c2 * gz[k] * gx[l]) * w
+                end
+            else
+                for k in 1:nv, l in 1:nv
+                    Kloc[k, l] += etaq * (a2 * gx[k] * gx[l] + gz[k] * gz[l]) * w
+                    Kloc[nv + k, nv + l] += etaq * (a2 * gz[k] * gz[l] +
+                                                    gx[k] * gx[l]) * w
+                    Kloc[k, nv + l] += etaq * (gz[k] * gx[l]) * w
+                    Kloc[nv + k, l] += etaq * (gx[k] * gz[l]) * w
+                end
             end
         end
         for k in 1:nv

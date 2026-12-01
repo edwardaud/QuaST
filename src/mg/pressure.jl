@@ -401,7 +401,16 @@ function _semquad_build_pressure_precond(ss::SemStokes, Cu, Cp, Bs, Bt, Kred,
             return (kind=:bfbt_m1, F1=F1, S2=S2, Dinvv=Dinvv, Bs=Bs, Bt=Bt,
                     Kred=s2Kred, applyK=s2apply), pscale
         end
-        F1 = cholesky(Symmetric(S1))
+        F1 = cholesky(Symmetric(S1); check=false)
+        if !issuccess(F1)
+            # Non-symmetric anelastic/compressible saddle (Bs != Bt'): fall back
+            # to strictly SPD Bs * Dinv * Bs' so BFBT stays well-defined.
+            S1 = Bs * Dinv * sparse(transpose(Bs))
+            S1 = 0.5 * (S1 + sparse(transpose(S1)))
+            dS1 = maximum(abs, diag(S1))
+            S1 = S1 + (1.0e-14 * max(dS1, 1.0)) * I
+            F1 = cholesky(Symmetric(S1); check=false)
+        end
         issuccess(F1) || throw(ArgumentError("BFBT S1 is not SPD"))
         # The inner solve is a first-class object (`semquad_s1solve.jl`): the
         # exact CHOLMOD solve by default, a level-scheduled solve over the same

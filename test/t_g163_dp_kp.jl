@@ -202,7 +202,10 @@ using Test, QuaST, LinearAlgebra, SparseArrays
     @test_throws ArgumentError solve_semquad_stokes_var(
         ss, qt, etaf, z2, z2, z2, z2; assemble_only=true, dp_u=zeros(Float64, 1),
         dp_pfield=p0, dp_coef=co)
-    @test_throws ArgumentError solve_semquad_stokes_var(
+    # Stage V1: deviatoric=true Kp assembly is now supported (3-D tr/3 trace)
+    asm_dev = solve_semquad_stokes_var(
         ss, qt, etaf, z2, z2, z2, z2; assemble_only=true, dp_u=u,
         dp_pfield=p0, dp_coef=co, deviatoric=true)
+    @test asm_dev.Kp !== nothing
+    @test all(isfinite, nonzeros(asm_dev.Kp))
 end

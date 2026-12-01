@@ -292,28 +292,6 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         throw(ArgumentError("pic_div_factor must be > 1"))
     pic_mode in (:picard, :newton) ||
         throw(ArgumentError("pic_mode must be :picard or :newton"))
-    # BC stage 1/2/3: the per-step Newton solves the Stokes system with `bc`
-    # only (`semquad_step_newton`), so every per-wall field is silently ignored
-    # there.  For `wall_bc` that is a *wrong answer* once an `:open` wall (or a
-    # mixed free/rigid tuple) is requested: the Newton run would solve the closed
-    # single-`bc` problem instead.  Refuse a non-default per-wall configuration
-    # on the Newton path instead of ignoring it (a pre-existing gap that stage 3
-    # makes load-bearing).
-    if pic_mode === :newton
-        per_wall = any(w -> w !== :same, pr.wall_bc) ||
-                   any(t -> t !== nothing, pr.wall_u) ||
-                   any(t -> t !== nothing, pr.wall_un) ||
-                   any(t -> t !== nothing, pr.wall_t) ||
-                   any(t -> t !== nothing, pr.wall_tn)
-        per_wall && throw(ArgumentError("pic_mode=:newton ignores the " *
-            "per-wall boundary-condition fields (wall_bc, wall_u, wall_un, " *
-            "wall_t, wall_tn): the per-step Newton solves the Stokes system " *
-            "with `bc` only, so the run would silently use a different " *
-            "boundary configuration than the card states (in particular an " *
-            ":open wall would be closed).  Use pic_mode=:picard for a " *
-            "per-wall configuration, or leave the per-wall fields at their " *
-            "defaults."))
-    end
     latent_scheme in (:implicit, :lagged) ||
         throw(ArgumentError("latent_scheme must be :implicit or :lagged"))
     0.0 <= weak_chi0 <= 1.0 ||
@@ -331,21 +309,12 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
     newton_geo_safety >= 0.0 ||
         throw(ArgumentError("newton_geo_safety must be >= 0"))
     if pic_mode === :newton
-        # Stage U5: the per-step Newton path supports `linear=:direct`,
+        # Stage V1: the per-step Newton path supports `linear=:direct`,
         # `linear=:mg` (matrix-free Newton-Krylov + GMG), and `linear=:auto`,
         # on both `CartesianBox` and mapped geometries (including PolarAnnulus),
-        # with `Params.eta_ref` and `Params.eta_multiplier` applied through the
-        # exact chain rule.  TALA/ALA reference states, compressible momentum,
-        # `nu_cbf`, and non-direct/non-MG linear paths stay refused explicitly.
-        pr.refstate === nothing ||
-            throw(ArgumentError("pic_mode=:newton does not support a " *
-                                "reference state (TALA/ALA buoyancy)"))
-        pr.compress_p &&
-            throw(ArgumentError("pic_mode=:newton does not support the " *
-                                "compressible momentum term"))
-        nu_cbf &&
-            throw(ArgumentError("pic_mode=:newton does not support nu_cbf " *
-                                "(the EV field of the step is internal)"))
+        # with per-wall velocity/traction BCs (including `:open` and `(x, y, t)`
+        # closures), TALA/ALA `refstate`, `compress_p`, `deviatoric=true`,
+        # `H_half_life`, `nu_cbf`, `eta_ref`, and `eta_multiplier`.
         (linear === :direct || linear === :mg || linear === :auto) ||
             throw(ArgumentError("pic_mode=:newton supports linear=:direct, " *
                                 "linear=:mg or linear=:auto (got linear=:$linear)"))
@@ -507,14 +476,11 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
     # Settings that change the trajectory.  They are stored in the checkpoint
     # and validated on restart, so a resumed run cannot silently continue with
     # a different AMR/physics/time-integration setup.
-    # A decaying heating rate needs a time-dependent path: the steady solvers and
-    # the per-step Newton tangent assemble the source in their own places, and a
-    # steady state of a decaying source does not exist.  Refusing is better than
-    # integrating a source the residual does not see.
+    # Radiogenic decay `H_half_life` is supported on both Picard and Newton
+    # transient paths (`heating_scale = 2^(-(t+dt)/H_half_life)`).
     if isfinite(pr.H_half_life)
-        (pic_mode === :picard && mass_form in (:boussinesq, :anelastic)) ||
-            throw(ArgumentError("H_half_life requires pic_mode=:picard; the " *
-                                "steady and Newton paths hold H constant"))
+        (mass_form in (:boussinesq, :anelastic)) ||
+            throw(ArgumentError("H_half_life requires mass_form=:boussinesq or :anelastic"))
     end
 
     # P0 part 1 (AUDIT_VV F8): validate the time window and the step controls
@@ -1653,6 +1619,8 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                         s
                     end
                 end
+                heat_scale_n = isfinite(pr_step.H_half_life) ?
+                    exp(-log(2.0) * (t + dt) / pr_step.H_half_life) : 1.0
                 nrs = semquad_step_newton(ss, qt, pr_step, theta_prev, theta_iter,
                                           ux, uz, pv, newton_make_eta;
                                           dt=dt, dt_prev=dt_prev,
@@ -1671,6 +1639,8 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                           comp_buoy=newton_comp_buoy,
                                           chi=chi_iter, chi_n=chi,
                                           chi_nm1=chi_prev,
+                                          mass_form=mass_form,
+                                          heating_scale=heat_scale_n,
                                           linear=linear,
                                           mg_threads=mg_threads,
                                           mg_vel_solver=mg_vel_solver,
@@ -1695,6 +1665,16 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                     pv .= nrs.pv
                     weak && (chi_iter = nrs.chi)
                     nrs.ev_field === nothing || (ev_field = copy(nrs.ev_field))
+                    eta_for_energy = nrs.eta_fun
+                    lat_theta_used = latent_scheme === :lagged ? nothing : theta_iter
+                    # V2-BUG-011: refresh W_last / U_last / bal_last from the
+                    # converged Newton state rather than keeping the stale
+                    # pre-Newton sweep-1 solve_flow! values.
+                    W_last, U_last = semquad_work_dissipation(
+                        sq, qt, pr_step, theta_iter, ux, uz, eta_for_energy;
+                        rho_multiplier=pr_step.rho_multiplier)
+                    bal_last = (pr.Ra * W_last - U_last) /
+                               max(abs(pr.Ra * W_last), abs(U_last), 1.0e-300)
                     push!(pic_changes, nrs.change)
                     step_clamp = pic_diag && run_ctx.eta_calls[] > 0 ?
                                  run_ctx.eta_clamp[] / run_ctx.eta_calls[] :

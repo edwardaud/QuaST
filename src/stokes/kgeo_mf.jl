@@ -60,10 +60,6 @@ function semquad_kgeo_data(op::AnySemQuadKOp, u::AbstractVector{Float64},
                            etav=nothing,
                            eta_fun::Union{Nothing,Function}=nothing,
                            geo_spd_safety::Float64=0.0)
-    op.deviatoric &&
-        throw(ArgumentError("semquad_kgeo_data: matrix-free Kgeo is only " *
-                            "implemented for deviatoric=false (matching " *
-                            "sparse assembly)"))
     N = op.N
     length(u) == 2 * N || throw(ArgumentError(
         "u has $(length(u)) entries, expected 2*N = $(2 * N)"))
@@ -82,6 +78,7 @@ function semquad_kgeo_data(op::AnySemQuadKOp, u::AbstractVector{Float64},
     ids = op.ids
     eta_flat = etav isa SemQuadEtaLane ? etav.scalar : etav
     is_box = op isa SemQuadKOp
+    is_dev = op.deviatoric
     ux_loc = zeros(Float64, n * n)
     uz_loc = zeros(Float64, n * n)
     @inbounds for li in 1:nleaf
@@ -144,8 +141,14 @@ function semquad_kgeo_data(op::AnySemQuadKOp, u::AbstractVector{Float64},
                         etaq = eta_flat !== nothing ? eta_flat[idx] :
                                (eta_fun !== nothing ? eta_fun(xq, yq) :
                                 throw(ArgumentError("geo_spd_safety > 0 requires etav or eta_fun")))
+                        if is_dev
+                            tr3 = (exd + ezd) * (1.0 / 3.0)
+                            dxd = exd - tr3; dzd = ezd - tr3
+                        else
+                            dxd = exd; dzd = ezd
+                        end
                         d_a = spd_factor(etaq, deta_q, edot, exd, ezd, exz_q,
-                                         exd, ezd, exz_q; safety=geo_spd_safety)
+                                         dxd, dzd, exz_q; safety=geo_spd_safety)
                     end
                     g_val = d_a * deta_q / edot
                     if g_val != 0.0
@@ -251,10 +254,16 @@ function semquad_apply_Kgeo!(out::AbstractVector{Float64},
             ex = exx[idx]; ez = ezz[idx]; exz_q = exz[idx]
             t = ex * vxx + ez * vzy + exz_q * (vxy + vzx)
             gam = (scale * g_q * w) * t
-            fxx = gam * ex
+            if op.deviatoric
+                tr3 = (ex + ez) * (1.0 / 3.0)
+                fxx = gam * (ex - tr3)
+                fzy = gam * (ez - tr3)
+            else
+                fxx = gam * ex
+                fzy = gam * ez
+            end
             fxy = gam * exz_q
             fzx = gam * exz_q
-            fzy = gam * ez
             if is_box
                 s_x_xi = fxx * ihx
                 s_x_et = fxy * ihy
@@ -341,10 +350,6 @@ function _semquad_kp_data(op::AnySemQuadKOp, sp::SemQuad,
                           u::AbstractVector{Float64},
                           pfield::AbstractVector{Float64},
                           dp_coef::Function)
-    op.deviatoric &&
-        throw(ArgumentError("_semquad_kp_data: matrix-free Kp is only " *
-                            "implemented for deviatoric=false (matching " *
-                            "sparse assembly)"))
     N = op.N
     n = op.n
     nq = op.nq
@@ -497,10 +502,17 @@ function _semquad_apply_Kp_red!(out_u::AbstractVector{Float64},
             end
             w = (is_box ? wfac : op.detJ[idx]) * gl_w[qx] * gl_w[qy]
             fac = c2 * pq * w
-            fxx = fac * exx[idx]
-            fxy = fac * exz[idx]
-            fzx = fac * exz[idx]
-            fzy = fac * ezz[idx]
+            ex = exx[idx]; ez = ezz[idx]; exz_q = exz[idx]
+            if op.deviatoric
+                tr3 = (ex + ez) * (1.0 / 3.0)
+                fxx = fac * (ex - tr3)
+                fzy = fac * (ez - tr3)
+            else
+                fxx = fac * ex
+                fzy = fac * ez
+            end
+            fxy = fac * exz_q
+            fzx = fac * exz_q
             if is_box
                 s_x_xi = fxx * ihx; s_x_et = fxy * ihy
                 s_z_xi = fzx * ihx; s_z_et = fzy * ihy

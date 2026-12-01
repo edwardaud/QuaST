@@ -47,29 +47,23 @@ using Test, QuaST, LinearAlgebra
     end
     @test source(pr_const, exp(-log(2.0) * 0.0 / 1.0)) == F1   # t = 0
 
-    # (c) the driver refuses a half-life on a path that holds `H` constant, and
-    # the message names the parameter.  The driver only accepts the physical
-    # laws, so these runs use `:expT` with `deta_T = 1` (constant viscosity).
+    # (c) Stage V1: H_half_life is now supported on both Picard and Newton paths
+    # and converges to the same fixed point on both.
     pr_decay = Params(Ra=1.0e4, H=10.0, rho_heating=true, eta_law=:expT,
                       deta_T=1.0, H_half_life=0.5)
-    err = try
-        run_semquad_simulation(
-            qt, pr_decay, copy(th);
-            p=2, tstop=0.0, dt0=1.0e-3, dtmax=1.0e-3, dtmin=1.0e-16,
-            amr_every=0, ev=0.0, linear=:direct, maxpic=1, verbose=false,
-            pic_mode=:newton)
-        nothing
-    catch e
-        e
-    end
-    @test err isa ArgumentError
-    @test occursin("H_half_life", sprint(showerror, err))
-
-    # a plain Picard run with a half-life runs and finishes its two steps
-    res = run_semquad_simulation(
+    res_p = run_semquad_simulation(
         qt, pr_decay, copy(th);
         p=2, tstop=2.0e-3, dt0=1.0e-3, dtmax=1.0e-3, dtmin=1.0e-16,
-        amr_every=0, ev=0.0, linear=:direct, maxpic=1, verbose=false)
-    @test all(isfinite, res.theta)
-    @test res.steps == 2
+        amr_every=0, ev=0.0, linear=:direct, maxpic=10, pic_tol=1.0e-9,
+        verbose=false)
+    res_n = run_semquad_simulation(
+        qt, pr_decay, copy(th);
+        p=2, tstop=2.0e-3, dt0=1.0e-3, dtmax=1.0e-3, dtmin=1.0e-16,
+        amr_every=0, ev=0.0, linear=:direct, maxpic=10, pic_tol=1.0e-9,
+        pic_mode=:newton, verbose=false)
+    @test all(isfinite, res_p.theta)
+    @test res_p.steps == 2
+    @test res_n.steps == 2
+    @test maximum(abs, res_n.theta .- res_p.theta) < 1.0e-8
+    @test maximum(abs, res_n.ux .- res_p.ux) < 1.0e-8
 end

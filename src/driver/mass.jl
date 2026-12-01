@@ -58,8 +58,17 @@ multiply it), exactly as before.
 """
 function buoyancy_mass_matrix(sq::SemQuad, pr::Params)
     m = pr.rho_multiplier
-    m === nothing && return assemble_semquad_pressure_mass(sq)
-    return assemble_semquad_pressure_mass(sq; weight=m)
+    rs = pr.refstate
+    if m === nothing && rs === nothing
+        return assemble_semquad_pressure_mass(sq)
+    end
+    if rs === nothing
+        return assemble_semquad_pressure_mass(sq; weight=m)
+    end
+    w = m === nothing ?
+        ((x, y) -> semquad_rho(rs, y) * semquad_alpha(rs, y)) :
+        ((x, y) -> semquad_rho(rs, y) * semquad_alpha(rs, y) * m(x, y))
+    return assemble_semquad_pressure_mass(sq; weight=w)
 end
 
 """

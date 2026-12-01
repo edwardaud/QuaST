@@ -259,4 +259,8 @@ using QuaST
     # Stage U5 Part 2: time-dependent boundary/field closures (x, y, t) and
     # Params-driven Neumann (:flux) / Robin (:robin) thermal BCs (G305)
     include("t_g305_time_flux_bc.jl")
+    # Stage V1: Newton-MG full orthogonality (per-wall/:open BCs, TALA/ALA
+    # refstate + compress_p + adiabatic/dissipation JVP, deviatoric=true
+    # 3-D tr/3 tangents, H_half_life and nu_cbf) (G306)
+    include("t_g306_newton_orthogonality.jl")
 end

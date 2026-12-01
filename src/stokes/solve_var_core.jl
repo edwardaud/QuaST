@@ -199,19 +199,15 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
     if geo_u !== nothing
         length(geo_u) == 2 * ss.su.N ||
             throw(ArgumentError("geo_u has $(length(geo_u)) entries, expected $(2 * ss.su.N)"))
-        deviatoric &&
-            throw(ArgumentError("the geometric strain-rate Jacobian is only " *
-                                "implemented for deviatoric=false"))
     end
     # Pressure-derivative (Drucker-Prager) Jacobian block `Kp`: the momentum
     # residual is `K(eta(T, edot(u), p)) u - B'p - f`, so its pressure
     # derivative is
-    #     (Kp)_{i,a} = int 2 (deta/dp) eps(u):eps(v_i) phi_a
-    # in the velocity rows and nothing in the constraint rows.  The resulting
-    # saddle system is non-symmetric (velocity rows <-> pressure columns), which
-    # the direct LU handles.  `dp_u` is the velocity whose strain rate enters
-    # `deta/dp`, `dp_pfield` the nodal pressure field, `dp_coef(x,y,edot,p)` the
-    # derivative itself (e.g. `semquad_deta_dp` wrapped with the temperature).
+    #     (Kp)_{i,a} = int 2 (deta/dp) eps'(u):eps(v_i) phi_a
+    # in the velocity rows and nothing in the constraint rows (where eps' is
+    # 3-D deviatoric eps - (tr/3)I when `deviatoric=true`, full eps otherwise).
+    # The resulting saddle system is non-symmetric (velocity rows <-> pressure
+    # columns), which the direct LU and FGMRES handle.
     if dp_u !== nothing || dp_pfield !== nothing || dp_coef !== nothing
         (dp_u !== nothing && dp_pfield !== nothing && dp_coef !== nothing) ||
             throw(ArgumentError("dp_u, dp_pfield and dp_coef must be given " *
@@ -221,9 +217,6 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
         length(dp_pfield) == ss.sp.N ||
             throw(ArgumentError("dp_pfield has $(length(dp_pfield)) entries, " *
                                 "expected $(ss.sp.N)"))
-        deviatoric &&
-            throw(ArgumentError("the pressure-derivative Jacobian block is " *
-                                "only implemented for deviatoric=false"))
     end
     linear in (:direct, :schur_cg, :mg, :lagged, :auto) ||
         throw(ArgumentError("linear must be :direct, :schur_cg, :mg, :lagged " *
@@ -616,7 +609,7 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
         isempty(pfree0) || (pf[first(pfree0)] = 0.0)
         ctx.last_pressure_gauge[] = :pin
     end
-    p0, Cp, _ = _affine_constraint(np, cons_p, pf)
+    p0, Cp, pfree = _affine_constraint(np, cons_p, pf)
 
     CpB = Cp' * Bc * Cu
     # S3 stage C: on the fully matrix-free MG path there is no sparse `K` and no
@@ -687,6 +680,7 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
     # temperature field this sign reproduces ASPECT's velocity to six digits
     # (Vrms 24.7657 vs 24.7657, max|u| 46.858 vs 46.858), while the opposite
     # sign gives Vrms 26.94 (the historical 8% King error).
+    Bmm = nothing
     if compress_block !== nothing
         Bmm = sparse(transpose(Bm)) - compress_block
         Bt = -(Cu' * Bmm * Cp)
@@ -720,12 +714,16 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
         # S3 stage A: cached by (tree fingerprint, nf, nfp) and reused while the
         # sampled viscosity moves by at most `mg_pressure_eta_tol` (the outer
         # FGMRES is flexible, so a stale Shat^{-1} is a valid preconditioner).
+        nonsym_tag = (Bc !== Bm || compress_block !== nothing) ?
+                     hash((Bc !== Bm, compress_block !== nothing)) : UInt64(0)
         Fp, pscale = semquad_mg_pressure_precond(ss, Cu, Cp, Bs, Bt, Kred,
                                                  eta_fun;
                                                  mode=pmode_arg,
                                                  scale=mg_pressure_scale,
                                                  weight=pweight_arg,
-                                                 key=_saddle_key(qt, geom, p, bc, nf, nfp),
+                                                 key=_saddle_key(qt, geom, p, bc, nf, nfp;
+                                                                 wall_bc=wall_bc,
+                                                                 nonsym_tag=nonsym_tag),
                                                  eta_tol=mg_pressure_eta_tol,
                                                  cache=mg_pressure_cache,
                                                  bfbt_d=bfbt_d,
@@ -740,11 +738,11 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
                                                  applyK=mfapplyK)
     end
     if assemble_only !== false
-        return (K=K, B=Bref, Bc=Bc, Bm=Bm, Cu=Cu, Cp=Cp, u0=u0, p0=p0, fv=fv,
-                fr=fr, gr=gr, Kred=Kred, Bs=Bs, Bt=Bt, Kgeo=Kgeo, Kp=Kp,
-                Kp_red=Kp_red, free=free,
+        return (K=K, B=Bref, Bc=Bc, Bm=Bm, Bmm=Bmm, Cu=Cu, Cp=Cp, u0=u0, p0=p0,
+                fv=fv, fr=fr, gr=gr, Kred=Kred, Bs=Bs, Bt=Bt, Kgeo=Kgeo, Kp=Kp,
+                Kp_red=Kp_red, free=free, pfree=pfree,
                 mfop=mfop, mfetav=mfetav, mfwork=mfwork, mfapplyK=mfapplyK,
-                mfpar=mfpar, gauge=wd.gauge)
+                mfpar=mfpar, gauge=wd.gauge, gauge_dof=wd.gauge_dof)
     end
     nit = 0
     # Every solve resets the direct-path shift record, so it describes this
