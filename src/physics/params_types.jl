@@ -101,7 +101,7 @@ struct Params
     # the initial `H`, so `T = Tbar + theta` stays exact and only the source
     # decays.
     H_half_life::Float64
-    eta_law::Symbol       # :const, :expT, :expTz or :arrhenius
+    eta_law::Symbol       # :const, :expT, :expTz, :arrhenius, :tosi or :composite
     deta_T::Float64
     eta_b::Float64        # :expTz temperature prefactor b (ASPECT "Viscosity temperature prefactor")
     eta_c::Float64        # :expTz depth prefactor c (ASPECT "Viscosity depth prefactor")

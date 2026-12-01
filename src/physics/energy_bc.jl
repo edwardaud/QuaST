@@ -70,7 +70,7 @@ function _semquad_energy_fixed_mapped!(fixed::Dict{Int,Float64},
     # `(:xminus,:xplus)` (the inner and outer circles), which is where the
     # physical `T = 1/0` boundary data live.  `side_thermal=:fixed` pins the
     # *other* logical pair (the Cartesian x sides on a validation geometry; the
-    # wedge cuts on the annulus, which the driver refuses).
+    # wedge cuts on an annulus `:wall` wedge, refused on `:periodic` rings).
     sideb, sidet = nu_wall_sides(g)
     if side_fixed && _geom_periodic(g)
         throw(ArgumentError("side_thermal=:fixed is not defined on a periodic " *

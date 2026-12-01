@@ -12,6 +12,7 @@ AMR policy live in the other folders.
 | File | Lines | Responsibility |
 |---|---:|---|
 | `constraints.jl` | 218 | Hanging-node constraint matrix `C` and the affine-constraint builder (`_affine_constraint`, with fixed dofs and offsets) shared by the solves and the energy/weakening steps. |
+| `context.jl` | 368 | Reentrant `SolverContext`, `DEFAULT_CONTEXT`, `with_solver_context`, `current_context`, and `reset_solver_context!` isolating all mutable caches, workspaces, and diagnostic counters for concurrent multi-threaded runs. |
 | `eval.jl` | 310 | Point evaluation of a quadtree SEM field (leaf search) and the reference-space evaluate/gradient primitives, with a reusable Lagrange workspace. |
 | `fe.jl` | 58 | `FEData`: GLL nodes for the nodal basis, Gauss–Legendre points for quadrature, and the 1-D Lagrange tables at those points. |
 | `geometry_map.jl` | 312 | Global logical coordinates, the point map/inverse/Jacobian and leaf location (`global_logical`, `leaf_ref`, `locate_leaf*`, `logical_map`, `element_*`). |

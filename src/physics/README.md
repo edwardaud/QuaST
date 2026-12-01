@@ -40,6 +40,7 @@ of those belongs here.
 | `refstate.jl` | 210 | `SemRefState` and the adiabat/rho/alpha/cp accessors, the scalar base `T` and its gradient/Laplacian, plus the mapped-curvature interface. |
 | `revision.jl` | 87 | `PHYSICS_REVISION` (the behaviour version checked at restart) and `PHYSICS_REVISION_LOG` (structured revision history). |
 | `tosi_law.jl` | 135 | The Tosi et al. (2015) viscoplastic law and its derivatives. |
+| `tracers.jl` | 782 | Lagrangian PIC thermochemical tracers (`TracerSwarm`, `init_tracers`, `advect_tracers!`, `relocate_tracers!`, `control_tracer_population!`, `project_tracers_to_leaves`, `project_tracers_to_semquad`, `semquad_entrainment`) on box and mapped/periodic geometries. |
 | `weakening.jl` | 350 | Strain weakening: the advected chi field, its BDF2 step/source/JVP and the `d eta/d chi` block. |
 
 ## Notes

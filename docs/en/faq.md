@@ -20,7 +20,7 @@ Construct `PhaseTransition(z0, width, slope, Tref, drho, B)` for each transition
 
 ## What is `eta_ref`, and when should I change it?
 
-`eta_ref` is `Params.eta_ref`, the reference viscosity that defines the Rayleigh number, `Ra = rho*g*alpha*dT*d^3/(kappa*eta_ref)`; the flow solve uses the material law divided by `eta_ref`. The default `1.0` is the historical convention and leaves every existing run bit-identical. Change it only when you rescale the law itself: multiplying every viscosity the law returns by `c` requires `eta_ref = c`, and the bounds `eta_min`/`eta_max` must be rescaled by `c` too because they are absolute in the law's units. A non-unit value makes the driver print the convention, the interior Rayleigh number and the physical reference viscosity at the first flow solve and at the end of the run, and `pic_mode = :newton` refuses it rather than solve a different problem silently. [Guide §The reference viscosity and the Rayleigh number](guide.md#the-reference-viscosity-and-the-rayleigh-number) gives the convention and the developed-state numbers.
+`eta_ref` is `Params.eta_ref`, the reference viscosity that defines the Rayleigh number, `Ra = rho*g*alpha*dT*d^3/(kappa*eta_ref)`; the flow solve uses the material law divided by `eta_ref`. The default `1.0` is the historical convention and leaves every existing run bit-identical. Change it only when you rescale the law itself: multiplying every viscosity the law returns by `c` requires `eta_ref = c`, and the bounds `eta_min`/`eta_max` must be rescaled by `c` too because they are absolute in the law's units. A non-unit value makes the driver print the convention, the interior Rayleigh number and the physical reference viscosity at the first flow solve and at the end of the run, and both `pic_mode = :picard` and `pic_mode = :newton` apply `eta_ref` consistently. [Guide §The reference viscosity and the Rayleigh number](guide.md#the-reference-viscosity-and-the-rayleigh-number) gives the convention and the developed-state numbers.
 
 ## How do I set an open boundary or prescribe a wall velocity?
 
@@ -28,7 +28,7 @@ Set the wall type per wall with `wall_bc` (`:same`, `:free`, `:rigid` or `:open`
 
 ## Does QuaST run in 3-D or in a spherical shell?
 
-No. The mesh is a two-dimensional quadtree, the elements are two-dimensional tensor elements, and the saddle has two velocity components and one pressure. The production geometries are a Cartesian box and the 2-D polar annulus (a closed periodic ring, or a wedge or cut ring with symmetry cuts); three-dimensional shells, dipping interfaces, a free surface and compositional fields are not implemented. [Validation §Scope](validation.md#scope-and-limits) is the single list of what the code does not cover.
+No. The mesh is a two-dimensional quadtree, the elements are two-dimensional tensor elements, and the saddle has two velocity components and one pressure. The production geometries are a Cartesian box and the 2-D polar annulus (a closed periodic ring, or a wedge or cut ring with symmetry cuts); three-dimensional shells, dipping interfaces, melt transport and a free surface are not implemented (thermochemical compositional fields are supported via Lagrangian PIC tracers; see [guide §Governing equations](guide.md#thermochemical-composition-and-pic-tracers)). [Validation §Scope](validation.md#scope-and-limits) is the single list of what the code does not cover.
 
 ## Can a viscoelastic run be cheaper than its `shear_modulus = 0` twin?
 

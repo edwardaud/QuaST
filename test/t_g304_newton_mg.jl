@@ -312,5 +312,46 @@ using Test, QuaST, LinearAlgebra, SparseArrays
         @test norm(Md * tha - dM_fd * tha) / max(norm(dM_fd * tha), 1.0e-30) < 1.0e-6
         @test norm(Cd * tha - dC_fd * tha) / max(norm(dC_fd * tha), 1.0e-30) < 1.0e-6
         @test norm(Fd - dF_fd) / max(norm(dF_fd), 1.0e-30) < 1.0e-6
+
+        # UPG-021: matrix-free Kgeo/Kp refuse deviatoric=true (matching sparse)
+        op_dev = semquad_kop(ss, qt; deviatoric=true)
+        u_dev = zeros(2 * ss.su.N)
+        @test_throws ArgumentError semquad_kgeo_data(
+            op_dev, u_dev, (x, y, ed) -> 0.0)
+        @test_throws ArgumentError QuaST._semquad_kp_data(
+            op_dev, ss.sp, u_dev, zeros(ss.sp.N), (x, y, ed, p) -> 0.0)
+
+        # UPG-022: CurvedBox with H != 0 keeps energy JVP strictly linear (J(0) == 0)
+        gc = CurvedBox(0.1, 1.0)
+        qtc = Quadtree(2; cells_x=2, cells_y=2)
+        for lf in collect(qtc.leaves)
+            refine!(qtc, lf)
+        end
+        balance!(qtc)
+        ssc = make_semstokes(qtc, 2; geom=gc)
+        thc0 = [0.05 * sinpi(height(gc, x, y)) * cospi(x) for (x, y) in ssc.su.coords]
+        prc_h = Params(Ra=1.0e3, H=2.0, eta_law=:expT, deta_T=5.0, bc=:free)
+        rc_pic = run_semquad_simulation(qtc, prc_h, copy(thc0); p=2, geom=gc,
+                                        maxsteps=2, tstop=2.0e-3, dt0=1.0e-3,
+                                        dtmax=1.0e-3, cfl=0.0, linear=:direct,
+                                        maxpic=30, pic_tol=1.0e-9,
+                                        pic_mode=:picard, verbose=false)
+        rc_nmg = run_semquad_simulation(qtc, prc_h, copy(thc0); p=2, geom=gc,
+                                        maxsteps=2, tstop=2.0e-3, dt0=1.0e-3,
+                                        dtmax=1.0e-3, cfl=0.0, linear=:mg,
+                                        maxpic=20, pic_tol=1.0e-9,
+                                        pic_mode=:newton, pic_diag=true,
+                                        verbose=false)
+        @test all(d -> !d.fallback, SEMQUAD_PIC_DIAG[])
+        @test maximum(abs, rc_nmg.theta .- rc_pic.theta) < 1.0e-7
+
+        # UPG-023: semquad_step_newton rejects non-default per-wall fields on direct call
+        pr_pw = Params(Ra=1.0e3, H=0.0, eta_law=:expT, deta_T=1.0,
+                       wall_bc=(:free, :open, :free, :free))
+        mk_triv = (th, uf, pf=nothing) -> ((x, y) -> 1.0, (x, y) -> 0.0, nothing)
+        @test_throws ArgumentError semquad_step_newton(
+            ss, qt, pr_pw, copy(th0), copy(th0), zeros(ss.su.N), zeros(ss.su.N),
+            zeros(ss.sp.N), mk_triv; dt=1.0e-3, dt_prev=1.0e-3, firststep=true,
+            linear=:mg)
     end
 end

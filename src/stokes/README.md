@@ -17,6 +17,7 @@ machinery are in `mg/`.
 | `boundary_loads.jl` | 435 | Prescribed `wall_t`/`wall_tn` tractions as boundary-face RHS loads, with their direct-call validators. |
 | `diag.jl` | 384 | Element and reduced Jacobi diagonals, leaf stiffness and the dense coarse operator the MG hierarchy needs. |
 | `direct.jl` | 453 | Sparse direct saddle solve: stale-factor cache, scaling, shift ladder and iterative refinement. |
+| `kgeo_mf.jl` | 542 | Matrix-free directional strain-rate tangent (`SemQuadKGeoData`, `semquad_kgeo_data`, `semquad_apply_Kgeo!`, `semquad_apply_Ktan_red!`) and internal matrix-free Drucker–Prager `Kp` on box and mapped geometries. |
 | `kop.jl` | 1123 | The matrix-free velocity stiffness: operator types (box/mapped), the cached operator build with sampled eta, and the leaf/block kernels. |
 | `krylov.jl` | 242 | Restarted GMRES and flexible GMRES with optional right preconditioning and a reusable workspace. |
 | `operators.jl` | 369 | The quadrature divergence matrix `B` (density and `rho_multiplier` aware) and the compressibility block `Pcm`. |

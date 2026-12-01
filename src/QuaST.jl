@@ -5,10 +5,14 @@
 convection solver on 2:1-balanced adaptive quadtrees, supporting Cartesian
 boxes and mapped 2-D polar annuli (wedges and periodic rings), Boussinesq and
 anelastic (TALA/ALA) equations, composite visco-plastic-damage rheology, phase
-transitions with latent heat, and co-rotational Maxwell viscoelasticity.
+transitions with latent heat, co-rotational Maxwell viscoelasticity, Lagrangian
+PIC thermochemical tracers, VTU/PVD/HDF5+XDMF export, TOML parameter cards,
+reentrant `SolverContext`, matrix-free Newton–Krylov + GMG, time-dependent
+`(x, y, t)` BCs, and Neumann/Robin thermal BCs.
 
 Dependencies are kept minimal: Julia standard libraries (`LinearAlgebra`,
-`SparseArrays`, `Printf`) plus `HDF5` for versioned state checkpoints.
+`SparseArrays`, `Printf`, `Random`, `Base64`, `TOML`) plus `HDF5` for versioned
+state checkpoints and XDMF output.
 See `docs/api.md` (checked by `scripts/check_api.jl`) and `QuaST.API_TIERS` for
 the stability-tiered public API surface, and `docs/architecture.md` for the
 module layout.

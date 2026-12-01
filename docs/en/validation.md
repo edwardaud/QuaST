@@ -222,7 +222,7 @@ The equations are nondimensionalised with the reference viscosity that appears i
 | the law and `eta_ref` scaled together | L2-relative 2.6e-15 in the run history, 6.3e-16 in the `theta` field |
 | the law alone | L2-relative 1.37e-1 in the run history, velocity by 9.4, `Vrms` falling by `1/c` |
 
-The card's nominal `Ra` describes the calibration point, not the interior, so quote the developed-state interior Rayleigh number with it; the annulus demonstration, for example, reports `Ra_interior = 3.501e7` at its final state. [Guide §Governing equations](guide.md#governing-equations) gives the developed-state values and the report a non-default `eta_ref` prints. `pic_mode = :newton` builds its viscosity from the raw law and refuses `eta_ref != 1`.
+The card's nominal `Ra` describes the calibration point, not the interior, so quote the developed-state interior Rayleigh number with it; the annulus demonstration, for example, reports `Ra_interior = 3.501e7` at its final state. [Guide §Governing equations](guide.md#governing-equations) gives the developed-state values and the report a non-default `eta_ref` prints. Both `pic_mode = :picard` and `pic_mode = :newton` apply `eta_ref` consistently (G257, G304).
 
 ## Automated suite and provenance
 

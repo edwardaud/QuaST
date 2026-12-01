@@ -60,6 +60,10 @@ function semquad_kgeo_data(op::AnySemQuadKOp, u::AbstractVector{Float64},
                            etav=nothing,
                            eta_fun::Union{Nothing,Function}=nothing,
                            geo_spd_safety::Float64=0.0)
+    op.deviatoric &&
+        throw(ArgumentError("semquad_kgeo_data: matrix-free Kgeo is only " *
+                            "implemented for deviatoric=false (matching " *
+                            "sparse assembly)"))
     N = op.N
     length(u) == 2 * N || throw(ArgumentError(
         "u has $(length(u)) entries, expected 2*N = $(2 * N)"))
@@ -337,6 +341,10 @@ function _semquad_kp_data(op::AnySemQuadKOp, sp::SemQuad,
                           u::AbstractVector{Float64},
                           pfield::AbstractVector{Float64},
                           dp_coef::Function)
+    op.deviatoric &&
+        throw(ArgumentError("_semquad_kp_data: matrix-free Kp is only " *
+                            "implemented for deviatoric=false (matching " *
+                            "sparse assembly)"))
     N = op.N
     n = op.n
     nq = op.nq

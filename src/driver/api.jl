@@ -68,10 +68,10 @@ MG additionally forces `mg_operator=:matrixfree` and
 `mg_threads=min(8, Threads.nthreads())`).  **`linear=:auto` is the default**
 since 2026-11-13: a driver call with no `linear` gets the
 measured faster path per solve, and an `:auto` solve that resolves to `:direct`
-is bitwise identical to the explicit `:direct` path (G191).  `linear=:direct`
-and `linear=:mg` remain selectable; `:direct` is the only bitwise-reproducible
-path (G150), so a bitwise reference must pin it explicitly, and
-`pic_mode=:newton` requires it explicitly.  The decision and its reason are
+is bitwise identical to the explicit `:direct` path (G191).  `linear=:direct` and `linear=:mg` remain selectable; `:direct` is the only
+bitwise-reproducible path (G150), so a bitwise reference must pin it explicitly.
+`pic_mode=:newton` supports `linear=:direct`, `:mg` (matrix-free SPD Picard GMG
++ Eisenstat–Walker FGMRES, G304) and `:auto`.  The decision and its reason are
 exposed as `LAST_SEMSTOKES_AUTO_CHOICE` for logging.
 `mg_pressure_eta_tol` (default
 `SEMQUAD_PRESSURE_DEFAULT_ETA_TOL` = 1.0) is the pressure-block cache
@@ -243,9 +243,8 @@ card's dimensional scale set as a `NamedTuple` with positive finite
 defined with -- and the physical interior viscosity.  The report is diagnostic
 only (it measures the closure the solve used; no arithmetic result depends on
 it), and with `eta_ref = 1.0` it logs nothing, so the historical runs stay
-bit-identical.  The normalisation belongs to the Picard time-stepping path
-only: `pic_mode = :newton` builds its viscosity from the raw law and therefore
-refuses `eta_ref != 1` instead of solving a different problem silently.
+bit-identical.  Both `pic_mode = :picard` and `pic_mode = :newton` apply
+`eta_ref`, `eta_multiplier`, and `rho_multiplier` consistently.
 Returns a named tuple with the final state and history rows
 `[t, dt, Nu_top, Nu_bot, Vrms, meanT, N, nleaves]` (plus the opt-in columns
 described above; `history_extra` names them).  `txx`/`tyy`/`txy` are the nodal
@@ -285,13 +284,12 @@ bitwise identical.  An annulus run uses the radial log/H conduction base state,
 the two-component radial buoyancy
 `+Ra rho alpha theta e_r`, and the per-wall Nusselt normalisation of
 ANNULUS_REFS §6.2.  Its contract: `R1 - R0 = 1` (the gap is the physics length
-unit and the closures' height is `r - R0`), `side_thermal=:insulating` (there
-are no Cartesian side walls; the wedge's radial cuts are insulating symmetry
-cuts and the ring's seam is not a boundary at all) and no
-`nu_cbf`/`extdiag` history columns (a definition/units choice: those mapped
-diagnostics exist — the CBF rows/references now follow the geometry — but the
-published annulus benchmark Nu is the per-wall pointwise pair, stage-0.5 fix
-campaign F2/F3/F7).  The tree/geometry seam agreement is checked
+unit and the closures' height is `r - R0`), and `side_thermal=:insulating` on a
+periodic ring (`:wall` wedges support `side_thermal=:fixed`, while on a periodic
+ring the seam is not a boundary at all).  Both `nu_cbf` and `extdiag` are
+supported on mapped geometries and the annulus (Stage U1, G299), while the
+published annulus benchmark Nu remains the per-wall pointwise pair.  The
+tree/geometry seam agreement is checked
 before setup ([`check_seam_compat`](@ref)): a ring geometry on a bounded tree (or
 the reverse) is refused instead of silently running a half-glued topology.
 """

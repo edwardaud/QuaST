@@ -39,7 +39,7 @@ The suite has 224 gate files. Its canonical record — the latest recorded total
 date, wall time, thread count, the two documented `broken` entries and the
 untracked log path — is [test/README.md](test/README.md); link that page rather
 than keeping a second record. Quoted from it, the last recorded full-suite run
-reported 147 362 passed, 0 failed and 2 broken. Any failure is a regression.
+reported 148 181 passed, 0 failed and 2 broken. Any failure is a regression.
 
 The documentation and API checks:
 
@@ -109,8 +109,8 @@ minutes at eight threads on the recording machine.
 
 | Path | What is there |
 |---|---|
-| `src/` | The single `QuaST` module: 113 Julia files and 33 098 lines in eight folders over six layers; `src/QuaST.jl` fixes the include order and the exports. The layer rules and the time-step path are in [docs/architecture.md](docs/architecture.md). |
-| `test/` | The 220 gate files and the two runners; [test/README.md](test/README.md) is the canonical suite record. |
+| `src/` | The single `QuaST` module: 118 Julia files and 37 570 lines in eight folders over six layers; `src/QuaST.jl` fixes the include order and the exports. The layer rules and the time-step path are in [docs/architecture.md](docs/architecture.md). |
+| `test/` | The 224 gate files and the two runners; [test/README.md](test/README.md) is the canonical suite record. |
 | `scripts/` | Documentation and API checks, benchmark campaign launchers and figure renderers; [scripts/README.md](scripts/README.md). |
 | `benchmarks/` | Performance instruments and archived provenance records; [benchmarks/README.md](benchmarks/README.md). |
 | `examples/` | Runnable cards and demonstration entry points; [examples/README.md](examples/README.md). |

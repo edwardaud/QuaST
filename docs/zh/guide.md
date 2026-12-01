@@ -156,7 +156,7 @@ $$
 
 只有把被缩放的定律和同样的 `eta_ref` 配对，这个约定才自洽。把 `comp_Ad` 与 `comp_As` 同乘 `1/c`，定律返回的每个黏度都乘 c；此时取 `eta_ref = c` 流动不变，而取 `eta_ref = 1` 时同一个 `Ra` 描述的是另一个物理 Rayleigh 数。`eta_min` 与 `eta_max` 是绝对量：它们以定律的单位给出，并在归一化之前施加，所以定律乘 c 时上下限也要乘 c。
 
-`eta_ref` 不等于 1 时，驱动会在第一次流动求解和运行结束时各报告一次：`Ra`、`eta_ref`、归一化场 `eta/eta_ref` 的范围与对比度、`eta_interior`（在 `0.25 <= y <= 0.75` 的内部条带内对 `eta/eta_ref` 取算术体平均，两侧壁层排除）、`Ra_interior = Ra/eta_interior`，以及参数卡提供尺度组时以 Pa s 计的 `eta_0`。`pic_mode = :newton` 直接用原始定律构造黏度，因此会拒绝 `eta_ref` 不等于 1，而不是悄悄求解另一个问题。
+`eta_ref` 不等于 1 时，驱动会在第一次流动求解和运行结束时各报告一次：`Ra`、`eta_ref`、归一化场 `eta/eta_ref` 的范围与对比度、`eta_interior`（在 `0.25 <= y <= 0.75` 的内部条带内对 `eta/eta_ref` 取算术体平均，两侧壁层排除）、`Ra_interior = Ra/eta_interior`，以及参数卡提供尺度组时以 Pa s 计的 `eta_0`。`pic_mode = :picard` 与 `pic_mode = :newton` 均一致应用 `eta_ref`（G257、G304）。
 
 生产参数卡的材料定律在盒内跨越多个数量级，所以它的内部 Rayleigh 数比名义值高两到三个数量级；引用 `Ra = 1e5` 时应同时说明它是标定点的值，并给出运行报告或同约定下的 `Ra_interior`。
 
@@ -231,7 +231,7 @@ $$
 
 **这个封顶改变物理区域。** 凡是远大于 `G*dt` 的黏度都被压向 `G*dt`，材料对比度中较硬的一端被削掉。实测的一轮成熟生产状态（第 20 000 步，`G*dt = 1.485`）把材料黏度对比度 `3.3e6` 压到有效约 `5e2`，同一原因下那一轮便宜了 33%。所以黏弹卡是一个**更软、也不同**的问题，它的诊断量不是它 `G = 0` 孪生卡的那一套；只要 `shear_modulus > 0`，驱动会在第一个推进应力的步和运行结束时报告材料与有效黏度的范围、对比度和该步的 `G*dt/eta`，并说明由此产生的对比度塌缩。
 
-**代价与适用范围。** 黏弹机制本身很便宜：生产卡上实测约占一步的 1%，检查点因三个应力场精确增加到基准的约 1.55 倍。共转项按整步线性化 `1 + dt*W` 施加，只在 `2*|W|*min(dt, tauM)` 很小时有效，`MAXWELL_COROTATION_BOUND = 0.1` 把「很小」量化；驱动在第一个越界的步警告一次，但运行继续——这是精度带，不是稳定性限制。应力更新使用该步实际走过的 `dt`，在变步长序列上具有一阶一致性，因此没有固定弹性步长选项。应力历史是网格上的张量状态，不是自由表面，也不是地形：本代码没有运动的上边界，黏弹卡不是地形观测量。
+**代价与适用范围。** 黏弹机制本身很便宜：生产卡上实测约占一步的 1%，检查点因三个应力场精确增加到基准的约 1.55 倍。默认线性化共转 `maxwell_corotation = :linear`（`1 + dt*W`）只在 `2*|W|*min(dt, tauM)` 很小时有效，`MAXWELL_COROTATION_BOUND = 0.1` 把「很小」量化；驱动在第一个越界的步警告一次，但运行继续——这是精度带，不是稳定性限制。若需大转角精确共转，可选 `maxwell_corotation = :exact`（`maxwell_stress_corotate_exact` 精确 2×2 矩阵指数，任意转角下保持迹与 Frobenius 范数至机器精度）。应力更新使用该步实际走过的 `dt`，在变步长序列上具有一阶一致性，因此没有固定弹性步长选项。应力历史是网格上的张量状态，不是自由表面，也不是地形：本代码没有运动的上边界，黏弹卡不是地形观测量。
 
 ### 热-化学组分与 PIC 示踪粒子
 
@@ -255,7 +255,7 @@ $$
 - `rho_heating`、`rho_cp`：按 `rho = 1-T` 加权的能量源与质量项。
 - `side_thermal`：侧壁的热条件，`:insulating`（默认）或 `:fixed`（两侧壁固定为 `Twall_left`、`Twall_right`；圆环楔形 `seam = :wall` 上可用，闭合周期环 `seam = :periodic` 上因接缝为内部拓扑而非壁面而拒绝）。
 - `H_half_life`：放射性生热按 `H*2^(-t/H_half_life)` 衰减，`Inf` 保持恒定；衰减源只能用 Picard 时间推进。
-- `eta_multiplier`、`rho_multiplier`：在定律黏度与密度上乘一个位置的函数，是弱区与轻密度顶层（sticky air）的钩子；两者均同时支持盒子与映射几何。
+- `eta_multiplier`、`rho_multiplier`：在定律黏度与密度上乘一个位置函数 `(x, y)` 或时变函数 `(x, y, t)`，是弱区与轻密度顶层（sticky air）的钩子；两者均同时支持盒子与映射几何。
 - `deviatoric`：应力与剪切加热是否用偏量应变率。
 
 这些字段的默认值、参数卡取值与相互约束见本章「参数参考」。
@@ -776,8 +776,8 @@ frame,step,t,dt,N,leaves,nlev,Tmin,Tmax,Tmean,Nu_top,Nu_bot,Vrms,umax,eta_min,et
 - **黏弹卡是另一个问题。** `G > 0` 会压低有效黏度对比，不要拿它和 `G = 0` 孪生卡的诊断量直接比（见「控制方程」）。
 - **圆环的 Nu 对不是处处有定义。** `H` 超过 `H_crit` 时逐壁对按构造无定义，只能拒绝或填 `NaN`（见「控制方程」）。
 - **弯曲壁的压力钉是正则化。** 在圆环自由滑移壁上，节点钉值的精确性是实测的（丢掉的那条连续性方程小到舍入量级），不是先验的规范。
-- **映射几何仍保留少数配置限制。** 参考态（`refstate`/EOS）、Maxwell 黏弹应力历史（含 `:exact` 精确矩阵指数共转）、`rho_multiplier`、`nu_cbf`、`extdiag` 与楔形 `side_thermal = :fixed` 已打通映射几何；驱动仍会在装配前拒绝 `:schur_cg`/`:lagged`、`pic_mode = :newton`、`symmetry = :x`、闭合环上的 `side_thermal = :fixed` 以及笛卡尔 y 方向的 AMR 策略（`top_wall_level`、热点规则、`zero_side_eta`）；圆环还要求间隙为 1。
-- **部分物理只做过代码验证、没有独立数据对照。** TALA/anelastic 参考态、带潜热的相变、屈服与应变弱化、弯曲壁的刚性与开壁条件、内部加热，以及自适应对基准答案的影响，都由解析解与自洽恒等式覆盖，而不是由已发表参考值覆盖；清单见[验证](validation.md#适用范围与限制)。
+- **映射几何仍保留少数配置限制。** 参考态（`refstate`/EOS）、Maxwell 黏弹应力历史（含 `:exact` 精确矩阵指数共转）、`rho_multiplier`、`nu_cbf`、`extdiag`、无矩阵 Newton–MG（`pic_mode = :newton`）、`:flux`/`:robin` 热边界与楔形 `side_thermal = :fixed` 已打通映射几何；驱动仍会在装配前拒绝 `:schur_cg`/`:lagged`、`symmetry = :x`、闭合环上的 `side_thermal = :fixed` 以及笛卡尔 y 方向的 AMR 策略（`top_wall_level`、热点规则、`zero_side_eta`）；圆环还要求间隙为 1。
+- **部分物理只做过代码验证、没有独立数据对照。** 带潜热的相变、屈服与应变弱化、弯曲壁的刚性与开壁条件、内部加热，以及自适应对基准答案的影响，都由解析解与自洽恒等式覆盖，而不是由已发表参考值覆盖（可压缩滞弹性 TALA/ALA 参考态已由 King 等 2010 基准对照 G303 覆盖）；清单见[验证](validation.md#适用范围与限制)。
 
 ### 故障排查
 
@@ -792,7 +792,7 @@ frame,step,t,dt,N,leaves,nlev,Tmin,Tmax,Tmean,Nu_top,Nu_bot,Vrms,umax,eta_min,et
 | 网格停在最高层不动 | 先排除叶数上限、层级上限、壁面规则与 `freeze`；都排除后，标准 Dörfler 在最高层停住属于已知现象，可使用 opt-in 的 `amr_cap_aware`（见「自适应网格」）。 |
 | 圆环上逐壁 Nu 对报错 | `H` 超过 `H_crit`（本环约 2.4127），逐壁对无定义；降低 `H`，或在不需要该诊断的演示里用 `nu_undefined = :nan`。 |
 | 映射几何卡在装配前报错 | 该配置不被支持（见本节上面的清单）；按报错换回支持的配置。 |
-| `pic_mode = :newton` 报错 | Newton 要求 `linear = :direct`，并拒绝参考态、可压缩动量项、`nu_cbf`、逐壁边界数据、`eta_ref != 1` 与 `eta_multiplier`；按报错改回 Picard 或去掉对应配置。 |
+| `pic_mode = :newton` 报错 | Newton 支持 `linear = :direct`/`:mg`/`:auto`、映射几何、`eta_ref`、`eta_multiplier` 与 `:flux`/`:robin` 热边界，但仍拒绝参考态、可压缩动量项、`nu_cbf` 与非默认逐壁速度/牵引数据；按报错改回 Picard 或去掉对应配置。 |
 | `eta_law = :tosi` 且 `maxpic > 1` 报错 | Tosi 律要求 `maxpic = 1`（滞后黏度），否则步内迭代会发散。 |
 | 壁面 CFL 中止 | `cfl_tol` 触发：`umax*dt/hmin` 超过上限；调小 `dtmax` 或 `cfl`。 |
 

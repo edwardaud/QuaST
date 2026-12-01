@@ -355,8 +355,8 @@ integration, and the rigid-mode analysis with the rotation gauge: a free-slip
 curved wall admits the solid-body rotation, which is pinned out of the linear
 system and projected out of the returned velocity to zero net angular momentum;
 a torque-imbalanced load and a translation nullspace are refused).
-`geo_u`/`dp_u`/`elastic_stress` and the Cartesian density multiplier are still
-refused (their leaves are box-only).  The box path is unchanged and bitwise: the
+`geo_u`/`dp_u`/`elastic_stress` and `rho_multiplier` are all supported on mapped
+geometries (Stage U1/U5; G299, G304).  The box path is unchanged and bitwise: the
 box methods are the historical bodies (GEOM_DESIGN §4), the mapped kernels are
 separate bodies (G267 exactness, G268 cross-path consistency, G271 mapped
 sparse-vs-matrix-free and mapped MG-vs-direct, G275 the curved-wall rows, the

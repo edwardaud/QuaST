@@ -29,18 +29,15 @@
 # with the time-step energy operator and with the strain-rate tangent Kgeo that
 # a temperature-only law does not need.  The globalization is a backtracking
 # line search on the block-scaled residual that halves on every increase, and a
-# Status: research option, not the production path.  The production configuration
-# is Picard with a matrix-free multigrid Stokes solve (`pic_mode = :picard`,
-# `linear = :auto`), and no shipped card sets `pic_mode = :newton`.  A Newton
-# iteration assembles a Jacobian and factorises its saddle directly, so the driver
-# refuses `linear = :mg` and also refuses a reference state (TALA/ALA), the
-# compressible momentum term and `nu_cbf` -- the analytic Jacobian does not
-# linearise them.  Measured: 18 Picard against 7 Newton iterations over three
-# steps at Ra = 1e6, but 1.87x slower per iteration at 64 leaves and up to 12x at
-# L5, because each iteration pays a direct factorisation instead of a multigrid
-# cycle. A failed Newton falls back to
-# Picard and `pic_diag` records it.
-# Picard fallback is taken by the *driver* when this function reports failure.
+# Status: supports `linear = :direct`, `linear = :mg` (matrix-free `Kgeo`/`Kp`
+# tangent with an SPD Picard multigrid + Schur preconditioner built once per
+# Newton iteration and Eisenstat–Walker Choice 2 FGMRES, Fraters et al. 2019;
+# G304), and `linear = :auto`, on both `CartesianBox` and mapped geometries
+# (including `PolarAnnulus`), with `eta_ref`, `eta_multiplier`, `rho_multiplier`,
+# compositional buoyancy, and `:flux`/`:robin` thermal BCs.  Still refuses a
+# reference state (TALA/ALA), the compressible momentum term, `nu_cbf`, and
+# non-default per-wall velocity/traction data.  A failed Newton falls back to
+# Picard in the driver and `pic_diag` records it.
 #
 # The strain-rate dependence is supplied by the caller through `make_eta`, so
 # this file contains no rheology: `make_eta(theta, ufull)` returns
@@ -500,6 +497,19 @@ function semquad_step_jvp(ctx, theta::Vector{Float64}, ufull::Vector{Float64},
         advection=advection, theta=theta, ev=ev, ev_cmax=ev_cmax,
         ev_alpha=ev_alpha, ev_timestep=ev_timestep,
         ev_field=ctx.parts.ev_field, phases=ctx.phases)
+    # UPG-022: on curved/affine mapped geometries with H != 0 (or refstate),
+    # `_mapped_base_curvature` adds a `du`-independent constant offset into `Fdu`
+    # that breaks Krylov linearity (`F(0) != 0`); subtract `F(0)` to isolate the
+    # exact linear directional derivative `dF/du * du`.
+    if !(sq.geom isa CartesianBox) && (pr.H != 0.0 || pr.refstate !== nothing)
+        z0 = zeros(Float64, N)
+        _, _, _, F0 = assemble_semquad_energy(
+            sq, ctx.qt, pr, z0, z0;
+            advection=advection, theta=theta, ev=ev, ev_cmax=ev_cmax,
+            ev_alpha=ev_alpha, ev_timestep=ev_timestep,
+            ev_field=ctx.parts.ev_field, phases=ctx.phases)
+        Fdu = Fdu .- F0
+    end
     yE = Cfree' * (Cd * theta - Fdu) + Cfree' * (ctx.parts.A * dth)
     if ctx.latent_implicit && latent_tangent
         Md, Cdl, Fdl = assemble_semquad_energy_latent_jvp(
@@ -609,22 +619,31 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
     linear in (:direct, :mg, :auto) ||
         throw(ArgumentError("semquad_step_newton supports linear=:direct, :mg " *
                             "or :auto (got linear=:$linear)"))
+    if any(w -> w !== :same, pr.wall_bc) || any(!isnothing, pr.wall_u) ||
+       any(!isnothing, pr.wall_un) || any(!isnothing, pr.wall_t) ||
+       any(!isnothing, pr.wall_tn)
+        throw(ArgumentError("semquad_step_newton does not support non-default " *
+                            "per-wall velocity/traction fields (wall_bc, " *
+                            "wall_u, wall_un, wall_t, wall_tn)"))
+    end
     sq = ss.su
     N = sq.N
     g = sq.geom
     leaves = Set(qt.leaves)
+    saddle_dofs = 2 * N + ss.sp.N
     use_mg = if linear === :mg
         true
     elseif linear === :auto
         ch = current_context().last_auto_choice[]
-        if ch.choice === :mg || ch.choice === :direct
+        if (ch.choice === :mg || ch.choice === :direct) &&
+           ch.saddle_dofs == saddle_dofs
             ch.choice === :mg
         else
             uf0 = vcat(ux, uz)
             mk0 = applicable(make_eta, theta_n, uf0, pv, chi) ?
                   make_eta(theta_n, uf0, pv, chi) :
                   make_eta(theta_n, uf0, pv)
-            semquad_choose_linear(2 * N + ss.sp.N,
+            semquad_choose_linear(saddle_dofs,
                                   semquad_eta_contrast(sq, mk0[1])) === :mg
         end
     else
@@ -705,6 +724,19 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
                                   du[(N + 1):(2N)], c.chi;
                                   advection=advection) :
             zeros(Float64, nw)
+        # UPG-022: precompute the du=0 mapped base-curvature offset once per
+        # Newton iteration when H != 0 on curved/affine maps so `F(du) - F(0)`
+        # is strictly linear in `du`.
+        F0_du = if !(g isa CartesianBox) && (pr.H != 0.0 || pr.refstate !== nothing)
+            z0 = zeros(Float64, N)
+            assemble_semquad_energy(
+                sq, qt, pr, z0, z0;
+                advection=advection, theta=theta, ev=ev, ev_cmax=ev_cmax,
+                ev_alpha=ev_alpha, ev_timestep=ev_timestep,
+                ev_field=c.parts.ev_field, phases=phases)[4]
+        else
+            nothing
+        end
         # energy row of a velocity direction: one energy assembly, no Stokes solve
         energy_coupling(du) = begin
             _, _, Cd, Fdu = assemble_semquad_energy(
@@ -712,6 +744,7 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
                 advection=advection, theta=theta, ev=ev, ev_cmax=ev_cmax,
                 ev_alpha=ev_alpha, ev_timestep=ev_timestep,
                 ev_field=c.parts.ev_field, phases=phases)
+            F0_du === nothing || (Fdu = Fdu .- F0_du)
             Cfree' * (Cd * theta - Fdu)
         end
         # The phase-buoyancy tangent is independent of the Kgeo continuation, so
