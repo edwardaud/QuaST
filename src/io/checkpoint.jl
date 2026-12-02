@@ -208,6 +208,7 @@ function save_semquad_state(path::AbstractString, qt::Quadtree,
                             tyy::Union{Nothing,AbstractVector{<:Real}}=nothing,
                             txy::Union{Nothing,AbstractVector{<:Real}}=nothing,
                             tracers::Union{Nothing,TracerSwarm}=nothing,
+                            free_surface::Union{Nothing,FreeSurfaceBox}=nothing,
                             cooldown::Union{Nothing,AmrCooldown}=nothing,
                             velocity_stale::Bool=false)
     leaves = sort(collect(qt.leaves))
@@ -285,6 +286,12 @@ function save_semquad_state(path::AbstractString, qt::Quadtree,
                 f["tracer_tyy"] = collect(Float64, tracers.tyy)
                 f["tracer_txy"] = collect(Float64, tracers.txy)
             end
+        end
+        if free_surface !== nothing
+            f["fs_xs"] = collect(Float64, free_surface.xs)
+            f["fs_top_h"] = collect(Float64, free_surface.top_h)
+            f["fs_bot_h"] = collect(Float64, free_surface.bot_h)
+            HDF5.attrs(f)["fs_spline_bc"] = String(free_surface.spline_bc)
         end
         if cooldown !== nothing
             # Optional `:balanced` hysteresis state (empty dict -> no dataset).
@@ -534,6 +541,20 @@ function load_semquad_state(path::AbstractString)
                                   tchi === nothing ? nothing : collect(Float64, tchi),
                                   ttxx, ttyy, ttxy)
         end
+        free_surface = nothing
+        if haskey(f, "fs_top_h")
+            fs_xs = _require_real_vector(f, "fs_xs", path)
+            fs_top = _require_real_vector(f, "fs_top_h", path)
+            fs_bot = _optional_real_vector(f, "fs_bot_h", path)
+            fs_bc = haskey(attrs, "fs_spline_bc") ?
+                    Symbol(_as_string_attr(attrs["fs_spline_bc"], "fs_spline_bc", path)) :
+                    :clamped
+            fs_bot_v = fs_bot === nothing ? zeros(Float64, length(fs_xs)) :
+                       collect(Float64, fs_bot)
+            free_surface = FreeSurfaceBox(qt.Lx, collect(Float64, fs_xs),
+                                          collect(Float64, fs_top);
+                                          bot_h=fs_bot_v, spline_bc=fs_bc)
+        end
         cfg = haskey(attrs, "config") ?
               parse_config_string(_as_string_attr(attrs["config"], "config", path)) :
               Dict{String,String}()
@@ -566,6 +587,7 @@ function load_semquad_state(path::AbstractString)
          tyy = tyy,
          txy = txy,
          tracers = tracers,
+         free_surface = free_surface,
          cooldown = cool,
          velocity_stale = vstale,
          format_version = fmt_ver)

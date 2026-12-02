@@ -73,6 +73,7 @@ function assemble_semquad_energy(sq::SemQuad, qt::Quadtree, pr::Params,
                                  heating_scale::Float64=1.0,
                                  k_fun::Union{Nothing,Function}=pr.k_fun,
                                  H_fun::Union{Nothing,Function}=pr.H_fun,
+                                 uz_mesh::Union{Nothing,Vector{Float64}}=nothing,
                                  assemble_threads::Int=1)
     advection in (:galerkin, :skew, :conservative) ||
         throw(ArgumentError("advection must be galerkin, skew or conservative"))
@@ -104,6 +105,11 @@ function assemble_semquad_energy(sq::SemQuad, qt::Quadtree, pr::Params,
             throw(ArgumentError("theta_lat has $(length(theta_lat)) entries, " *
                                 "mesh has $(sq.N) dofs"))
     end
+    if uz_mesh !== nothing
+        length(uz_mesh) == sq.N ||
+            throw(ArgumentError("uz_mesh has $(length(uz_mesh)) entries, " *
+                                "mesh has $(sq.N) dofs"))
+    end
     # F5 guard: the temperature fields this assembly reads must be finite.  A
     # NaN in theta otherwise enters the assembled mass/stiffness/source through
     # `_semquad_eval_at_leaf!` and surfaces later as a NaN state or a bare
@@ -121,6 +127,9 @@ function assemble_semquad_energy(sq::SemQuad, qt::Quadtree, pr::Params,
     ev_field === nothing ||
         _require_finite!(ev_field, "the entropy-viscosity field ev_field",
                          "the assemble_semquad_energy ev_field argument")
+    uz_mesh === nothing ||
+        _require_finite!(uz_mesh, "the ALE mesh velocity field uz_mesh",
+                         "the assemble_semquad_energy uz_mesh argument")
     N = sq.N
     p = sq.p
     fd = make_fedata(p, p - 1)
@@ -129,7 +138,7 @@ function assemble_semquad_energy(sq::SemQuad, qt::Quadtree, pr::Params,
                            ev, ev_cmax, ev_alpha, ev_timestep, evg, theta_prev,
                            dt, ev_field, ev_out, heating_adiabatic,
                            heating_dissipation, eta_fun, rho_ref, phases,
-                           heating_scale, k_fun, H_fun)
+                           heating_scale, k_fun, H_fun, uz_mesh)
     asm = if sq.geom isa CartesianBox
         # Box path: the historical body, reached by a *static* call (no
         # dispatch frame, 0 B extra; GEOM_DESIGN §5.8, the cut-2 lesson).

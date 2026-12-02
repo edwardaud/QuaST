@@ -135,7 +135,15 @@ struct SemQuadMG
     rcs::Vector{Vector{Float64}}     # restriction output per level
     ecs::Vector{Vector{Float64}}     # coarse error per level
     pys::Vector{Vector{Float64}}     # prolongation output per level
+    Kextra::Vector{SparseMatrixCSC{Float64,Int}}  # optional symmetric PSD extra operator (e.g. FSSA) per level for matrix-free path
 end
+
+# Legacy 24-argument constructor keeps direct callers/gates compatible.
+SemQuadMG(geo, A, D, cA, cycles, pre, post, omega, smoother, LF, UF, operator,
+          mfops, mfetas, mfwork, sc, sr, sy, threads, par, Pts, rcs, ecs, pys) =
+    SemQuadMG(geo, A, D, cA, cycles, pre, post, omega, smoother, LF, UF,
+              operator, mfops, mfetas, mfwork, sc, sr, sy, threads, par, Pts,
+              rcs, ecs, pys, SparseMatrixCSC{Float64,Int}[])
 
 """
     _mg_sweeps(v, nlev, what)

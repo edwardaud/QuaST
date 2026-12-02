@@ -12,7 +12,7 @@ line in one process.
 Recorded full-suite totals: **148 183 total / 148 181 passed / 0 failed / 2 broken**, 40 m 29.3 s on 8 threads, on 2026-12-01.
 
 This is the canonical (non-superseded) record of a full-suite run; the public pages link here
-for the full record. The tree has 227 gate files
+for the full record. The tree has 228 gate files
 and `runtests.jl` includes each of them exactly once.
 The run's log is untracked
 on the machine that produced it: `out_julia/full_suite_u5_final.log`
@@ -45,8 +45,8 @@ testset.
 
 ## Gate families
 
-The 227 files group by the subsystem they mostly exercise; a gate that spans two
-layers is listed once, under the layer it drives. The file counts sum to 227.
+The 228 files group by the subsystem they mostly exercise; a gate that spans two
+layers is listed once, under the layer it drives. The file counts sum to 228.
 
 | Subsystem | Gate numbers | What it pins | Files |
 |---|---|---|---:|
@@ -56,7 +56,7 @@ layers is listed once, under the layer it drives. The file counts sum to 227.
 | Physics and rheology | G115–G120, G122–G128, G130–G134, G136, G139–G142, G156, G162–G163, G165, G167, G170, G185, G192–G201, G206, G231–G233, G239, G242, G244, G246–G250, G253–G257, G294, G300, G303, G307–G308 | Viscosity laws, yielding and weak zones, composite/isostress closures; phases and latent heat; EOS and reference state; Maxwell viscoelasticity; strain weakening; thermochemical PIC tracers; multi-lithology materials, variable `k`/`H`/`G` and particle-borne history; geodynamic observables (CBF dynamic topography, gravity/geoid, plateness) and `MantleScales` SI unit converter; external benchmarks (King 2010, Davies 2.3, van Keken 1997) | 62 |
 | Linear solvers | G152–G153, G159, G174–G177, G180–G181, G183–G184, G187–G188, G190–G191, G202, G205, G207, G217–G225, G289, G304, G306 | `:auto` selection and fallback; matrix-free hierarchy and V-cycle; matrix-free Newton–Krylov + GMG and full orthogonality (mapped, per-wall/`:open`, TALA/ALA, `deviatoric`, `H_half_life`, `nu_cbf`); pressure preconditioners and S1 solves; kernel specialisation and threading pins; multigrid convergence | 30 |
 | Boundary conditions and regional cases | G113, G121, G138, G235–G236, G238, G241, G243, G258–G265, G305 | Per-wall free, rigid and open conditions; prescribed normal velocity and traction; time-dependent `(x, y, t)` closures and Neumann/Robin heat-flux BCs; gauge handling; channel and subduction-style cases | 17 |
-| Geometry, mapping and annulus | G266–G279, G290, G292–G293, G299 | Affine and curved maps; mapped operators, diagnostics, transfer, AMR and mapped-physics orthogonality (refstate/EOS, Maxwell, rho_multiplier, annulus nu_cbf/extdiag, wedge side_thermal); polar annulus geometry and benchmarks; ASPECT state import; demonstration frame stream | 18 |
+| Geometry, mapping and annulus | G266–G279, G290, G292–G293, G299, G309 | Affine, curved and ALE free-surface (`FreeSurfaceBox` + FSSA) maps; mapped operators, diagnostics, transfer, AMR and mapped-physics orthogonality (refstate/EOS, Maxwell, rho_multiplier, annulus nu_cbf/extdiag, wedge side_thermal); polar annulus geometry and benchmarks; ASPECT state import; demonstration frame stream | 19 |
 | Guards, restart, API and configuration | G245, G252, G281–G288, G291, G298, G301 | Non-finite and positive-input guards; restart guard, configuration keys and physics revision; restart physics policy; tiered public API, docstrings and reference sync; VTU/PVD/HDF5+XDMF export and TOML parameter cards | 13 |
 
 ## Broken entries

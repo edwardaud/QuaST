@@ -260,7 +260,8 @@ function make_semquad_mg(ss::SemStokes, qt::Quadtree, p::Int, bc::Symbol,
                          geom_assembly::Symbol=:minimal,
                          fine_mfop::Union{Nothing,AnySemQuadKOp}=nothing,
                          fine_mfeta::Union{Nothing,AbstractVector{Float64}}=nothing,
-                         wall_bc::NTuple{4,Symbol}=(:same, :same, :same, :same))
+                         wall_bc::NTuple{4,Symbol}=(:same, :same, :same, :same),
+                         K_extra_red::Union{Nothing,SparseMatrixCSC{Float64,Int}}=nothing)
     smoother in (:jacobi, :sgs) ||
         throw(ArgumentError("MG smoother must be :jacobi or :sgs"))
     coarse_operator in (:rediscretize, :galerkin) ||
@@ -304,6 +305,19 @@ function make_semquad_mg(ss::SemStokes, qt::Quadtree, p::Int, bc::Symbol,
     A = Vector{SparseMatrixCSC{Float64,Int}}()
     D = Vector{Vector{Float64}}()
     cA = nothing
+    Kextra_all = SparseMatrixCSC{Float64,Int}[]
+    if K_extra_red !== nothing
+        size(K_extra_red) == (geo.nfs[L + 1], geo.nfs[L + 1]) ||
+            throw(ArgumentError("K_extra_red has size $(size(K_extra_red)), " *
+                                "expected ($(geo.nfs[L + 1]), $(geo.nfs[L + 1]))"))
+        Kextra_all = Vector{SparseMatrixCSC{Float64,Int}}(undef, L + 1)
+        Kextra_all[L + 1] = SparseMatrixCSC{Float64,Int}(sparse(K_extra_red))
+        for k in L:-1:1
+            Kextra_all[k] = SparseMatrixCSC{Float64,Int}(sparse(
+                geo.Ps[k]' * Kextra_all[k + 1] * geo.Ps[k]))
+        end
+    end
+    Kextra_store = SparseMatrixCSC{Float64,Int}[]
     if operator === :matrixfree
         # S3/MF-3: the hierarchy stores *no* velocity operator matrix.  Every
         # level applies MF-1's leaf-local operator; the Jacobi diagonal is the
@@ -348,10 +362,13 @@ function make_semquad_mg(ss::SemStokes, qt::Quadtree, p::Int, bc::Symbol,
             push!(mfwork, SemQuadKWork(opk))
         end
         for k in 1:(L + 1)
-            push!(D, _semquad_diag_reduced(mfops[k]::AnySemQuadKOp, geo.Cus[k],
-                                           mfetas[k]::SemQuadEtaLane;
-                                           mode=mg_diag))
+            dk = _semquad_diag_reduced(mfops[k]::AnySemQuadKOp, geo.Cus[k],
+                                       mfetas[k]::SemQuadEtaLane;
+                                       mode=mg_diag)
+            isempty(Kextra_all) || (dk .+= diag(Kextra_all[k]))
+            push!(D, dk)
         end
+        Kextra_store = Kextra_all
         if geo.coarse_direct
             # Stage-1 (b) cut: the coarsest level is a real coarse mesh, not the
             # base leaves, so materialising a dense operator would cost O(nf^2)
@@ -364,6 +381,7 @@ function make_semquad_mg(ss::SemStokes, qt::Quadtree, p::Int, bc::Symbol,
                                             deviatoric=deviatoric,
                                             assemble_only=true)
             A1 = SparseMatrixCSC{Float64,Int}(sparse(asm1.Kred))
+            isempty(Kextra_all) || (A1 = SparseMatrixCSC{Float64,Int}(sparse(A1 + Kextra_all[1])))
             cA = cholesky(Symmetric(A1); check=false)
             issuccess(cA) ||
                 throw(ArgumentError("coarsest matrix-free velocity operator is not SPD"))
@@ -373,6 +391,7 @@ function make_semquad_mg(ss::SemStokes, qt::Quadtree, p::Int, bc::Symbol,
             _semquad_dense_operator!(A1, mfops[1]::AnySemQuadKOp, geo.Cus[1],
                                      mfetas[1]::SemQuadEtaLane,
                                      mfwork[1]::SemQuadKWork)
+            isempty(Kextra_all) || (A1 .+= Matrix(Kextra_all[1]))
             cA = cholesky(Symmetric(A1); check=false)
             issuccess(cA) ||
                 throw(ArgumentError("coarsest matrix-free velocity operator is not SPD"))
@@ -396,7 +415,9 @@ function make_semquad_mg(ss::SemStokes, qt::Quadtree, p::Int, bc::Symbol,
                                                bc=bc, wall_bc=wall_bc,
                                                deviatoric=deviatoric,
                                                assemble_only=true)
-                A[k] = SparseMatrixCSC{Float64,Int}(sparse(asm.Kred))
+                Ak = SparseMatrixCSC{Float64,Int}(sparse(asm.Kred))
+                isempty(Kextra_all) || (Ak = SparseMatrixCSC{Float64,Int}(sparse(Ak + Kextra_all[k])))
+                A[k] = Ak
             end
         end
         for k in 1:L
@@ -474,6 +495,6 @@ function make_semquad_mg(ss::SemStokes, qt::Quadtree, p::Int, bc::Symbol,
     _SEMT.total_build_s += _SEMT.last_build_s
     return SemQuadMG(geo, A, D, cA, cycles, pre_v, post_v, om, smoother,
                      LF, UF, operator, mfops, mfetas, mfwork, sc, sr, sy,
-                     nt, par, Pts, rcs, ecs, pys)
+                     nt, par, Pts, rcs, ecs, pys, Kextra_store)
 end
 

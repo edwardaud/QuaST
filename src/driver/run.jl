@@ -266,6 +266,17 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                 material_model::Union{Nothing,MaterialModel}=nothing,
                                 tracer_history_weak::Bool=false,
                                 tracer_history_stress::Bool=false,
+                                # Stage V4: true ALE free-surface controls
+                                # (active only when `geom isa FreeSurfaceBox`;
+                                # completely inert on CartesianBox and all other
+                                # static geometries).
+                                fs_theta::Float64=1.0,
+                                fs_gamma_top::Float64=0.0,
+                                fs_gamma_bot::Float64=0.0,
+                                fs_kappa_surf::Float64=0.0,
+                                fs_top::Bool=true,
+                                fs_bot::Bool=false,
+                                fs_scheme::Symbol=:kinematic,
                                 # Stage 0 cut 1: the geometry/mapping layer.
                                 # The box default keeps every historical card
                                 # bitwise unchanged; a mapped geometry (a
@@ -275,13 +286,35 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                 # another geometry is refused.
                                 verbose::Bool=false) where {G<:AbstractGeometry}
     has_mm = material_model !== nothing
-    if !has_mm
+    fs_active = geom isa FreeSurfaceBox
+    if !has_mm && !fs_active
         pr.eta_law in (:expT, :expTz, :arrhenius, :tosi, :composite) ||
             throw(ArgumentError("run_semquad_simulation requires eta_law=:expT, " *
                                 ":expTz, :arrhenius, :tosi or :composite"))
     else
         pr.eta_law in (:const, :expT, :expTz, :arrhenius, :tosi, :composite) ||
             throw(ArgumentError("run_semquad_simulation: invalid eta_law=:$((pr.eta_law))"))
+    end
+    if fs_active
+        (isfinite(fs_theta) && 0.0 <= fs_theta <= 1.0) ||
+            throw(ArgumentError("fs_theta must be in [0, 1] (got $fs_theta)"))
+        (isfinite(fs_gamma_top) && fs_gamma_top >= 0.0) ||
+            throw(ArgumentError("fs_gamma_top must be finite and >= 0 (got $fs_gamma_top)"))
+        (isfinite(fs_gamma_bot) && fs_gamma_bot >= 0.0) ||
+            throw(ArgumentError("fs_gamma_bot must be finite and >= 0 (got $fs_gamma_bot)"))
+        (isfinite(fs_kappa_surf) && fs_kappa_surf >= 0.0) ||
+            throw(ArgumentError("fs_kappa_surf must be finite and >= 0 (got $fs_kappa_surf)"))
+        fs_scheme in (:kinematic, :semi_implicit, :euler) ||
+            throw(ArgumentError("fs_scheme must be :kinematic, :semi_implicit or :euler (got :$fs_scheme)"))
+        resolved_wbc = ntuple(i -> pr.wall_bc[i] === :same ? pr.bc : pr.wall_bc[i], 4)
+        if fs_top && resolved_wbc[4] !== :open
+            throw(ArgumentError("FreeSurfaceBox with fs_top=true requires top wall :open " *
+                                "(set wall_bc=(..., :open) in Params; got :$(resolved_wbc[4]))"))
+        end
+        if fs_bot && resolved_wbc[3] !== :open
+            throw(ArgumentError("FreeSurfaceBox with fs_bot=true requires bottom wall :open " *
+                                "(set wall_bc=(..., :open, ...) in Params; got :$(resolved_wbc[3]))"))
+        end
     end
     tracer_scheme in (:rk2, :rk4) ||
         throw(ArgumentError("tracer_scheme must be :rk2 or :rk4, got :$tracer_scheme"))
@@ -636,7 +669,12 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
     qt = guard.qt
     p = guard.p
     theta0 = guard.theta0
-    ss = make_semstokes(qt, p; geom=geom)
+    fs_geom_ref = geom isa FreeSurfaceBox ? Ref{FreeSurfaceBox}(geom) : nothing
+    if restart !== nothing && fs_geom_ref !== nothing &&
+       hasproperty(restart, :free_surface) && restart.free_surface !== nothing
+        fs_geom_ref[] = restart.free_surface
+    end
+    ss = make_semstokes(qt, p; geom=(fs_geom_ref === nothing ? geom : fs_geom_ref[]))
     sq = ss.su
     length(theta0) == sq.N ||
         throw(ArgumentError("theta0 has $(length(theta0)) entries, mesh needs $(sq.N)"))
@@ -1172,6 +1210,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
 
     function solve_flow!(; stokes_scaling::Symbol=:none, t_eval::Float64=t)
         pr_loc = has_tdep ? _bind_params_time(pr, t_eval) : pr
+        cur_geom = fs_geom_ref === nothing ? geom : fs_geom_ref[]
         leaves = Set(sq.leaves)
         th = theta
         Tfun = (x, y) -> _semquad_eval_at(sq, th, x, y, leaves)
@@ -1194,13 +1233,13 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
             ed_fld_mm = pic_eta_relax < 1.0 ? edot_field : nothing
             eta_fun = (x, y) -> begin
                 local T, h
-                if geom isa CartesianBox
+                if cur_geom isa CartesianBox
                     T = Tbar(y, pr.H) + _semquad_eval_at(sq, th, x, y, leaves)
                     h = y
                 else
-                    T = semquad_base_T(pr, geom, x, y) +
+                    T = semquad_base_T(pr, cur_geom, x, y) +
                         _semquad_eval_at(sq, th, x, y, leaves)
-                    h = height(geom, x, y)
+                    h = height(cur_geom, x, y)
                 end
                 ed = ed_fld_mm === nothing ?
                      semquad_strain_rate_at(sq, ux, uz, x, y, leaves) :
@@ -1219,16 +1258,16 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
             if pic_eta_relax >= 1.0
                 eta_fun = (x, y) -> begin
                     local T, h
-                    if geom isa CartesianBox
+                    if cur_geom isa CartesianBox
                         # Historical box viscosity row (the box path is frozen:
                         # `Tbar(y,H)`/`y`, even with a reference state; see `semquad_eta_at`).
                         T = Tbar(y, pr.H) +
                             _semquad_eval_at(sq, th, x, y, leaves)
                         h = y
                     else
-                        T = semquad_base_T(pr, geom, x, y) +
+                        T = semquad_base_T(pr, cur_geom, x, y) +
                             _semquad_eval_at(sq, th, x, y, leaves)
-                        h = height(geom, x, y)
+                        h = height(cur_geom, x, y)
                     end
                     ed = semquad_strain_rate_at(sq, ux, uz, x, y, leaves)
                     semquad_eta_tosi(T, ed, h, pr.tosi)[1]
@@ -1239,14 +1278,14 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                              blend_field(edot_field, ed_new, pic_eta_relax)
                 eta_fun = (x, y) -> begin
                     local T, h
-                    if geom isa CartesianBox
+                    if cur_geom isa CartesianBox
                         T = Tbar(y, pr.H) +
                             _semquad_eval_at(sq, th, x, y, leaves)
                         h = y
                     else
-                        T = semquad_base_T(pr, geom, x, y) +
+                        T = semquad_base_T(pr, cur_geom, x, y) +
                             _semquad_eval_at(sq, th, x, y, leaves)
-                        h = height(geom, x, y)
+                        h = height(cur_geom, x, y)
                     end
                     ed = _semquad_eval_at(sq, edot_field, x, y, leaves)
                     semquad_eta_tosi(T, ed, h, pr.tosi)[1]
@@ -1272,15 +1311,15 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
             if pic_eta_relax >= 1.0
                 eta_fun = (x, y) -> begin
                     local T, h
-                    if geom isa CartesianBox
+                    if cur_geom isa CartesianBox
                         # Historical box viscosity row (frozen).
                         T = Tbar(y, pr.H) +
                             _semquad_eval_at(sq, th, x, y, leaves)
                         h = y
                     else
-                        T = semquad_base_T(pr, geom, x, y) +
+                        T = semquad_base_T(pr, cur_geom, x, y) +
                             _semquad_eval_at(sq, th, x, y, leaves)
-                        h = height(geom, x, y)
+                        h = height(cur_geom, x, y)
                     end
                     ed = semquad_strain_rate_at(sq, ux, uz, x, y, leaves)
                     e, cl = eta_composite_at(T, ed, h, pr)
@@ -1293,14 +1332,14 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                              blend_field(edot_field, ed_new, pic_eta_relax)
                 eta_fun = (x, y) -> begin
                     local T, h
-                    if geom isa CartesianBox
+                    if cur_geom isa CartesianBox
                         T = Tbar(y, pr.H) +
                             _semquad_eval_at(sq, th, x, y, leaves)
                         h = y
                     else
-                        T = semquad_base_T(pr, geom, x, y) +
+                        T = semquad_base_T(pr, cur_geom, x, y) +
                             _semquad_eval_at(sq, th, x, y, leaves)
-                        h = height(geom, x, y)
+                        h = height(cur_geom, x, y)
                     end
                     ed = _semquad_eval_at(sq, edot_field, x, y, leaves)
                     e, cl = eta_composite_at(T, ed, h, pr)
@@ -1426,8 +1465,33 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                 s
             end
         end
-        fx, fz = _semquad_buoyancy_load(pr_loc, geom, Tfun, phases;
+        fx, fz = _semquad_buoyancy_load(pr_loc, cur_geom, Tfun, phases;
                                         comp_buoy=comp_buoy_fn)
+        eff_wall_tn = pr_loc.wall_tn
+        K_fs = nothing
+        if fs_active
+            g_fs = cur_geom::FreeSurfaceBox
+            wt3 = eff_wall_tn[3]
+            wt4 = eff_wall_tn[4]
+            if fs_bot && fs_gamma_bot > 0.0
+                gb = fs_gamma_bot
+                wt3 = wt3 === nothing ? ((x, y) -> gb * fs_bot_elevation(g_fs, x)) :
+                      ((x, y) -> wt3(x, y) + gb * fs_bot_elevation(g_fs, x))
+            end
+            if fs_top && fs_gamma_top > 0.0
+                gt = fs_gamma_top
+                wt4 = wt4 === nothing ? ((x, y) -> -gt * fs_top_elevation(g_fs, x)) :
+                      ((x, y) -> wt4(x, y) - gt * fs_top_elevation(g_fs, x))
+            end
+            eff_wall_tn = (eff_wall_tn[1], eff_wall_tn[2], wt3, wt4)
+            if fs_theta > 0.0 && ((fs_top && fs_gamma_top > 0.0) ||
+                                  (fs_bot && fs_gamma_bot > 0.0))
+                K_fs = assemble_semquad_fssa(ss, qt;
+                                             gamma_top=(fs_top ? fs_gamma_top : 0.0),
+                                             gamma_bot=(fs_bot ? fs_gamma_bot : 0.0),
+                                             theta_dt=fs_theta * dt)
+            end
+        end
         # Keep the viscosity closure of the state this solve *used*, so the
         # Stokes-failure diagnostic can report the eta range without rebuilding
         # it from a later state (the error is raised after `solve_flow!`).
@@ -1443,12 +1507,13 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                                   compress_block=compress_block_fun(ss, qt, pr_loc),
                                                   deviatoric=pr_loc.deviatoric,
                                                   elastic_stress=elastic_stress,
+                                                  K_extra=K_fs,
                                                   bc=pr_loc.bc, linear=linear,
                                                   wall_bc=pr_loc.wall_bc,
                                                   wall_u=pr_loc.wall_u,
                                                   wall_un=pr_loc.wall_un,
                                                   wall_t=pr_loc.wall_t,
-                                                  wall_tn=pr_loc.wall_tn,
+                                                  wall_tn=eff_wall_tn,
                                                   stokes_scaling=stokes_scaling,
                                                   auto_fallback_tol=stokes_tol,
                                                   stokes_accept_tol=stokes_tol,
@@ -1556,7 +1621,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
             T_at = (x, y) -> Tbar(y, pr.H) + _semquad_eval_at(sq, th, x, y, lvs)
             h_at = (x, y) -> y
         else
-            g_loc = geom
+            g_loc = fs_geom_ref === nothing ? geom : fs_geom_ref[]
             T_at = (x, y) -> semquad_base_T(pr, g_loc, x, y) +
                              _semquad_eval_at(sq, th, x, y, lvs)
             h_at = (x, y) -> height(g_loc, x, y)
@@ -1748,6 +1813,8 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         newton_fallback = false
         newton_res = NaN
         newton_done = false
+        fs_geom_step = fs_geom_ref === nothing ? nothing : fs_geom_ref[]
+        uz_mesh_step = nothing
         it = 0
         while it < maxpic
             it += 1
@@ -2003,6 +2070,14 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
             heat_scale = isfinite(pr_step.H_half_life) ?
                 exp(-log(2.0) * (t + dt) / pr_step.H_half_life) : 1.0
             lat_theta_used = latent_scheme === :lagged ? nothing : theta_iter
+            if fs_active
+                g_old_fs = fs_geom_ref[]
+                fs_geom_step = advance_free_surface(g_old_fs, sq, ux, uz, dt;
+                                                    top=fs_top, bot=fs_bot,
+                                                    kappa_surf=fs_kappa_surf,
+                                                    scheme=fs_scheme)
+                uz_mesh_step = ale_mesh_velocity_z(g_old_fs, fs_geom_step, sq, dt)
+            end
             theta_new = solve_semquad_energy(sq, qt, pr_step, theta_old, theta_prev,
                                              ux, uz, dt, dt_prev, step == 0;
                                              advection=advection,
@@ -2013,7 +2088,8 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                              eta_fun=eta_for_energy,
                                              phases=phases,
                                              latent_theta=lat_theta_used,
-                                             heating_scale=heat_scale)
+                                             heating_scale=heat_scale,
+                                             uz_mesh=uz_mesh_step)
             tprof !== nothing && (tprof[3] += (time_ns() - tp) / 1.0e9)
             change = norm(theta_new - theta_iter) / max(norm(theta_new), 1.0e-30)
             # `pic_reject` can undo this sweep; the chi iterate of the state the
@@ -2257,6 +2333,40 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
             avg_sv2 += Vr^2; avg_st2 += Ta^2
         end
 
+        # Stage V4: commit the step's ALE free-surface displacement, evict the
+        # obsolete geometry stamp from `run_ctx` caches (`V2-BUG-009`), rebuild
+        # `(ss, sq)` on the new geometry (logical node indices on `qt` are
+        # invariant, so nodal fields require zero re-interpolation), and clamp/
+        # relocate Lagrangian tracers into the deformed domain.
+        if fs_active
+            g_prev_fs = fs_geom_ref[]
+            g_next_fs = if newton_done || fs_geom_step === g_prev_fs
+                advance_free_surface(g_prev_fs, sq, ux, uz, dt;
+                                     top=fs_top, bot=fs_bot,
+                                     kappa_surf=fs_kappa_surf,
+                                     scheme=fs_scheme)
+            else
+                fs_geom_step::FreeSurfaceBox
+            end
+            old_stamp = g_prev_fs.stamp
+            fs_geom_ref[] = g_next_fs
+            if old_stamp != g_next_fs.stamp
+                evict_geometry_cache!(old_stamp; ctx=run_ctx)
+            end
+            ss = make_semstokes(qt, p; geom=g_next_fs)
+            sq = ss.su
+            if swarm !== nothing
+                @inbounds for k in eachindex(swarm.x)
+                    xk = clamp(swarm.x[k], 0.0, g_next_fs.Lx)
+                    swarm.x[k] = xk
+                    ylo = fs_bot_elevation(g_next_fs, xk) + 1.0e-12
+                    yhi = 1.0 + fs_top_elevation(g_next_fs, xk) - 1.0e-12
+                    swarm.y[k] = clamp(swarm.y[k], ylo, yhi)
+                end
+                relocate_tracers!(swarm, sq)
+            end
+        end
+
         # The AMR decision must depend only on `step`, not on whether this is the
         # final step of the run: otherwise a checkpoint written at the last step
         # stores a pre-AMR mesh, and a restart from it is not equivalent to the
@@ -2300,14 +2410,15 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                 # zero boundary drift (leave `theta_prev` as transferred so a
                 # cold-started first step keeps its true previous level).
                 # Non-Dirichlet (`:flux`/`:robin`) walls are left untouched.
+                cur_g_amr = fs_geom_ref === nothing ? geom : fs_geom_ref[]
                 for gid in 1:sq.N
                     x = sq.coords[gid][1]
                     y = sq.coords[gid][2]
-                    h = geom isa CartesianBox ? y : height(geom, x, y)
+                    h = cur_g_amr isa CartesianBox ? y : height(cur_g_amr, x, y)
                     if h <= 1.0e-14 && pr.bot_thermal === :fixed
-                        theta[gid] = pr.Twall_bot - semquad_base_T(pr, geom, x, y)
+                        theta[gid] = pr.Twall_bot - semquad_base_T(pr, cur_g_amr, x, y)
                     elseif h >= 1.0 - 1.0e-14 && pr.top_thermal === :fixed
-                        theta[gid] = pr.Twall_top - semquad_base_T(pr, geom, x, y)
+                        theta[gid] = pr.Twall_top - semquad_base_T(pr, cur_g_amr, x, y)
                     end
                 end
             end
@@ -2378,6 +2489,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                config=run_config, meta=checkpoint_meta,
                                ev=ev_field, weak=chi, weak_prev=chi_prev,
                                txx=txx, tyy=tyy, txy=txy, tracers=swarm,
+                               free_surface=(fs_geom_ref === nothing ? nothing : fs_geom_ref[]),
                                cooldown=cooldown_state)
         end
 
@@ -2452,6 +2564,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                            config=run_config, meta=checkpoint_meta,
                            ev=ev_field, weak=chi, weak_prev=chi_prev,
                            txx=txx, tyy=tyy, txy=txy, tracers=swarm,
+                           free_surface=(fs_geom_ref === nothing ? nothing : fs_geom_ref[]),
                            cooldown=cooldown_state,
                            velocity_stale=final_velocity_stale)
     end
@@ -2506,6 +2619,8 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
             cooldown=cooldown_state,
             # Stage U2: thermochemical PIC tracer swarm and projected nodal
             # compositional fields (`nothing` unless `tracers` was supplied).
-            tracers=swarm, comp=comp_fields)
+            tracers=swarm, comp=comp_fields,
+            # Stage V4: final geometry (evolved `FreeSurfaceBox` for ALE runs).
+            geom=(fs_geom_ref === nothing ? geom : fs_geom_ref[]))
 end
 

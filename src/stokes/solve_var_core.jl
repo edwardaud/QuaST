@@ -33,6 +33,7 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
                                   dp_pfield::Union{Nothing,Vector{Float64}}=nothing,
                                   dp_coef::Union{Nothing,Function}=nothing,
                                   elastic_stress::Union{Nothing,NTuple{3,Vector{Float64}}}=nothing,
+                                  K_extra::Union{Nothing,SparseMatrixCSC{Float64,Int}}=nothing,
                                   bc::Symbol=:rigid, linear::Symbol=:direct,
                                   wall_bc::NTuple{4,Symbol}=(:same, :same, :same, :same),
                                   wall_u::NTuple{4,Union{Nothing,Function}}=(nothing, nothing, nothing, nothing),
@@ -621,6 +622,12 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
     mfwork = nothing
     mfapplyK = nothing
     mfpar = nothing
+    K_extra_red = nothing
+    if K_extra !== nothing
+        size(K_extra) == (Nu2, Nu2) ||
+            throw(ArgumentError("K_extra has size $(size(K_extra)), expected ($Nu2, $Nu2)"))
+        K_extra_red = SparseMatrixCSC{Float64,Int}(sparse(Cu' * K_extra * Cu))
+    end
     if mf_path
         mfop = semquad_kop(ss, qt; deviatoric=deviatoric)
         # sampled once, then laid out for the lane kernel: the leaf-major
@@ -629,6 +636,7 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
         mfwork = SemQuadKWork(mfop)
         Ku0 = zeros(Float64, Nu2)
         _semquad_apply_K_raw!(Ku0, mfop, mfetav, u0, mfwork)
+        K_extra === nothing || mul!(Ku0, K_extra, u0, 1.0, 1.0)
         fr = Cu' * (fv - Ku0 + Bm' * p0)
         # S5-2: the outer operator (FGMRES residual and the matrix-free BFBT
         # `S2`) uses the same threaded leaf blocks as the V-cycle.
@@ -636,16 +644,37 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
         if nt_outer > 1
             par_outer = SemQuadKPar(mfop, nt_outer)
             mfpar = par_outer
-            mfapplyK = (out, v) -> _semquad_apply_Kred_threaded!(out, mfop, Cu,
-                                                                 mfetav, v,
-                                                                 mfwork,
-                                                                 par_outer)
+            if K_extra_red === nothing
+                mfapplyK = (out, v) -> _semquad_apply_Kred_threaded!(out, mfop, Cu,
+                                                                     mfetav, v,
+                                                                     mfwork,
+                                                                     par_outer)
+            else
+                ke_r = K_extra_red
+                mfapplyK = (out, v) -> begin
+                    _semquad_apply_Kred_threaded!(out, mfop, Cu, mfetav, v,
+                                                  mfwork, par_outer)
+                    mul!(out, ke_r, v, 1.0, 1.0)
+                    return out
+                end
+            end
         else
-            mfapplyK = (out, v) -> _semquad_apply_Kred!(out, mfop, Cu, mfetav,
-                                                        v, mfwork)
+            if K_extra_red === nothing
+                mfapplyK = (out, v) -> _semquad_apply_Kred!(out, mfop, Cu, mfetav,
+                                                            v, mfwork)
+            else
+                ke_r = K_extra_red
+                mfapplyK = (out, v) -> begin
+                    _semquad_apply_Kred!(out, mfop, Cu, mfetav, v, mfwork)
+                    mul!(out, ke_r, v, 1.0, 1.0)
+                    return out
+                end
+            end
         end
     else
-        fr = Cu' * (fv - K * u0 + Bm' * p0)
+        fr = K_extra === nothing ?
+             Cu' * (fv - K * u0 + Bm' * p0) :
+             Cu' * (fv - K * u0 - K_extra * u0 + Bm' * p0)
     end
     # F5 guard: the reduced RHS is what the linear solve sees; `u0`/`p0` carry
     # the Dirichlet/wall data, so a non-finite boundary closure shows up here.
@@ -667,8 +696,17 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
     if wd.gauge === :rotation
         _semquad_check_rotation_load(su, fv, wd.gauge)
     end
-    Kred = mf_path ? nothing :
-           Kgeo === nothing ? Cu' * K * Cu : Cu' * (K + Kgeo) * Cu
+    Kred = if mf_path
+        nothing
+    elseif Kgeo === nothing && K_extra === nothing
+        Cu' * K * Cu
+    elseif Kgeo === nothing
+        Cu' * K * Cu + K_extra_red
+    elseif K_extra === nothing
+        Cu' * (K + Kgeo) * Cu
+    else
+        Cu' * (K + Kgeo) * Cu + K_extra_red
+    end
     Kp_red = Kp === nothing ? nothing : Cu' * Kp * Cp
     gr = Cp' * (Bc * u0)
     nf = size(Cu, 2); nfp = size(Cp, 2)
@@ -714,8 +752,11 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
         # S3 stage A: cached by (tree fingerprint, nf, nfp) and reused while the
         # sampled viscosity moves by at most `mg_pressure_eta_tol` (the outer
         # FGMRES is flexible, so a stale Shat^{-1} is a valid preconditioner).
-        nonsym_tag = (Bc !== Bm || compress_block !== nothing) ?
-                     hash((Bc !== Bm, compress_block !== nothing)) : UInt64(0)
+        nonsym_tag = (Bc !== Bm || compress_block !== nothing ||
+                      (K_extra !== nothing && !mf_path)) ?
+                     hash((Bc !== Bm, compress_block !== nothing,
+                           K_extra === nothing ? UInt64(0) : hash(K_extra.nzval))) :
+                     UInt64(0)
         Fp, pscale = semquad_mg_pressure_precond(ss, Cu, Cp, Bs, Bt, Kred,
                                                  eta_fun;
                                                  mode=pmode_arg,
@@ -824,7 +865,8 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
                              # eta field; reuse both instead of resampling the
                              # viscosity a third time (0.17 s at one thread).
                              fine_mfop=mf_path ? mfop : nothing,
-                             fine_mfeta=mf_path ? mfetav : nothing)
+                             fine_mfeta=mf_path ? mfetav : nothing,
+                             K_extra_red=K_extra_red)
         Fp === nothing &&
             throw(ArgumentError("linear=:mg requires the pressure mass " *
                                 "preconditioner (schur_precond=:mass)"))

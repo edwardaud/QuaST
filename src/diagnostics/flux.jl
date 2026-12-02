@@ -127,7 +127,7 @@ function _semquad_cbf_theta_flux_mapped!(g::AbstractGeometry, sq::SemQuad,
     wall in (:top, :bottom) ||
         throw(ArgumentError("wall must be :top or :bottom"))
     wkind = wall === :top ? pr.top_thermal : pr.bot_thermal
-    var_k = get(kwargs, :k_fun, pr.k_fun) !== nothing
+    var_k = (get(kwargs, :k_fun, pr.k_fun) !== nothing) || (g isa FreeSurfaceBox)
     if wkind !== :fixed
         return _semquad_thermal_wall_flux(sq, pr, theta, wall; var_k=var_k)
     end
@@ -223,7 +223,7 @@ function _semquad_nu_cbf_mapped(g::AbstractGeometry, sq::SemQuad,
     sideb, sidet = nu_wall_sides(g)
     wt = boundary_measure(g, sq, sidet)
     wb = boundary_measure(g, sq, sideb)
-    if get(kwargs, :k_fun, pr.k_fun) !== nothing
+    if (get(kwargs, :k_fun, pr.k_fun) !== nothing) || (g isa FreeSurfaceBox)
         return -st / wt, sb / wb
     end
     bot_ref, top_ref = semquad_base_wall_refs(pr, g)

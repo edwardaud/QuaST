@@ -271,4 +271,8 @@ using QuaST
     # 2-D Cartesian/PolarAnnulus gravity & geoid anomalies, Tackley 2000
     # plate kinematics) & MantleScales SI unit converter (G308)
     include("t_g308_geodynamics_scales.jl")
+    # Stage V4: True ALE free surface (`FreeSurfaceBox` C^2 cubic spline,
+    # Kaus 2010 / Rose 2017 implicit FSSA across sparse/MF/GMG, ALE GCL,
+    # Crameri 2012 Cases 1 & 2, tracers & HDF5 checkpoint/restart) (G309)
+    include("t_g309_ale_free_surface.jl")
 end

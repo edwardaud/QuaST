@@ -66,9 +66,12 @@ struct SemQuadEnergyCfg
     # heating `H_fun` (Stage V2); `nothing` keeps the historical kernels verbatim.
     k_fun::Union{Nothing,Function}
     H_fun::Union{Nothing,Function}
+    # Optional vertical ALE mesh velocity `u_mesh_z` on `sq` nodes (Stage V4);
+    # `nothing` keeps the Eulerian kernels verbatim.
+    uz_mesh::Union{Nothing,Vector{Float64}}
 end
 
-# Legacy 21- and 22-argument constructors keep existing callers/gates compatible.
+# Legacy 21-, 22-, and 24-argument constructors keep existing callers/gates compatible.
 SemQuadEnergyCfg(pr, ux, uz, theta, theta_lat, rho_heating, rho_cp, ev,
                  ev_cmax, ev_alpha, ev_timestep, evg, theta_prev, dt,
                  ev_field, ev_out, heating_adiabatic, heating_dissipation,
@@ -76,7 +79,7 @@ SemQuadEnergyCfg(pr, ux, uz, theta, theta_lat, rho_heating, rho_cp, ev,
     SemQuadEnergyCfg(pr, ux, uz, theta, theta_lat, rho_heating, rho_cp, ev,
                      ev_cmax, ev_alpha, ev_timestep, evg, theta_prev, dt,
                      ev_field, ev_out, heating_adiabatic, heating_dissipation,
-                     eta_fun, rho_ref, phases, 1.0, nothing, nothing)
+                     eta_fun, rho_ref, phases, 1.0, nothing, nothing, nothing)
 
 SemQuadEnergyCfg(pr, ux, uz, theta, theta_lat, rho_heating, rho_cp, ev,
                  ev_cmax, ev_alpha, ev_timestep, evg, theta_prev, dt,
@@ -85,7 +88,18 @@ SemQuadEnergyCfg(pr, ux, uz, theta, theta_lat, rho_heating, rho_cp, ev,
     SemQuadEnergyCfg(pr, ux, uz, theta, theta_lat, rho_heating, rho_cp, ev,
                      ev_cmax, ev_alpha, ev_timestep, evg, theta_prev, dt,
                      ev_field, ev_out, heating_adiabatic, heating_dissipation,
-                     eta_fun, rho_ref, phases, heating_scale, nothing, nothing)
+                     eta_fun, rho_ref, phases, heating_scale, nothing, nothing,
+                     nothing)
+
+SemQuadEnergyCfg(pr, ux, uz, theta, theta_lat, rho_heating, rho_cp, ev,
+                 ev_cmax, ev_alpha, ev_timestep, evg, theta_prev, dt,
+                 ev_field, ev_out, heating_adiabatic, heating_dissipation,
+                 eta_fun, rho_ref, phases, heating_scale, k_fun, H_fun) =
+    SemQuadEnergyCfg(pr, ux, uz, theta, theta_lat, rho_heating, rho_cp, ev,
+                     ev_cmax, ev_alpha, ev_timestep, evg, theta_prev, dt,
+                     ev_field, ev_out, heating_adiabatic, heating_dissipation,
+                     eta_fun, rho_ref, phases, heating_scale, k_fun, H_fun,
+                     nothing)
 
 function _semquad_energy_buf_alloc(nleaf::Int, nv::Int, N::Int)
     IM = Int[]; JM = Int[]; VM = Float64[]

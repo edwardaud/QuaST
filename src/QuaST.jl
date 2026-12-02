@@ -77,6 +77,7 @@ include("core/geometry_metrics.jl")
 include("core/geometry_measures.jl")
 include("core/geometry_topology.jl")
 include("core/geometry_polar_annulus.jl")
+include("core/geometry_free_surface.jl")
 include("core/wall_strip.jl")
 # Stage 0.5b1: the geometry-dependent conductive base state.  It adds methods to
 # `semquad_base_T`/`semquad_base_gradient`/`_mapped_base_curvature` (defined in
@@ -151,6 +152,7 @@ include("stokes/rotation_gauge.jl")
 include("stokes/solve_var_core.jl")
 include("stokes/solve_var_fallback.jl")
 include("stokes/solve_var.jl")
+include("stokes/fssa.jl")
 include("stokes/operators.jl")
 
 # -- mg: hierarchy, caches, V-cycle, pressure blocks, saddle Krylov ----------
@@ -251,6 +253,8 @@ export run_semquad_simulation, Params, PhaseTransition, TosiLaw,
 # Tier 2 (:geometry_physics) — geometry abstraction, metrics/measures, base
 # states, EOS, rheology, phases, plasticity, weakening, and Maxwell closures.
 export AbstractGeometry, CartesianBox, AffineBox, CurvedBox, PolarAnnulus,
+       FreeSurfaceBox, fs_top_elevation, fs_bot_elevation, fs_mean_elevation,
+       advance_free_surface, ale_mesh_velocity_z,
        LogicalBoundary, BoxLeafMetric, MappedLeafMetric, BoxFaceMetric,
        MappedFaceMetric, boundaries, geometry_name, geometry_identity,
        geometry_stamp, logical_map, element_map, element_inverse,
@@ -319,6 +323,7 @@ export GLLRule, gll_rule, gauss_legendre, legendre_with_derivs,
        semquad_apply_Ktan_red!,
        semquad_gradient_jump, semquad_velocity_jump, semquad_combined_jump,
        semquad_step_newton, blend_field, picard_diverging, picard_adapt_relax,
+       assemble_semquad_fssa, evict_geometry_cache!,
        empty_semquad_geometry_cache!, semquad_geometry_cache_stats,
        semquad_mg_level_cache_stats, semquad_mg_level_cache_bytes,
        reset_semquad_mg_level_stats!
@@ -388,7 +393,9 @@ const API_TIERS = (
     ),
     geometry_physics = (
         :AbstractGeometry, :CartesianBox, :AffineBox, :CurvedBox,
-        :PolarAnnulus, :LogicalBoundary, :BoxLeafMetric, :MappedLeafMetric,
+        :PolarAnnulus, :FreeSurfaceBox, :fs_top_elevation, :fs_bot_elevation,
+        :fs_mean_elevation, :advance_free_surface, :ale_mesh_velocity_z,
+        :LogicalBoundary, :BoxLeafMetric, :MappedLeafMetric,
         :BoxFaceMetric, :MappedFaceMetric, :boundaries, :geometry_name,
         :geometry_identity, :geometry_stamp, :logical_map, :element_map,
         :element_inverse, :element_jacobian, :jacobian_inverse,
@@ -457,6 +464,7 @@ const API_TIERS = (
         :semquad_gradient_jump, :semquad_velocity_jump,
         :semquad_combined_jump, :semquad_step_newton, :blend_field,
         :picard_diverging, :picard_adapt_relax,
+        :assemble_semquad_fssa, :evict_geometry_cache!,
         :empty_semquad_geometry_cache!, :semquad_geometry_cache_stats,
         :semquad_mg_level_cache_stats, :semquad_mg_level_cache_bytes,
         :reset_semquad_mg_level_stats!,

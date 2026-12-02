@@ -60,8 +60,15 @@ function _semquad_assemble_energy_block_mapped!(buf::SemQuadEnergyBuf,
     phases = cfg.phases
     k_fun = cfg.k_fun
     H_fun = cfg.H_fun
+    uz_mesh = cfg.uz_mesh
     var_k = k_fun !== nothing
     var_H = H_fun !== nothing
+    has_ale = uz_mesh !== nothing
+    # On `FreeSurfaceBox`, the top/bottom walls are piecewise C^2 cubic splines
+    # whose second derivatives have kinks at spline knots; integrating the weak
+    # form `-int k grad(phi) . grad(Tbar)` instead of strong `lap(Tbar)` eliminates
+    # quadrature mismatch and guarantees exact discrete GCL (`T = const` to 1e-14).
+    weak_base = var_k || (g isa FreeSurfaceBox)
     k_takes_T = var_k && applicable(k_fun, 0.0, 0.0, 0.0)
     H_base_map = pr.refstate === nothing ? pr.H : 0.0
     lcoef = semquad_latent_coefficients(pr, phases)
@@ -94,14 +101,18 @@ function _semquad_assemble_energy_block_mapped!(buf::SemQuadEnergyBuf,
             x, y = quad_point(lm, sq, lf, fd, qx, qy)
             w = quad_measure(lm, fd, qx, qy)
             h = height(g, x, y)
-            uxq = 0.0; uzq = 0.0
+            uxq = 0.0; uzq = 0.0; uzmq = 0.0
             for j in 1:n, i in 1:n
                 k = (j - 1) * n + i
                 phi[k] = fd.phi_v[i, qx] * fd.phi_v[j, qy]
                 gx[k], gz[k] = basis_grad(lm, fd, qx, qy, i, j)
                 uxq += ux[ids[k]] * phi[k]
                 uzq += uz[ids[k]] * phi[k]
+                if has_ale
+                    uzmq += (uz_mesh::Vector{Float64})[ids[k]] * phi[k]
+                end
             end
+            uz_adv = has_ale ? (uzq - uzmq) : uzq
             rho = (rho_ref === nothing ? 1.0 : rho_ref(h))::Float64
             Tq = 0.0
             if rho_heating || rho_cp || (heating_adiabatic && pr.Di > 0.0) ||
@@ -123,8 +134,12 @@ function _semquad_assemble_energy_block_mapped!(buf::SemQuadEnergyBuf,
                 (rho_heating || rho_cp) && (rho = max(1.0 - Tq, 1.0e-6))
             end
             # `u.grad h`: the mapped generalisation of `u_z` in every
-            # directional term (GEOM_DESIGN §2.7/§6.4).
+            # directional term (GEOM_DESIGN §2.7/§6.4).  On a moving ALE mesh,
+            # base-state advection uses the relative velocity `(u - u_mesh)`
+            # so `T = const` satisfies the exact discrete GCL, while physical
+            # latent/adiabatic terms retain the material velocity `u`.
             ugh = upward_velocity(g, x, y, uxq, uzq)
+            ugh_adv = has_ale ? upward_velocity(g, x, y, uxq, uz_adv) : ugh
             lat_cp = 0.0
             lat_src = 0.0
             if latent_active
@@ -150,8 +165,8 @@ function _semquad_assemble_energy_block_mapped!(buf::SemQuadEnergyBuf,
                                         "the phase transitions"))
                 end
             end
-            src = -rho * ugh * semquad_base_gradient(pr, g, x, y) + lat_src
-            if var_k
+            src = -rho * ugh_adv * semquad_base_gradient(pr, g, x, y) + lat_src
+            if weak_base
                 H_eff = var_H ? (H_fun::Function)(x, y)::Float64 :
                         pr.H * heating_scale
                 src += H_eff
@@ -205,7 +220,7 @@ function _semquad_assemble_energy_block_mapped!(buf::SemQuadEnergyBuf,
             cM = (1.0 + lat_cp) * w * rho
             cK = w * (k_q + nu_ev)
             ws = w * src
-            if var_k
+            if weak_base
                 dTbar_dh = semquad_base_gradient(pr, g, x, y)
                 ghx, ghy = grad_height(g, x, y)
                 wk_gx = -w * k_q * dTbar_dh * ghx
@@ -222,7 +237,7 @@ function _semquad_assemble_energy_block_mapped!(buf::SemQuadEnergyBuf,
                 pl = phi[l]
                 xl = gx[l]
                 zl = gz[l]
-                cx = uxq * xl + uzq * zl
+                cx = uxq * xl + uz_adv * zl
                 @simd for k in 1:nv
                     pk = phi[k]
                     ck = cM * pk

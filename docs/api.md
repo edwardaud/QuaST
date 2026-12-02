@@ -6,7 +6,7 @@ docstrings by `julia --project=. scripts/check_api.jl --write` and verified by
 
 ## Stability tiers and compatibility
 
-All 326 historical exports remain exported across the `0.2.x` line
+All 334 historical exports remain exported across the `0.2.x` line
 so no existing caller breaks. Exports are partitioned into five explicit
 stability tiers in `QuaST.API_TIERS`, and 7 non-exported
 qualified-access bindings are listed in `QuaST.PUBLIC_QUALIFIED_SYMBOLS` and
@@ -22,8 +22,8 @@ semantic-versioning and 1-minor-release deprecation rules, and
 | Surface | Access | Count | Stability contract |
 |---|---|---:|---|
 | `:core` (Tier 1: Core) | `export` | 61 | Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` entry. |
-| `:geometry_physics` (Tier 2: Geometry and physics) | `export` | 156 | Stable in 0.2.x; geometry dispatch interface and physical constitutive closures. |
-| `:advanced` (Tier 3: Advanced) | `export` | 64 | Supported for library extensions and verification; lower-level assembly, KOp, AMR and cache helpers. |
+| `:geometry_physics` (Tier 2: Geometry and physics) | `export` | 162 | Stable in 0.2.x; geometry dispatch interface and physical constitutive closures. |
+| `:advanced` (Tier 3: Advanced) | `export` | 66 | Supported for library extensions and verification; lower-level assembly, KOp, AMR and cache helpers. |
 | `:diagnostics_state` (Tier 4: Diagnostics and state) | `export` | 38 | Constants, caches and process-global diagnostic `Ref`s (read-only after calls; not thread-safe across concurrent solves). |
 | `:legacy_deprecated` (Tier 5: Legacy and deprecated) | `export` | 7 | Kept exported across 0.2.x for backward compatibility; deprecated names follow a 1-minor-release removal window. |
 | Qualified `public` | `QuaST.<name>` | 7 | Documented qualified API (`Base.ispublic` on Julia 1.11+); not brought into scope by `using QuaST`. |
@@ -120,7 +120,7 @@ Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` ent
 | `wall_graded_tree` | function | Uniform tree at `base`, then geometric wall refinement: a leaf at distance `d` from the nearest wall is refined while its level is below `min(wall_level, base +`… |
 | `with_solver_context` | function | Execute `f()` with `ctx` bound as the active `SolverContext` for the current task (restoring any outer context on return or exception). |
 
-## Tier 2: Geometry and physics (`:geometry_physics`, 156 exports)
+## Tier 2: Geometry and physics (`:geometry_physics`, 162 exports)
 
 Stable in 0.2.x; geometry dispatch interface and physical constitutive closures.
 
@@ -133,6 +133,7 @@ Stable in 0.2.x; geometry dispatch interface and physical constitutive closures.
 | `CartesianBox` | type | Production geometry: the axis-aligned box `[0,Lx] x [0,1]` under the identity map `(x,y) = (Lx*S, T)`. |
 | `CompositeIsoState` | type | Diagnostics of one `comp_rule = :isostress` quadrature-point solve, returned by `composite_isostress_state`: |
 | `CurvedBox` | type | Stage-0 validation geometry: a smooth non-affine map with an analytic inverse and one curved side, |
+| `FreeSurfaceBox` | type | Production ALE free-surface geometry: a smoothly deformed box mapping the logical rectangle `[0, 1]^2` onto |
 | `K_to_nd` | function | Convert absolute temperature `[K]` to nondimensional temperature `(T_K - T_surf) / dT`. |
 | `LogicalBoundary` | type | One logical side of the domain and its physical meaning: `side` is the logical side (`:xminus`, `:xplus`, `:yminus`, `:yplus`), `kind` its physical type (`:wall`, `:periodic`,… |
 | `MPa_to_nd` | function | Convert stress/pressure/modulus in `[MPa]` to nondimensional stress units. |
@@ -146,9 +147,11 @@ Stable in 0.2.x; geometry dispatch interface and physical constitutive closures.
 | `PolarAnnulus` | type | Stage 0.5a geometry: the 2-D polar annulus `R0 <= r <= R1`, `0 <= phi <= Φ`, a wedge of the plane with an inner and an outer circular wall and (for the wedge) two radial seam… |
 | `Tbar` | function | 1-D Cartesian steady conductive base temperature profile `(1 - z) + (H / 2) * z * (1 - z)` for internal heating rate `H` on `z in [0, 1]`. |
 | `TracerSwarm` | type | Lagrangian Particle-in-Cell (PIC) tracer swarm carrying `nfields >= 1` compositional fields and optional particle-borne history variables on a QuaST quadtree mesh (`CartesianBox`… |
+| `advance_free_surface` | function | Advance the free-surface elevation profile(s) of `g` over time step `dt` by solving the 1-D kinematic free-surface equation |
 | `advance_tracer_plastic_strain!` | function | Advance particle-borne accumulated plastic strain weakening `swarm.chi in [0, 1]` over one time step `dt` using an unconditionally stable backward-Euler ODE step at each… |
 | `advance_tracer_stress!` | function | Advance particle-borne deviatoric Maxwell stress `(swarm.txx, swarm.tyy, swarm.txy)` over one step `dt` by sampling the local physical strain rate and spin at each particle's… |
 | `advect_tracers!` | function | Advect all particles of `swarm` in physical coordinates `(x, y)` through the velocity field `(ux, uz)` on `sq` over time step `dt` using midpoint RK2 (`scheme = :rk2`, default)… |
+| `ale_mesh_velocity_z` | function | Compute the vertical ALE mesh velocity `u_mesh_z = (y_new - y_old) / dt` at every global node of `sq` (built on `g_old`) as the free-surface geometry deforms from `g_old` to… |
 | `basis_grad` | function | Physical gradient of the tensor-product basis function `(i,j)` at the quadrature point `(qx,qy)`. |
 | `boundaries` | function | The logical boundary registry, in `(:xminus, :xplus, :yminus, :yplus)` order. |
 | `boundary_measure` | function | Physical length of one logical boundary side, integrated with the GLL wall rule the box wall bodies use (E8). |
@@ -174,6 +177,9 @@ Stable in 0.2.x; geometry dispatch interface and physical constitutive closures.
 | `face_point` | function | Physical face quadrature point. |
 | `face_tangent` | function | Unit tangent `(t_x, t_y)` of a leaf face at face quadrature point `q`. |
 | `face_weight` | function | Face quadrature weight `ds/dq * gl_w[q]`. The box method `half*gl_w[q]` is the historical `0.5*h*gl_w[q]` (GEOM_DESIGN E8) with `half = 0.5*h` stored. |
+| `fs_bot_elevation` | function | Evaluate the bottom free-surface elevation perturbation `b(x)` (relative to `y = 0`) at horizontal coordinate `x in [0, g.Lx]`. |
+| `fs_mean_elevation` | function | Exact mean elevation `(1 / Lx) * int_0^{Lx} h(x) dx` of the top (`side = :top`) or bottom (`side = :bottom`) free-surface spline. |
+| `fs_top_elevation` | function | Evaluate the top free-surface elevation perturbation `h(x)` (relative to `y = 1`) at horizontal coordinate `x in [0, g.Lx]`. |
 | `geometry_identity` | function | The canonical identity of a geometry: its kind and every shape parameter, in a fixed order, formatted so that equal geometries give equal strings and a different geometry cannot… |
 | `geometry_name` | function | Return the canonical symbolic kind name of geometry `g` (e.g. `:CartesianBox`, `:AffineBox`, `:CurvedBox`, `:PolarAnnulus`). |
 | `geometry_stamp` | function | Deterministic 64-bit stamp of the geometry's canonical identity: a type tag and the raw bit pattern of every shape parameter. |
@@ -283,7 +289,7 @@ Stable in 0.2.x; geometry dispatch interface and physical constitutive closures.
 | `weak_zone_factor` | function | Multiplier on the viscosity for a straight weak zone between the points `a` and `b`, the cheap stand-in for a plate boundary: material within `halfwidth` of the segment keeps… |
 | `yield_active` | function | True when any Drucker-Prager parameter is set (all defaults are inert). |
 
-## Tier 3: Advanced (`:advanced`, 64 exports)
+## Tier 3: Advanced (`:advanced`, 66 exports)
 
 Supported for library extensions and verification; lower-level assembly, KOp, AMR and cache helpers.
 
@@ -299,6 +305,7 @@ Supported for library extensions and verification; lower-level assembly, KOp, AM
 | `SemQuadKWork` | type | Preallocated scratch for `semquad_apply_K!`; one per operator, reused by every smoother sweep so the apply does not allocate. |
 | `assemble_semquad_energy` | function | Assemble `M` (mass), `K` (diffusion), `C` (advection of theta) and `F` (base state `-u_z dTbar/dz`) on the quadtree. `ux,uz` live on the same Q_p quadtree space as theta;… |
 | `assemble_semquad_energy_latent_jvp` | function | Directional derivative of the latent-heat part of `assemble_semquad_energy` in the temperature direction `dtheta`, at the temperature `theta` (the apparent heat capacity is `1 +`… |
+| `assemble_semquad_fssa` | function | Assemble the symmetric positive semi-definite implicit Free-Surface Stabilization Algorithm (FSSA; Kaus et al. 2010; Rose et al. 2017) velocity boundary matrix on the full… |
 | `assemble_semquad_pressure_mass` | function | Sparse pressure mass matrix `M_ij = int weight(x,y) q_i q_j` on the quadtree pressure space. |
 | `assemble_semquad_velocity_mass` | function | Assemble the `2N x 2N` block-diagonal vector velocity mass matrix `diag(M, M)` from the scalar mass matrix `semquad_mass` on `sq`. |
 | `barycentric_weights` | function | Compute the barycentric Lagrange interpolation weights `w_i = 1 / prod_{j != i} (x[i] - x[j])` for the distinct 1-D nodes `x`. |
@@ -306,6 +313,7 @@ Supported for library extensions and verification; lower-level assembly, KOp, AM
 | `buoyancy_mass_matrix` | function | Pressure mass matrix of the theta-derivative of the buoyancy load `theta_buoyancy_load`, i.e. `int c(x, y) phi_i phi_j` with `c = rho_multiplier(x, y)`. |
 | `compress_block_fun` | function | Compressibility block rho_ad Di gamma p (entered into the upward momentum with a plus sign; see `semquad_stokes_Pcm`), or nothing when the switch is off. |
 | `empty_semquad_geometry_cache!` | function | Forget every cached metric/curvature/face table. |
+| `evict_geometry_cache!` | function | Evict every cached geometry metric/curvature/face table, matrix-free `KOp`, and multigrid hierarchy entry whose geometry stamp equals `stamp` from `ctx`. |
 | `face_pairs` | function | Interior sub-faces of the balanced tree, each listed once. |
 | `face_pairs_logical` | function | Return the cached interior face-pair list of `qt` computed purely from logical quadtree neighbour indices (supporting periodic seams and mapped geometries without testing… |
 | `gauss_legendre` | function | Gauss-Legendre nodes and weights on [-1,1] via the Golub-Welsch algorithm. |

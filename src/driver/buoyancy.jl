@@ -28,6 +28,10 @@
 #
 # `Tfun` is the perturbation `theta` interpolant; `phases` empty skips the phase
 # closure entirely (bit-identical to the pre-phase behaviour).
+@inline _buoyancy_up_dir(g::AbstractGeometry, x::Float64, y::Float64) =
+    grad_height(g, x, y)
+@inline _buoyancy_up_dir(::FreeSurfaceBox, x::Float64, y::Float64) = (0.0, 1.0)
+
 function _semquad_buoyancy_load(pr::Params, geom::G, Tfun::F,
                                 phases::Vector{PhaseTransition};
                                 comp_buoy::Union{Nothing,Function}=nothing) where {G<:AbstractGeometry,F<:Function}
@@ -106,11 +110,11 @@ function _semquad_buoyancy_load(pr::Params, geom::G, Tfun::F,
                                                   Tfun(x, y))
     end
     fx = (x, y) -> begin
-        gh = grad_height(g, x, y)
+        gh = _buoyancy_up_dir(g, x, y)
         scalar(x, y) * gh[1]
     end
     fz = (x, y) -> begin
-        gh = grad_height(g, x, y)
+        gh = _buoyancy_up_dir(g, x, y)
         scalar(x, y) * gh[2]
     end
     return fx, fz

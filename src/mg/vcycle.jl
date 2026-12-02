@@ -185,6 +185,9 @@ instead of forking per call (S6).
                              mg.mfetas[lev]::SemQuadEtaLane, x,
                              mg.mfwork[lev]::SemQuadKWork)
     end
+    if mg.operator !== :sparse && !isempty(mg.Kextra)
+        mul!(y, mg.Kextra[lev], x, 1.0, 1.0)
+    end
     return y
 end
 

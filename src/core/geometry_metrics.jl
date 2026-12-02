@@ -805,6 +805,52 @@ function empty_semquad_geometry_cache!()
 end
 
 """
+    evict_geometry_cache!(stamp::UInt64; ctx=current_context()) -> Int
+
+Evict every cached geometry metric/curvature/face table, matrix-free `KOp`, and
+multigrid hierarchy entry whose geometry stamp equals `stamp` from `ctx`.
+Called after each ALE free-surface update so long time-evolving surface runs
+retain `O(1)` cache memory without accumulating obsolete per-step stamps.
+Returns the total number of entries removed across `geom_cache`, `kop_cache`,
+and `mg_cache`.
+"""
+function evict_geometry_cache!(stamp::UInt64; ctx=current_context())
+    n = 0
+    lock(ctx.geom_lock) do
+        for k in collect(keys(ctx.geom_cache))
+            if k.geom == stamp
+                delete!(ctx.geom_cache, k)
+                n += 1
+            end
+        end
+        last = ctx.geom_cache_last[]
+        if last isa GeometryCacheEntry && last.key.geom == stamp
+            ctx.geom_cache_last[] = nothing
+        end
+    end
+    for k in collect(keys(ctx.kop_cache))
+        if k isa Tuple && length(k) >= 9 && k[9] == stamp
+            delete!(ctx.kop_cache, k)
+            n += 1
+        end
+    end
+    for k in collect(keys(ctx.mg_cache))
+        drop = if k isa Tuple && length(k) >= 10 && k[10] == stamp
+            true
+        elseif hasproperty(k, :geom) && getproperty(k, :geom) == stamp
+            true
+        else
+            false
+        end
+        if drop
+            delete!(ctx.mg_cache, k)
+            n += 1
+        end
+    end
+    return n
+end
+
+"""
     semquad_geometry_cache_stats()
 
 Diagnostics for the gates/docs: the number of live entries, how many of them have

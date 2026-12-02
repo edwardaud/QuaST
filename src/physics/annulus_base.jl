@@ -107,6 +107,9 @@ end
 @inline function semquad_base_T(pr, g::CurvedBox, x::Float64, y::Float64)
     return semquad_base_T(pr, height(g, x, y))
 end
+@inline function semquad_base_T(pr, g::FreeSurfaceBox, x::Float64, y::Float64)
+    return semquad_base_T(pr, height(g, x, y))
+end
 @inline function semquad_base_T(pr, g::PolarAnnulus, x::Float64, y::Float64)
     pr.refstate === nothing || return semquad_Tad(pr.refstate, height(g, x, y))
     return _annulus_Tbar(pr, g, hypot(x, y))
@@ -121,6 +124,10 @@ end
     return semquad_base_gradient(pr, height(g, x, y))
 end
 @inline function semquad_base_gradient(pr, g::CurvedBox, x::Float64,
+                                       y::Float64)
+    return semquad_base_gradient(pr, height(g, x, y))
+end
+@inline function semquad_base_gradient(pr, g::FreeSurfaceBox, x::Float64,
                                        y::Float64)
     return semquad_base_gradient(pr, height(g, x, y))
 end
@@ -257,5 +264,5 @@ end
 # are inference settings, not code paths (no body, dispatch result or
 # allocation on a concrete call changes); a fifth production geometry raises
 # them to 5.
-Base.Experimental.@max_methods 4 function semquad_base_T end
-Base.Experimental.@max_methods 4 function semquad_base_gradient end
+Base.Experimental.@max_methods 5 function semquad_base_T end
+Base.Experimental.@max_methods 5 function semquad_base_gradient end
