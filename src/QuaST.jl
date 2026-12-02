@@ -42,6 +42,7 @@ include("physics/revision.jl")
 
 # -- physics: parameter types and the material laws that define them ---------
 include("physics/tosi_law.jl")
+include("physics/thermo_table.jl")
 include("physics/eos_profile.jl")
 include("physics/refstate.jl")
 include("physics/params_types.jl")
@@ -121,6 +122,7 @@ include("physics/maxwell_softening.jl")
 include("physics/weakening.jl")
 include("physics/phase_buoyancy.jl")
 include("physics/tracers.jl")
+include("physics/composition_eulerian.jl")
 
 # -- AMR policy (needs the quadtree only) ------------------------------------
 # `amr/balanced.jl` is split along its top-level boundaries into the cooldown
@@ -246,6 +248,7 @@ export run_semquad_simulation, Params, PhaseTransition, TosiLaw,
        semquad_max_divergence, semquad_level_stats, semquad_cbf_theta_flux,
        semquad_cbf_normal_stress, semquad_dynamic_topography,
        semquad_gravity_geoid, semquad_plate_diagnostics,
+       semquad_seismic_velocities,
        semquad_base_advection_integral, semquad_theta2_divu_integral,
        semquad_eval, transfer_semquad, semquad_strain_rate_field,
        semquad_strain_rate_at
@@ -268,7 +271,9 @@ export AbstractGeometry, CartesianBox, AffineBox, CurvedBox, PolarAnnulus,
        minimum_leaf_size, minimum_leaf_height, nu_wall_sides, upward_velocity,
        Tbar, dTbar, semquad_Tad, semquad_dTad_dz, semquad_base_gradient,
        semquad_base_T, semquad_base_laplacian, semquad_rho, semquad_alpha,
-       semquad_cp, semquad_drho_dz,
+       semquad_cp, semquad_drho_dz, semquad_P_hydro,
+       ThermoTable, thermo_table_from_functions, load_perplex_table,
+       load_thermo_table, thermo_eval,
        eta_at, deta_dT_at, eta_composite_at, deta_composite_at,
        composite_inv_eta, composite_Tnd, CompositeIsoState,
        composite_isostress_state, semquad_eta_tosi, semquad_deta_tosi,
@@ -292,6 +297,9 @@ export AbstractGeometry, CartesianBox, AffineBox, CurvedBox, PolarAnnulus,
        project_tracers_to_semquad, project_tracer_property_to_semquad,
        advance_tracer_stress!, advance_tracer_plastic_strain!,
        semquad_entrainment,
+       DGField, init_dg_field, advance_dg_field!, dg_limit_bounds!,
+       dg_mass, dg_entrainment, dg_to_semquad, transfer_dg_field,
+       solve_semquad_composition_ev,
        MaterialSpec, MaterialModel, material_weights!, material_weights,
        material_average, material_eta, material_plastic_strain_rate,
        material_mix_eta, material_mix_k, material_mix_H, material_mix_G,
@@ -387,6 +395,7 @@ const API_TIERS = (
         :semquad_max_divergence, :semquad_level_stats, :semquad_cbf_theta_flux,
         :semquad_cbf_normal_stress, :semquad_dynamic_topography,
         :semquad_gravity_geoid, :semquad_plate_diagnostics,
+        :semquad_seismic_velocities,
         :semquad_base_advection_integral, :semquad_theta2_divu_integral,
         :semquad_eval, :transfer_semquad, :semquad_strain_rate_field,
         :semquad_strain_rate_at,
@@ -409,7 +418,9 @@ const API_TIERS = (
         :minimum_leaf_height, :nu_wall_sides, :upward_velocity,
         :Tbar, :dTbar, :semquad_Tad, :semquad_dTad_dz, :semquad_base_gradient,
         :semquad_base_T, :semquad_base_laplacian, :semquad_rho,
-        :semquad_alpha, :semquad_cp, :semquad_drho_dz,
+        :semquad_alpha, :semquad_cp, :semquad_drho_dz, :semquad_P_hydro,
+        :ThermoTable, :thermo_table_from_functions, :load_perplex_table,
+        :load_thermo_table, :thermo_eval,
         :eta_at, :deta_dT_at, :eta_composite_at, :deta_composite_at,
         :composite_inv_eta, :composite_Tnd, :CompositeIsoState,
         :composite_isostress_state, :semquad_eta_tosi, :semquad_deta_tosi,
@@ -433,6 +444,9 @@ const API_TIERS = (
         :project_tracers_to_semquad, :project_tracer_property_to_semquad,
         :advance_tracer_stress!, :advance_tracer_plastic_strain!,
         :semquad_entrainment,
+        :DGField, :init_dg_field, :advance_dg_field!, :dg_limit_bounds!,
+        :dg_mass, :dg_entrainment, :dg_to_semquad, :transfer_dg_field,
+        :solve_semquad_composition_ev,
         :MaterialSpec, :MaterialModel, :material_weights!, :material_weights,
         :material_average, :material_eta, :material_plastic_strain_rate,
         :material_mix_eta, :material_mix_k, :material_mix_H, :material_mix_G,

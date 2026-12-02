@@ -114,6 +114,126 @@ end
     h00 * v[i] + h10 * h * d[i] + h01 * v[i + 1] + h11 * h * d[i + 1]
 end
 
+# Exact first derivative of the cubic Hermite interpolant `_prof_val`.
+@inline function _prof_dval(v::Vector{Float64}, d::Vector{Float64},
+                            n::Int, y::Float64)
+    last = n - 1
+    t = clamp(y, 0.0, 1.0) * last
+    i = min(Int(floor(t)) + 1, last)
+    i < 1 && (i = 1)
+    tt = t - (i - 1)
+    h = 1.0 / last
+    tt2 = tt * tt
+    dh00 = (6.0 * tt2 - 6.0 * tt) / h
+    dh10 = 3.0 * tt2 - 4.0 * tt + 1.0
+    dh01 = (-6.0 * tt2 + 6.0 * tt) / h
+    dh11 = 3.0 * tt2 - 2.0 * tt
+    return dh00 * v[i] + dh10 * d[i] + dh01 * v[i + 1] + dh11 * d[i + 1]
+end
+
+# Piecewise linear lookup on uniform grid `z in [0, 1]` for tabulated alpha/cp.
+@inline function _prof_lin(v::Vector{Float64}, n::Int, y::Float64)::Float64
+    last = n - 1
+    t = clamp(y, 0.0, 1.0) * last
+    i = min(Int(floor(t)) + 1, last)
+    i < 1 && (i = 1)
+    tt = t - (i - 1)
+    @inbounds return (1.0 - tt) * v[i] + tt * v[i + 1]
+end
+
+"""
+    _eos_profile_table(tbl::ThermoTable, scale; Tsurf_K, Psurf_Pa=0.0,
+                       nz=129, interp=:bilinear) -> SemRefProfile
+
+Integrate a self-consistent 1-D hydrostatic + adiabatic reference state from a
+SI [`ThermoTable`](@ref) and [`MantleScales`](@ref) (or compatible scale object
+with `D, rho0, g, alpha, cp, dT`) downward from `y = 1` (`T = Tsurf_K`,
+`P = Psurf_Pa`) to `y = 0` via RK4 (8 substeps per interval).  Returns a
+nondimensional [`SemRefProfile`](@ref) (`eos = :table`) whose `rho`, `alpha`,
+`cp`, `T`, `p`, and thermodynamic `drho/dy` feed directly into `SemRefState`.
+"""
+function _eos_profile_table(tbl::ThermoTable, scale;
+                            Tsurf_K::Float64,
+                            Psurf_Pa::Float64=0.0,
+                            nz::Int=129,
+                            interp::Symbol=:bilinear)
+    nz >= 5 || throw(ArgumentError("nz must be >= 5 (got $nz)"))
+    isfinite(Tsurf_K) && Tsurf_K > 0.0 ||
+        throw(ArgumentError("Tsurf_K must be finite and > 0 (got $Tsurf_K)"))
+    isfinite(Psurf_Pa) && Psurf_Pa >= 0.0 ||
+        throw(ArgumentError("Psurf_Pa must be finite and >= 0 (got $Psurf_Pa)"))
+    D = Float64(scale.D)
+    rho0 = Float64(scale.rho0)
+    g_si = Float64(scale.g)
+    alpha0 = Float64(scale.alpha)
+    cp0 = Float64(scale.cp)
+    dT = Float64(scale.dT)
+    Di = alpha0 * g_si * D / cp0
+    P_scale = rho0 * g_si * D
+
+    n = nz
+    h = 1.0 / (n - 1)
+    z = [(i - 1) * h for i in 1:n]
+    T = zeros(Float64, n)
+    rho = zeros(Float64, n)
+    p = zeros(Float64, n)
+    alpha_tab = zeros(Float64, n)
+    cp_tab = zeros(Float64, n)
+    dT_vec = zeros(Float64, n)
+    drho_vec = zeros(Float64, n)
+    dp_vec = zeros(Float64, n)
+
+    T[n] = Tsurf_K / dT
+    p[n] = 0.0
+
+    function ode_rhs(Tn::Float64, Pn::Float64)
+        ev = thermo_eval(tbl, Tn * dT, Psurf_Pa + Pn * P_scale; interp=interp)
+        rnd = ev.rho / rho0
+        and = ev.alpha / alpha0
+        cnd = ev.cp / cp0
+        dTn = -(and * Di / cnd) * Tn
+        dPn = -rnd
+        return dTn, dPn
+    end
+
+    substeps = 8
+    dz = -h / substeps
+    for i in (n - 1):-1:1
+        sT, sP = T[i + 1], p[i + 1]
+        for _ in 1:substeps
+            k1T, k1P = ode_rhs(sT, sP)
+            k2T, k2P = ode_rhs(sT + 0.5 * dz * k1T, sP + 0.5 * dz * k1P)
+            k3T, k3P = ode_rhs(sT + 0.5 * dz * k2T, sP + 0.5 * dz * k2P)
+            k4T, k4P = ode_rhs(sT + dz * k3T, sP + dz * k3P)
+            sT += (dz / 6.0) * (k1T + 2.0 * k2T + 2.0 * k3T + k4T)
+            sP += (dz / 6.0) * (k1P + 2.0 * k2P + 2.0 * k3P + k4P)
+        end
+        T[i] = sT
+        p[i] = sP
+    end
+
+    for i in 1:n
+        ev = thermo_eval(tbl, T[i] * dT, Psurf_Pa + p[i] * P_scale; interp=interp)
+        rnd = ev.rho / rho0
+        and = ev.alpha / alpha0
+        cnd = ev.cp / cp0
+        rho[i] = rnd
+        alpha_tab[i] = and
+        cp_tab[i] = cnd
+        dT_vec[i] = -(and * Di / cnd) * T[i]
+        dp_vec[i] = -rnd
+        # Exact thermodynamic chain rule along the adiabat:
+        #   drho_nd/dy = (1/rho0) * (drho/dT * dT_SI/dy + drho/dP * dP_SI/dy)
+        drho_vec[i] = (ev.drho_dT * (dT * dT_vec[i]) +
+                       ev.drho_dP * (P_scale * dp_vec[i])) / rho0
+    end
+
+    af = y -> _prof_lin(alpha_tab, n, Float64(y))
+    cf = y -> _prof_lin(cp_tab, n, Float64(y))
+    return SemRefProfile(n, z, T, dT_vec, rho, drho_vec, p, dp_vec,
+                         af, cf, :table, Di, 0.0, 0.0)
+end
+
 """
     _eos_profile(; eos, Tsurf, rho_surf, g, alpha_fun, cp_fun, nz, K0, K0prime)
 
@@ -202,6 +322,7 @@ end
     _prof_val(pf.rho, pf.drho, pf.n, y)
 @inline _prof_p(pf::SemRefProfile, y::Float64) = _prof_val(pf.p, pf.dp, pf.n, y)
 @inline _prof_drho(pf::SemRefProfile, y::Float64) =
+    pf.eos === :table ? _prof_dval(pf.rho, pf.drho, pf.n, y) :
     -_prof_rho(pf, y) * pf.g /
     _prof_phi(pf, y, _prof_rho(pf, y), _prof_p(pf, y))
 

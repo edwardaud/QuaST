@@ -275,4 +275,9 @@ using QuaST
     # Kaus 2010 / Rose 2017 implicit FSSA across sparse/MF/GMG, ALE GCL,
     # Crameri 2012 Cases 1 & 2, tracers & HDF5 checkpoint/restart) (G309)
     include("t_g309_ale_free_surface.jl")
+    # Stage V5: High-resolution Eulerian composition (locally conservative
+    # DG-SEM with SSP-RK3 + Zhang-Shu limiter on 2:1 AMR & periodic seams,
+    # CG-SEM scalar EV, van Keken 1997 3-way parity) & Perple_X/HeFESTo/BurnMan
+    # ThermoTable EOS + SemRefState(eos=:table) + seismic diagnostics (G310)
+    include("t_g310_eulerian_comp_thermo.jl")
 end

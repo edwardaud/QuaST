@@ -37,14 +37,38 @@ function SemRefState(; Tsurf::Real=0.0, alpha::Real=1.0, cp::Real=1.0,
                      eos::Symbol=:analytic, nz::Int=129,
                      alpha_fun::Union{Nothing,Function}=nothing,
                      cp_fun::Union{Nothing,Function}=nothing,
-                     K0::Real=1.0, K0prime::Real=4.0)
+                     K0::Real=1.0, K0prime::Real=4.0,
+                     table::Union{Nothing,ThermoTable}=nothing,
+                     scale=nothing,
+                     Tsurf_K::Union{Nothing,Real}=nothing,
+                     Psurf_Pa::Real=0.0,
+                     table_interp::Symbol=:bilinear)
     alpha >= 0 || throw(ArgumentError("alpha must be >= 0"))
     cp > 0 || throw(ArgumentError("cp must be > 0"))
     g > 0 || throw(ArgumentError("g must be > 0"))
     rho0 > 0 || throw(ArgumentError("rho0 must be > 0"))
-    eos in (:analytic, :adams_williamson, :murnaghan) ||
-        throw(ArgumentError("eos must be :analytic, :adams_williamson or " *
-                            ":murnaghan"))
+    eos in (:analytic, :adams_williamson, :murnaghan, :table) ||
+        throw(ArgumentError("eos must be :analytic, :adams_williamson, " *
+                            ":murnaghan or :table"))
+    if eos === :table
+        table !== nothing ||
+            throw(ArgumentError("eos=:table requires table::ThermoTable"))
+        scale !== nothing ||
+            throw(ArgumentError("eos=:table requires scale (e.g. MantleScales)"))
+        rho_fun === nothing ||
+            throw(ArgumentError("eos=:table integrates its own density; rho_fun is only for eos=:analytic"))
+        nz >= 5 || throw(ArgumentError("nz must be >= 5"))
+        Ts_K = Tsurf_K === nothing ?
+               (Tsurf > 0.0 ? Float64(Tsurf) * Float64(scale.dT) : Float64(table.T[1])) :
+               Float64(Tsurf_K)
+        prof = _eos_profile_table(table, scale; Tsurf_K=Ts_K,
+                                  Psurf_Pa=Float64(Psurf_Pa), nz=nz,
+                                  interp=table_interp)
+        Tsurf_nd = Ts_K / Float64(scale.dT)
+        return SemRefState(Tsurf_nd, Float64(prof.alpha_fun(1.0)),
+                           Float64(prof.cp_fun(1.0)), prof.g,
+                           Float64(prof.rho[end]), nothing, prof)
+    end
     if eos === :analytic
         (alpha_fun === nothing && cp_fun === nothing) ||
             throw(ArgumentError("alpha_fun/cp_fun need eos=:adams_williamson " *
@@ -121,6 +145,17 @@ Reference specific heat capacity `c_p(z)` at height `z in [0, 1]`.
 @inline semquad_drho_dz(rs::SemRefState, z::Float64) =
     rs.prof !== nothing ? _prof_drho(rs.prof, z) :
     (rs.rho_fun === nothing ? 0.0 : _fd_drho(rs.rho_fun, z))
+
+"""
+    semquad_P_hydro(rs::SemRefState, z::Float64) -> Float64
+
+Dimensionless hydrostatic reference pressure at height `z in [0, 1]` (zero at
+the top boundary `z = 1`, increasing downward in units of `rho0 * g * D` for
+`eos = :table` and `:murnaghan`/`:adams_williamson`, or `1 - z` for
+`eos = :analytic`).
+"""
+@inline semquad_P_hydro(rs::SemRefState, z::Float64) =
+    rs.prof !== nothing ? _prof_p(rs.prof, z) : (1.0 - clamp(z, 0.0, 1.0))
 
 # central difference of a user-supplied rho_fun (the pre-EOS behaviour of the
 # anelastic mass form; kept bit for bit)

@@ -277,6 +277,19 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                 fs_top::Bool=true,
                                 fs_bot::Bool=false,
                                 fs_scheme::Symbol=:kinematic,
+                                # Stage V5: High-resolution Eulerian compositional
+                                # transport (`DGField` locally conservative DG-SEM
+                                # with SSP-RK3 + Zhang-Shu limiter, or CG-SEM +
+                                # scalar Entropy Viscosity).  Default `nothing`
+                                # skips all V5 paths bit for bit.
+                                dg_fields::Union{Nothing,DGField,Vector{DGField}}=nothing,
+                                dg_cfl::Float64=0.5,
+                                dg_limit::Bool=true,
+                                comp_ev_fields::Union{Nothing,Vector{Vector{Float64}}}=nothing,
+                                comp_ev_c::Float64=0.5,
+                                comp_ev_cmax::Float64=0.052,
+                                comp_kappa::Float64=0.0,
+                                comp_ev_clamp::Union{Nothing,Tuple{Float64,Float64}}=(0.0, 1.0),
                                 # Stage 0 cut 1: the geometry/mapping layer.
                                 # The box default keeps every historical card
                                 # bitwise unchanged; a mapped geometry (a
@@ -1086,18 +1099,85 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                                   clamp_bounds=tracer_clamp)
                        for m in 1:ncomp]
     end
-    # Stage V2: MaterialModel compatibility & particle-borne history init.
+    # Stage V5: High-resolution Eulerian compositional transport (DG-SEM or
+    # CG-SEM + scalar Entropy Viscosity).  Mutually exclusive with PIC tracers.
+    dg_vec = dg_fields === nothing ? nothing :
+             (dg_fields isa DGField ? DGField[deepcopy(dg_fields)] :
+              DGField[deepcopy(f) for f in dg_fields])
+    comp_ev_active = comp_ev_fields !== nothing
+    comp_ev_prev = nothing
+    n_comp_backends = (swarm !== nothing ? 1 : 0) + (dg_vec !== nothing ? 1 : 0) +
+                      (comp_ev_active ? 1 : 0)
+    n_comp_backends <= 1 ||
+        throw(ArgumentError("tracers, dg_fields, and comp_ev_fields are mutually exclusive compositional backends"))
+    if dg_vec !== nothing
+        !isempty(dg_vec) || throw(ArgumentError("dg_fields must be non-empty"))
+        ncomp = length(dg_vec)
+        if comp_B_fields !== nothing
+            length(comp_B_fields) == ncomp ||
+                throw(ArgumentError("comp_B_fields has $(length(comp_B_fields)) entries, dg_fields has $ncomp"))
+            comp_B_vec = Float64.(comp_B_fields)
+        else
+            comp_B_vec = zeros(Float64, ncomp)
+            comp_B_vec[1] = pr.comp_B
+        end
+        if deta_C_fields !== nothing
+            length(deta_C_fields) == ncomp ||
+                throw(ArgumentError("deta_C_fields has $(length(deta_C_fields)) entries, dg_fields has $ncomp"))
+            all(v -> isfinite(v) && v > 0.0, deta_C_fields) ||
+                throw(ArgumentError("all deta_C_fields entries must be finite and > 0"))
+            log_deta_C_vec = log.(Float64.(deta_C_fields))
+        else
+            log_deta_C_vec = zeros(Float64, ncomp)
+            log_deta_C_vec[1] = log(pr.deta_C)
+        end
+        comp_buoy_active = any(v -> v != 0.0, comp_B_vec)
+        comp_eta_active = any(v -> v != 0.0, log_deta_C_vec)
+        comp_fields = [dg_to_semquad(f, sq, qt; clamp_bounds=f.bounds) for f in dg_vec]
+    elseif comp_ev_active
+        !isempty(comp_ev_fields) || throw(ArgumentError("comp_ev_fields must be non-empty"))
+        ncomp = length(comp_ev_fields)
+        for m in 1:ncomp
+            length(comp_ev_fields[m]) == sq.N ||
+                throw(ArgumentError("comp_ev_fields[$m] has $(length(comp_ev_fields[m])) entries, mesh needs $(sq.N)"))
+        end
+        if comp_B_fields !== nothing
+            length(comp_B_fields) == ncomp ||
+                throw(ArgumentError("comp_B_fields has $(length(comp_B_fields)) entries, comp_ev_fields has $ncomp"))
+            comp_B_vec = Float64.(comp_B_fields)
+        else
+            comp_B_vec = zeros(Float64, ncomp)
+            comp_B_vec[1] = pr.comp_B
+        end
+        if deta_C_fields !== nothing
+            length(deta_C_fields) == ncomp ||
+                throw(ArgumentError("deta_C_fields has $(length(deta_C_fields)) entries, comp_ev_fields has $ncomp"))
+            all(v -> isfinite(v) && v > 0.0, deta_C_fields) ||
+                throw(ArgumentError("all deta_C_fields entries must be finite and > 0"))
+            log_deta_C_vec = log.(Float64.(deta_C_fields))
+        else
+            log_deta_C_vec = zeros(Float64, ncomp)
+            log_deta_C_vec[1] = log(pr.deta_C)
+        end
+        comp_buoy_active = any(v -> v != 0.0, comp_B_vec)
+        comp_eta_active = any(v -> v != 0.0, log_deta_C_vec)
+        comp_fields = [copy(v) for v in comp_ev_fields]
+        comp_ev_prev = [copy(v) for v in comp_ev_fields]
+    end
+    # Stage V2/V5: MaterialModel compatibility (works with tracers, dg_fields,
+    # or comp_ev_fields) & particle-borne history init.
     mm_nmat = has_mm ? length(material_model.materials) : 0
     if has_mm
-        if swarm === nothing
+        if comp_fields === nothing
             mm_nmat == 1 ||
                 throw(ArgumentError("material_model with $mm_nmat materials requires a " *
-                                    "TracerSwarm with $(mm_nmat - 1) or $mm_nmat fields"))
+                                    "compositional backend (tracers, dg_fields, or comp_ev_fields) " *
+                                    "with $(mm_nmat - 1) or $mm_nmat fields"))
         else
-            nc_s = size(swarm.C, 1)
+            nc_s = length(comp_fields)
             (mm_nmat == nc_s || mm_nmat == nc_s + 1) ||
                 throw(ArgumentError("material_model has $mm_nmat materials, incompatible " *
-                                    "with TracerSwarm having $nc_s compositional fields " *
+                                    "with $nc_s compositional fields " *
                                     "(expected $mm_nmat or $(mm_nmat - 1))"))
         end
     end
@@ -2286,6 +2366,30 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
             advect_tracers!(swarm, sq, ux, uz, dt; scheme=tracer_scheme,
                             substeps=tracer_substeps)
         end
+        # Stage V5: advance Eulerian compositional fields (locally conservative
+        # DG-SEM or CG-SEM + scalar Entropy Viscosity) BEFORE AMR zeroes `ux`/`uz`.
+        if dg_vec !== nothing
+            uz_dg = uz_mesh_step === nothing ? uz : (uz .- uz_mesh_step)
+            dg_closed = !(any(w -> w === :open, pr.wall_bc) ||
+                          any(f -> f !== nothing, pr.wall_un))
+            for f in dg_vec
+                advance_dg_field!(f, sq, qt, ux, uz_dg, dt;
+                                  cfl=dg_cfl, limit=dg_limit,
+                                  closed_walls=dg_closed)
+            end
+        elseif comp_ev_active
+            for m in eachindex(comp_fields)
+                c_old = comp_fields[m]
+                c_new = solve_semquad_composition_ev(
+                    sq, qt, c_old, comp_ev_prev[m], ux, uz,
+                    dt, dt_prev, step == 0;
+                    ev=comp_ev_c, ev_cmax=comp_ev_cmax, kappa=comp_kappa,
+                    advection=advection, clamp_bounds=comp_ev_clamp,
+                    uz_mesh=uz_mesh_step)
+                comp_ev_prev[m] = c_old
+                comp_fields[m] = c_new
+            end
+        end
         # Keep a handle on the second BDF2 level of the step that just finished:
         # `theta_prev` is overwritten below, and the opt-in exact-residual
         # diagnostic needs theta^(n-1) (no copy; the array is not mutated).
@@ -2372,6 +2476,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         # stores a pre-AMR mesh, and a restart from it is not equivalent to the
         # uninterrupted run (which would have refined that step).
         if amr_every > 0 && step % amr_every == 0
+            sq_pre_amr = (dg_vec !== nothing || comp_ev_active) ? sq : nothing
             amr = _amr_step!(ss, qt, theta, theta_prev; diag=diag, sq=sq,
                              refine_frac=refine_frac, coarsen_frac=coarsen_frac,
                              amr_passes=amr_passes, max_level=max_level,
@@ -2442,6 +2547,20 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                                max_per_leaf=tracer_max_per_leaf,
                                                seed=42 + step)
                 end
+            elseif dg_vec !== nothing
+                for m in eachindex(dg_vec)
+                    dg_vec[m] = transfer_dg_field(dg_vec[m], sq_pre_amr, sq, qt;
+                                                  limit=dg_limit)
+                end
+            elseif comp_ev_active
+                for m in eachindex(comp_fields)
+                    comp_fields[m] = transfer_semquad(sq_pre_amr, comp_fields[m], sq;
+                                                      mode=transfer_mode,
+                                                      zero_walls=false, qt_new=qt)
+                    comp_ev_prev[m] = transfer_semquad(sq_pre_amr, comp_ev_prev[m], sq;
+                                                       mode=transfer_mode,
+                                                       zero_walls=false, qt_new=qt)
+                end
             end
         end
         if swarm !== nothing
@@ -2464,6 +2583,9 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                 txy = project_tracer_property_to_semquad(swarm, swarm.txy, sq, qt;
                                                          method=tracer_projection)
             end
+        elseif dg_vec !== nothing
+            comp_fields = [dg_to_semquad(f, sq, qt; clamp_bounds=f.bounds)
+                           for f in dg_vec]
         end
 
         # The step that just finished used `dt`; that is also the BDF2
@@ -2621,6 +2743,9 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
             # compositional fields (`nothing` unless `tracers` was supplied).
             tracers=swarm, comp=comp_fields,
             # Stage V4: final geometry (evolved `FreeSurfaceBox` for ALE runs).
-            geom=(fs_geom_ref === nothing ? geom : fs_geom_ref[]))
+            geom=(fs_geom_ref === nothing ? geom : fs_geom_ref[]),
+            # Stage V5: final Eulerian DG compositional fields (`nothing` unless
+            # `dg_fields` was supplied).
+            dg_fields=dg_vec)
 end
 

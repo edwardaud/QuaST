@@ -6,7 +6,7 @@ docstrings by `julia --project=. scripts/check_api.jl --write` and verified by
 
 ## Stability tiers and compatibility
 
-All 334 historical exports remain exported across the `0.2.x` line
+All 350 historical exports remain exported across the `0.2.x` line
 so no existing caller breaks. Exports are partitioned into five explicit
 stability tiers in `QuaST.API_TIERS`, and 7 non-exported
 qualified-access bindings are listed in `QuaST.PUBLIC_QUALIFIED_SYMBOLS` and
@@ -21,8 +21,8 @@ semantic-versioning and 1-minor-release deprecation rules, and
 
 | Surface | Access | Count | Stability contract |
 |---|---|---:|---|
-| `:core` (Tier 1: Core) | `export` | 61 | Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` entry. |
-| `:geometry_physics` (Tier 2: Geometry and physics) | `export` | 162 | Stable in 0.2.x; geometry dispatch interface and physical constitutive closures. |
+| `:core` (Tier 1: Core) | `export` | 62 | Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` entry. |
+| `:geometry_physics` (Tier 2: Geometry and physics) | `export` | 177 | Stable in 0.2.x; geometry dispatch interface and physical constitutive closures. |
 | `:advanced` (Tier 3: Advanced) | `export` | 66 | Supported for library extensions and verification; lower-level assembly, KOp, AMR and cache helpers. |
 | `:diagnostics_state` (Tier 4: Diagnostics and state) | `export` | 38 | Constants, caches and process-global diagnostic `Ref`s (read-only after calls; not thread-safe across concurrent solves). |
 | `:legacy_deprecated` (Tier 5: Legacy and deprecated) | `export` | 7 | Kept exported across 0.2.x for backward compatibility; deprecated names follow a 1-minor-release removal window. |
@@ -52,7 +52,7 @@ after at least one minor release:
 | `QuaST.check_seam_compat` | function | Refuse a tree/geometry pair whose seam topologies disagree. |
 | `QuaST.quad_measure` | function | The fully weighted quadrature volume measure `\|det J\| * gl_w[qx] * gl_w[qy]` — the single quantity a volume quadrature loop sums. |
 
-## Tier 1: Core (`:core`, 61 exports)
+## Tier 1: Core (`:core`, 62 exports)
 
 Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` entry.
 
@@ -108,6 +108,7 @@ Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` ent
 | `semquad_nu_energy` | function | Energy Nusselt number `1 + H/2 + <u·grad h θ>` — the volume-mean convective heat-flux functional in Nusselt units, with `u_z` on the box and `upward_velocity(g,x,y,ux,uz) =`… |
 | `semquad_nu_walls` | function | Wall Nusselt numbers from the one-sided GLL derivative at the top/bottom leaves, integrated over x: |
 | `semquad_plate_diagnostics` | function | Compute surface plate-tectonic kinematic diagnostics along `wall` (`:top` or `:bottom`) on `CartesianBox` or any mapped `AbstractGeometry` (including `PolarAnnulus` wedges and… |
+| `semquad_seismic_velocities` | function | Evaluate SI temperature `T_K`, hydrostatic (+ optional dynamic) pressure `P_Pa`, density `rho`, thermal expansivity `alpha`, heat capacity `cp`, and seismic wavespeeds `(vp, vs)`… |
 | `semquad_strain_rate_at` | function | Second invariant of the strain-rate tensor, `\|edot\| = sqrt(0.5 (exx^2 + ezz^2 + 2 exz^2))`, at `(x,y)`; this is the convention used by ASPECT and by `eta_plastic` on the… |
 | `semquad_strain_rate_field` | function | Nodal second invariant of the strain-rate tensor, `sqrt(0.5(exx^2+ezz^2+2exz^2))`, computed element-locally with each element's own derivative matrix. |
 | `semquad_surface_velocity` | function | RMS and maximum of the velocity magnitude along a horizontal wall, integrated with the wall-adjacent GLL rule (the same one `semquad_nu_walls` uses): |
@@ -120,7 +121,7 @@ Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` ent
 | `wall_graded_tree` | function | Uniform tree at `base`, then geometric wall refinement: a leaf at distance `d` from the nearest wall is refined while its level is below `min(wall_level, base +`… |
 | `with_solver_context` | function | Execute `f()` with `ctx` bound as the active `SolverContext` for the current task (restoring any outer context on return or exception). |
 
-## Tier 2: Geometry and physics (`:geometry_physics`, 162 exports)
+## Tier 2: Geometry and physics (`:geometry_physics`, 177 exports)
 
 Stable in 0.2.x; geometry dispatch interface and physical constitutive closures.
 
@@ -133,6 +134,7 @@ Stable in 0.2.x; geometry dispatch interface and physical constitutive closures.
 | `CartesianBox` | type | Production geometry: the axis-aligned box `[0,Lx] x [0,1]` under the identity map `(x,y) = (Lx*S, T)`. |
 | `CompositeIsoState` | type | Diagnostics of one `comp_rule = :isostress` quadrature-point solve, returned by `composite_isostress_state`: |
 | `CurvedBox` | type | Stage-0 validation geometry: a smooth non-affine map with an analytic inverse and one curved side, |
+| `DGField` | type | Locally conservative Discontinuous Galerkin (`Q_p` GLL nodal) compositional field living on the leaves of a 2:1-balanced quadtree (`CartesianBox`, `CurvedBox`, `PolarAnnulus`… |
 | `FreeSurfaceBox` | type | Production ALE free-surface geometry: a smoothly deformed box mapping the logical rectangle `[0, 1]^2` onto |
 | `K_to_nd` | function | Convert absolute temperature `[K]` to nondimensional temperature `(T_K - T_surf) / dT`. |
 | `LogicalBoundary` | type | One logical side of the domain and its physical meaning: `side` is the logical side (`:xminus`, `:xplus`, `:yminus`, `:yplus`), `kind` its physical type (`:wall`, `:periodic`,… |
@@ -146,7 +148,9 @@ Stable in 0.2.x; geometry dispatch interface and physical constitutive closures.
 | `Pa_s_to_nd` | function | Convert viscosity in `[Pa s]` to nondimensional viscosity. |
 | `PolarAnnulus` | type | Stage 0.5a geometry: the 2-D polar annulus `R0 <= r <= R1`, `0 <= phi <= Φ`, a wedge of the plane with an inner and an outer circular wall and (for the wedge) two radial seam… |
 | `Tbar` | function | 1-D Cartesian steady conductive base temperature profile `(1 - z) + (H / 2) * z * (1 - z)` for internal heating rate `H` on `z in [0, 1]`. |
+| `ThermoTable` | type | Immutable 2-D `(T, P)` thermodynamic property lookup table in SI units (`T` in K, `P` in Pa, `rho` in kg/m^3, `alpha` in 1/K, `cp` in J/(kg K), `vp`/`vs` in m/s), loaded from… |
 | `TracerSwarm` | type | Lagrangian Particle-in-Cell (PIC) tracer swarm carrying `nfields >= 1` compositional fields and optional particle-borne history variables on a QuaST quadtree mesh (`CartesianBox`… |
+| `advance_dg_field!` | function | Advance the discontinuous Galerkin compositional field `dg` in place over time step `dt` using 3rd-order Shu–Osher SSP-RK3 with automatic CFL substepping (`dt_sub <= cfl * h_min`… |
 | `advance_free_surface` | function | Advance the free-surface elevation profile(s) of `g` over time step `dt` by solving the 1-D kinematic free-surface equation |
 | `advance_tracer_plastic_strain!` | function | Advance particle-borne accumulated plastic strain weakening `swarm.chi in [0, 1]` over one time step `dt` using an unconditionally stable backward-Euler ODE step at each… |
 | `advance_tracer_stress!` | function | Advance particle-borne deviatoric Maxwell stress `(swarm.txx, swarm.tyy, swarm.txy)` over one step `dt` by sampling the local physical strain rate and spin at each particle's… |
@@ -164,6 +168,10 @@ Stable in 0.2.x; geometry dispatch interface and physical constitutive closures.
 | `depth` | function | Physical nondimensional depth `1 - height(g, x, y)` measured downward from the top/outer boundary. |
 | `deta_composite_at` | function | Analytic derivatives of `:composite`, in the same nondimensional units as `eta_composite_at`. The two combination rules have different derivatives. |
 | `deta_dT_at` | function | Derivative `d eta / d T` of the temperature-dependent viscosity laws, used by the analytic tangent-linear Newton map (`driver/step_newton.jl`). |
+| `dg_entrainment` | function | Compute the van Keken et al. (1997) entrainment diagnostic directly on a `DGField`: the fraction of total compositional mass residing above physical height `y_above` (i.e.… |
+| `dg_limit_bounds!` | function | Apply the Zhang & Shu (2010, JCP 229:3091–3120) positivity/bound-preserving scaling limiter to every leaf of `dg`: |
+| `dg_mass` | function | Compute the exact GLL-integrated total mass `int_Omega C dV` of `dg` on `sq`. |
+| `dg_to_semquad` | function | Project a discontinuous `DGField` onto continuous `SemQuad` nodal values via lumped GLL mass averaging (preserving the global integral `sum_i M_i C_i` on conforming meshes). |
 | `dissipation_number` | function | Dissipation number `Di = alpha * g * D / cp`. |
 | `element_inverse` | function | The inverse map. The 5-argument form is the leaf-reference one the point evaluation/transfer use (the caller knows the leaf); the 4-argument form is the global logical one used… |
 | `element_jacobian` | function | The element Jacobian `J = (x_xi, x_eta, y_xi, y_eta)` of the map from the leaf reference square and its determinant. |
@@ -189,6 +197,7 @@ Stable in 0.2.x; geometry dispatch interface and physical constitutive closures.
 | `gravity_magnitude` | function | Nondimensional gravitational acceleration magnitude `\|g\|` at `(x, y)`. |
 | `height` | function | Physical vertical/radial height coordinate `h(x, y)` in `[0, 1]` used by depth-dependent physics closures (`y` on `CartesianBox`, `r - R0` on `PolarAnnulus`). |
 | `height_laplacian` | function | Physical Laplacian `div(grad height)` at `(x, y)` (`0.0` on a box, `1/r` on a 2-D `PolarAnnulus`). |
+| `init_dg_field` | function | Initialize a discontinuous Galerkin `DGField` on `sq`. |
 | `init_tracers` | function | Seed a `TracerSwarm` over all leaves of `sq` (box or mapped geometry). |
 | `jacobian_inverse` | function | `J^{-T}` of `element_jacobian`, in row-major component order `(xi_x, eta_x, xi_y, eta_y)`. |
 | `km_to_nd` | function | Convert length/depth/topography in `[km]` to nondimensional length units. |
@@ -199,6 +208,8 @@ Stable in 0.2.x; geometry dispatch interface and physical constitutive closures.
 | `leaf_normal_size` | function | Physical extent of one leaf along the outward normal of the logical face `side` — the `h` of the `(h/2) * int [du/dn]^2 ds` AMR indicator and of every other face-normal length… |
 | `leaf_ref` | function | Leaf reference coordinates of the global logical point `(S,T)` known to lie in leaf `lf`; the inverse of `global_logical`. |
 | `leaf_vertical_size` | function | Physical extent of one leaf along the height direction (max `height` minus min `height` over the leaf corners: for a linear `h` that is the projection of the element onto `grad`… |
+| `load_perplex_table` | function | Parse a Perple_X `werami` 13-line ASCII `.tab` lookup table into a SI `ThermoTable`. |
+| `load_thermo_table` | function | Load a 2-D `(T, P)` mineral-physics thermodynamic lookup table from disk into a SI `ThermoTable`. |
 | `locate_leaf` | function | The leaf containing the physical point `(x,y)`. |
 | `locate_leaf_logical` | function | Locate the leaf containing the global logical point `(S,T)` by an O(maxlevel) index descent from the level-0 base cells. `leaves` is the set of leaf keys (passed in to avoid… |
 | `logical_map` | function | The global map from the global logical coordinate `(S,T) in [0,1] x [0,1]` to physical coordinates. `S`/`T` are the normalised logical coordinates `element_map` builds from the… |
@@ -248,6 +259,7 @@ Stable in 0.2.x; geometry dispatch interface and physical constitutive closures.
 | `quad_weight` | function | Volume weight of quadrature point `(qx,qy)`: `det J` for a mapped metric, the stored `wfac` for a box metric (which the caller multiplies by the rule weights), i.e. the… |
 | `rayleigh_number` | function | Thermal Rayleigh number `Ra = rho0 * g * alpha * dT * D^3 / (kappa * eta0)`. |
 | `relocate_tracers!` | function | Re-assign every particle's cached owner leaf `swarm.leaf` on `sq` (required after AMR refinement/coarsening or after loading a checkpoint). |
+| `semquad_P_hydro` | function | Dimensionless hydrostatic reference pressure at height `z in [0, 1]` (zero at the top boundary `z = 1`, increasing downward in units of `rho0 * g * D` for `eos = :table` and… |
 | `semquad_Tad` | function | Adiabatic temperature at height `z` (0 = bottom, 1 = top). |
 | `semquad_alpha` | function | Reference thermal expansivity `alpha(z)` at height `z in [0, 1]`. |
 | `semquad_base_T` | function | Base-state temperature used where the full T is needed (adiabatic heating). |
@@ -281,9 +293,13 @@ Stable in 0.2.x; geometry dispatch interface and physical constitutive closures.
 | `semquad_yield_friction` | function | Depth-dependent friction coefficient (the pressure coefficient of the Drucker-Prager cone) `mu(d) = sin(yield_phi) + yield_mu_grad*d`, `d = 1-y`. |
 | `semquad_yield_stress` | function | Drucker-Prager yield stress |
 | `si_to_mGal` | function | Convert SI gravity anomaly `[m/s^2]` to milligals `[mGal]` (`1 mGal = 1e-5 m/s^2`). |
+| `solve_semquad_composition_ev` | function | Advance a continuous `SemQuad` compositional field `C` over one implicit BDF2 (or backward-Euler when `firststep = true`) step solving |
 | `solve_semquad_weakening` | function | One implicit BDF2 step of the strain-weakening field: returns the clamped `chi` of the new time level, or the assembled parts when `return_parts=true` (the per-step Newton needs… |
 | `spd_factor` | function | Port of ASPECT `Utilities::compute_spd_factor`: returns alpha in (0,1] that scales the geometric Jacobian term so the effective viscous modulus stays SPD. `deta` is d eta / d… |
+| `thermo_eval` | function | Evaluate thermodynamic properties and density partial derivatives at SI temperature `T` (K) and pressure `P` (Pa) from `tbl`. |
+| `thermo_table_from_functions` | function | Construct a `ThermoTable` by sampling analytical SI closures `f(T_K, P_Pa)` on grids `T_grid` (K) and `P_grid` (Pa). |
 | `total_measure` | function | Physical measure of the whole domain (area in 2-D). |
+| `transfer_dg_field` | function | Transfer a `DGField` from `(sq_old)` to an adapted mesh `(sq_new, qt_new)` with exact local and global mass conservation and exact `Q_p` polynomial reproduction: |
 | `upward_velocity` | function | The velocity component along the physical height gradient `u . grad h` — the generalisation of the Cartesian `u_z` used by every directional physics term (base-state advection,… |
 | `weak_active` | function | True when the strain-weakening field is switched on: a positive reference plastic strain, a residual weakening factor below one, and an active Drucker-Prager yield surface… |
 | `weak_zone_factor` | function | Multiplier on the viscosity for a straight weak zone between the points `a` and `b`, the cheap stand-in for a plate boundary: material within `halfwidth` of the segment keeps… |
