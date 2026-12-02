@@ -267,4 +267,8 @@ using QuaST
     # MaterialModel), spatially/temperature-varying k_fun/H_fun/G_fun, and
     # particle-borne history variables (chi_p, Maxwell tau_p) + HDF5 restart (G307)
     include("t_g307_materials_varprop_history.jl")
+    # Stage V3: Geodynamic observables (Zhong 1993 CBF dynamic topography,
+    # 2-D Cartesian/PolarAnnulus gravity & geoid anomalies, Tackley 2000
+    # plate kinematics) & MantleScales SI unit converter (G308)
+    include("t_g308_geodynamics_scales.jl")
 end

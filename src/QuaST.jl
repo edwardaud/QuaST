@@ -49,6 +49,7 @@ include("physics/params_validation.jl")
 include("physics/params_base.jl")
 include("physics/constitutive.jl")
 include("physics/materials.jl")
+include("physics/scales.jl")
 include("physics/phase.jl")
 
 # -- core: quadrature, reference element, quadtree, the scalar SEM space -----
@@ -211,6 +212,7 @@ include("diagnostics/budget.jl")
 include("diagnostics/exact_residual.jl")
 include("diagnostics/level_stats.jl")
 include("diagnostics/flux.jl")
+include("diagnostics/geodynamics.jl")
 
 # ---------------------------------------------------------------------------
 # Public API surface, organised by stability tier (see `docs/api.md` and
@@ -240,6 +242,8 @@ export run_semquad_simulation, Params, PhaseTransition, TosiLaw,
        semquad_mean_T, semquad_surface_velocity, semquad_heat_budget,
        semquad_work_dissipation, semquad_exact_residual,
        semquad_max_divergence, semquad_level_stats, semquad_cbf_theta_flux,
+       semquad_cbf_normal_stress, semquad_dynamic_topography,
+       semquad_gravity_geoid, semquad_plate_diagnostics,
        semquad_base_advection_integral, semquad_theta2_divu_integral,
        semquad_eval, transfer_semquad, semquad_strain_rate_field,
        semquad_strain_rate_at
@@ -287,7 +291,13 @@ export AbstractGeometry, CartesianBox, AffineBox, CurvedBox, PolarAnnulus,
        MaterialSpec, MaterialModel, material_weights!, material_weights,
        material_average, material_eta, material_plastic_strain_rate,
        material_mix_eta, material_mix_k, material_mix_H, material_mix_G,
-       material_mix_B
+       material_mix_B,
+       MantleScales, rayleigh_number, dissipation_number, mantle_scale_summary,
+       params_from_si, eta_ref_namedtuple, latent_scale_namedtuple,
+       nd_to_Myr, Myr_to_nd, nd_to_cm_yr, cm_yr_to_nd,
+       nd_to_K, K_to_nd, nd_to_MPa, MPa_to_nd,
+       nd_to_mW_m2, mW_m2_to_nd, nd_to_km, km_to_nd,
+       nd_to_Pa_s, Pa_s_to_nd, si_to_mGal, mGal_to_si
 
 # Tier 3 (:advanced) — low-level GLL/FE/quadtree primitives, assembly,
 # matrix-free operators, AMR indicators, Picard/Newton helpers, and caches.
@@ -370,6 +380,8 @@ const API_TIERS = (
         :semquad_mean_T, :semquad_surface_velocity, :semquad_heat_budget,
         :semquad_work_dissipation, :semquad_exact_residual,
         :semquad_max_divergence, :semquad_level_stats, :semquad_cbf_theta_flux,
+        :semquad_cbf_normal_stress, :semquad_dynamic_topography,
+        :semquad_gravity_geoid, :semquad_plate_diagnostics,
         :semquad_base_advection_integral, :semquad_theta2_divu_integral,
         :semquad_eval, :transfer_semquad, :semquad_strain_rate_field,
         :semquad_strain_rate_at,
@@ -418,6 +430,12 @@ const API_TIERS = (
         :material_average, :material_eta, :material_plastic_strain_rate,
         :material_mix_eta, :material_mix_k, :material_mix_H, :material_mix_G,
         :material_mix_B,
+        :MantleScales, :rayleigh_number, :dissipation_number,
+        :mantle_scale_summary, :params_from_si, :eta_ref_namedtuple,
+        :latent_scale_namedtuple, :nd_to_Myr, :Myr_to_nd, :nd_to_cm_yr,
+        :cm_yr_to_nd, :nd_to_K, :K_to_nd, :nd_to_MPa, :MPa_to_nd,
+        :nd_to_mW_m2, :mW_m2_to_nd, :nd_to_km, :km_to_nd, :nd_to_Pa_s,
+        :Pa_s_to_nd, :si_to_mGal, :mGal_to_si,
     ),
     advanced = (
         :GLLRule, :gll_rule, :gauss_legendre, :legendre_with_derivs,
