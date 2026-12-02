@@ -65,6 +65,7 @@ const _RESTART_PHYSICS_KEYS = (
     "eta_law", "deta_T", "eta_b", "eta_c", "eta_E", "eta_T0", "eta_const",
     "eta_min", "eta_max", "eta_soft", "eta_ref", "eta_custom",
     "eta_multiplier", "rho_multiplier",
+    "k_fun", "H_fun", "G_fun",
     # boundary conditions and wall data
     "bc", "wall_bc", "wall_u", "wall_un", "wall_t", "wall_tn",
     "Twall_top", "Twall_bot", "Twall_left", "Twall_right", "side_thermal",
@@ -219,6 +220,9 @@ function _run_config(pr::Params;
     # Function-valued law override: only its presence is comparable, the
     # `eta_multiplier`/`rho_multiplier` marker convention.
     run_config["eta_custom"] = pr.eta_custom === nothing ? "none" : "custom"
+    run_config["k_fun"] = pr.k_fun === nothing ? "none" : "custom"
+    run_config["H_fun"] = pr.H_fun === nothing ? "none" : "custom"
+    run_config["G_fun"] = pr.G_fun === nothing ? "none" : "custom"
     run_config["eta_soft"] = pr.eta_soft
     run_config["Twall_top"] = pr.Twall_top
     run_config["Twall_bot"] = pr.Twall_bot

@@ -51,7 +51,10 @@ function Params(; Ra::Real=1.0e4, H::Real=0.0, H_half_life::Real=Inf,
                 qwall_top::Real=0.0,
                 qwall_bot::Real=0.0,
                 robin_alpha_top::Real=0.0,
-                robin_alpha_bot::Real=0.0)
+                robin_alpha_bot::Real=0.0,
+                k_fun=nothing,
+                H_fun=nothing,
+                G_fun=nothing)
     eta_law in (:const, :expT, :expTz, :arrhenius, :tosi, :composite) ||
         throw(ArgumentError("eta_law must be :const, :expT, :expTz, " *
                             ":arrhenius, :tosi or :composite"))
@@ -353,6 +356,12 @@ function Params(; Ra::Real=1.0e4, H::Real=0.0, H_half_life::Real=Inf,
         throw(ArgumentError("robin_alpha_bot != 0 requires bot_thermal = :robin " *
                             "(got bot_thermal = :flux)"))
     end
+    (k_fun === nothing || k_fun isa Function) ||
+        throw(ArgumentError("k_fun must be a Function or nothing"))
+    (H_fun === nothing || H_fun isa Function) ||
+        throw(ArgumentError("H_fun must be a Function or nothing"))
+    (G_fun === nothing || G_fun isa Function) ||
+        throw(ArgumentError("G_fun must be a Function or nothing"))
     Params(Float64(Ra), Float64(H), Float64(H_half_life), eta_law,
            Float64(deta_T),
            Float64(eta_b), Float64(eta_c), Float64(eta_E), Float64(eta_T0),
@@ -381,6 +390,7 @@ function Params(; Ra::Real=1.0e4, H::Real=0.0, H_half_life::Real=Inf,
            weak_mode, NTuple{4,Symbol}(wall_bc), Float64(eta_ref),
            maxwell_corotation, Float64(comp_B), Float64(deta_C),
            top_thermal, bot_thermal, Float64(qwall_top), Float64(qwall_bot),
-           Float64(robin_alpha_top), Float64(robin_alpha_bot))
+           Float64(robin_alpha_top), Float64(robin_alpha_bot),
+           k_fun, H_fun, G_fun)
 end
 

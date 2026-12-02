@@ -83,3 +83,33 @@ function maxwell_force_stress(txx::Vector{Float64}, tyy::Vector{Float64},
     end
     return (sx, sy, sz)
 end
+
+# Spatially varying shear modulus overload (Stage V2): nodes with `G[i] <= 0`
+# are purely viscous (`a = 0`, zero elastic force).
+function maxwell_force_stress(txx::Vector{Float64}, tyy::Vector{Float64},
+                              txy::Vector{Float64}, eta::Vector{Float64},
+                              dt::Float64, G::AbstractVector{Float64})
+    dt > 0.0 || throw(ArgumentError("maxwell_force_stress requires dt > 0"))
+    n = length(eta)
+    (length(txx) == n && length(tyy) == n && length(txy) == n && length(G) == n) ||
+        throw(ArgumentError("the Maxwell stress fields, eta and G must have the " *
+                            "same length; got ($(length(txx)), $(length(tyy)), " *
+                            "$(length(txy)), $(length(G))) against $n"))
+    sx = Vector{Float64}(undef, n)
+    sy = Vector{Float64}(undef, n)
+    sz = Vector{Float64}(undef, n)
+    @inbounds for i in 1:n
+        Gi = G[i]
+        if Gi > 0.0
+            a = eta[i] / (eta[i] + Gi * dt)
+            sx[i] = a * txx[i]
+            sy[i] = a * tyy[i]
+            sz[i] = a * txy[i]
+        else
+            sx[i] = 0.0
+            sy[i] = 0.0
+            sz[i] = 0.0
+        end
+    end
+    return (sx, sy, sz)
+end

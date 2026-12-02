@@ -18,10 +18,14 @@ function semquad_nu_walls(sq::SemQuad, qt::Quadtree, theta::Vector{Float64},
     g isa CartesianBox || return _semquad_nu_walls_mapped(g, sq, qt, theta, pr)
     p = sq.p
     n = p + 1
+    kf = pr.k_fun
+    var_k = kf !== nothing
+    k_T = var_k && applicable(kf, 0.0, 0.0, 0.0)
     st = 0.0; sb = 0.0; wt = 0.0; wb = 0.0
     for lf in sq.leaves
         h = leaf_hy(sq, lf[1])
         hx = leaf_hx(sq, lf[1])
+        x0 = lf[2] * hx
         y0 = lf[3] * h
         ids = sq.elem[lf]
         if y0 + h >= 1.0 - 1.0e-14
@@ -32,7 +36,14 @@ function semquad_nu_walls(sq::SemQuad, qt::Quadtree, theta::Vector{Float64},
                 end
                 d *= 2.0 / h
                 w = 0.5 * hx * sq.w[i]
-                st += w * d
+                if var_k
+                    xw = x0 + 0.5 * (sq.xi[i] + 1.0) * hx
+                    Tw = semquad_base_T(pr, 1.0) + theta[ids[(n - 1) * n + i]]
+                    kq = (k_T ? kf(xw, 1.0, Tw) : kf(xw, 1.0))::Float64
+                    st += w * kq * (-(semquad_base_gradient(pr, 1.0) + d))
+                else
+                    st += w * d
+                end
                 wt += w
             end
         end
@@ -44,11 +55,19 @@ function semquad_nu_walls(sq::SemQuad, qt::Quadtree, theta::Vector{Float64},
                 end
                 d *= 2.0 / h
                 w = 0.5 * hx * sq.w[i]
-                sb += w * d
+                if var_k
+                    xw = x0 + 0.5 * (sq.xi[i] + 1.0) * hx
+                    Tw = semquad_base_T(pr, 0.0) + theta[ids[i]]
+                    kq = (k_T ? kf(xw, 0.0, Tw) : kf(xw, 0.0))::Float64
+                    sb += w * kq * (-(semquad_base_gradient(pr, 0.0) + d))
+                else
+                    sb += w * d
+                end
                 wb += w
             end
         end
     end
+    var_k && return st / wt, sb / wb
     # Nu = -(dT/dy)_wall / ((T_bot - T_top)/1) with T = base + theta, so the
     # conductive reference flux is the base-state gradient at the wall (for the
     # Boussinesq base this is 1 +- H/2, so the old expressions are recovered).
@@ -180,10 +199,60 @@ function _semquad_wall_flux(g::AbstractGeometry, sq::SemQuad,
     return st, wt
 end
 
+function _semquad_wall_flux_k(g::AbstractGeometry, sq::SemQuad,
+                              theta::Vector{Float64}, side::Symbol,
+                              pr::Params, kf::Function)
+    n = sq.p + 1
+    isx = side === :xminus || side === :xplus
+    k_T = applicable(kf, 0.0, 0.0, 0.0)
+    st = 0.0
+    wt = 0.0
+    for lf in sq.leaves
+        _on_logical_wall(lf, side, sq) || continue
+        ids = sq.elem[lf]
+        fm = _mapped_face_metric(g, sq, lf, side, sq.xi)
+        @inbounds for q in 1:n
+            xi, eta = _wall_ref_point(side, sq.xi[q])
+            inv = jacobian_inverse(g, sq, lf, xi, eta)
+            if isx
+                i = side === :xplus ? n : 1
+                j = q
+            else
+                i = q
+                j = side === :yplus ? n : 1
+            end
+            dxi = 0.0
+            deta = 0.0
+            for a in 1:n
+                dxi += sq.D[i, a] * theta[ids[(j - 1) * n + a]]
+                deta += sq.D[j, a] * theta[ids[(a - 1) * n + i]]
+            end
+            gx = dxi * inv[1] + deta * inv[2]
+            gy = dxi * inv[3] + deta * inv[4]
+            x, y = face_point(fm, q)
+            nx, ny = face_normal(fm, q)
+            w = face_jacobian(fm, q) * sq.w[q]
+            dTbar_dh = semquad_base_gradient(pr, g, x, y)
+            ghx, ghy = grad_height(g, x, y)
+            dT_dn = (gx + dTbar_dh * ghx) * nx + (gy + dTbar_dh * ghy) * ny
+            Tw = semquad_base_T(pr, g, x, y) + theta[ids[(j - 1) * n + i]]
+            kq = (k_T ? kf(x, y, Tw) : kf(x, y))::Float64
+            st += w * kq * dT_dn
+            wt += w
+        end
+    end
+    return st, wt
+end
+
 function _semquad_nu_walls_mapped(g::AbstractGeometry, sq::SemQuad,
                                   qt::Quadtree, theta::Vector{Float64},
                                   pr::Params)
     sideb, sidet = nu_wall_sides(g)
+    if pr.k_fun !== nothing
+        st, wt = _semquad_wall_flux_k(g, sq, theta, sidet, pr, pr.k_fun)
+        sb, wb = _semquad_wall_flux_k(g, sq, theta, sideb, pr, pr.k_fun)
+        return -st / wt, sb / wb
+    end
     # outward normal derivative, as the box body's `st`/`sb` are the upward
     # derivative on both walls; the box sign table (E18) becomes the `+`/`-`
     # normal convention here: Nu_bot = ref - (-flux_out_bot)/measure.
@@ -223,8 +292,6 @@ function _semquad_nu_walls_mapped(g::PolarAnnulus, sq::SemQuad,
                                   qt::Quadtree, theta::Vector{Float64},
                                   pr::Params)
     sideb, sidet = nu_wall_sides(g)
-    st, wt = _semquad_wall_flux(g, sq, theta, sidet)
-    sb, wb = _semquad_wall_flux(g, sq, theta, sideb)
     bot_ref, top_ref = semquad_base_wall_refs(pr, g)
     (top_ref > 0.0 && bot_ref > 0.0) ||
         throw(ArgumentError("the annulus wall Nusselt normalisation needs a " *
@@ -236,6 +303,13 @@ function _semquad_nu_walls_mapped(g::PolarAnnulus, sq::SemQuad,
                             "-dTbar/dr > 0 at both radii (the per-wall " *
                             "Q_ref(r_wall) normalisation of ANNULUS_REFS " *
                             "§6.5)."))
+    if pr.k_fun !== nothing
+        st, wt = _semquad_wall_flux_k(g, sq, theta, sidet, pr, pr.k_fun)
+        sb, wb = _semquad_wall_flux_k(g, sq, theta, sideb, pr, pr.k_fun)
+        return (-st / wt) / top_ref, (sb / wb) / bot_ref
+    end
+    st, wt = _semquad_wall_flux(g, sq, theta, sidet)
+    sb, wb = _semquad_wall_flux(g, sq, theta, sideb)
     bot_off, top_off = _semquad_base_wall_offsets(pr, g)
     return (top_off - st / wt) / top_ref, (bot_off + sb / wb) / bot_ref
 end

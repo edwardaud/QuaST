@@ -48,6 +48,7 @@ include("physics/params_types.jl")
 include("physics/params_validation.jl")
 include("physics/params_base.jl")
 include("physics/constitutive.jl")
+include("physics/materials.jl")
 include("physics/phase.jl")
 
 # -- core: quadrature, reference element, quadtree, the scalar SEM space -----
@@ -280,7 +281,13 @@ export AbstractGeometry, CartesianBox, AffineBox, CurvedBox, PolarAnnulus,
        semquad_spin_component,
        TracerSwarm, init_tracers, advect_tracers!, relocate_tracers!,
        control_tracer_population!, project_tracers_to_leaves,
-       project_tracers_to_semquad, semquad_entrainment
+       project_tracers_to_semquad, project_tracer_property_to_semquad,
+       advance_tracer_stress!, advance_tracer_plastic_strain!,
+       semquad_entrainment,
+       MaterialSpec, MaterialModel, material_weights!, material_weights,
+       material_average, material_eta, material_plastic_strain_rate,
+       material_mix_eta, material_mix_k, material_mix_H, material_mix_G,
+       material_mix_B
 
 # Tier 3 (:advanced) — low-level GLL/FE/quadtree primitives, assembly,
 # matrix-free operators, AMR indicators, Picard/Newton helpers, and caches.
@@ -404,7 +411,13 @@ const API_TIERS = (
         :semquad_spin_component,
         :TracerSwarm, :init_tracers, :advect_tracers!, :relocate_tracers!,
         :control_tracer_population!, :project_tracers_to_leaves,
-        :project_tracers_to_semquad, :semquad_entrainment,
+        :project_tracers_to_semquad, :project_tracer_property_to_semquad,
+        :advance_tracer_stress!, :advance_tracer_plastic_strain!,
+        :semquad_entrainment,
+        :MaterialSpec, :MaterialModel, :material_weights!, :material_weights,
+        :material_average, :material_eta, :material_plastic_strain_rate,
+        :material_mix_eta, :material_mix_k, :material_mix_H, :material_mix_G,
+        :material_mix_B,
     ),
     advanced = (
         :GLLRule, :gll_rule, :gauss_legendre, :legendre_with_derivs,

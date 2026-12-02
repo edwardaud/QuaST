@@ -1,0 +1,514 @@
+# Multi-lithology independent material model (Stage V2).
+#
+# Reference formulations:
+#   - ASPECT `visco plastic` and `multicomponent` material models: per-lithology
+#     independent creep laws (diffusion/dislocation composite, Arrhenius,
+#     Frank-Kamenetskii), Drucker-Prager plasticity with strain weakening,
+#     shear modulus G, thermal conductivity k, radiogenic heating H, and
+#     compositional buoyancy B, combined via arithmetic, harmonic, or geometric
+#     volume-fraction averaging.
+
+"""
+    MaterialSpec(; name="mantle", eta_law=:const, ..., yield_c=Inf, ...,
+                   shear_modulus=0.0, k=1.0, H=0.0, B=0.0)
+
+Independent physical and rheological specification for a single rock lithology
+or compositional unit (e.g. background mantle, oceanic crust, continental
+lithosphere, LLSVP pile).
+
+Each `MaterialSpec` carries its own:
+- **Viscous creep law**: `eta_law` (`:const`, `:expT`, `:expTz`, `:arrhenius`,
+  `:composite`), with all corresponding law parameters and `[eta_min, eta_max]`
+  bounds (`eta_soft` smooth-floor width).
+- **Plastic yielding & strain weakening**: `yield_c`, `yield_phi`,
+  `yield_taumax`, `yield_eps_min`, `yield_damper`, `yield_c_grad`,
+  `yield_mu_grad`, `weak_f`, `weak_eps_ref`, `weak_heal_time`, `weak_mode`.
+  Unlike legacy single-`Params` cards, `MaterialSpec` permits combining
+  `eta_law = :composite` with Drucker-Prager yielding directly.
+- **Elasticity**: `shear_modulus >= 0` (`0.0` = purely viscous lithology).
+- **Thermal & compositional properties**: thermal conductivity `k > 0`,
+  radiogenic heating rate `H`, and compositional buoyancy ratio `B`
+  (`B > 0` denser than reference).
+"""
+struct MaterialSpec
+    name::String
+    visc_pr::Params
+    eta_min::Float64
+    eta_max::Float64
+    eta_soft::Float64
+    yield_c::Float64
+    yield_phi::Float64
+    yield_taumax::Float64
+    yield_eps_min::Float64
+    yield_damper::Float64
+    yield_c_grad::Float64
+    yield_mu_grad::Float64
+    weak_f::Float64
+    weak_eps_ref::Float64
+    weak_heal_time::Float64
+    weak_mode::Symbol
+    shear_modulus::Float64
+    k::Float64
+    H::Float64
+    B::Float64
+end
+
+function MaterialSpec(; name::AbstractString="mantle",
+                      eta_law::Symbol=:const,
+                      eta_const::Real=1.0,
+                      deta_T::Real=1.0,
+                      eta_b::Real=0.0, eta_c::Real=0.0,
+                      eta_E::Real=0.0, eta_T0::Real=0.0,
+                      comp_Ad::Real=0.0, comp_Ed::Real=0.0, comp_Vd::Real=0.0,
+                      comp_As::Real=0.0, comp_Es::Real=0.0, comp_Vs::Real=0.0,
+                      comp_n::Real=3.0, comp_Tcut::Real=0.0,
+                      comp_eps_min::Real=1.0e-12, comp_rule::Symbol=:isostress,
+                      eta_min::Real=-Inf, eta_max::Real=Inf, eta_soft::Real=0.0,
+                      yield_c::Real=Inf, yield_phi::Real=0.0,
+                      yield_taumax::Real=Inf, yield_eps_min::Real=1.0e-30,
+                      yield_damper::Real=0.0,
+                      yield_c_grad::Real=0.0, yield_mu_grad::Real=0.0,
+                      weak_f::Real=1.0, weak_eps_ref::Real=0.0,
+                      weak_heal_time::Real=Inf, weak_mode::Symbol=:rate,
+                      shear_modulus::Real=0.0,
+                      k::Real=1.0, H::Real=0.0, B::Real=0.0)
+    eta_law in (:const, :expT, :expTz, :arrhenius, :composite) ||
+        throw(ArgumentError("MaterialSpec eta_law must be :const, :expT, " *
+                            ":expTz, :arrhenius or :composite, got :$eta_law"))
+    (isfinite(k) && k > 0.0) ||
+        throw(ArgumentError("MaterialSpec k must be finite and > 0, got $k"))
+    isfinite(H) ||
+        throw(ArgumentError("MaterialSpec H must be finite, got $H"))
+    isfinite(B) ||
+        throw(ArgumentError("MaterialSpec B must be finite, got $B"))
+    (isfinite(shear_modulus) && shear_modulus >= 0.0) ||
+        throw(ArgumentError("MaterialSpec shear_modulus must be >= 0, got $shear_modulus"))
+    (yield_c > 0.0 || yield_c == Inf) ||
+        throw(ArgumentError("MaterialSpec yield_c must be > 0 or Inf, got $yield_c"))
+    (0.0 <= yield_phi < 0.5 * pi) ||
+        throw(ArgumentError("MaterialSpec yield_phi must be in [0, pi/2), got $yield_phi"))
+    (yield_taumax > 0.0 || yield_taumax == Inf) ||
+        throw(ArgumentError("MaterialSpec yield_taumax must be > 0 or Inf, got $yield_taumax"))
+    yield_eps_min > 0.0 ||
+        throw(ArgumentError("MaterialSpec yield_eps_min must be > 0, got $yield_eps_min"))
+    (isfinite(yield_damper) && yield_damper >= 0.0) ||
+        throw(ArgumentError("MaterialSpec yield_damper must be >= 0, got $yield_damper"))
+    (0.0 <= weak_f <= 1.0) ||
+        throw(ArgumentError("MaterialSpec weak_f must be in [0, 1], got $weak_f"))
+    (isfinite(weak_eps_ref) && weak_eps_ref >= 0.0) ||
+        throw(ArgumentError("MaterialSpec weak_eps_ref must be >= 0, got $weak_eps_ref"))
+    (weak_heal_time > 0.0) ||
+        throw(ArgumentError("MaterialSpec weak_heal_time must be > 0 or Inf, got $weak_heal_time"))
+    weak_mode in (:rate, :linear) ||
+        throw(ArgumentError("MaterialSpec weak_mode must be :rate or :linear, got :$weak_mode"))
+    if isfinite(yield_c) || isfinite(yield_taumax)
+        isfinite(eta_min) ||
+            throw(ArgumentError("MaterialSpec with yielding requires a finite eta_min"))
+    end
+    # Store unclipped viscous law parameters in `visc_pr` (without yield so
+    # `:composite` + Drucker-Prager yielding works seamlessly).
+    vpr = Params(Ra=1.0, H=0.0, eta_law=eta_law,
+                 eta_const=eta_const, deta_T=deta_T,
+                 eta_b=eta_b, eta_c=eta_c, eta_E=eta_E, eta_T0=eta_T0,
+                 comp_Ad=comp_Ad, comp_Ed=comp_Ed, comp_Vd=comp_Vd,
+                 comp_As=comp_As, comp_Es=comp_Es, comp_Vs=comp_Vs,
+                 comp_n=comp_n, comp_Tcut=comp_Tcut, comp_eps_min=comp_eps_min,
+                 comp_rule=comp_rule,
+                 eta_min=-Inf, eta_max=Inf, eta_soft=0.0)
+    return MaterialSpec(String(name), vpr,
+                        Float64(eta_min), Float64(eta_max), Float64(eta_soft),
+                        Float64(yield_c), Float64(yield_phi),
+                        Float64(yield_taumax), Float64(yield_eps_min),
+                        Float64(yield_damper), Float64(yield_c_grad),
+                        Float64(yield_mu_grad), Float64(weak_f),
+                        Float64(weak_eps_ref), Float64(weak_heal_time),
+                        weak_mode, Float64(shear_modulus),
+                        Float64(k), Float64(H), Float64(B))
+end
+
+"""
+    MaterialModel(materials; eta_averaging=:geometric, k_averaging=:harmonic,
+                  G_averaging=:harmonic, H_averaging=:arithmetic,
+                  B_averaging=:arithmetic)
+
+Multi-lithology composite material model coupling a vector of
+[`MaterialSpec`](@ref) entries to compositional fields (from a
+[`TracerSwarm`](@ref) or Eulerian composition fields).
+
+Convention (matching ASPECT's `visco plastic` / `multicomponent` models):
+- With `M = nfields + 1` materials, `materials[1]` is the background mantle
+  with volume fraction `w_1 = clamp(1 - sum_m C_m, 0, 1)`, and `materials[m+1]`
+  corresponds to compositional field `m` (`w_{m+1} = clamp(C_m, 0, 1)`),
+  renormalised when `sum(w) > 0`.
+- With `M = nfields` materials, `materials[m]` carries weight `clamp(C_m, 0, 1)`
+  (for explicit partition-of-unity compositions).
+
+Averaging rules per property: `:arithmetic`, `:harmonic`, or `:geometric`.
+"""
+struct MaterialModel
+    materials::Vector{MaterialSpec}
+    eta_averaging::Symbol
+    k_averaging::Symbol
+    G_averaging::Symbol
+    H_averaging::Symbol
+    B_averaging::Symbol
+    function MaterialModel(materials::AbstractVector{MaterialSpec};
+                           eta_averaging::Symbol=:geometric,
+                           k_averaging::Symbol=:harmonic,
+                           G_averaging::Symbol=:harmonic,
+                           H_averaging::Symbol=:arithmetic,
+                           B_averaging::Symbol=:arithmetic)
+        isempty(materials) &&
+            throw(ArgumentError("MaterialModel requires at least one MaterialSpec"))
+        for (lbl, rule) in (("eta_averaging", eta_averaging),
+                            ("k_averaging", k_averaging),
+                            ("G_averaging", G_averaging),
+                            ("H_averaging", H_averaging),
+                            ("B_averaging", B_averaging))
+            rule in (:arithmetic, :harmonic, :geometric) ||
+                throw(ArgumentError("MaterialModel $lbl must be :arithmetic, " *
+                                    ":harmonic or :geometric, got :$rule"))
+        end
+        return new(collect(MaterialSpec, materials), eta_averaging,
+                   k_averaging, G_averaging, H_averaging, B_averaging)
+    end
+end
+
+@inline function _clip_spec_eta(eta::Float64, spec::MaterialSpec)
+    lo = spec.eta_min
+    hi = spec.eta_max
+    if spec.eta_soft > 0.0 && isfinite(lo)
+        s = spec.eta_soft
+        z = (eta - lo) / s
+        e = lo + (z > 40.0 ? (eta - lo) : s * log1p(exp(z)))
+        return min(e, hi)
+    end
+    return clamp(eta, lo, hi)
+end
+
+@inline _spec_yield_active(spec::MaterialSpec) =
+    isfinite(spec.yield_c) || isfinite(spec.yield_taumax)
+
+@inline _spec_weak_active(spec::MaterialSpec) =
+    _spec_yield_active(spec) && spec.weak_f < 1.0 && spec.weak_eps_ref > 0.0
+
+@inline function _spec_yield_stress(p::Float64, h::Float64, chi::Float64,
+                                    spec::MaterialSpec)
+    d = 1.0 - h
+    c_d = spec.yield_c + spec.yield_c_grad * d
+    mu_d = sin(spec.yield_phi) + spec.yield_mu_grad * d
+    f_w = _spec_weak_active(spec) ?
+          (1.0 - (1.0 - spec.weak_f) * clamp(chi, 0.0, 1.0)) : 1.0
+    tau = f_w * (c_d * cos(spec.yield_phi) + max(p, 0.0) * mu_d)
+    return min(max(tau, 0.0), spec.yield_taumax)
+end
+
+@inline function _spec_viscous_eta(T::Float64, h::Float64, edot::Float64,
+                                   spec::MaterialSpec)
+    vpr = spec.visc_pr
+    if vpr.eta_law === :composite
+        if vpr.comp_rule === :isostress
+            return composite_isostress_state(T, edot, h, vpr).eta
+        else
+            inv_d, inv_s, _, _ = composite_inv_eta(T, edot, h, vpr)
+            return 1.0 / (inv_d + inv_s)
+        end
+    end
+    return eta_at(T, h, vpr)[1]
+end
+
+"""
+    material_eta(spec::MaterialSpec, T, h, edot, p, chi=0.0) -> Float64
+
+Evaluate the full visco-plastic effective viscosity of a single
+[`MaterialSpec`](@ref) at temperature `T`, nondimensional height `h`
+(depth `1 - h`), strain-rate second invariant `edot`, pressure `p`, and
+weakening variable `chi in [0, 1]`.
+"""
+function material_eta(spec::MaterialSpec, T::Float64, h::Float64,
+                      edot::Float64, p::Float64, chi::Float64=0.0)
+    eta_v = _spec_viscous_eta(T, h, edot, spec)
+    if _spec_yield_active(spec)
+        tau_y = _spec_yield_stress(p, h, chi, spec)
+        eta_pl = tau_y / (2.0 * max(edot, spec.yield_eps_min))
+        if spec.yield_damper > 0.0
+            eta_pl = (spec.yield_damper + eta_pl) /
+                     (1.0 + spec.yield_damper / eta_v)
+        end
+        eta_v = min(eta_v, eta_pl)
+    end
+    return _clip_spec_eta(eta_v, spec)
+end
+
+"""
+    material_plastic_strain_rate(spec::MaterialSpec, T, h, edot, p, chi=0.0) -> Float64
+
+Return the plastic strain rate (`edot` when on the yield surface, `0.0`
+otherwise) for a single [`MaterialSpec`](@ref).
+"""
+function material_plastic_strain_rate(spec::MaterialSpec, T::Float64,
+                                      h::Float64, edot::Float64,
+                                      p::Float64, chi::Float64=0.0)
+    _spec_yield_active(spec) || return 0.0
+    eta_v = _spec_viscous_eta(T, h, edot, spec)
+    tau_y = _spec_yield_stress(p, h, chi, spec)
+    eta_pl = tau_y / (2.0 * max(edot, spec.yield_eps_min))
+    return eta_pl < eta_v ? edot : 0.0
+end
+
+"""
+    material_weights!(w, C_vals, nmat) -> w
+    material_weights(C_vals, nmat) -> Vector{Float64}
+
+Compute normalised non-negative lithology volume fractions from compositional
+values `C_vals` (length `nC`) for `nmat` materials (`nmat == nC + 1` with
+background `materials[1]`, or `nmat == nC` direct partition of unity).
+"""
+function material_weights!(w::AbstractVector{Float64},
+                           C_vals::AbstractVector{Float64}, nmat::Int)
+    nc = length(C_vals)
+    if nmat == nc + 1
+        s_c = 0.0
+        @inbounds for m in 1:nc
+            cm = clamp(C_vals[m], 0.0, 1.0)
+            w[m + 1] = cm
+            s_c += cm
+        end
+        w[1] = clamp(1.0 - s_c, 0.0, 1.0)
+        tot = w[1] + s_c
+        if tot > 0.0
+            inv_tot = 1.0 / tot
+            @inbounds for i in 1:nmat
+                w[i] *= inv_tot
+            end
+        else
+            w[1] = 1.0
+        end
+        return w
+    elseif nmat == nc
+        tot = 0.0
+        @inbounds for m in 1:nc
+            cm = clamp(C_vals[m], 0.0, 1.0)
+            w[m] = cm
+            tot += cm
+        end
+        if tot > 0.0
+            inv_tot = 1.0 / tot
+            @inbounds for m in 1:nc
+                w[m] *= inv_tot
+            end
+        else
+            w[1] = 1.0
+        end
+        return w
+    else
+        throw(ArgumentError("MaterialModel has $nmat materials, incompatible " *
+                            "with $nc compositional fields (expected $nmat or $(nmat - 1))"))
+    end
+end
+
+"""
+    material_weights(C_vals, nmat) -> Vector{Float64}
+
+Allocating variant of [`material_weights!`](@ref) returning a fresh vector of
+normalised lithology volume fractions of length `nmat`.
+"""
+function material_weights(C_vals::AbstractVector{Float64}, nmat::Int)
+    w = Vector{Float64}(undef, nmat)
+    return material_weights!(w, C_vals, nmat)
+end
+
+"""
+    material_average(vals, weights, rule::Symbol) -> Float64
+
+Combine positive (or general, for `:arithmetic`) property values `vals` with
+non-negative normalised `weights` using `:arithmetic`, `:harmonic`, or
+`:geometric` averaging.
+"""
+function material_average(vals::AbstractVector{Float64},
+                          weights::AbstractVector{Float64},
+                          rule::Symbol)
+    if rule === :arithmetic
+        s = 0.0
+        @inbounds for i in eachindex(vals)
+            s += weights[i] * vals[i]
+        end
+        return s
+    elseif rule === :harmonic
+        s = 0.0
+        @inbounds for i in eachindex(vals)
+            wi = weights[i]
+            wi == 0.0 && continue
+            s += wi / vals[i]
+        end
+        return s > 0.0 ? 1.0 / s : 0.0
+    elseif rule === :geometric
+        s = 0.0
+        @inbounds for i in eachindex(vals)
+            wi = weights[i]
+            wi == 0.0 && continue
+            s += wi * log(vals[i])
+        end
+        return exp(s)
+    else
+        throw(ArgumentError("averaging rule must be :arithmetic, :harmonic " *
+                            "or :geometric, got :$rule"))
+    end
+end
+
+"""
+    material_mix_eta(model::MaterialModel, weights, T, h, edot, p, chi=0.0) -> Float64
+
+Evaluate the averaged visco-plastic viscosity across all lithologies in
+`model` for volume fractions `weights`.
+"""
+function material_mix_eta(model::MaterialModel,
+                          weights::AbstractVector{Float64},
+                          T::Float64, h::Float64, edot::Float64,
+                          p::Float64, chi::Float64=0.0)
+    mats = model.materials
+    rule = model.eta_averaging
+    if rule === :arithmetic
+        s = 0.0
+        @inbounds for i in eachindex(mats)
+            wi = weights[i]
+            wi == 0.0 && continue
+            s += wi * material_eta(mats[i], T, h, edot, p, chi)
+        end
+        return s
+    elseif rule === :harmonic
+        s = 0.0
+        @inbounds for i in eachindex(mats)
+            wi = weights[i]
+            wi == 0.0 && continue
+            s += wi / material_eta(mats[i], T, h, edot, p, chi)
+        end
+        return 1.0 / s
+    else
+        s = 0.0
+        @inbounds for i in eachindex(mats)
+            wi = weights[i]
+            wi == 0.0 && continue
+            s += wi * log(material_eta(mats[i], T, h, edot, p, chi))
+        end
+        return exp(s)
+    end
+end
+
+"""
+    material_mix_k(model::MaterialModel, weights) -> Float64
+
+Evaluate the averaged thermal conductivity `k` across `model` for volume
+fractions `weights`.
+"""
+function material_mix_k(model::MaterialModel, weights::AbstractVector{Float64})
+    mats = model.materials
+    rule = model.k_averaging
+    if rule === :arithmetic
+        s = 0.0
+        @inbounds for i in eachindex(mats)
+            s += weights[i] * mats[i].k
+        end
+        return s
+    elseif rule === :harmonic
+        s = 0.0
+        @inbounds for i in eachindex(mats)
+            wi = weights[i]
+            wi == 0.0 && continue
+            s += wi / mats[i].k
+        end
+        return 1.0 / s
+    else
+        s = 0.0
+        @inbounds for i in eachindex(mats)
+            wi = weights[i]
+            wi == 0.0 && continue
+            s += wi * log(mats[i].k)
+        end
+        return exp(s)
+    end
+end
+
+"""
+    material_mix_H(model::MaterialModel, weights) -> Float64
+
+Evaluate the averaged radiogenic internal heating rate `H` across `model`.
+"""
+function material_mix_H(model::MaterialModel, weights::AbstractVector{Float64})
+    mats = model.materials
+    s = 0.0
+    @inbounds for i in eachindex(mats)
+        s += weights[i] * mats[i].H
+    end
+    return s
+end
+
+"""
+    material_mix_B(model::MaterialModel, weights) -> Float64
+
+Evaluate the averaged compositional buoyancy ratio `B` across `model`.
+"""
+function material_mix_B(model::MaterialModel, weights::AbstractVector{Float64})
+    mats = model.materials
+    s = 0.0
+    @inbounds for i in eachindex(mats)
+        s += weights[i] * mats[i].B
+    end
+    return s
+end
+
+"""
+    material_mix_G(model::MaterialModel, weights) -> Float64
+
+Evaluate the averaged Maxwell shear modulus `G` across `model`.  Lithologies
+with `G == 0` are treated as purely viscous: when all active lithologies have
+`G == 0`, returns `0.0`; under `:harmonic` or `:geometric` averaging, if any
+active lithology has `G > 0` and another has `G == 0`, returns `0.0` only when
+the elastic fraction is zero (otherwise combines positive-`G` weights in Reuss
+series / weighted geometric average scaled by active elastic weight so mixed
+viscous/viscoelastic domains never divide by zero).
+"""
+function material_mix_G(model::MaterialModel, weights::AbstractVector{Float64})
+    mats = model.materials
+    rule = model.G_averaging
+    w_el = 0.0
+    @inbounds for i in eachindex(mats)
+        if mats[i].shear_modulus > 0.0
+            w_el += weights[i]
+        end
+    end
+    w_el <= 0.0 && return 0.0
+    if rule === :arithmetic
+        s = 0.0
+        @inbounds for i in eachindex(mats)
+            s += weights[i] * mats[i].shear_modulus
+        end
+        return s
+    elseif rule === :harmonic
+        s = 0.0
+        @inbounds for i in eachindex(mats)
+            wi = weights[i]
+            Gi = mats[i].shear_modulus
+            (wi > 0.0 && Gi > 0.0) || continue
+            s += (wi / w_el) / Gi
+        end
+        return w_el * (1.0 / s)
+    else
+        s = 0.0
+        @inbounds for i in eachindex(mats)
+            wi = weights[i]
+            Gi = mats[i].shear_modulus
+            (wi > 0.0 && Gi > 0.0) || continue
+            s += (wi / w_el) * log(Gi)
+        end
+        return w_el * exp(s)
+    end
+end
+
+# Predicates for MaterialModel driver wiring
+_model_has_var_k(m::MaterialModel) = any(s -> s.k != 1.0, m.materials)
+_model_has_var_H(m::MaterialModel) = any(s -> s.H != 0.0, m.materials)
+_model_has_G(m::MaterialModel) = any(s -> s.shear_modulus > 0.0, m.materials)
+_model_has_B(m::MaterialModel) = any(s -> s.B != 0.0, m.materials)
+_model_has_yield(m::MaterialModel) = any(_spec_yield_active, m.materials)
+_model_has_weak(m::MaterialModel) = any(_spec_weak_active, m.materials)

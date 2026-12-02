@@ -279,6 +279,12 @@ function save_semquad_state(path::AbstractString, qt::Quadtree,
             f["tracer_y"] = collect(Float64, tracers.y)
             f["tracer_C"] = collect(Float64, tracers.C)
             f["tracer_names"] = collect(String, tracers.names)
+            tracers.chi !== nothing && (f["tracer_chi"] = collect(Float64, tracers.chi))
+            if tracers.txx !== nothing
+                f["tracer_txx"] = collect(Float64, tracers.txx)
+                f["tracer_tyy"] = collect(Float64, tracers.tyy)
+                f["tracer_txy"] = collect(Float64, tracers.txy)
+            end
         end
         if cooldown !== nothing
             # Optional `:balanced` hysteresis state (empty dict -> no dataset).
@@ -507,8 +513,26 @@ function load_semquad_state(path::AbstractString)
             length(tnames) == size(tC, 1) ||
                 throw(ArgumentError("checkpoint `tracer_names` length ($(length(tnames))) " *
                                     "!= nfields ($(size(tC, 1)))"))
+            tchi = _optional_real_vector(f, "tracer_chi", path)
+            tchi === nothing || length(tchi) == length(tx) ||
+                throw(ArgumentError("checkpoint `tracer_chi` length ($(length(tchi))) != $(length(tx))"))
+            ttxx = _optional_real_vector(f, "tracer_txx", path)
+            ttyy = _optional_real_vector(f, "tracer_tyy", path)
+            ttxy = _optional_real_vector(f, "tracer_txy", path)
+            if ttxx !== nothing || ttyy !== nothing || ttxy !== nothing
+                (ttxx !== nothing && ttyy !== nothing && ttxy !== nothing) ||
+                    throw(ArgumentError("checkpoint $path has partial tracer stress datasets"))
+                (length(ttxx) == length(tx) && length(ttyy) == length(tx) &&
+                 length(ttxy) == length(tx)) ||
+                    throw(ArgumentError("checkpoint tracer stress lengths do not match $(length(tx))"))
+                ttxx = collect(Float64, ttxx)
+                ttyy = collect(Float64, ttyy)
+                ttxy = collect(Float64, ttxy)
+            end
             tracers = TracerSwarm(collect(Float64, tx), collect(Float64, ty),
-                                  tC, fill((0, 0, 0), length(tx)), tnames)
+                                  tC, fill((0, 0, 0), length(tx)), tnames,
+                                  tchi === nothing ? nothing : collect(Float64, tchi),
+                                  ttxx, ttyy, ttxy)
         end
         cfg = haskey(attrs, "config") ?
               parse_config_string(_as_string_attr(attrs["config"], "config", path)) :

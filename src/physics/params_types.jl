@@ -291,5 +291,16 @@ struct Params
     qwall_bot::Float64
     robin_alpha_top::Float64
     robin_alpha_bot::Float64
+    # Spatially/thermally/compositionally variable material closures (Stage V2):
+    # - `k_fun`: thermal conductivity `(x, y)` or `(x, y, T)` (> 0); `nothing`
+    #   keeps uniform `k = 1` bit-identical.
+    # - `H_fun`: internal radiogenic heating `(x, y)` or `(x, y, t)`; `nothing`
+    #   keeps uniform `Params.H` bit-identical.
+    # - `G_fun`: spatially varying Maxwell shear modulus `(x, y)` (>= 0, where
+    #   `<= 0` is locally purely viscous with zero elastic load); `nothing`
+    #   keeps uniform `Params.shear_modulus` bit-identical.
+    k_fun::Union{Nothing,Function}
+    H_fun::Union{Nothing,Function}
+    G_fun::Union{Nothing,Function}
 end
 

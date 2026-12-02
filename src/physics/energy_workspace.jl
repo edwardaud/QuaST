@@ -62,11 +62,13 @@ struct SemQuadEnergyCfg
     # Multiplier on the radiogenic source `H`, so a heating rate can decay in
     # time without rebuilding the operator: 1.0 is the constant-`H` path.
     heating_scale::Float64
+    # Optional spatially/thermally variable conductivity `k_fun` and internal
+    # heating `H_fun` (Stage V2); `nothing` keeps the historical kernels verbatim.
+    k_fun::Union{Nothing,Function}
+    H_fun::Union{Nothing,Function}
 end
 
-# The 21-argument form predates `heating_scale`: callers that build the config by
-# position (gates do, to drive the leaf kernels directly) keep working, and get
-# the constant-`H` source.  Internal callers use the 22-argument form.
+# Legacy 21- and 22-argument constructors keep existing callers/gates compatible.
 SemQuadEnergyCfg(pr, ux, uz, theta, theta_lat, rho_heating, rho_cp, ev,
                  ev_cmax, ev_alpha, ev_timestep, evg, theta_prev, dt,
                  ev_field, ev_out, heating_adiabatic, heating_dissipation,
@@ -74,7 +76,16 @@ SemQuadEnergyCfg(pr, ux, uz, theta, theta_lat, rho_heating, rho_cp, ev,
     SemQuadEnergyCfg(pr, ux, uz, theta, theta_lat, rho_heating, rho_cp, ev,
                      ev_cmax, ev_alpha, ev_timestep, evg, theta_prev, dt,
                      ev_field, ev_out, heating_adiabatic, heating_dissipation,
-                     eta_fun, rho_ref, phases, 1.0)
+                     eta_fun, rho_ref, phases, 1.0, nothing, nothing)
+
+SemQuadEnergyCfg(pr, ux, uz, theta, theta_lat, rho_heating, rho_cp, ev,
+                 ev_cmax, ev_alpha, ev_timestep, evg, theta_prev, dt,
+                 ev_field, ev_out, heating_adiabatic, heating_dissipation,
+                 eta_fun, rho_ref, phases, heating_scale) =
+    SemQuadEnergyCfg(pr, ux, uz, theta, theta_lat, rho_heating, rho_cp, ev,
+                     ev_cmax, ev_alpha, ev_timestep, evg, theta_prev, dt,
+                     ev_field, ev_out, heating_adiabatic, heating_dissipation,
+                     eta_fun, rho_ref, phases, heating_scale, nothing, nothing)
 
 function _semquad_energy_buf_alloc(nleaf::Int, nv::Int, N::Int)
     IM = Int[]; JM = Int[]; VM = Float64[]

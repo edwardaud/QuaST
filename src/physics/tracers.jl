@@ -15,8 +15,9 @@
     TracerSwarm
 
 Lagrangian Particle-in-Cell (PIC) tracer swarm carrying `nfields >= 1`
-compositional fields on a QuaST quadtree mesh (`CartesianBox` or any mapped
-`AbstractGeometry`, including periodic `PolarAnnulus` rings).
+compositional fields and optional particle-borne history variables on a QuaST
+quadtree mesh (`CartesianBox` or any mapped `AbstractGeometry`, including
+periodic `PolarAnnulus` rings).
 
 Fields:
 - `x::Vector{Float64}`, `y::Vector{Float64}`: physical particle coordinates.
@@ -25,6 +26,10 @@ Fields:
 - `leaf::Vector{NTuple{3,Int}}`: cached owner leaf hint `(level, ix, iy)` for
   `O(1)` lookup during velocity evaluation and projection.
 - `names::Vector{String}`: field names (length `nfields`).
+- `chi::Union{Nothing,Vector{Float64}}`: optional particle-borne accumulated
+  plastic strain weakening in `[0, 1]` (`nothing` unless enabled).
+- `txx, tyy, txy::Union{Nothing,Vector{Float64}}`: optional particle-borne
+  deviatoric Maxwell elastic stress components (`nothing` unless enabled).
 """
 mutable struct TracerSwarm
     x::Vector{Float64}
@@ -32,9 +37,17 @@ mutable struct TracerSwarm
     C::Matrix{Float64}
     leaf::Vector{NTuple{3,Int}}
     names::Vector{String}
+    chi::Union{Nothing,Vector{Float64}}
+    txx::Union{Nothing,Vector{Float64}}
+    tyy::Union{Nothing,Vector{Float64}}
+    txy::Union{Nothing,Vector{Float64}}
     function TracerSwarm(x::Vector{Float64}, y::Vector{Float64},
                          C::Matrix{Float64}, leaf::Vector{NTuple{3,Int}},
-                         names::Vector{String})
+                         names::Vector{String},
+                         chi::Union{Nothing,Vector{Float64}}=nothing,
+                         txx::Union{Nothing,Vector{Float64}}=nothing,
+                         tyy::Union{Nothing,Vector{Float64}}=nothing,
+                         txy::Union{Nothing,Vector{Float64}}=nothing)
         np = length(x)
         length(y) == np ||
             throw(ArgumentError("TracerSwarm: length(y) ($(length(y))) != length(x) ($np)"))
@@ -46,13 +59,27 @@ mutable struct TracerSwarm
             throw(ArgumentError("TracerSwarm: length(leaf) ($(length(leaf))) != length(x) ($np)"))
         length(names) == size(C, 1) ||
             throw(ArgumentError("TracerSwarm: length(names) ($(length(names))) != nfields ($(size(C, 1)))"))
-        return new(x, y, C, leaf, names)
+        if chi !== nothing && length(chi) != np
+            throw(ArgumentError("TracerSwarm: length(chi) ($(length(chi))) != length(x) ($np)"))
+        end
+        has_any_tau = txx !== nothing || tyy !== nothing || txy !== nothing
+        if has_any_tau
+            (txx !== nothing && tyy !== nothing && txy !== nothing) ||
+                throw(ArgumentError("TracerSwarm: txx, tyy, txy must all be provided or all be nothing"))
+            (length(txx) == np && length(tyy) == np && length(txy) == np) ||
+                throw(ArgumentError("TracerSwarm: stress history lengths must match length(x) ($np)"))
+        end
+        return new(x, y, C, leaf, names, chi, txx, tyy, txy)
     end
 end
 
 Base.length(s::TracerSwarm) = length(s.x)
-Base.copy(s::TracerSwarm) = TracerSwarm(copy(s.x), copy(s.y), copy(s.C),
-                                        copy(s.leaf), copy(s.names))
+Base.copy(s::TracerSwarm) = TracerSwarm(
+    copy(s.x), copy(s.y), copy(s.C), copy(s.leaf), copy(s.names),
+    s.chi === nothing ? nothing : copy(s.chi),
+    s.txx === nothing ? nothing : copy(s.txx),
+    s.tyy === nothing ? nothing : copy(s.tyy),
+    s.txy === nothing ? nothing : copy(s.txy))
 
 # Compute a clean (nx, ny) sub-grid factorization of `per_leaf` for stratified
 # particle seeding inside each reference square [-1, 1]^2.
@@ -88,7 +115,8 @@ end
 
 """
     init_tracers(sq, init_fun; per_leaf=16, nfields=1, names=nothing,
-                 placement=:jittered, seed=42) -> TracerSwarm
+                 placement=:jittered, seed=42, track_chi=false,
+                 track_stress=false, chi0=0.0) -> TracerSwarm
 
 Seed a [`TracerSwarm`](@ref) over all leaves of `sq` (box or mapped geometry).
 
@@ -97,14 +125,22 @@ reference coordinates `[-1, 1]^2` (`placement = :regular` for sub-cell centres,
 or `:jittered` for deterministic seeded jitter using `Random.Xoshiro(seed)`).
 `init_fun(x, y)` returns a scalar `Real` when `nfields == 1`, or an indexable
 collection of length `nfields` when `nfields > 1`.
+
+Setting `track_chi = true` allocates particle-borne plastic strain weakening
+initialised to `chi0 in [0, 1]`; `track_stress = true` allocates particle-borne
+deviatoric Maxwell stress arrays `(txx, tyy, txy)` initialised to zero.
 """
 function init_tracers(sq::SemQuad, init_fun::Function;
                       per_leaf::Int=16, nfields::Int=1,
                       names::Union{Nothing,Vector{String}}=nothing,
-                      placement::Symbol=:jittered, seed::Int=42)
+                      placement::Symbol=:jittered, seed::Int=42,
+                      track_chi::Bool=false, track_stress::Bool=false,
+                      chi0::Real=0.0)
     nfields >= 1 || throw(ArgumentError("nfields must be >= 1, got $nfields"))
     placement in (:jittered, :regular) ||
         throw(ArgumentError("placement must be :jittered or :regular, got :$placement"))
+    (isfinite(chi0) && 0.0 <= chi0 <= 1.0) ||
+        throw(ArgumentError("chi0 must be in [0, 1], got $chi0"))
     fnames = names === nothing ? ["C$i" for i in 1:nfields] : copy(names)
     length(fnames) == nfields ||
         throw(ArgumentError("length(names) ($(length(fnames))) must match nfields ($nfields)"))
@@ -138,7 +174,11 @@ function init_tracers(sq::SemQuad, init_fun::Function;
             _store_particle_comp!(pC, idx, init_fun(x, y), nfields)
         end
     end
-    return TracerSwarm(px, py, pC, pleaf, fnames)
+    pchi = track_chi ? fill(Float64(chi0), np) : nothing
+    ptxx = track_stress ? zeros(Float64, np) : nothing
+    ptyy = track_stress ? zeros(Float64, np) : nothing
+    ptxy = track_stress ? zeros(Float64, np) : nothing
+    return TracerSwarm(px, py, pC, pleaf, fnames, pchi, ptxx, ptyy, ptxy)
 end
 
 # ---------------------------------------------------------------------------
@@ -436,15 +476,23 @@ function control_tracer_population!(swarm::TracerSwarm, sq::SemQuad;
         end
     end
     # Prepare new particles for underpopulated leaves
+    has_chi = swarm.chi !== nothing
+    has_tau = swarm.txx !== nothing
     add_x = Float64[]
     add_y = Float64[]
     add_C = Vector{Float64}[]
     add_lf = NTuple{3,Int}[]
+    add_chi = Float64[]
+    add_txx = Float64[]
+    add_tyy = Float64[]
+    add_txy = Float64[]
     n_inserted = 0
     if min_per_leaf > 0
         rng = Random.Xoshiro(seed)
         global_mean = [isempty(swarm.x) ? 0.0 : sum(@view swarm.C[m, :]) / length(swarm.x)
                        for m in 1:nfields]
+        global_chi_mean = (has_chi && !isempty(swarm.x)) ?
+                          sum(swarm.chi) / length(swarm.x) : 0.0
         eval_w = SemQuadEvalWork(sq.p + 1)
         for lf in sq.leaves
             ids = buckets[lf]
@@ -457,6 +505,8 @@ function control_tracer_population!(swarm::TracerSwarm, sq::SemQuad;
                 eta = 2.0 * rand(rng) - 1.0
                 xn, yn = element_map(g, sq, lf, xi, eta)
                 cvec = Vector{Float64}(undef, nfields)
+                chi_val = global_chi_mean
+                txx_val = 0.0; tyy_val = 0.0; txy_val = 0.0
                 if !isempty(alive)
                     # Nearest existing particle in this leaf (ASPECT nearest_neighbor)
                     best_k = alive[1]
@@ -473,6 +523,12 @@ function control_tracer_population!(swarm::TracerSwarm, sq::SemQuad;
                     for m in 1:nfields
                         cvec[m] = swarm.C[m, best_k]
                     end
+                    has_chi && (chi_val = swarm.chi[best_k])
+                    if has_tau
+                        txx_val = swarm.txx[best_k]
+                        tyy_val = swarm.tyy[best_k]
+                        txy_val = swarm.txy[best_k]
+                    end
                 elseif fallback_fields !== nothing && length(fallback_fields) == nfields
                     for m in 1:nfields
                         cvec[m] = _semquad_eval_at_leaf!(eval_w, sq,
@@ -488,6 +544,12 @@ function control_tracer_population!(swarm::TracerSwarm, sq::SemQuad;
                 push!(add_y, yn)
                 push!(add_C, cvec)
                 push!(add_lf, lf)
+                has_chi && push!(add_chi, chi_val)
+                if has_tau
+                    push!(add_txx, txx_val)
+                    push!(add_tyy, tyy_val)
+                    push!(add_txy, txy_val)
+                end
                 n_inserted += 1
             end
         end
@@ -499,6 +561,10 @@ function control_tracer_population!(swarm::TracerSwarm, sq::SemQuad;
         new_y = Vector{Float64}(undef, n_new)
         new_C = Matrix{Float64}(undef, nfields, n_new)
         new_lf = Vector{NTuple{3,Int}}(undef, n_new)
+        new_chi = has_chi ? Vector{Float64}(undef, n_new) : nothing
+        new_txx = has_tau ? Vector{Float64}(undef, n_new) : nothing
+        new_tyy = has_tau ? Vector{Float64}(undef, n_new) : nothing
+        new_txy = has_tau ? Vector{Float64}(undef, n_new) : nothing
         widx = 0
         @inbounds for k in eachindex(keep)
             keep[k] || continue
@@ -508,6 +574,12 @@ function control_tracer_population!(swarm::TracerSwarm, sq::SemQuad;
             new_lf[widx] = swarm.leaf[k]
             for m in 1:nfields
                 new_C[m, widx] = swarm.C[m, k]
+            end
+            has_chi && (new_chi[widx] = swarm.chi[k])
+            if has_tau
+                new_txx[widx] = swarm.txx[k]
+                new_tyy[widx] = swarm.tyy[k]
+                new_txy[widx] = swarm.txy[k]
             end
         end
         @inbounds for j in 1:n_inserted
@@ -519,11 +591,23 @@ function control_tracer_population!(swarm::TracerSwarm, sq::SemQuad;
             for m in 1:nfields
                 new_C[m, widx] = cj[m]
             end
+            has_chi && (new_chi[widx] = add_chi[j])
+            if has_tau
+                new_txx[widx] = add_txx[j]
+                new_tyy[widx] = add_tyy[j]
+                new_txy[widx] = add_txy[j]
+            end
         end
         swarm.x = new_x
         swarm.y = new_y
         swarm.C = new_C
         swarm.leaf = new_lf
+        has_chi && (swarm.chi = new_chi)
+        if has_tau
+            swarm.txx = new_txx
+            swarm.tyy = new_tyy
+            swarm.txy = new_txy
+        end
     end
     counts = Dict{NTuple{3,Int},Int}(lf => 0 for lf in sq.leaves)
     for lf in swarm.leaf
@@ -588,39 +672,36 @@ end
 end
 
 """
-    project_tracers_to_semquad(swarm, sq, qt; field=1, method=:lumped,
-                               clamp_bounds=nothing, fallback=nothing)
+    project_tracer_property_to_semquad(swarm, values, sq, qt; method=:lumped,
+                                       clamp_bounds=nothing, fallback=nothing)
         -> Vector{Float64}
 
-Project compositional field `field` of `swarm` onto the `SemQuad` nodal space
-`sq` with hanging-node conformity enforced on `qt`.
+Project an arbitrary per-particle scalar vector `values` (length `length(swarm)`)
+onto the `SemQuad` nodal space `sq` with hanging-node conformity enforced on
+`qt`.  Used both by [`project_tracers_to_semquad`](@ref) and for projecting
+particle-borne history fields (`swarm.chi`, `swarm.txx`, `swarm.tyy`,
+`swarm.txy`) onto the SEM mesh.
 
 - `method = :lumped` (default): strictly non-negative piecewise-bilinear (`Q_1`)
-  partition-of-unity hat weights on each leaf's `p x p` GLL sub-grid.  Every
-  nodal value is a convex combination of nearby particle values, guaranteeing
-  exact constant preservation and **zero overshoot/undershoot** without
-  negative `Q_2` Lagrange weights.
-- `method = :cell_average`: arithmetic average per leaf, distributed equally to
-  shared leaf nodes weighted by physical leaf measure.
-
-Empty nodes fall back to their leaf average, and empty leaves fall back to
-`fallback` (or the global swarm mean when `fallback === nothing`).  If
-`clamp_bounds = (lo, hi)` is provided, the final vector is clamped to `[lo, hi]`
-after enforcing hanging-node constraints.
+  partition-of-unity hat weights on each leaf's `p x p` GLL sub-grid (exact
+  constant preservation, zero overshoot/undershoot).
+- `method = :cell_average`: arithmetic average per leaf, distributed to shared
+  leaf nodes weighted by physical leaf measure.
 """
-function project_tracers_to_semquad(swarm::TracerSwarm, sq::SemQuad,
-                                    qt::Quadtree; field::Int=1,
-                                    method::Symbol=:lumped,
-                                    clamp_bounds::Union{Nothing,Tuple{Float64,Float64}}=nothing,
-                                    fallback::Union{Nothing,Float64}=nothing)
-    1 <= field <= size(swarm.C, 1) ||
-        throw(ArgumentError("field index $field out of range 1:$(size(swarm.C, 1))"))
-    method in (:lumped, :cell_average) ||
-        throw(ArgumentError("project_tracers_to_semquad: method must be :lumped or :cell_average, got :$method"))
-    lset = Set(sq.leaves)
+function project_tracer_property_to_semquad(swarm::TracerSwarm,
+                                            values::AbstractVector{Float64},
+                                            sq::SemQuad, qt::Quadtree;
+                                            method::Symbol=:lumped,
+                                            clamp_bounds::Union{Nothing,Tuple{Float64,Float64}}=nothing,
+                                            fallback::Union{Nothing,Float64}=nothing)
     np = length(swarm.x)
+    length(values) == np ||
+        throw(ArgumentError("values length ($(length(values))) != length(swarm) ($np)"))
+    method in (:lumped, :cell_average) ||
+        throw(ArgumentError("project_tracer_property_to_semquad: method must be :lumped or :cell_average, got :$method"))
+    lset = Set(sq.leaves)
     fb = fallback !== nothing ? fallback :
-         (np > 0 ? sum(@view swarm.C[field, :]) / np : 0.0)
+         (np > 0 ? sum(values) / np : 0.0)
     N = sq.N
     n = sq.p + 1
     num = zeros(Float64, N)
@@ -628,10 +709,19 @@ function project_tracers_to_semquad(swarm::TracerSwarm, sq::SemQuad,
     g = sq.geom
 
     if method === :cell_average
-        leaf_avg = project_tracers_to_leaves(swarm, sq; field=field, fallback=fb)
+        sums = Dict{NTuple{3,Int},Float64}(lf => 0.0 for lf in sq.leaves)
+        cnts = Dict{NTuple{3,Int},Int}(lf => 0 for lf in sq.leaves)
+        @inbounds for k in 1:np
+            lf, _, _ = _locate_particle_ref(g, sq, lset, swarm.leaf[k],
+                                            swarm.x[k], swarm.y[k])
+            swarm.leaf[k] = lf
+            sums[lf] += values[k]
+            cnts[lf] += 1
+        end
         for lf in sq.leaves
             area = leaf_measure(g, sq, lf)
-            val = leaf_avg[lf]
+            c = cnts[lf]
+            val = c > 0 ? sums[lf] / c : fb
             ids = sq.elem[lf]
             @inbounds for gid in ids
                 num[gid] += area * val
@@ -649,7 +739,7 @@ function project_tracers_to_semquad(swarm::TracerSwarm, sq::SemQuad,
         @inbounds for k in 1:np
             xk = swarm.x[k]
             yk = swarm.y[k]
-            ck = swarm.C[field, k]
+            ck = values[k]
             lf, xi, eta = _locate_particle_ref(g, sq, lset, swarm.leaf[k], xk, yk)
             swarm.leaf[k] = lf
             leaf_sum[lf] = get(leaf_sum, lf, 0.0) + ck
@@ -706,13 +796,304 @@ function project_tracers_to_semquad(swarm::TracerSwarm, sq::SemQuad,
     elseif np > 0 && !isempty(cons)
         # Quadratic hanging-node interpolation can overshoot slightly; clamp
         # hanging values to the particle data range so projection stays bounded.
-        cmin = minimum(@view swarm.C[field, :])
-        cmax = maximum(@view swarm.C[field, :])
+        cmin = minimum(values)
+        cmax = maximum(values)
         for slave in keys(cons)
             out[slave] = clamp(out[slave], cmin, cmax)
         end
     end
     return out
+end
+
+"""
+    project_tracers_to_semquad(swarm, sq, qt; field=1, method=:lumped,
+                               clamp_bounds=nothing, fallback=nothing)
+        -> Vector{Float64}
+
+Project compositional field `field` of `swarm` onto the `SemQuad` nodal space
+`sq` with hanging-node conformity enforced on `qt`.  Delegates to
+[`project_tracer_property_to_semquad`](@ref).
+"""
+function project_tracers_to_semquad(swarm::TracerSwarm, sq::SemQuad,
+                                    qt::Quadtree; field::Int=1,
+                                    method::Symbol=:lumped,
+                                    clamp_bounds::Union{Nothing,Tuple{Float64,Float64}}=nothing,
+                                    fallback::Union{Nothing,Float64}=nothing)
+    1 <= field <= size(swarm.C, 1) ||
+        throw(ArgumentError("field index $field out of range 1:$(size(swarm.C, 1))"))
+    return project_tracer_property_to_semquad(swarm, @view(swarm.C[field, :]),
+                                              sq, qt; method=method,
+                                              clamp_bounds=clamp_bounds,
+                                              fallback=fallback)
+end
+
+# ---------------------------------------------------------------------------
+# Particle-borne history evolution (Stage V2): plastic strain & Maxwell stress
+# ---------------------------------------------------------------------------
+
+# Zero-allocation physical velocity gradient `(dux_dx, dux_dy, duz_dx, duz_dy)`
+# at reference point `(xi, eta)` of leaf `lf`.
+@inline function _eval_vel_grad_at_ref!(Lb::Vector{Float64}, dLb::Vector{Float64},
+                                        Lc::Vector{Float64}, dLc::Vector{Float64},
+                                        rule::GLLRule, g::CartesianBox,
+                                        sq::SemQuad, ux::Vector{Float64},
+                                        uz::Vector{Float64}, lf::NTuple{3,Int},
+                                        xi::Float64, eta::Float64)
+    n = sq.p + 1
+    lagrange_eval!(Lb, dLb, rule, xi)
+    lagrange_eval!(Lc, dLc, rule, eta)
+    ids = sq.elem[lf]
+    dux_dxi = 0.0; dux_deta = 0.0; duz_dxi = 0.0; duz_deta = 0.0
+    @inbounds for j in 1:n
+        lcj = Lc[j]; dlcj = dLc[j]
+        row = (j - 1) * n
+        for i in 1:n
+            lbi = Lb[i]; dlbi = dLb[i]
+            gid = ids[row + i]
+            vx = ux[gid]; vz = uz[gid]
+            b_xi = dlbi * lcj
+            b_eta = lbi * dlcj
+            dux_dxi += vx * b_xi
+            dux_deta += vx * b_eta
+            duz_dxi += vz * b_xi
+            duz_deta += vz * b_eta
+        end
+    end
+    fx = 2.0 / leaf_hx(sq, lf[1])
+    fy = 2.0 / leaf_hy(sq, lf[1])
+    return (dux_dxi * fx, dux_deta * fy, duz_dxi * fx, duz_deta * fy)
+end
+
+@inline function _eval_vel_grad_at_ref!(Lb::Vector{Float64}, dLb::Vector{Float64},
+                                        Lc::Vector{Float64}, dLc::Vector{Float64},
+                                        rule::GLLRule, g::AbstractGeometry,
+                                        sq::SemQuad, ux::Vector{Float64},
+                                        uz::Vector{Float64}, lf::NTuple{3,Int},
+                                        xi::Float64, eta::Float64)
+    n = sq.p + 1
+    lagrange_eval!(Lb, dLb, rule, xi)
+    lagrange_eval!(Lc, dLc, rule, eta)
+    ids = sq.elem[lf]
+    dux_dxi = 0.0; dux_deta = 0.0; duz_dxi = 0.0; duz_deta = 0.0
+    @inbounds for j in 1:n
+        lcj = Lc[j]; dlcj = dLc[j]
+        row = (j - 1) * n
+        for i in 1:n
+            lbi = Lb[i]; dlbi = dLb[i]
+            gid = ids[row + i]
+            vx = ux[gid]; vz = uz[gid]
+            b_xi = dlbi * lcj
+            b_eta = lbi * dlcj
+            dux_dxi += vx * b_xi
+            dux_deta += vx * b_eta
+            duz_dxi += vz * b_xi
+            duz_deta += vz * b_eta
+        end
+    end
+    invJ = jacobian_inverse(g, sq, lf, xi, eta)
+    return (invJ[1] * dux_dxi + invJ[2] * dux_deta,
+            invJ[3] * dux_dxi + invJ[4] * dux_deta,
+            invJ[1] * duz_dxi + invJ[2] * duz_deta,
+            invJ[3] * duz_dxi + invJ[4] * duz_deta)
+end
+
+@inline _eval_particle_scalar(f::Real, ::Float64, ::Float64, ::Int) = Float64(f)
+@inline _eval_particle_scalar(v::AbstractVector{Float64}, ::Float64, ::Float64, k::Int) = @inbounds v[k]
+@inline _eval_particle_scalar(f::Function, x::Float64, y::Float64, ::Int) = Float64(f(x, y))
+
+"""
+    advance_tracer_stress!(swarm, sq, ux, uz, dt, eta_eval, G_eval;
+                           corotation=:exact, leaves=nothing) -> TracerSwarm
+
+Advance particle-borne deviatoric Maxwell stress `(swarm.txx, swarm.tyy,
+swarm.txy)` over one step `dt` by sampling the local physical strain rate and
+spin at each particle's location, applying objective Jaumann co-rotation
+(`:exact` matrix exponential by default, or `:linear`), and relaxing via
+[`maxwell_stress_step`](@ref) with material viscosity `eta_eval` and shear
+modulus `G_eval` (each may be a scalar `Real`, a per-particle vector of length
+`length(swarm)`, or a closure `(x, y) -> Float64`).
+
+Particles where `G <= 0` are purely viscous and have their elastic stress
+reset to zero.  Advecting particles with [`advect_tracers!`](@ref) transports
+this stress history with zero Eulerian numerical diffusion.
+"""
+function advance_tracer_stress!(swarm::TracerSwarm, sq::SemQuad,
+                                ux::Vector{Float64}, uz::Vector{Float64},
+                                dt::Float64, eta_eval, G_eval;
+                                corotation::Symbol=:exact,
+                                leaves::Union{Nothing,Set{NTuple{3,Int}}}=nothing)
+    swarm.txx !== nothing ||
+        throw(ArgumentError("advance_tracer_stress!: swarm has no stress history " *
+                            "(initialise with init_tracers(...; track_stress=true))"))
+    corotation in (:linear, :exact) ||
+        throw(ArgumentError("corotation must be :linear or :exact, got :$corotation"))
+    (isfinite(dt) && dt >= 0.0) ||
+        throw(ArgumentError("dt must be finite and >= 0, got $dt"))
+    length(ux) == sq.N && length(uz) == sq.N ||
+        throw(ArgumentError("velocity length must match sq.N ($(sq.N))"))
+    dt == 0.0 && return swarm
+    lset = leaves === nothing ? Set(sq.leaves) : leaves
+    return _advance_tracer_stress_typed!(swarm, sq.geom, sq, ux, uz, dt,
+                                         eta_eval, G_eval, corotation === :exact,
+                                         lset)
+end
+
+function _advance_tracer_stress_typed!(swarm::TracerSwarm, g::G, sq::SemQuad,
+                                       ux::Vector{Float64}, uz::Vector{Float64},
+                                       dt::Float64, eta_eval, G_eval,
+                                       use_exact::Bool,
+                                       leaves::Set{NTuple{3,Int}}) where {G<:AbstractGeometry}
+    np = length(swarm.x)
+    n = sq.p + 1
+    rule = gll_rule_cached(sq.p)
+    Lb = Vector{Float64}(undef, n)
+    dLb = Vector{Float64}(undef, n)
+    Lc = Vector{Float64}(undef, n)
+    dLc = Vector{Float64}(undef, n)
+    px = swarm.x; py = swarm.y; pleaf = swarm.leaf
+    txx = swarm.txx::Vector{Float64}
+    tyy = swarm.tyy::Vector{Float64}
+    txy = swarm.txy::Vector{Float64}
+    @inbounds for k in 1:np
+        xk = px[k]; yk = py[k]
+        Gk = _eval_particle_scalar(G_eval, xk, yk, k)
+        if Gk <= 0.0
+            txx[k] = 0.0; tyy[k] = 0.0; txy[k] = 0.0
+            continue
+        end
+        lf, xi, eta = _locate_particle_ref(g, sq, leaves, pleaf[k], xk, yk)
+        pleaf[k] = lf
+        dux_dx, dux_dy, duz_dx, duz_dy = _eval_vel_grad_at_ref!(
+            Lb, dLb, Lc, dLc, rule, g, sq, ux, uz, lf, xi, eta)
+        exx = dux_dx
+        ezz = duz_dy
+        exz = 0.5 * (dux_dy + duz_dx)
+        tr = exx + ezz
+        wxy = 0.5 * (dux_dy - duz_dx)
+        etak = _eval_particle_scalar(eta_eval, xk, yk, k)
+        rxx, ryy, rxy = use_exact ?
+            maxwell_stress_corotate_exact(txx[k], tyy[k], txy[k], wxy, dt) :
+            maxwell_stress_corotate(txx[k], tyy[k], txy[k], wxy, dt)
+        txx[k] = maxwell_stress_step(rxx, exx - tr / 3.0, dt, etak, Gk)
+        tyy[k] = maxwell_stress_step(ryy, ezz - tr / 3.0, dt, etak, Gk)
+        txy[k] = maxwell_stress_step(rxy, exz, dt, etak, Gk)
+    end
+    return swarm
+end
+
+"""
+    advance_tracer_plastic_strain!(swarm, sq, sp, ux, uz, pv, theta, pr, dt;
+                                   material_model=nothing, leaves=nothing)
+        -> TracerSwarm
+
+Advance particle-borne accumulated plastic strain weakening `swarm.chi in [0, 1]`
+over one time step `dt` using an unconditionally stable backward-Euler ODE step
+at each particle's position:
+
+- When `material_model === nothing`, evaluates [`semquad_plastic_strain_rate`](@ref)
+  with `pr` (leaving `swarm.chi` unchanged if `weak_active(pr)` is false).
+- When `material_model::MaterialModel` is supplied, evaluates each lithology's
+  independent [`material_plastic_strain_rate`](@ref) using the particle's own
+  un-diffused compositional vector `swarm.C[:, k]` and volume-fraction-averages
+  the weakening production and healing rates.
+"""
+function advance_tracer_plastic_strain!(swarm::TracerSwarm, sq::SemQuad,
+                                        sp::SemQuad, ux::Vector{Float64},
+                                        uz::Vector{Float64}, pv::Vector{Float64},
+                                        theta::Vector{Float64}, pr::Params,
+                                        dt::Float64;
+                                        material_model::Union{Nothing,MaterialModel}=nothing,
+                                        leaves::Union{Nothing,Set{NTuple{3,Int}}}=nothing)
+    swarm.chi !== nothing ||
+        throw(ArgumentError("advance_tracer_plastic_strain!: swarm has no chi history " *
+                            "(initialise with init_tracers(...; track_chi=true))"))
+    (isfinite(dt) && dt >= 0.0) ||
+        throw(ArgumentError("dt must be finite and >= 0, got $dt"))
+    length(ux) == sq.N && length(uz) == sq.N && length(theta) == sq.N ||
+        throw(ArgumentError("velocity and theta lengths must match sq.N ($(sq.N))"))
+    length(pv) == sp.N ||
+        throw(ArgumentError("pressure length ($(length(pv))) must match sp.N ($(sp.N))"))
+    dt == 0.0 && return swarm
+    if material_model === nothing && !weak_active(pr)
+        return swarm
+    end
+    if material_model !== nothing && !_model_has_weak(material_model)
+        return swarm
+    end
+    lset = leaves === nothing ? Set(sq.leaves) : leaves
+    return _advance_tracer_chi_typed!(swarm, sq.geom, sq, sp, ux, uz, pv, theta,
+                                      pr, dt, material_model, lset)
+end
+
+function _advance_tracer_chi_typed!(swarm::TracerSwarm, g::G, sq::SemQuad,
+                                    sp::SemQuad, ux::Vector{Float64},
+                                    uz::Vector{Float64}, pv::Vector{Float64},
+                                    theta::Vector{Float64}, pr::Params,
+                                    dt::Float64,
+                                    material_model::Union{Nothing,MaterialModel},
+                                    leaves::Set{NTuple{3,Int}}) where {G<:AbstractGeometry}
+    np = length(swarm.x)
+    n = sq.p + 1
+    rule = gll_rule_cached(sq.p)
+    Lb = Vector{Float64}(undef, n)
+    dLb = Vector{Float64}(undef, n)
+    Lc = Vector{Float64}(undef, n)
+    dLc = Vector{Float64}(undef, n)
+    w_u = SemQuadEvalWork(n)
+    w_p = SemQuadEvalWork(sp.p + 1)
+    px = swarm.x; py = swarm.y; pleaf = swarm.leaf
+    pchi = swarm.chi::Vector{Float64}
+    w_mat = material_model === nothing ? Float64[] :
+            Vector{Float64}(undef, length(material_model.materials))
+    @inbounds for k in 1:np
+        xk = px[k]; yk = py[k]
+        lf, xi, eta = _locate_particle_ref(g, sq, leaves, pleaf[k], xk, yk)
+        pleaf[k] = lf
+        dux_dx, dux_dy, duz_dx, duz_dy = _eval_vel_grad_at_ref!(
+            Lb, dLb, Lc, dLc, rule, g, sq, ux, uz, lf, xi, eta)
+        exx = dux_dx
+        ezz = duz_dy
+        exz = 0.5 * (dux_dy + duz_dx)
+        edot = sqrt(0.5 * (exx * exx + ezz * ezz + 2.0 * exz * exz))
+        thk = _semquad_eval_ref!(w_u, sq, theta, xi, eta, lf)
+        pk = _semquad_eval_ref!(w_p, sp, pv, xi, eta, lf)
+        Tk = (g isa CartesianBox ? Tbar(yk, pr.H) : semquad_base_T(pr, g, xk, yk)) + thk
+        hk = g isa CartesianBox ? yk : height(g, xk, yk)
+        chik = pchi[k]
+        P_lin = 0.0
+        P_rate = 0.0
+        H_rate = 0.0
+        if material_model === nothing
+            eps_pl = semquad_plastic_strain_rate(Tk, hk, edot, pk, chik, pr)
+            src = eps_pl / pr.weak_eps_ref
+            if pr.weak_mode === :linear
+                P_lin = src
+            else
+                P_rate = src
+                isfinite(pr.weak_heal_time) && (H_rate = 1.0 / pr.weak_heal_time)
+            end
+        else
+            mats = material_model.materials
+            material_weights!(w_mat, @view(swarm.C[:, k]), length(mats))
+            for i in eachindex(mats)
+                wi = w_mat[i]
+                wi == 0.0 && continue
+                mi = mats[i]
+                _spec_weak_active(mi) || continue
+                eps_pl = material_plastic_strain_rate(mi, Tk, hk, edot, pk, chik)
+                src = eps_pl / mi.weak_eps_ref
+                if mi.weak_mode === :linear
+                    P_lin += wi * src
+                else
+                    P_rate += wi * src
+                    isfinite(mi.weak_heal_time) && (H_rate += wi / mi.weak_heal_time)
+                end
+            end
+        end
+        chi_new = (chik + dt * (P_lin + P_rate)) / (1.0 + dt * (P_rate + H_rate))
+        pchi[k] = clamp(chi_new, 0.0, 1.0)
+    end
+    return swarm
 end
 
 # ---------------------------------------------------------------------------

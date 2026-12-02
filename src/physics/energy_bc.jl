@@ -230,7 +230,8 @@ end
 function _add_semquad_thermal_bc!(K::SparseMatrixCSC{Float64,Int},
                                   F::Vector{Float64},
                                   sq::SemQuad, qt::Quadtree,
-                                  pr::Params, wall::Symbol)
+                                  pr::Params, wall::Symbol;
+                                  var_k::Bool=false)
     kind, qwall, alpha, Twall = _thermal_wall_params(pr, wall)
     kind === :fixed && return K, F
     g = sq.geom
@@ -242,7 +243,7 @@ function _add_semquad_thermal_bc!(K::SparseMatrixCSC{Float64,Int},
         ny_out = wall === :top ? 1.0 : -1.0
         y_wall = wall === :top ? 1.0 : 0.0
         Tbar_w = semquad_base_T(pr, y_wall)
-        dTbar_dn = ny_out * semquad_base_gradient(pr, y_wall)
+        dTbar_dn = var_k ? 0.0 : ny_out * semquad_base_gradient(pr, y_wall)
         rhs_const = alpha * (Twall - Tbar_w) - qwall - dTbar_dn
         for lf in sq.leaves
             (wall === :top ? lf[3] == sq.ny0 * (1 << lf[1]) - 1 : lf[3] == 0) || continue
@@ -277,8 +278,12 @@ function _add_semquad_thermal_bc!(K::SparseMatrixCSC{Float64,Int},
                 nx, ny = face_normal(fm, qq)
                 wq = face_weight(fm, fd, qq)
                 Tbar_q = semquad_base_T(pr, g, x, y)
-                ghx, ghy = grad_height(g, x, y)
-                dTbar_dn = semquad_base_gradient(pr, g, x, y) * (ghx * nx + ghy * ny)
+                if var_k
+                    dTbar_dn = 0.0
+                else
+                    ghx, ghy = grad_height(g, x, y)
+                    dTbar_dn = semquad_base_gradient(pr, g, x, y) * (ghx * nx + ghy * ny)
+                end
                 rhs_q = alpha * (Twall - Tbar_q) - qwall - dTbar_dn
                 wr = wq * rhs_q
                 for ii in 1:n
@@ -303,11 +308,12 @@ function _add_semquad_thermal_bc!(K::SparseMatrixCSC{Float64,Int},
     return K, F
 end
 
-# Wall-integrated perturbation derivative `int_wall dtheta/dz dS` (or `dtheta/dr`
-# on mapped walls, positive upward matching `semquad_cbf_theta_flux`) evaluated
-# directly from the weak Neumann/Robin boundary law on non-`:fixed` walls.
+# Wall-integrated perturbation derivative `int_wall dtheta/dz dS` (when `var_k=false`)
+# or total outward normal heat flux `int_wall k dT/dn dS` (when `var_k=true`),
+# evaluated directly from the weak Neumann/Robin boundary law on non-`:fixed` walls.
 function _semquad_thermal_wall_flux(sq::SemQuad, pr::Params,
-                                    theta::Vector{Float64}, wall::Symbol)
+                                    theta::Vector{Float64}, wall::Symbol;
+                                    var_k::Bool=false)
     kind, qwall, alpha, Twall = _thermal_wall_params(pr, wall)
     kind === :fixed && throw(ArgumentError("_semquad_thermal_wall_flux called on a :fixed wall"))
     g = sq.geom
@@ -319,7 +325,7 @@ function _semquad_thermal_wall_flux(sq::SemQuad, pr::Params,
         ny_out = wall === :top ? 1.0 : -1.0
         y_wall = wall === :top ? 1.0 : 0.0
         Tbar_w = semquad_base_T(pr, y_wall)
-        dTbar_dn = ny_out * semquad_base_gradient(pr, y_wall)
+        dTbar_dn = var_k ? 0.0 : ny_out * semquad_base_gradient(pr, y_wall)
         rhs_const = alpha * (Twall - Tbar_w) - qwall - dTbar_dn
         for lf in sq.leaves
             (wall === :top ? lf[3] == sq.ny0 * (1 << lf[1]) - 1 : lf[3] == 0) || continue
@@ -347,8 +353,12 @@ function _semquad_thermal_wall_flux(sq::SemQuad, pr::Params,
                 nx, ny = face_normal(fm, qq)
                 wq = face_weight(fm, fd, qq)
                 Tbar_q = semquad_base_T(pr, g, x, y)
-                ghx, ghy = grad_height(g, x, y)
-                dTbar_dn = semquad_base_gradient(pr, g, x, y) * (ghx * nx + ghy * ny)
+                if var_k
+                    dTbar_dn = 0.0
+                else
+                    ghx, ghy = grad_height(g, x, y)
+                    dTbar_dn = semquad_base_gradient(pr, g, x, y) * (ghx * nx + ghy * ny)
+                end
                 thq = 0.0
                 if alpha > 0.0
                     for ii in 1:n
@@ -359,5 +369,6 @@ function _semquad_thermal_wall_flux(sq::SemQuad, pr::Params,
             end
         end
     end
+    var_k && return s_out
     return wall === :top ? s_out : -s_out
 end

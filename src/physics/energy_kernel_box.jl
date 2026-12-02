@@ -32,6 +32,12 @@ function _semquad_assemble_energy_block!(buf::SemQuadEnergyBuf,
     eta_fun = cfg.eta_fun
     rho_ref = cfg.rho_ref
     phases = cfg.phases
+    k_fun = cfg.k_fun
+    H_fun = cfg.H_fun
+    var_k = k_fun !== nothing
+    var_H = H_fun !== nothing
+    k_takes_T = var_k && applicable(k_fun, 0.0, 0.0, 0.0)
+    H_base_box = pr.refstate === nothing ? pr.H : 0.0
     # Hoisted out of the quadrature loop: `:global` gives one `latent_L` per
     # transition (bitwise the historical coefficient), `:per_phase` the stored
     # per-transition values.
@@ -89,9 +95,9 @@ function _semquad_assemble_energy_block!(buf::SemQuadEnergyBuf,
             rho = (rho_ref === nothing ? 1.0 : rho_ref(y))::Float64
             Tq = 0.0
             if rho_heating || rho_cp || (heating_adiabatic && pr.Di > 0.0) ||
-               latent_active
+               latent_active || k_takes_T
                 theta === nothing &&
-                    throw(ArgumentError("theta is required when latent heat is on"))
+                    throw(ArgumentError("theta is required when latent heat or T-dependent k_fun is on"))
                 # The `::Vector{Float64}` assertion is load-bearing: `theta` is a
                 # `Union{Nothing,Vector{Float64}}` config field, and without it
                 # inference makes `Tq` (and `lat_cp`, and `rho` below) `Any`,
@@ -147,10 +153,19 @@ function _semquad_assemble_energy_block!(buf::SemQuadEnergyBuf,
                 end
             end
             src = -rho * uzq * semquad_base_gradient(pr, y) + lat_src
-            # theta = T - Tbar, so lap(T) = lap(theta) + lap(Tbar); the base
-            # curvature is a genuine source (zero for the linear Boussinesq
-            # profile, (alpha g/cp)^2 Tad for the exponential adiabat).
-            src += semquad_base_laplacian(pr, y)
+            if var_k
+                H_eff = var_H ? (H_fun::Function)(x, y)::Float64 :
+                        pr.H * heating_scale
+                src += H_eff
+            else
+                # theta = T - Tbar, so lap(T) = lap(theta) + lap(Tbar); the base
+                # curvature is a genuine source (zero for the linear Boussinesq
+                # profile, (alpha g/cp)^2 Tad for the exponential adiabat).
+                src += semquad_base_laplacian(pr, y)
+                if var_H
+                    src += (H_fun::Function)(x, y)::Float64 - H_base_box
+                end
+            end
             if rho_heating
                 # `heating_scale` is 1.0 unless the driver is decaying `H`.
                 src -= Tq * pr.H * heating_scale
@@ -194,11 +209,29 @@ function _semquad_assemble_energy_block!(buf::SemQuadEnergyBuf,
             # inner loop index is `k` so every `Me/Ke/Ce[k,l]` store is
             # unit-stride.  Each entry still accumulates over q in the same
             # order, so the assembled matrices are bitwise identical (G188).
+            k_q = if var_k
+                kv = (k_takes_T ? (k_fun::Function)(x, y, Tq) :
+                      (k_fun::Function)(x, y))::Float64
+                kv > 0.0 ||
+                    throw(ArgumentError("k_fun returned non-positive conductivity $kv at ($x, $y)"))
+                kv
+            else
+                1.0
+            end
             cM = (1.0 + lat_cp) * w * rho
-            cK = w * (1.0 + nu_ev)
+            cK = w * (k_q + nu_ev)
             ws = w * src
-            for k in 1:nv
-                F[ids[k]] += ws * phi[k]
+            if var_k
+                # Exact weak-form integration by parts of `div(k grad Tbar)`:
+                # handles discontinuous k across sharp lithologies without grad(k).
+                wk_gz = -w * k_q * semquad_base_gradient(pr, y)
+                for k in 1:nv
+                    F[ids[k]] += ws * phi[k] + wk_gz * gz[k]
+                end
+            else
+                for k in 1:nv
+                    F[ids[k]] += ws * phi[k]
+                end
             end
             for l in 1:nv
                 pl = phi[l]

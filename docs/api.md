@@ -6,7 +6,7 @@ docstrings by `julia --project=. scripts/check_api.jl --write` and verified by
 
 ## Stability tiers and compatibility
 
-All 284 historical exports remain exported across the `0.2.x` line
+All 299 historical exports remain exported across the `0.2.x` line
 so no existing caller breaks. Exports are partitioned into five explicit
 stability tiers in `QuaST.API_TIERS`, and 7 non-exported
 qualified-access bindings are listed in `QuaST.PUBLIC_QUALIFIED_SYMBOLS` and
@@ -22,7 +22,7 @@ semantic-versioning and 1-minor-release deprecation rules, and
 | Surface | Access | Count | Stability contract |
 |---|---|---:|---|
 | `:core` (Tier 1: Core) | `export` | 57 | Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` entry. |
-| `:geometry_physics` (Tier 2: Geometry and physics) | `export` | 118 | Stable in 0.2.x; geometry dispatch interface and physical constitutive closures. |
+| `:geometry_physics` (Tier 2: Geometry and physics) | `export` | 133 | Stable in 0.2.x; geometry dispatch interface and physical constitutive closures. |
 | `:advanced` (Tier 3: Advanced) | `export` | 64 | Supported for library extensions and verification; lower-level assembly, KOp, AMR and cache helpers. |
 | `:diagnostics_state` (Tier 4: Diagnostics and state) | `export` | 38 | Constants, caches and process-global diagnostic `Ref`s (read-only after calls; not thread-safe across concurrent solves). |
 | `:legacy_deprecated` (Tier 5: Legacy and deprecated) | `export` | 7 | Kept exported across 0.2.x for backward compatibility; deprecated names follow a 1-minor-release removal window. |
@@ -116,7 +116,7 @@ Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` ent
 | `wall_graded_tree` | function | Uniform tree at `base`, then geometric wall refinement: a leaf at distance `d` from the nearest wall is refined while its level is below `min(wall_level, base +`… |
 | `with_solver_context` | function | Execute `f()` with `ctx` bound as the active `SolverContext` for the current task (restoring any outer context on return or exception). |
 
-## Tier 2: Geometry and physics (`:geometry_physics`, 118 exports)
+## Tier 2: Geometry and physics (`:geometry_physics`, 133 exports)
 
 Stable in 0.2.x; geometry dispatch interface and physical constitutive closures.
 
@@ -132,9 +132,13 @@ Stable in 0.2.x; geometry dispatch interface and physical constitutive closures.
 | `LogicalBoundary` | type | One logical side of the domain and its physical meaning: `side` is the logical side (`:xminus`, `:xplus`, `:yminus`, `:yplus`), `kind` its physical type (`:wall`, `:periodic`,… |
 | `MappedFaceMetric` | type | The mapped face metric: arrays over the `nq` face quadrature points, one entry per point: the face Jacobian `ds/dq`, the outward unit normal `(nx,ny)`, the positive tangent… |
 | `MappedLeafMetric` | type | The mapped metric: flat leaf-major arrays over the `nq x nq` quadrature points, built once per `(geometry, leaf, p, nq)` and only read in the kernel loops. `jinv[1..4]` are the… |
+| `MaterialModel` | type | Multi-lithology composite material model coupling a vector of `MaterialSpec` entries to compositional fields (from a `TracerSwarm` or Eulerian composition fields). |
+| `MaterialSpec` | type | Independent physical and rheological specification for a single rock lithology or compositional unit (e.g. background mantle, oceanic crust, continental lithosphere, LLSVP pile). |
 | `PolarAnnulus` | type | Stage 0.5a geometry: the 2-D polar annulus `R0 <= r <= R1`, `0 <= phi <= Φ`, a wedge of the plane with an inner and an outer circular wall and (for the wedge) two radial seam… |
 | `Tbar` | function | 1-D Cartesian steady conductive base temperature profile `(1 - z) + (H / 2) * z * (1 - z)` for internal heating rate `H` on `z in [0, 1]`. |
-| `TracerSwarm` | type | Lagrangian Particle-in-Cell (PIC) tracer swarm carrying `nfields >= 1` compositional fields on a QuaST quadtree mesh (`CartesianBox` or any mapped `AbstractGeometry`, including… |
+| `TracerSwarm` | type | Lagrangian Particle-in-Cell (PIC) tracer swarm carrying `nfields >= 1` compositional fields and optional particle-borne history variables on a QuaST quadtree mesh (`CartesianBox`… |
+| `advance_tracer_plastic_strain!` | function | Advance particle-borne accumulated plastic strain weakening `swarm.chi in [0, 1]` over one time step `dt` using an unconditionally stable backward-Euler ODE step at each… |
+| `advance_tracer_stress!` | function | Advance particle-borne deviatoric Maxwell stress `(swarm.txx, swarm.tyy, swarm.txy)` over one step `dt` by sampling the local physical strain rate and spin at each particle's… |
 | `advect_tracers!` | function | Advect all particles of `swarm` in physical coordinates `(x, y)` through the velocity field `(ux, uz)` on `sq` over time step `dt` using midpoint RK2 (`scheme = :rk2`, default)… |
 | `basis_grad` | function | Physical gradient of the tensor-product basis function `(i,j)` at the quadrature point `(qx,qy)`. |
 | `boundaries` | function | The logical boundary registry, in `(:xminus, :xplus, :yminus, :yplus)` order. |
@@ -178,6 +182,16 @@ Stable in 0.2.x; geometry dispatch interface and physical constitutive closures.
 | `locate_leaf` | function | The leaf containing the physical point `(x,y)`. |
 | `locate_leaf_logical` | function | Locate the leaf containing the global logical point `(S,T)` by an O(maxlevel) index descent from the level-0 base cells. `leaves` is the set of leaf keys (passed in to avoid… |
 | `logical_map` | function | The global map from the global logical coordinate `(S,T) in [0,1] x [0,1]` to physical coordinates. `S`/`T` are the normalised logical coordinates `element_map` builds from the… |
+| `material_average` | function | Combine positive (or general, for `:arithmetic`) property values `vals` with non-negative normalised `weights` using `:arithmetic`, `:harmonic`, or `:geometric` averaging. |
+| `material_eta` | function | Evaluate the full visco-plastic effective viscosity of a single `MaterialSpec` at temperature `T`, nondimensional height `h` (depth `1 - h`), strain-rate second invariant `edot`,… |
+| `material_mix_B` | function | Evaluate the averaged compositional buoyancy ratio `B` across `model`. |
+| `material_mix_G` | function | Evaluate the averaged Maxwell shear modulus `G` across `model`. |
+| `material_mix_H` | function | Evaluate the averaged radiogenic internal heating rate `H` across `model`. |
+| `material_mix_eta` | function | Evaluate the averaged visco-plastic viscosity across all lithologies in `model` for volume fractions `weights`. |
+| `material_mix_k` | function | Evaluate the averaged thermal conductivity `k` across `model` for volume fractions `weights`. |
+| `material_plastic_strain_rate` | function | Return the plastic strain rate (`edot` when on the yield surface, `0.0` otherwise) for a single `MaterialSpec`. |
+| `material_weights` | function | Allocating variant of `material_weights!` returning a fresh vector of normalised lithology volume fractions of length `nmat`. |
+| `material_weights!` | function | Compute normalised non-negative lithology volume fractions from compositional values `C_vals` (length `nC`) for `nmat` materials (`nmat == nC + 1` with background `materials[1]`,… |
 | `maxwell_force_stress` | function | The previous step's deviatoric stress as the momentum equation sees it (2b step 2), i.e. the elastic force term `div(tau)` of ASPECT's viscoelastic formulation. |
 | `maxwell_stress_corotate` | function | The objective (co-rotational, Jaumann) part of the Maxwell stress update: the in-plane components of `tau + dt*(W tau - tau W)` for the deviatoric stress `tau = [txx txy; txy`… |
 | `maxwell_stress_corotate_exact` | function | Exact 2-D matrix-exponential Jaumann co-rotation `exp(dt W) tau exp(-dt W)` of the symmetric in-plane stress tensor `tau = [txx txy; txy tyy]` under spin `W = [0 wxy; -wxy 0]`. |
@@ -196,8 +210,9 @@ Stable in 0.2.x; geometry dispatch interface and physical constitutive closures.
 | `phase_dgamma_dz` | function | `dGamma/dz` (analytic). |
 | `phase_gamma` | function | Phase fraction `Gamma` in [0,1]. |
 | `phase_latent_coefficient` | function | The latent-heat coefficient of one transition in the nondimensional units of the energy equation, from ASPECT's entropy change of a phase transition… |
+| `project_tracer_property_to_semquad` | function | Project an arbitrary per-particle scalar vector `values` (length `length(swarm)`) onto the `SemQuad` nodal space `sq` with hanging-node conformity enforced on `qt`. |
 | `project_tracers_to_leaves` | function | Compute the arithmetic cell average (Tackley & King 2003 tracer-ratio average) of compositional field `field` on every leaf of `sq`. Leaves with zero particles receive `fallback`. |
-| `project_tracers_to_semquad` | function | Project compositional field `field` of `swarm` onto the `SemQuad` nodal space `sq` with hanging-node conformity enforced on `qt`. |
+| `project_tracers_to_semquad` | function | Project compositional field `field` of `swarm` onto the `SemQuad` nodal space `sq` with hanging-node conformity enforced on `qt`. Delegates to `project_tracer_property_to_semquad`. |
 | `quad_point` | function | Physical quadrature point. The box method is the historical point map (GEOM_DESIGN E3); the mapped method returns the precomputed array entry. |
 | `quad_weight` | function | Volume weight of quadrature point `(qx,qy)`: `det J` for a mapped metric, the stored `wfac` for a box metric (which the caller multiplies by the rule weights), i.e. the… |
 | `relocate_tracers!` | function | Re-assign every particle's cached owner leaf `swarm.leaf` on `sq` (required after AMR refinement/coarsening or after loading a checkpoint). |

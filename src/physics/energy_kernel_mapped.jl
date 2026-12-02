@@ -58,6 +58,12 @@ function _semquad_assemble_energy_block_mapped!(buf::SemQuadEnergyBuf,
     eta_fun = cfg.eta_fun
     rho_ref = cfg.rho_ref
     phases = cfg.phases
+    k_fun = cfg.k_fun
+    H_fun = cfg.H_fun
+    var_k = k_fun !== nothing
+    var_H = H_fun !== nothing
+    k_takes_T = var_k && applicable(k_fun, 0.0, 0.0, 0.0)
+    H_base_map = pr.refstate === nothing ? pr.H : 0.0
     lcoef = semquad_latent_coefficients(pr, phases)
     latent_active = semquad_latent_active(pr, phases)
     n = sq.p + 1
@@ -99,9 +105,9 @@ function _semquad_assemble_energy_block_mapped!(buf::SemQuadEnergyBuf,
             rho = (rho_ref === nothing ? 1.0 : rho_ref(h))::Float64
             Tq = 0.0
             if rho_heating || rho_cp || (heating_adiabatic && pr.Di > 0.0) ||
-               latent_active
+               latent_active || k_takes_T
                 theta === nothing &&
-                    throw(ArgumentError("theta is required when latent heat is on"))
+                    throw(ArgumentError("theta is required when latent heat or T-dependent k_fun is on"))
                 thq = 0.0
                 # `theta` is a Union field of the config; the assertion keeps the
                 # accumulation monomorphic (the box body's algebra does the same
@@ -145,15 +151,21 @@ function _semquad_assemble_energy_block_mapped!(buf::SemQuadEnergyBuf,
                 end
             end
             src = -rho * ugh * semquad_base_gradient(pr, g, x, y) + lat_src
-            # lap(Tbar(h)): the physical Laplacian of the base state in the
-            # mapped metric, `Tbar''(h)|grad h|^2 + Tbar'(h) lap(h)`, plus the
-            # absorbed `+H` for the Boussinesq base (`_mapped_base_curvature`;
-            # the box body's `semquad_base_laplacian(pr,y)` term is the same
-            # expression with `|grad h| = 1`, `lap y = 0`).  Cut 4 defect B1: the
-            # first mapped body used the reference-state second derivative
-            # alone, which is 0 for the Boussinesq base and silently dropped
-            # `H*(1-|grad h|^2)` on a geometry with `|grad h| != 1`.
-            src += _mapped_base_curvature(pr, g, x, y)
+            if var_k
+                H_eff = var_H ? (H_fun::Function)(x, y)::Float64 :
+                        pr.H * heating_scale
+                src += H_eff
+            else
+                # lap(Tbar(h)): the physical Laplacian of the base state in the
+                # mapped metric, `Tbar''(h)|grad h|^2 + Tbar'(h) lap(h)`, plus the
+                # absorbed `+H` for the Boussinesq base (`_mapped_base_curvature`;
+                # the box body's `semquad_base_laplacian(pr,y)` term is the same
+                # expression with `|grad h| = 1`, `lap y = 0`).
+                src += _mapped_base_curvature(pr, g, x, y)
+                if var_H
+                    src += (H_fun::Function)(x, y)::Float64 - H_base_map
+                end
+            end
             if rho_heating
                 src -= Tq * pr.H * heating_scale
             end
@@ -181,11 +193,30 @@ function _semquad_assemble_energy_block_mapped!(buf::SemQuadEnergyBuf,
                     src -= pr.Di * rho_ad * Tfull * ugh
                 end
             end
+            k_q = if var_k
+                kv = (k_takes_T ? (k_fun::Function)(x, y, Tq) :
+                      (k_fun::Function)(x, y))::Float64
+                kv > 0.0 ||
+                    throw(ArgumentError("k_fun returned non-positive conductivity $kv at ($x, $y)"))
+                kv
+            else
+                1.0
+            end
             cM = (1.0 + lat_cp) * w * rho
-            cK = w * (1.0 + nu_ev)
+            cK = w * (k_q + nu_ev)
             ws = w * src
-            for k in 1:nv
-                F[ids[k]] += ws * phi[k]
+            if var_k
+                dTbar_dh = semquad_base_gradient(pr, g, x, y)
+                ghx, ghy = grad_height(g, x, y)
+                wk_gx = -w * k_q * dTbar_dh * ghx
+                wk_gy = -w * k_q * dTbar_dh * ghy
+                for k in 1:nv
+                    F[ids[k]] += ws * phi[k] + wk_gx * gx[k] + wk_gy * gz[k]
+                end
+            else
+                for k in 1:nv
+                    F[ids[k]] += ws * phi[k]
+                end
             end
             for l in 1:nv
                 pl = phi[l]

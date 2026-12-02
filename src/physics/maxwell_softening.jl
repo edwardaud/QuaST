@@ -40,3 +40,32 @@ function _ve_soften_eta_factory(mk::Tuple, G::Float64, dt::Float64)
     end
     return (eta_eff, dT, de)
 end
+
+# Spatially varying shear modulus overload (Stage V2): `G_fun(x, y) <= 0`
+# leaves the viscosity and derivatives unsoftened (`r2 = 1.0`).
+function _ve_soften_eta_factory(mk::Tuple, G_fun::Function, dt::Float64)
+    eta_raw = mk[1]
+    eta_eff = (x, y) -> begin
+        e = eta_raw(x, y)
+        Gv = G_fun(x, y)::Float64
+        Gv <= 0.0 ? e : 1.0 / (1.0 / e + 1.0 / (Gv * dt))
+    end
+    r2 = (x, y) -> begin
+        Gv = G_fun(x, y)::Float64
+        Gv <= 0.0 && return 1.0
+        e = eta_raw(x, y)
+        ee = 1.0 / (1.0 / e + 1.0 / (Gv * dt))
+        (ee / e)^2
+    end
+    dT = mk[2] === nothing ? nothing : ((x, y) -> r2(x, y) * mk[2](x, y))
+    de = length(mk) >= 3 && mk[3] !== nothing ?
+         ((x, y, ed) -> r2(x, y) * mk[3](x, y, ed)) : nothing
+    if length(mk) >= 5
+        dp = mk[4] === nothing ? nothing :
+             ((x, y, ed, pq) -> r2(x, y) * mk[4](x, y, ed, pq))
+        dchi = mk[5] === nothing ? nothing :
+               ((x, y, ed) -> r2(x, y) * mk[5](x, y, ed))
+        return (eta_eff, dT, de, dp, dchi)
+    end
+    return (eta_eff, dT, de)
+end

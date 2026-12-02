@@ -216,3 +216,48 @@ function _advance_maxwell_stress!(txx::Vector{Float64}, tyy::Vector{Float64},
     return (two_w_dt=two_w_dt_max, two_taum_w=two_taum_w_max,
             resolved_rotation=resolved_max)
 end
+
+# Spatially varying shear modulus overload (Stage V2): nodes with `G[g] <= 0`
+# are purely viscous (zero elastic stress, skipped in co-rotation band).
+function _advance_maxwell_stress!(txx::Vector{Float64}, tyy::Vector{Float64},
+                                  txy::Vector{Float64}, sq::SemQuad,
+                                  ux::Vector{Float64}, uz::Vector{Float64},
+                                  dt::Float64, eta::Vector{Float64},
+                                  G::AbstractVector{Float64};
+                                  corotation::Symbol=:linear)
+    length(eta) == sq.N ||
+        throw(ArgumentError("eta node field has $(length(eta)) entries, mesh needs $(sq.N)"))
+    length(G) == sq.N ||
+        throw(ArgumentError("G node field has $(length(G)) entries, mesh needs $(sq.N)"))
+    (length(txx) == sq.N && length(tyy) == sq.N && length(txy) == sq.N) ||
+        throw(ArgumentError("Maxwell stress fields must match mesh size $(sq.N)"))
+    corotation in (:linear, :exact) ||
+        throw(ArgumentError("corotation must be :linear or :exact, got :$corotation"))
+    any(>(0.0), G) || return nothing
+    eps = semquad_strain_rate_components(sq, ux, uz)
+    wxy = semquad_spin_component(sq, ux, uz)
+    use_exact = corotation === :exact
+    two_w_dt_max = 0.0
+    two_taum_w_max = 0.0
+    resolved_max = 0.0
+    @inbounds for g in eachindex(txx)
+        Gg = G[g]
+        if Gg <= 0.0
+            txx[g] = 0.0; tyy[g] = 0.0; txy[g] = 0.0
+            continue
+        end
+        tr = eps.exx[g] + eps.ezz[g]
+        rxx, ryy, rxy = use_exact ?
+            maxwell_stress_corotate_exact(txx[g], tyy[g], txy[g], wxy[g], dt) :
+            maxwell_stress_corotate(txx[g], tyy[g], txy[g], wxy[g], dt)
+        txx[g] = maxwell_stress_step(rxx, eps.exx[g] - tr / 3.0, dt, eta[g], Gg)
+        tyy[g] = maxwell_stress_step(ryy, eps.ezz[g] - tr / 3.0, dt, eta[g], Gg)
+        txy[g] = maxwell_stress_step(rxy, eps.exz[g], dt, eta[g], Gg)
+        band = maxwell_corotation_band(wxy[g], dt, eta[g] / Gg)
+        two_w_dt_max = max(two_w_dt_max, band.two_w_dt)
+        two_taum_w_max = max(two_taum_w_max, band.two_taum_w)
+        resolved_max = max(resolved_max, band.resolved_rotation)
+    end
+    return (two_w_dt=two_w_dt_max, two_taum_w=two_taum_w_max,
+            resolved_rotation=resolved_max)
+end

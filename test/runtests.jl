@@ -263,4 +263,8 @@ using QuaST
     # refstate + compress_p + adiabatic/dissipation JVP, deviatoric=true
     # 3-D tr/3 tangents, H_half_life and nu_cbf) (G306)
     include("t_g306_newton_orthogonality.jl")
+    # Stage V2: Multi-lithology independent material model (MaterialSpec /
+    # MaterialModel), spatially/temperature-varying k_fun/H_fun/G_fun, and
+    # particle-borne history variables (chi_p, Maxwell tau_p) + HDF5 restart (G307)
+    include("t_g307_materials_varprop_history.jl")
 end

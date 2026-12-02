@@ -85,3 +85,42 @@ function maxwell_regime(eta::Vector{Float64}, dt::Float64, G::Float64)
             effective_contrast=effective_max / effective_min,
             gdt_over_eta_min=ratio_min, gdt_over_eta_max=ratio_max)
 end
+
+# Spatially varying shear modulus overload (Stage V2): summarises active
+# elastic nodes (`G[i] > 0`); purely viscous nodes (`G[i] <= 0`) keep `eff = e`.
+function maxwell_regime(eta::Vector{Float64}, dt::Float64,
+                        G::AbstractVector{Float64})
+    dt > 0.0 || throw(ArgumentError("maxwell_regime requires dt > 0"))
+    length(G) == length(eta) ||
+        throw(ArgumentError("G length ($(length(G))) must match eta ($(length(eta)))"))
+    isempty(eta) &&
+        throw(ArgumentError("maxwell_regime requires a non-empty viscosity field"))
+    material_min = Inf; material_max = -Inf
+    effective_min = Inf; effective_max = -Inf
+    ratio_min = Inf; ratio_max = -Inf
+    any_el = false
+    @inbounds for i in eachindex(eta)
+        e = eta[i]
+        Gi = G[i]
+        material_min = min(material_min, e)
+        material_max = max(material_max, e)
+        if Gi > 0.0
+            any_el = true
+            Gdt = Gi * dt
+            eff = 1.0 / (1.0 / e + 1.0 / Gdt)
+            ratio = Gdt / e
+            ratio_min = min(ratio_min, ratio)
+            ratio_max = max(ratio_max, ratio)
+        else
+            eff = e
+        end
+        effective_min = min(effective_min, eff)
+        effective_max = max(effective_max, eff)
+    end
+    any_el || (ratio_min = Inf; ratio_max = Inf)
+    return (material_min=material_min, material_max=material_max,
+            material_contrast=material_max / material_min,
+            effective_min=effective_min, effective_max=effective_max,
+            effective_contrast=effective_max / effective_min,
+            gdt_over_eta_min=ratio_min, gdt_over_eta_max=ratio_max)
+end

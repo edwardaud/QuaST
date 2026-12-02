@@ -79,8 +79,9 @@ function _semquad_cbf_theta_flux_box!(sq::SemQuad, qt::Quadtree, pr::Params,
     wall in (:top, :bottom) ||
         throw(ArgumentError("wall must be :top or :bottom"))
     wkind = wall === :top ? pr.top_thermal : pr.bot_thermal
+    var_k = get(kwargs, :k_fun, pr.k_fun) !== nothing
     if wkind !== :fixed
-        return _semquad_thermal_wall_flux(sq, pr, theta, wall)
+        return _semquad_thermal_wall_flux(sq, pr, theta, wall; var_k=var_k)
     end
     _, K, C, F = assemble_semquad_energy(sq, qt, pr, ux, uz; advection=advection,
                                          theta=theta, ev_field=ev_field, kwargs...)
@@ -99,6 +100,9 @@ function _semquad_cbf_theta_flux_box!(sq::SemQuad, qt::Quadtree, pr::Params,
             s += r[g]
         end
     end
+    # When `var_k == true`, the weak form integrates `k grad(Tbar)` by parts,
+    # so `s = int_{wall} k (dT/dn) dS` is the total outward normal heat flux.
+    var_k && return s
     # The residual at a Dirichlet node is the reaction, and the weak form gives
     #   (K theta + C theta - F)_i = int phi_i dtheta/dn ds
     # with n the *outward* normal.  Converting to the z-derivative integral (the
@@ -123,8 +127,9 @@ function _semquad_cbf_theta_flux_mapped!(g::AbstractGeometry, sq::SemQuad,
     wall in (:top, :bottom) ||
         throw(ArgumentError("wall must be :top or :bottom"))
     wkind = wall === :top ? pr.top_thermal : pr.bot_thermal
+    var_k = get(kwargs, :k_fun, pr.k_fun) !== nothing
     if wkind !== :fixed
-        return _semquad_thermal_wall_flux(sq, pr, theta, wall)
+        return _semquad_thermal_wall_flux(sq, pr, theta, wall; var_k=var_k)
     end
     _, K, C, F = assemble_semquad_energy(sq, qt, pr, ux, uz; advection=advection,
                                          theta=theta, ev_field=ev_field, kwargs...)
@@ -144,6 +149,7 @@ function _semquad_cbf_theta_flux_mapped!(g::AbstractGeometry, sq::SemQuad,
             s += r[gid]
         end
     end
+    var_k && return s
     return wall === :top ? s : -s
 end
 
@@ -178,6 +184,10 @@ function semquad_nu_cbf(sq::SemQuad, qt::Quadtree, pr::Params,
                                 ev_field=ev_field, kwargs...)
     sb = semquad_cbf_theta_flux(sq, qt, pr, theta, ux, uz; wall=:bottom,
                                 ev_field=ev_field, kwargs...)
+    var_k = get(kwargs, :k_fun, pr.k_fun) !== nothing
+    if var_k
+        return -st / A, sb / A
+    end
     top_ref = -semquad_base_gradient(pr, 1.0)
     bot_ref = -semquad_base_gradient(pr, 0.0)
     # Noether: with theta = 0 on both walls the outward normal derivative at the
@@ -213,6 +223,9 @@ function _semquad_nu_cbf_mapped(g::AbstractGeometry, sq::SemQuad,
     sideb, sidet = nu_wall_sides(g)
     wt = boundary_measure(g, sq, sidet)
     wb = boundary_measure(g, sq, sideb)
+    if get(kwargs, :k_fun, pr.k_fun) !== nothing
+        return -st / wt, sb / wb
+    end
     bot_ref, top_ref = semquad_base_wall_refs(pr, g)
     return top_ref - st / wt, bot_ref - sb / wb
 end
@@ -242,6 +255,9 @@ function _semquad_nu_cbf_mapped(g::PolarAnnulus, sq::SemQuad, qt::Quadtree,
     sideb, sidet = nu_wall_sides(g)
     wt = boundary_measure(g, sq, sidet)
     wb = boundary_measure(g, sq, sideb)
+    if get(kwargs, :k_fun, pr.k_fun) !== nothing
+        return (-st / wt) / top_ref, (sb / wb) / bot_ref
+    end
     bot_off, top_off = _semquad_base_wall_offsets(pr, g)
     return (top_off - st / wt) / top_ref, (bot_off - sb / wb) / bot_ref
 end

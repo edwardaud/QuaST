@@ -8,6 +8,7 @@
 
 function _has_time_dep_closures(pr::Params)
     return _is_time_fn(pr.eta_multiplier) || _is_time_fn(pr.rho_multiplier) ||
+           _is_time_fn(pr.H_fun) ||
            any(_is_time_fn, pr.wall_u) || any(_is_time_fn, pr.wall_un) ||
            any(_is_time_fn, pr.wall_t) || any(_is_time_fn, pr.wall_tn)
 end
@@ -42,7 +43,61 @@ function _bind_params_time(pr::Params, t::Float64)
         pr.wall_bc, pr.eta_ref, pr.maxwell_corotation,
         pr.comp_B, pr.deta_C,
         pr.top_thermal, pr.bot_thermal, pr.qwall_top, pr.qwall_bot,
-        pr.robin_alpha_top, pr.robin_alpha_bot)
+        pr.robin_alpha_top, pr.robin_alpha_bot,
+        pr.k_fun, _bind_time_fn(pr.H_fun, t), pr.G_fun)
+end
+
+# Stage V2: build a `Params` clone carrying material-derived `k_fun`/`H_fun`
+# closures while preserving every other field verbatim.
+function _with_kH_params(pr::Params,
+                         k_fn::Union{Nothing,Function},
+                         H_fn::Union{Nothing,Function})
+    return Params(
+        pr.Ra, pr.H, pr.H_half_life, pr.eta_law,
+        pr.deta_T, pr.eta_b, pr.eta_c, pr.eta_E, pr.eta_T0,
+        pr.yield_c, pr.yield_phi, pr.yield_taumax,
+        pr.yield_eps_min, pr.yield_damper, pr.eta_const,
+        pr.eta_min, pr.eta_max, pr.bc, pr.supg,
+        pr.eta_soft, pr.div_penalty, pr.eta_custom,
+        pr.eta_multiplier, pr.rho_multiplier,
+        pr.shear_modulus,
+        pr.wall_u, pr.wall_un, pr.wall_t, pr.wall_tn,
+        pr.rho_heating, pr.rho_cp, pr.tosi, pr.Di,
+        pr.heating_adiabatic, pr.heating_dissipation,
+        pr.refstate, pr.rho_ref_weight,
+        pr.compress_p, pr.compress_gamma,
+        pr.Twall_top, pr.Twall_bot, pr.side_thermal,
+        pr.Twall_left, pr.Twall_right, pr.deviatoric,
+        pr.latent_L, pr.latent_mode,
+        pr.comp_Ad, pr.comp_Ed, pr.comp_Vd,
+        pr.comp_As, pr.comp_Es, pr.comp_Vs,
+        pr.comp_n, pr.comp_Tcut, pr.comp_eps_min, pr.comp_rule,
+        pr.yield_c_grad, pr.yield_mu_grad,
+        pr.weak_f, pr.weak_eps_ref, pr.weak_heal_time, pr.weak_mode,
+        pr.wall_bc, pr.eta_ref, pr.maxwell_corotation,
+        pr.comp_B, pr.deta_C,
+        pr.top_thermal, pr.bot_thermal, pr.qwall_top, pr.qwall_bot,
+        pr.robin_alpha_top, pr.robin_alpha_bot,
+        k_fn, H_fn, pr.G_fun)
+end
+
+# Thread-safe lithology volume-fraction evaluation at physical point `(x, y)`.
+function _eval_mm_weights(sq::SemQuad,
+                          comp_fields::Union{Nothing,Vector{Vector{Float64}}},
+                          x::Float64, y::Float64,
+                          leaves::Set{NTuple{3,Int}}, nmat::Int)
+    w = Vector{Float64}(undef, nmat)
+    if comp_fields === nothing
+        fill!(w, 0.0)
+        w[1] = 1.0
+        return w
+    end
+    nc = length(comp_fields)
+    cvals = Vector{Float64}(undef, nc)
+    @inbounds for m in 1:nc
+        cvals[m] = _semquad_eval_at(sq, comp_fields[m], x, y, leaves)
+    end
+    return material_weights!(w, cvals, nmat)
 end
 
 # The implementation body (everything from here to the end of the function was
@@ -204,6 +259,13 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                 tracer_substeps::Int=1,
                                 comp_B_fields::Union{Nothing,Vector{Float64}}=nothing,
                                 deta_C_fields::Union{Nothing,Vector{Float64}}=nothing,
+                                # Stage V2: multi-lithology MaterialModel and
+                                # Lagrangian particle-borne history variables.
+                                # Defaults `nothing`/`false` skip every V2 path
+                                # bit for bit.
+                                material_model::Union{Nothing,MaterialModel}=nothing,
+                                tracer_history_weak::Bool=false,
+                                tracer_history_stress::Bool=false,
                                 # Stage 0 cut 1: the geometry/mapping layer.
                                 # The box default keeps every historical card
                                 # bitwise unchanged; a mapped geometry (a
@@ -212,9 +274,15 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                 # config (`geometry=...`), and a restart under
                                 # another geometry is refused.
                                 verbose::Bool=false) where {G<:AbstractGeometry}
-    pr.eta_law in (:expT, :expTz, :arrhenius, :tosi, :composite) ||
-        throw(ArgumentError("run_semquad_simulation requires eta_law=:expT, " *
-                            ":expTz, :arrhenius, :tosi or :composite"))
+    has_mm = material_model !== nothing
+    if !has_mm
+        pr.eta_law in (:expT, :expTz, :arrhenius, :tosi, :composite) ||
+            throw(ArgumentError("run_semquad_simulation requires eta_law=:expT, " *
+                                ":expTz, :arrhenius, :tosi or :composite"))
+    else
+        pr.eta_law in (:const, :expT, :expTz, :arrhenius, :tosi, :composite) ||
+            throw(ArgumentError("run_semquad_simulation: invalid eta_law=:$((pr.eta_law))"))
+    end
     tracer_scheme in (:rk2, :rk4) ||
         throw(ArgumentError("tracer_scheme must be :rk2 or :rk4, got :$tracer_scheme"))
     tracer_projection in (:lumped, :cell_average) ||
@@ -324,9 +392,14 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
     # evaluated here (they are pure functions of `pr`) because the mapped-run
     # restriction below must refuse the paths that are still box-only, before any
     # setup work.  The fields they unlock are initialised further down.
-    yielding = yield_active(pr)
-    weak = weak_active(pr)
-    stress = pr.shear_modulus > 0.0
+    yielding = yield_active(pr) || (has_mm && _model_has_yield(material_model))
+    weak = weak_active(pr) && !tracer_history_weak
+    has_G_fun = pr.G_fun !== nothing || (has_mm && _model_has_G(material_model))
+    stress = pr.shear_modulus > 0.0 || has_G_fun
+    if tracer_history_stress && !stress
+        throw(ArgumentError("tracer_history_stress=true requires shear_modulus > 0, " *
+                            "G_fun, or a MaterialModel with shear_modulus > 0"))
+    end
     # Stage 0 cut 5: a mapped geometry now runs the fixed-mesh direct **and**
     # multigrid time loop.  Cut 6 additionally routes the adaptive machinery
     # (transfer, indicator, the balanced cycle, wall strips, level limits and the
@@ -975,6 +1048,49 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                                   clamp_bounds=tracer_clamp)
                        for m in 1:ncomp]
     end
+    # Stage V2: MaterialModel compatibility & particle-borne history init.
+    mm_nmat = has_mm ? length(material_model.materials) : 0
+    if has_mm
+        if swarm === nothing
+            mm_nmat == 1 ||
+                throw(ArgumentError("material_model with $mm_nmat materials requires a " *
+                                    "TracerSwarm with $(mm_nmat - 1) or $mm_nmat fields"))
+        else
+            nc_s = size(swarm.C, 1)
+            (mm_nmat == nc_s || mm_nmat == nc_s + 1) ||
+                throw(ArgumentError("material_model has $mm_nmat materials, incompatible " *
+                                    "with TracerSwarm having $nc_s compositional fields " *
+                                    "(expected $mm_nmat or $(mm_nmat - 1))"))
+        end
+    end
+    if tracer_history_weak
+        swarm !== nothing ||
+            throw(ArgumentError("tracer_history_weak=true requires a TracerSwarm (pass tracers=...)"))
+        if swarm.chi === nothing
+            swarm.chi = fill(weak_chi0, length(swarm))
+        end
+        chi = project_tracer_property_to_semquad(swarm, swarm.chi, sq, qt;
+                                                 method=tracer_projection,
+                                                 clamp_bounds=(0.0, 1.0))
+        chi_prev = copy(chi)
+        chi_iter = copy(chi)
+    end
+    if tracer_history_stress
+        swarm !== nothing ||
+            throw(ArgumentError("tracer_history_stress=true requires a TracerSwarm (pass tracers=...)"))
+        if swarm.txx === nothing
+            np_s = length(swarm)
+            swarm.txx = zeros(Float64, np_s)
+            swarm.tyy = zeros(Float64, np_s)
+            swarm.txy = zeros(Float64, np_s)
+        end
+        txx = project_tracer_property_to_semquad(swarm, swarm.txx, sq, qt;
+                                                 method=tracer_projection)
+        tyy = project_tracer_property_to_semquad(swarm, swarm.tyy, sq, qt;
+                                                 method=tracer_projection)
+        txy = project_tracer_property_to_semquad(swarm, swarm.txy, sq, qt;
+                                                 method=tracer_projection)
+    end
     edot_field = nothing
     eta_for_energy = nothing
     W_last = 0.0; U_last = 0.0; bal_last = 0.0
@@ -1006,6 +1122,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
     # `shear_modulus = 0` (or `regime_report = false`) nothing is computed, so a
     # G = 0 run pays nothing and logs nothing.
     regime_last = nothing
+    regime_G_last = pr.shear_modulus
     regime_reported = false
     # eta_ref convention (G257): one report at the first flow solve and one at the
     # end of the run, each a pure measurement of the closure the solve used.  With
@@ -1015,6 +1132,43 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
     run_ctx = current_context()
     has_tdep = _has_time_dep_closures(pr)
     pr_step = pr
+
+    function _step_G_fun(lvs::Set{NTuple{3,Int}})
+        pr.G_fun !== nothing && return pr.G_fun
+        if has_mm && _model_has_G(material_model)
+            mm_loc = material_model
+            cf_loc = comp_fields
+            sq_loc = sq
+            nm_loc = mm_nmat
+            return (x, y) -> material_mix_G(mm_loc,
+                                            _eval_mm_weights(sq_loc, cf_loc, x, y,
+                                                             lvs, nm_loc))
+        end
+        return nothing
+    end
+
+    function _step_pr_with_mm(pr_t::Params, lvs::Set{NTuple{3,Int}})
+        has_mm || return pr_t
+        need_k = pr_t.k_fun === nothing && _model_has_var_k(material_model)
+        need_H = pr_t.H_fun === nothing && _model_has_var_H(material_model)
+        (!need_k && !need_H) && return pr_t
+        mm_loc = material_model
+        cf_loc = comp_fields
+        sq_loc = sq
+        nm_loc = mm_nmat
+        k_fn = need_k ?
+               ((x, y) -> material_mix_k(mm_loc,
+                                         _eval_mm_weights(sq_loc, cf_loc, x, y,
+                                                          lvs, nm_loc))) :
+               pr_t.k_fun
+        H_base = pr_t.H
+        H_fn = need_H ?
+               ((x, y) -> H_base + material_mix_H(mm_loc,
+                                                  _eval_mm_weights(sq_loc, cf_loc, x, y,
+                                                                   lvs, nm_loc))) :
+               pr_t.H_fun
+        return _with_kH_params(pr_t, k_fn, H_fn)
+    end
 
     function solve_flow!(; stokes_scaling::Symbol=:none, t_eval::Float64=t)
         pr_loc = has_tdep ? _bind_params_time(pr, t_eval) : pr
@@ -1027,7 +1181,37 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         # iterations (ASPECT-style damping); the default 1.0 keeps the pointwise
         # evaluation and is bit-identical to the pre-averaging behaviour.
         local eta_fun
-        if tosi
+        if has_mm
+            mm_loc = material_model
+            cf_mm = comp_fields
+            nm_mm = mm_nmat
+            chi_mm = chi_iter
+            if pic_eta_relax < 1.0
+                ed_new = semquad_strain_rate_field(sq, ux, uz)
+                edot_field = edot_field === nothing ? ed_new :
+                             blend_field(edot_field, ed_new, pic_eta_relax)
+            end
+            ed_fld_mm = pic_eta_relax < 1.0 ? edot_field : nothing
+            eta_fun = (x, y) -> begin
+                local T, h
+                if geom isa CartesianBox
+                    T = Tbar(y, pr.H) + _semquad_eval_at(sq, th, x, y, leaves)
+                    h = y
+                else
+                    T = semquad_base_T(pr, geom, x, y) +
+                        _semquad_eval_at(sq, th, x, y, leaves)
+                    h = height(geom, x, y)
+                end
+                ed = ed_fld_mm === nothing ?
+                     semquad_strain_rate_at(sq, ux, uz, x, y, leaves) :
+                     _semquad_eval_at(sq, ed_fld_mm, x, y, leaves)
+                pq = _semquad_eval_at(ss.sp, pv, x, y, leaves)
+                chiv = chi_mm === nothing ? 0.0 :
+                       _semquad_eval_at(sq, chi_mm, x, y, leaves)
+                w = _eval_mm_weights(sq, cf_mm, x, y, leaves, nm_mm)
+                material_mix_eta(mm_loc, w, T, h, ed, pq, chiv)
+            end
+        elseif tosi
             # Tosi et al. (2015) law: needs T, the strain rate and the height.
             # Stage 0.5b1: T is the geometry's base state plus theta and the
             # height argument is `height(g,x,y)` (the box returns exactly
@@ -1166,7 +1350,20 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         # the closure is rebuilt every step; `shear_modulus <= 0` (the default)
         # skips it and leaves the law bit-identical.
         elastic_stress = nothing
-        if pr.shear_modulus > 0.0
+        G_fun_loc = has_G_fun ? _step_G_fun(leaves) : nothing
+        if G_fun_loc !== nothing
+            eta_base_probe[] = eta_fun
+            base_ve = eta_fun
+            G_cl = G_fun_loc
+            eta_fun = (x, y) -> begin
+                e = base_ve(x, y)
+                Gv = G_cl(x, y)::Float64
+                Gv <= 0.0 ? e : 1.0 / (1.0 / e + 1.0 / (Gv * dt))
+            end
+            G_nodes = Float64[G_cl(x, y) for (x, y) in sq.coords]
+            elastic_stress = maxwell_force_stress(
+                txx, tyy, txy, _nodal_eta(base_ve, sq), dt, G_nodes)
+        elseif pr.shear_modulus > 0.0
             # The stress history (2b step 1) relaxes on the *material* Maxwell
             # time eta/G, so keep the law before the softening below.
             eta_base_probe[] = eta_fun
@@ -1207,14 +1404,24 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         # (G248) and phase-transition anomalies are inside the same upward
         # scalar, so they follow `grad h` too.
         comp_buoy_fn = nothing
-        if comp_buoy_active && comp_fields !== nothing
+        mm_B_active = has_mm && _model_has_B(material_model)
+        if mm_B_active || (comp_buoy_active && comp_fields !== nothing)
             cf_b = comp_fields
             cbv = comp_B_vec
+            mm_b = material_model
+            nm_b = mm_nmat
+            has_cb = comp_buoy_active && comp_fields !== nothing
             comp_buoy_fn = (x, y) -> begin
                 s = 0.0
-                @inbounds for m in eachindex(cbv)
-                    cbv[m] == 0.0 && continue
-                    s += cbv[m] * _semquad_eval_at(sq, cf_b[m], x, y, leaves)
+                if mm_B_active
+                    s += material_mix_B(mm_b,
+                                        _eval_mm_weights(sq, cf_b, x, y, leaves, nm_b))
+                end
+                if has_cb
+                    @inbounds for m in eachindex(cbv)
+                        cbv[m] == 0.0 && continue
+                        s += cbv[m] * _semquad_eval_at(sq, cf_b[m], x, y, leaves)
+                    end
                 end
                 s
             end
@@ -1355,7 +1562,62 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
             h_at = (x, y) -> height(g_loc, x, y)
         end
         ed_at(x, y) = semquad_strain_rate_at(sq, uxv, uzv, x, y, lvs)
-        mk = if pr.eta_law === :composite
+        mk = if has_mm
+            mm_loc = material_model
+            cf_mm = comp_fields
+            nm_mm = mm_nmat
+            p_at = (x, y) -> pfull === nothing ? 0.0 :
+                             _semquad_eval_at(ss.sp, pfull, x, y, lvs)
+            chi_use = chi_v === nothing ? chi : chi_v
+            c_at = chi_use === nothing ? ((x, y) -> 0.0) :
+                   ((x, y) -> _semquad_eval_at(sq, chi_use, x, y, lvs))
+            eta_f = (x, y) -> begin
+                w = _eval_mm_weights(sq, cf_mm, x, y, lvs, nm_mm)
+                material_mix_eta(mm_loc, w, T_at(x, y), h_at(x, y),
+                                 ed_at(x, y), p_at(x, y), c_at(x, y))
+            end
+            dT_f = (x, y) -> begin
+                w = _eval_mm_weights(sq, cf_mm, x, y, lvs, nm_mm)
+                Tv = T_at(x, y); hv = h_at(x, y); edv = ed_at(x, y)
+                pvq = p_at(x, y); cv = c_at(x, y)
+                hT = 1.0e-6
+                (material_mix_eta(mm_loc, w, Tv + hT, hv, edv, pvq, cv) -
+                 material_mix_eta(mm_loc, w, Tv - hT, hv, edv, pvq, cv)) / (2.0 * hT)
+            end
+            de_f = (x, y, ed) -> begin
+                w = _eval_mm_weights(sq, cf_mm, x, y, lvs, nm_mm)
+                Tv = T_at(x, y); hv = h_at(x, y)
+                pvq = p_at(x, y); cv = c_at(x, y)
+                he = max(1.0e-7 * max(ed, 1.0e-6), 1.0e-12)
+                e_lo = max(ed - he, 0.0)
+                e_hi = ed + he
+                (material_mix_eta(mm_loc, w, Tv, hv, e_hi, pvq, cv) -
+                 material_mix_eta(mm_loc, w, Tv, hv, e_lo, pvq, cv)) / (e_hi - e_lo)
+            end
+            if _model_has_yield(mm_loc)
+                dp_f = (x, y, ed, pq) -> begin
+                    w = _eval_mm_weights(sq, cf_mm, x, y, lvs, nm_mm)
+                    Tv = T_at(x, y); hv = h_at(x, y); cv = c_at(x, y)
+                    hp = max(1.0e-6 * max(abs(pq), 1.0), 1.0e-8)
+                    (material_mix_eta(mm_loc, w, Tv, hv, ed, pq + hp, cv) -
+                     material_mix_eta(mm_loc, w, Tv, hv, ed, pq - hp, cv)) / (2.0 * hp)
+                end
+                dchi_f = _model_has_weak(mm_loc) ?
+                    ((x, y, ed) -> begin
+                        w = _eval_mm_weights(sq, cf_mm, x, y, lvs, nm_mm)
+                        Tv = T_at(x, y); hv = h_at(x, y)
+                        pvq = p_at(x, y); cv = c_at(x, y)
+                        hc = 1.0e-5
+                        c_lo = max(cv - hc, 0.0)
+                        c_hi = min(cv + hc, 1.0)
+                        (material_mix_eta(mm_loc, w, Tv, hv, ed, pvq, c_hi) -
+                         material_mix_eta(mm_loc, w, Tv, hv, ed, pvq, c_lo)) / (c_hi - c_lo)
+                    end) : nothing
+                (eta_f, dT_f, de_f, dp_f, dchi_f)
+            else
+                (eta_f, dT_f, de_f)
+            end
+        elseif pr.eta_law === :composite
             eta_f = (x, y) -> eta_composite_at(T_at(x, y), ed_at(x, y), h_at(x, y), pr)[1]
             dT_f = (x, y) -> deta_composite_at(T_at(x, y), ed_at(x, y), h_at(x, y), pr)[1]
             de_f = (x, y, ed) -> deta_composite_at(T_at(x, y), ed, h_at(x, y), pr)[2]
@@ -1425,6 +1687,10 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                              pfull::Union{Nothing,Vector{Float64}}=nothing,
                              chi_v::Union{Nothing,Vector{Float64}}=nothing)
         mk = newton_make_eta_law(th, ufull, pfull, chi_v)
+        if has_G_fun
+            G_f = _step_G_fun(Set(sq.leaves))
+            G_f !== nothing && return _ve_soften_eta_factory(mk, G_f, dt)
+        end
         return _ve_soften_eta_factory(mk, pr.shear_modulus, dt)
     end
 
@@ -1470,7 +1736,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         # first flow solve of the step uses it (operator splitting; docs/
         # RHEOLOGY.md §9.3).  For maxpic > 1 the chi transport is then iterated
         # inside the Picard loop, so the fixed point is self-consistent.
-        chi_iter = weak ? copy(chi) : nothing
+        chi_iter = (weak || tracer_history_weak) ? copy(chi) : nothing
         pic_changes = Float64[]
         # per-iteration bookkeeping for the two globalization options
         n_reject = 0
@@ -1583,6 +1849,8 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                 end
             end
             ev_field = ev > 0.0 ? zeros(Float64, length(qt.leaves)) : nothing
+            pr_t_step = has_tdep ? _bind_params_time(pr, t + dt) : pr
+            pr_step = has_mm ? _step_pr_with_mm(pr_t_step, Set(sq.leaves)) : pr_t_step
             if pic_mode === :newton && it == 1
                 # Globalization (ii): damped Newton on the coupled per-step
                 # residual, started from the Stokes solution of this first
@@ -1595,8 +1863,16 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                 # and it is frozen with the load for the step, exactly like the
                 # load itself; the stiffness inside the Newton uses the softened
                 # `newton_make_eta`, so this is the same backward-Euler split.
-                pr_step = has_tdep ? _bind_params_time(pr, t + dt) : pr
-                ve_elastic = if pr_step.shear_modulus > 0.0
+                lvs_n = Set(sq.leaves)
+                G_fun_n = has_G_fun ? _step_G_fun(lvs_n) : nothing
+                ve_elastic = if G_fun_n !== nothing
+                    eta_mat = newton_make_eta_law(theta_iter, vcat(ux, uz),
+                                                  pv)[1]
+                    G_nodes_n = Float64[G_fun_n(x, y) for (x, y) in sq.coords]
+                    maxwell_force_stress(txx, tyy, txy,
+                                         _nodal_eta(eta_mat, sq), dt,
+                                         G_nodes_n)
+                elseif pr_step.shear_modulus > 0.0
                     eta_mat = newton_make_eta_law(theta_iter, vcat(ux, uz),
                                                   pv)[1]
                     maxwell_force_stress(txx, tyy, txy,
@@ -1606,15 +1882,25 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                     nothing
                 end
                 newton_comp_buoy = nothing
-                if comp_buoy_active && comp_fields !== nothing
+                mm_B_n = has_mm && _model_has_B(material_model)
+                if mm_B_n || (comp_buoy_active && comp_fields !== nothing)
                     cf_nb = comp_fields
                     cbv_n = comp_B_vec
-                    lvs_n = Set(sq.leaves)
+                    mm_nb = material_model
+                    nm_nb = mm_nmat
+                    has_cb_n = comp_buoy_active && comp_fields !== nothing
                     newton_comp_buoy = (x, y) -> begin
                         s = 0.0
-                        @inbounds for m in eachindex(cbv_n)
-                            cbv_n[m] == 0.0 && continue
-                            s += cbv_n[m] * _semquad_eval_at(sq, cf_nb[m], x, y, lvs_n)
+                        if mm_B_n
+                            s += material_mix_B(mm_nb,
+                                                _eval_mm_weights(sq, cf_nb, x, y,
+                                                                 lvs_n, nm_nb))
+                        end
+                        if has_cb_n
+                            @inbounds for m in eachindex(cbv_n)
+                                cbv_n[m] == 0.0 && continue
+                                s += cbv_n[m] * _semquad_eval_at(sq, cf_nb[m], x, y, lvs_n)
+                            end
                         end
                         s
                     end
@@ -1666,6 +1952,15 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                     weak && (chi_iter = nrs.chi)
                     nrs.ev_field === nothing || (ev_field = copy(nrs.ev_field))
                     eta_for_energy = nrs.eta_fun
+                    # V2-BUG-014: refresh the unsoftened material viscosity probe
+                    # from the converged Newton state so the end-of-step Maxwell
+                    # stress advance uses tau_M = eta(theta^{n+1})/G rather than
+                    # the stale sweep-1 start-of-step eta(theta^n).
+                    if stress
+                        eta_base_probe[] = newton_make_eta_law(theta_iter,
+                                                               vcat(ux, uz),
+                                                               pv, chi_iter)[1]
+                    end
                     lat_theta_used = latent_scheme === :lagged ? nothing : theta_iter
                     # V2-BUG-011: refresh W_last / U_last / bal_last from the
                     # converged Newton state rather than keeping the stale
@@ -1705,10 +2000,10 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
             # Radiogenic decay: the source is evaluated at the end of the step,
             # which is the time level the BDF2 residual sits on.  `t` is the
             # start-of-step time and is advanced at the end of the loop.
-            heat_scale = isfinite(pr.H_half_life) ?
-                exp(-log(2.0) * (t + dt) / pr.H_half_life) : 1.0
+            heat_scale = isfinite(pr_step.H_half_life) ?
+                exp(-log(2.0) * (t + dt) / pr_step.H_half_life) : 1.0
             lat_theta_used = latent_scheme === :lagged ? nothing : theta_iter
-            theta_new = solve_semquad_energy(sq, qt, pr, theta_old, theta_prev,
+            theta_new = solve_semquad_energy(sq, qt, pr_step, theta_old, theta_prev,
                                              ux, uz, dt, dt_prev, step == 0;
                                              advection=advection,
                                              ev=ev, ev_cmax=ev_cmax,
@@ -1825,9 +2120,37 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         # nor the elastic load, so the momentum order is what the coupling needs.
         if stress && eta_base_probe[] !== nothing
             eta_nodes = _nodal_eta(eta_base_probe[], sq)
-            band = _advance_maxwell_stress!(txx, tyy, txy, sq, ux, uz, dt,
-                                            eta_nodes, pr.shear_modulus;
-                                            corotation=pr.maxwell_corotation)
+            G_fn_step = has_G_fun ? _step_G_fun(Set(sq.leaves)) : nothing
+            G_nodes_step = G_fn_step === nothing ? nothing :
+                           Float64[G_fn_step(x, y) for (x, y) in sq.coords]
+            band = nothing
+            if tracer_history_stress
+                G_part_eval = if pr.G_fun !== nothing
+                    pr.G_fun
+                elseif has_mm && _model_has_G(material_model)
+                    np_s = length(swarm.x)
+                    gvec = Vector{Float64}(undef, np_s)
+                    w_tmp = Vector{Float64}(undef, mm_nmat)
+                    @inbounds for k in 1:np_s
+                        material_weights!(w_tmp, @view(swarm.C[:, k]), mm_nmat)
+                        gvec[k] = material_mix_G(material_model, w_tmp)
+                    end
+                    gvec
+                else
+                    pr.shear_modulus
+                end
+                advance_tracer_stress!(swarm, sq, ux, uz, dt,
+                                       eta_base_probe[], G_part_eval;
+                                       corotation=pr.maxwell_corotation)
+            elseif G_nodes_step !== nothing
+                band = _advance_maxwell_stress!(txx, tyy, txy, sq, ux, uz, dt,
+                                                eta_nodes, G_nodes_step;
+                                                corotation=pr.maxwell_corotation)
+            else
+                band = _advance_maxwell_stress!(txx, tyy, txy, sq, ux, uz, dt,
+                                                eta_nodes, pr.shear_modulus;
+                                                corotation=pr.maxwell_corotation)
+            end
             # G255: the Maxwell regime, reported once at the first step that has
             # a stress update.  The stress update has just built the *material*
             # nodal viscosity and this step's `dt`, which are exactly the two
@@ -1836,12 +2159,18 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
             # used.  Diagnostic only: `regime_report = false` skips it and leaves
             # the run bit-identical.
             if regime_report
-                regime_last = maxwell_regime(eta_nodes, dt, pr.shear_modulus)
+                if G_nodes_step !== nothing
+                    regime_last = maxwell_regime(eta_nodes, dt, G_nodes_step)
+                    regime_G_last = maximum(G_nodes_step)
+                else
+                    regime_last = maxwell_regime(eta_nodes, dt, pr.shear_modulus)
+                    regime_G_last = pr.shear_modulus
+                end
                 if !regime_reported
                     regime_reported = true
                     @info _maxwell_regime_message(regime_last, step + 1,
                                                   t + dt, dt,
-                                                  pr.shear_modulus, false)
+                                                  regime_G_last, false)
                 end
             end
             # G254: accumulate the validity-band maxima and warn once, at the
@@ -1866,6 +2195,14 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                                    band.resolved_rotation)
                 end
             end
+        end
+        # Stage V2: advance particle-borne plastic strain weakening BEFORE
+        # advecting particles so each particle samples the velocity/stress state
+        # of the step it just deformed through.
+        if tracer_history_weak && swarm !== nothing
+            advance_tracer_plastic_strain!(swarm, sq, ss.sp, ux, uz, pv,
+                                           theta, pr, dt;
+                                           material_model=material_model)
         end
         # Stage U2: advect Lagrangian PIC tracers with this step's converged
         # velocity and finalized `dt` BEFORE `_amr_step!` zeroes `ux`/`uz`.
@@ -1897,7 +2234,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         end
 
         tp = profile_steps ? time_ns() : 0
-        stepdiag = _step_diagnostics(sq, qt, pr, theta, theta_prev, theta_nm1_used,
+        stepdiag = _step_diagnostics(sq, qt, pr_step, theta, theta_prev, theta_nm1_used,
                                      ux, uz, dt, dt_prev, step, t, ev_field, phases,
                                      advection, eta_for_energy, W_last, U_last,
                                      bal_last; extdiag=extdiag, nu_cbf=nu_cbf,
@@ -1948,7 +2285,8 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                              amr_indicator=amr_indicator, ux=ux, uz=uz,
                              chi=chi, chi_prev=chi_prev, chi_iter=chi_iter,
                              txx=txx, tyy=tyy, txy=txy,
-                             weak=weak, stress=stress, linear=linear,
+                             weak=weak, stress=(stress && !tracer_history_stress),
+                             linear=linear,
                              zero_walls=zero_walls_theta,
                              tprof=tprof, profile_steps=profile_steps,
                              verbose=verbose)
@@ -2000,6 +2338,21 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                                       method=tracer_projection,
                                                       clamp_bounds=tracer_clamp)
                            for m in 1:size(swarm.C, 1)]
+            if tracer_history_weak
+                chi = project_tracer_property_to_semquad(swarm, swarm.chi, sq, qt;
+                                                         method=tracer_projection,
+                                                         clamp_bounds=(0.0, 1.0))
+                chi_prev = copy(chi)
+                chi_iter = copy(chi)
+            end
+            if tracer_history_stress
+                txx = project_tracer_property_to_semquad(swarm, swarm.txx, sq, qt;
+                                                         method=tracer_projection)
+                tyy = project_tracer_property_to_semquad(swarm, swarm.tyy, sq, qt;
+                                                         method=tracer_projection)
+                txy = project_tracer_property_to_semquad(swarm, swarm.txy, sq, qt;
+                                                         method=tracer_projection)
+            end
         end
 
         # The step that just finished used `dt`; that is also the BDF2
@@ -2111,7 +2464,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
     # `shear_modulus = 0`, and a `regime_report = false` run, log nothing here.
     if stress && regime_report && regime_last !== nothing
         @info _maxwell_regime_message(regime_last, step, t, dt,
-                                      pr.shear_modulus, true)
+                                      regime_G_last, true)
     end
 
     # G254: report the co-rotation validity band once per run, after every
@@ -2142,7 +2495,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
     return (theta=theta, t=t, steps=step, history=hist, history_extra=hist_extra,
             qt=qt, ss=ss,
             ux=ux, uz=uz, pv=pv, avg=avg,
-            weak=weak, chi=chi, chi_prev=chi_prev,
+            weak=(weak || tracer_history_weak), chi=chi, chi_prev=chi_prev,
             # Maxwell stress history (2b): `nothing` unless
             # `shear_modulus > 0`.  Advanced once per step and, with
             # `shear_modulus > 0`, the previous step's value drives the next

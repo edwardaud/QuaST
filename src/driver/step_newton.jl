@@ -688,7 +688,8 @@ function semquad_step_jvp(ctx, theta::Vector{Float64}, ufull::Vector{Float64},
     # geometries with H != 0, base-curvature adds a `du`-independent constant
     # offset into `Fdu` that breaks Krylov linearity (`F(0) != 0`); subtract
     # `F(0)` to isolate the exact linear directional derivative `dF/du * du`.
-    if pr.refstate !== nothing || (!(sq.geom isa CartesianBox) && pr.H != 0.0)
+    if pr.refstate !== nothing || (!(sq.geom isa CartesianBox) && pr.H != 0.0) ||
+       pr.k_fun !== nothing || pr.H_fun !== nothing
         z0 = zeros(Float64, N)
         _, _, _, F0 = assemble_semquad_energy(
             sq, ctx.qt, pr, z0, z0;
@@ -976,7 +977,8 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
         # UPG-022 / V2-BUG-005: precompute the du=0 base-curvature offset once
         # per Newton iteration when refstate is active (box or mapped) or
         # H != 0 on curved/affine maps so `F(du) - F(0)` is strictly linear.
-        F0_du = if pr.refstate !== nothing || (!(g isa CartesianBox) && pr.H != 0.0)
+        F0_du = if pr.refstate !== nothing || (!(g isa CartesianBox) && pr.H != 0.0) ||
+                   pr.k_fun !== nothing || pr.H_fun !== nothing
             z0 = zeros(Float64, N)
             assemble_semquad_energy(
                 sq, qt, pr, z0, z0;
