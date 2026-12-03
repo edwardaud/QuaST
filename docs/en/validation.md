@@ -244,14 +244,13 @@ The validation covers a two-dimensional Cartesian box with free-slip, rigid or o
 What the solver cannot do is this list:
 
 - Three dimensions: the mesh is a 2-D quadtree, the elements are 2-D tensor-product elements, and the Stokes solver assembles two velocity components and one pressure.
-- Any geometry other than a Cartesian box or the 2-D polar annulus: no spherical shell, no 3-D spherical geometry, no dipping interface, no non-axis-aligned wall other than the annulus circles, and no free surface or topography.
-- Melt transport (thermochemical composition fields and chemical buoyancy are supported via Lagrangian PIC tracers; see [guide §Governing equations](guide.md#thermochemical-composition-and-pic-tracers)).
-- Pressure- and temperature-dependent material properties from a table.
-- Full compressibility: Boussinesq or anelastic only.
-- Finite-strain elasticity: Maxwell only.
+- Spherical 3-D shells or arbitrary unstructured meshes: the production geometries are the Cartesian box, the 2-D polar annulus (closed periodic ring or wedge), and the deforming 2-D ALE free-surface box (`FreeSurfaceBox` with implicit FSSA stabilization, verified against Crameri et al. 2012 Cases 1 & 2 in gate `G309`).
+- Two-phase melt transport (thermochemical composition fields and multi-lithology material mixing are supported via Lagrangian PIC tracers with particle-borne history, locally conservative Gauss–Legendre DG-SEM with Zhang–Shu bound limiting, and CG-SEM scalar entropy viscosity; see [guide §Governing equations](guide.md#thermochemical-composition-and-pic-tracers)).
+- Full compressibility: Boussinesq or anelastic (TALA/ALA, including analytic, Adams–Williamson, Murnaghan, and zero-dependency Perple_X/HeFESTo/BurnMan `ThermoTable` EOS) only.
+- Finite-strain elasticity: co-rotational Maxwell viscoelasticity only.
 - Distributed-memory parallelism: shared-memory threads only. This is the measured limit on the annulus benchmark: the published Firedrake-like mesh needs 66–72 GB at the measured memory per leaf, against the 25 GB this machine has.
 
-Time-dependent boundary and field closures `(x, y, t)` and `Params`-driven Neumann/Robin thermal boundary conditions are verified analytically and across AMR/mapped geometries in gate `G305`; matrix-free Newton–Krylov + GMG and mapped Newton are verified in `G304`.
+Time-dependent boundary and field closures `(x, y, t)` and `Params`-driven Neumann/Robin thermal boundary conditions are verified analytically and across AMR/mapped geometries in gate `G305`; matrix-free Newton–Krylov + GMG and its full physics/BC orthogonality (per-wall/`:open`, TALA/ALA/`compress_p`, 3-D `deviatoric`, `H_half_life`, `nu_cbf`) are verified in `G304` and `G306`; multi-lithology `MaterialModel`, variable `k`/`H`/`G`, and particle-borne plastic strain/stress history in `G307`; CBF dynamic topography, gravity/geoid anomalies, plate kinematics, and `MantleScales` SI conversion in `G308`; ALE `FreeSurfaceBox` + FSSA in `G309`; and Eulerian DG-SEM/CG-EV composition (van Keken 1997 3-way parity vs PIC) plus Perple_X/HeFESTo/BurnMan `ThermoTable` EOS and seismic velocities in `G310`.
 
 Several features are verified but not validated against independent data. No published comparison exists here for phase transitions with latent heat, yielding or strain weakening beyond the Tosi 5a limit cycle (5a adds yielding but no strain weakening), the curved-wall `:rigid` and `:open` conditions (the annulus benchmark is free slip only), internal heating $H \neq 0$, or the effect of AMR on a benchmark answer (the benchmark ladders use fixed, non-adaptive trees); the compressible anelastic TALA/ALA reference state is validated against King et al. (2010) above (G303). Those features are covered by analytic solutions and self-consistency identities — the sections above and the automated suite — not by published reference values. The viscoelastic section is verification for the same reason.
 

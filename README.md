@@ -7,17 +7,20 @@
 
 <p align="right"><a href="README.zh.md">中文</a></p>
 
-QuaST solves the incompressible Boussinesq or anelastic Stokes and energy
-equations for thermal convection in a two-dimensional Cartesian box or on a
-closed 2-D annulus. Velocity and pressure are Taylor–Hood elements of degree
-`p` and `p - 1` on Gauss–Legendre–Lobatto nodes; the mesh is a 2:1-balanced
-quadtree; temperature is advanced with BDF2. Each time step solves the Stokes
-saddle with the current rheology and then advances the energy equation. The
-saddle is solved by sparse direct factorization or by matrix-free geometric
-multigrid, and `linear = :auto` chooses between them from the saddle size and
-the viscosity contrast. The same discretization runs on the box and on the
-annulus through a geometry/mapping layer that carries the mapped metrics into
-the assembly, diagnostics and checkpoint identity.
+QuaST solves the incompressible Boussinesq or anelastic (TALA/ALA) Stokes and
+energy equations for thermochemical mantle convection in a two-dimensional
+Cartesian box, on a 2-D polar annulus (wedge or closed periodic ring), or on a
+deforming Arbitrary Lagrangian–Eulerian (ALE) free-surface box (`FreeSurfaceBox`
+with Kaus 2010 / Rose et al. 2017 implicit FSSA stabilization). Velocity and
+pressure are Taylor–Hood elements of degree `p` and `p - 1` on
+Gauss–Legendre–Lobatto nodes; the mesh is a 2:1-balanced quadtree; temperature
+is advanced with BDF2. Nonlinear steps use Picard iteration or full-orthogonality
+matrix-free Newton–Krylov + GMG (`pic_mode = :newton`); the Stokes saddle is
+solved by sparse direct factorization or matrix-free geometric multigrid, and
+`linear = :auto` chooses between them from the saddle size and viscosity
+contrast. The same discretization runs across boxes, annuli, and ALE free
+surfaces through a geometry/mapping layer that carries the mapped metrics into
+assembly, diagnostics, and versioned HDF5 checkpoints.
 
 ![The same realistic case run by QuaST and by ASPECT](docs/assets/quast_vs_aspect_realistic.gif)
 
@@ -35,18 +38,28 @@ and the evidence is discussed in the [validation page](docs/en/validation.md).*
 
 ## At a glance
 
-- **Physics.** Composite diffusion–dislocation creep, depth-dependent
-  Drucker–Prager yielding, strain weakening, phase transitions with latent
-  heat, internal heating, and Maxwell viscoelasticity.
-- **Boundaries.** Per-wall free-slip, no-slip with optional prescribed wall
-  velocity, or open conditions; the pressure gauge is derived from the
-  configuration and an ill-posed configuration is refused.
-- **Adaptivity.** Gradient-jump indicators over temperature, velocity or both;
-  balanced quadtree refinement/coarsening; entropy-viscosity stabilization;
-  bitwise restart from HDF5 checkpoints.
-- **Cases.** The realistic 2.5 × 1 production card, the Blankenbach and 2-D
-  annulus benchmarks, the blob regression, and two regional cases (plane
-  channel and subduction-style box).
+- **Physics.** Boussinesq and compressible anelastic (TALA/ALA) equations,
+  composite diffusion–dislocation creep, depth-dependent Drucker–Prager
+  yielding, strain weakening, multi-lithology `MaterialModel` mixing,
+  spatially/thermally variable `k`/`H`/`G`, phase transitions with latent heat,
+  co-rotational Maxwell viscoelasticity, thermochemical composition via
+  Lagrangian PIC tracers (with particle-borne plastic strain and stress history)
+  or high-resolution Eulerian DG-SEM / CG-EV, and zero-dependency Perple_X /
+  HeFESTo / BurnMan `ThermoTable` EOS.
+- **Geometries & boundaries.** Cartesian box, 2-D polar annulus (wedge or
+  closed periodic ring), and deforming ALE free surface (`FreeSurfaceBox` +
+  implicit FSSA); per-wall free-slip, rigid, or open conditions with optional
+  time-dependent `(x, y, t)` closures and Neumann/Robin thermal BCs.
+- **Solvers & adaptivity.** Matrix-free geometric multigrid (`linear = :auto` /
+  `:mg`), full-orthogonality matrix-free Newton–Krylov + GMG (`pic_mode =
+  :newton`), gradient-jump AMR on 2:1-balanced quadtrees, reentrant
+  `SolverContext` for concurrent sweeps, VTU/PVD/HDF5+XDMF export, TOML cards,
+  and schema-versioned HDF5 checkpoints.
+- **Geodynamics & cases.** Zhong (1993) CBF dynamic topography, 2-D Cartesian /
+  cylindrical gravity and geoid anomalies, Tackley (2000) plate kinematics,
+  seismic tomography (`Vp`/`Vs`) anomalies, `MantleScales` SI unit conversion,
+  plus the realistic 2.5 × 1 card, Blankenbach, King (2010), Davies (2013),
+  van Keken (1997), Crameri (2012), and regional subduction/channel cases.
 
 What QuaST deliberately does not cover is listed in the
 [Scope section](docs/en/validation.md#scope-and-limits) of the validation page.

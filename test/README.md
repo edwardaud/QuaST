@@ -9,13 +9,13 @@ line in one process.
 
 ## Recorded run
 
-Recorded full-suite totals: **148 183 total / 148 181 passed / 0 failed / 2 broken**, 40 m 29.3 s on 8 threads, on 2026-12-01.
+Recorded full-suite totals: **148 910 total / 148 908 passed / 0 failed / 2 broken**, 53 m 59.3 s on 8 threads, on 2026-12-03.
 
 This is the canonical (non-superseded) record of a full-suite run; the public pages link here
 for the full record. The tree has 229 gate files
 and `runtests.jl` includes each of them exactly once.
 The run's log is untracked
-on the machine that produced it: `out_julia/full_suite_u5_final.log`
+on the machine that produced it: `out_julia/full_suite_v2_final.log`
 (the `out_julia/` tree is git-ignored), so it is not part of the repository.
 
 `scripts/check_counts.jl` (run by hand, not part of the suite) checks the
@@ -103,6 +103,6 @@ a bare checkout.
 ## History
 
 The suite has grown with the code: the first recorded cut had 185 gate files and
-the current tree has 227. Earlier assertion totals are superseded by the
+the current tree has 229. Earlier assertion totals are superseded by the
 recorded run above. Gate numbers are not renumbered when files retire, which is
-why the file count is lower than the highest gate number (G308).
+why the file count is lower than the highest gate number (G310).

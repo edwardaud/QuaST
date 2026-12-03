@@ -255,6 +255,50 @@ using QuaST
             deepcopy(qt_amr), pr_amr, th_amr; p=2, dt0=1.0e-3, tstop=2.0e-3,
             maxsteps=1, tracers=init_tracers(sq_amr, (x, y) -> 0.5; per_leaf=4),
             dg_fields=dg_amr0)
+
+        # (b4) Additive HDF5 checkpoint/restart round-trip parity for DG-SEM & CG-EV!
+        mktempdir() do td
+            ck_dg = joinpath(td, "dg_ckpt.h5")
+            res_dg_full = run_semquad_simulation(
+                deepcopy(qt_amr), pr_amr, copy(th_amr); p=2,
+                dt0=2.0e-3, dtmax=2.0e-3, tstop=1.0, maxsteps=4,
+                linear=:direct, dg_fields=dg_amr0, dg_limit=true,
+                context=SolverContext())
+            run_semquad_simulation(
+                deepcopy(qt_amr), pr_amr, copy(th_amr); p=2,
+                dt0=2.0e-3, dtmax=2.0e-3, tstop=1.0, maxsteps=2,
+                linear=:direct, dg_fields=dg_amr0, dg_limit=true,
+                checkpoint_path=ck_dg, checkpoint_every=2,
+                context=SolverContext())
+            res_dg_res = run_semquad_simulation(
+                deepcopy(qt_amr), pr_amr, copy(th_amr); p=2,
+                dt0=2.0e-3, dtmax=2.0e-3, tstop=1.0, maxsteps=4,
+                linear=:direct, restart_from=ck_dg, dg_limit=true,
+                context=SolverContext())
+            @test maximum(abs.(res_dg_res.dg_fields[1].vals .- res_dg_full.dg_fields[1].vals)) < 1.0e-12
+            @test maximum(abs.(res_dg_res.theta .- res_dg_full.theta)) < 1.0e-12
+
+            ck_ev = joinpath(td, "ev_ckpt.h5")
+            c_ev0 = Float64[y < 0.3 ? 1.0 : 0.0 for (x, y) in sq_amr.coords]
+            res_ev_full = run_semquad_simulation(
+                deepcopy(qt_amr), pr_amr, copy(th_amr); p=2,
+                dt0=2.0e-3, dtmax=2.0e-3, tstop=1.0, maxsteps=4,
+                linear=:direct, comp_ev_fields=[copy(c_ev0)],
+                context=SolverContext())
+            run_semquad_simulation(
+                deepcopy(qt_amr), pr_amr, copy(th_amr); p=2,
+                dt0=2.0e-3, dtmax=2.0e-3, tstop=1.0, maxsteps=2,
+                linear=:direct, comp_ev_fields=[copy(c_ev0)],
+                checkpoint_path=ck_ev, checkpoint_every=2,
+                context=SolverContext())
+            res_ev_res = run_semquad_simulation(
+                deepcopy(qt_amr), pr_amr, copy(th_amr); p=2,
+                dt0=2.0e-3, dtmax=2.0e-3, tstop=1.0, maxsteps=4,
+                linear=:direct, restart_from=ck_ev,
+                context=SolverContext())
+            @test maximum(abs.(res_ev_res.comp[1] .- res_ev_full.comp[1])) < 1.0e-12
+            @test maximum(abs.(res_ev_res.theta .- res_ev_full.theta)) < 1.0e-12
+        end
     end
 
     # ------------------------------------------------------------------

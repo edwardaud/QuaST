@@ -28,7 +28,7 @@ Set the wall type per wall with `wall_bc` (`:same`, `:free`, `:rigid` or `:open`
 
 ## Does QuaST run in 3-D or in a spherical shell?
 
-No. The mesh is a two-dimensional quadtree, the elements are two-dimensional tensor elements, and the saddle has two velocity components and one pressure. The production geometries are a Cartesian box and the 2-D polar annulus (a closed periodic ring, or a wedge or cut ring with symmetry cuts); three-dimensional shells, dipping interfaces, melt transport and a free surface are not implemented (thermochemical compositional fields are supported via Lagrangian PIC tracers; see [guide §Governing equations](guide.md#thermochemical-composition-and-pic-tracers)). [Validation §Scope](validation.md#scope-and-limits) is the single list of what the code does not cover.
+No. The mesh is a two-dimensional quadtree, the elements are two-dimensional tensor elements, and the saddle has two velocity components and one pressure. The production geometries are a Cartesian box, the 2-D polar annulus (a closed periodic ring, or a wedge or cut ring with symmetry cuts), and the 2-D ALE free-surface box (`FreeSurfaceBox` with implicit FSSA stabilization, gate `G309`); three-dimensional shells and two-phase melt transport are not implemented (thermochemical multi-lithology composition fields are supported via Lagrangian PIC tracers, locally conservative DG-SEM, and CG-EV, and tabulated thermodynamic properties via `ThermoTable`; see [guide §Governing equations](guide.md#thermochemical-composition-and-pic-tracers)). [Validation §Scope](validation.md#scope-and-limits) is the single list of what the code does not cover.
 
 ## Can a viscoelastic run be cheaper than its `shear_modulus = 0` twin?
 
@@ -40,7 +40,7 @@ Read `frames/frame_meta.csv` first: compare `leaves` with `CASE_MAXLEAVES` and `
 
 ## Are the output numbers dimensional?
 
-No. QuaST works in nondimensional variables throughout: lengths are in the layer depth `d` (the box height or the annulus gap), temperatures in the drop `dT`, time in `d^2/kappa`, viscosity in `eta_ref`, and velocities in `kappa/d`. `Ra`, `H`, `Di` and the material coefficients are the nondimensional groups, and `Nu`, `Vrms`, `meanT` and the frames are nondimensional too. `eta_ref_scale` exists only so the `eta_ref` report can also print the physical reference viscosity in Pa s; it changes no number. [Guide §Scope and notation](guide.md#scope-and-notation) gives the full table.
+Internally, QuaST solves in nondimensional variables: lengths are in the layer depth `d` (the box height or the annulus gap), temperatures in the drop `dT`, time in `d^2/kappa`, viscosity in `eta_ref`, and velocities in `kappa/d`. To convert seamlessly to and from SI / geodynamic units (`Myr`, `cm/yr`, `K`, `MPa`, `mW/m^2`, `km`, `Pa s`, `mGal`) or build `Params` directly from SI laboratory creep parameters, use `MantleScales` (`src/physics/scales.jl`, gate `G308`) and `params_from_si`. `eta_ref_scale` also lets the `eta_ref` report print the physical reference viscosity in Pa s. [Guide §Scope and notation](guide.md#scope-and-notation) gives the full table.
 
 ## Why do my numbers differ from the ones on the examples page?
 

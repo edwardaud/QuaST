@@ -26,14 +26,15 @@ This page is the reference for what QuaST solves, how it discretises the problem
 
 QuaST solves the equations of thermal convection in a two-dimensional incompressible fluid at infinite Prandtl number. The time dependence is quasi-static: each step solves a Stokes saddle point with the current rheology and then advances the energy equation. The mass form is Boussinesq or, with a reference state, the anelastic forms; the momentum equation may carry a Maxwell viscoelastic stress history; the material model may include yielding, strain weakening, phase transitions with latent heat, and internal heating.
 
-Two geometries are in production use:
+Three geometries are in production use:
 
 - a **Cartesian box** on `[0, Lx] x [0, 1]`, with height `y` and depth `1 - y`. The realistic 2.5 x 1 card, the benchmark cases and the regional cases use this shape;
-- a **2-D polar annulus** with inner radius `R0` and outer radius `R1`, height `h = r - R0` and radial gravity. The same class builds a closed ring (`Phi = 2*pi` and a periodic seam in the quadtree), a wedge with symmetry cuts, or a cut ring; the closed ring is the benchmark and demonstration geometry.
+- a **2-D polar annulus** with inner radius `R0` and outer radius `R1`, height `h = r - R0` and radial gravity. The same class builds a closed ring (`Phi = 2*pi` and a periodic seam in the quadtree), a wedge with symmetry cuts, or a cut ring; the closed ring is the benchmark and demonstration geometry;
+- a **deforming ALE free-surface box** (`FreeSurfaceBox`, `src/core/geometry_free_surface.jl`) with $C^2$ cubic-spline top/bottom elevation and Kaus (2010) / Rose et al. (2017) implicit free-surface stabilization (`FSSA`, `src/stokes/fssa.jl`, gate `G309`).
 
-`AffineBox` and `CurvedBox` are validation-only maps used to gate the mapped kernels; user cards run on the two production geometries. [Validation §Scope](validation.md#scope-and-limits) is the single, authoritative list of what the solver does not cover.
+`AffineBox` and `CurvedBox` are validation-only maps used to gate the mapped kernels. [Validation §Scope](validation.md#scope-and-limits) is the single, authoritative list of what the solver does not cover.
 
-All equations are nondimensional. The layer depth is the length unit, the imposed temperature drop is the temperature unit, the thermal diffusivity `kappa` fixes the time unit, and the reference viscosity `eta_ref` fixes the viscosity unit.
+All equations are nondimensional internally; use `MantleScales` (`src/physics/scales.jl`, gate `G308`) and `params_from_si` to convert bidirectionally between nondimensional quantities and SI / geodynamic units. The layer depth is the length unit, the imposed temperature drop is the temperature unit, the thermal diffusivity `kappa` fixes the time unit, and the reference viscosity `eta_ref` fixes the viscosity unit.
 
 | Symbol | Meaning |
 |---|---|
@@ -130,13 +131,13 @@ The history column `closure` evaluates how far the current state sits from that 
 | `refstate = SemRefState(...)`, `mass_form = :boussinesq` | TALA: `div u = 0`, with the reference density entering the buoyancy only. |
 | `compress_p = true` | Adds the density-weighted pressure term of the anelastic momentum equation, with coefficient `compress_gamma`. |
 
-`SemRefState` carries the surface temperature, constant `alpha`, `cp`, `g`, `rho0`, an optional `rho_fun(y)`, and an equation of state: `:analytic` (constant properties), `:adams_williamson`, or `:murnaghan` with `K0` and `K0prime`. `rho_ref_weight` weights the energy mass and advection matrices by the reference `rho*cp`.
+`SemRefState` carries the surface temperature, constant `alpha`, `cp`, `g`, `rho0`, an optional `rho_fun(y)`, and an equation of state: `:analytic` (constant properties), `:adams_williamson`, `:murnaghan` with `K0` and `K0prime`, or `:table` driven by a zero-dependency Perple_X / HeFESTo / BurnMan `ThermoTable` (`load_perplex_table`, `load_thermo_table`, `thermo_table_from_functions`) and `MantleScales` (gate `G310`). `rho_ref_weight` weights the energy mass and advection matrices by the reference `rho*cp`.
 
 The optional heating terms are:
 
 | Setting | Term added to the energy equation |
 |---|---|
-| `H_half_life = t_half` | The radiogenic source decays as `H*2^(-t/t_half)`; the base state keeps the initial `H`, so the anomaly stays exact. Requires `pic_mode = :picard`. |
+| `H_half_life = t_half` | The radiogenic source decays as `H*2^(-t/t_half)`; the base state keeps the initial `H`, so the anomaly stays exact. Supported on both `:picard` and `:newton` (G306). |
 | `rho_heating = true` | The density weighting `rho*H` with `rho = 1 - T`, i.e. the correction `-T*H` relative to the constant source. |
 | `rho_cp = true` | Weight the mass and advection matrices by `rho = 1 - T` (or by the reference `rho*cp`). |
 | `Di > 0`, `heating_adiabatic = true` | Adiabatic heating `-Di*rho*T*u_y`. |
@@ -268,19 +269,25 @@ The two limits are the behaviour: for $G\Delta t \gg \eta$ the stress relaxes wi
 
 The linearised co-rotation (`maxwell_corotation = :linear`, the default) is valid while `2*|W|*min(dt, tau_M)` is small; `MAXWELL_COROTATION_BOUND = 0.1` quantifies "small". The driver reports the run maxima of `2*|W|*dt`, `2*tau_M*|W|` and the per-step rotation once per run, and warns once at the first step outside the band. It is an accuracy band, not a stability limit: reduce `dt` to get back inside, or select `maxwell_corotation = :exact` to integrate the rotation by the exact 2×2 matrix exponential (`maxwell_stress_corotate_exact`), which preserves trace and Frobenius norm to machine precision at arbitrary rotation angle. `regime_report = false` and `corotation_guard = false` silence the two reports without changing a number.
 
-The stress history is a tensor state carried on the mesh, not a free surface or topography: the code has no moving top boundary, and the sticky-air density hook does not produce surface relief.
+The stress history is a tensor state carried on the mesh (or on Lagrangian tracers when `tracer_history_stress = true`, gate `G307`); to simulate a moving free surface and dynamic surface relief, use `FreeSurfaceBox` (`src/core/geometry_free_surface.jl`) with Kaus (2010) / Rose et al. (2017) implicit FSSA stabilization (`fs_theta`, `fs_gamma_top`, `fs_gamma_bot`, `fs_kappa_surf`, `fs_scheme`; gate `G309`), or diagnose dynamic topography on fixed boundaries via `semquad_dynamic_topography` (Zhong et al. 1993; gate `G308`).
 
 ### Thermochemical composition and PIC tracers
 
-Lagrangian particle-in-cell (PIC) tracers (`TracerSwarm`, initialised by `init_tracers`) carry one or more compositional fields `C_k` (typically in `[0, 1]`) across `CartesianBox`, `AffineBox`, `CurvedBox`, and `PolarAnnulus` (both `:wall` wedges and `:periodic` rings with automatic azimuthal seam wrapping). Passing `tracers = swarm` to `run_semquad_simulation` activates compositional buoyancy and compositional viscosity coupling:
+QuaST supports three mutually exclusive compositional transport backends on `CartesianBox`, mapped geometries, `PolarAnnulus` (including `:periodic` rings), and `FreeSurfaceBox` — all orthogonal with `MaterialModel` / `MaterialSpec` multi-lithology property mixing (`src/physics/materials.jl`, arithmetic/harmonic/geometric averaging of creep, yielding, thermal conductivity `k`, radiogenic heating `H`, shear modulus `G`, and buoyancy `B`), spatially/thermally variable `Params.k_fun`/`H_fun`/`G_fun` (gate `G307`), and additive HDF5 checkpointing:
+
+1. **Lagrangian PIC tracers (`tracers = swarm`)**: `TracerSwarm` (`init_tracers`, `advect_tracers!` with `:rk2`/`:rk4`, `project_tracers_to_semquad` with `:lumped`/`:cell_average`, `relocate_tracers!`, `control_tracer_population!`) plus optional particle-borne plastic strain (`tracer_history_weak = true`, `advance_tracer_plastic_strain!`) and objective co-rotated Maxwell stress (`tracer_history_stress = true`, `advance_tracer_stress!`).
+2. **Locally conservative Eulerian DG-SEM (`dg_fields`)**: `DGField` (`init_dg_field` with pointwise or sub-cell `L^2` `project = true`, `advance_dg_field!` using `nq = p + 2` Gauss–Legendre volume quadrature, exact `M_e^{-1}`, mortar Lax–Friedrichs upwind fluxes across 2:1 AMR & periodic seams, SSP-RK3 substepping, conservative Zhang & Shu 2010 bound limiter `dg_limit_bounds!`, exact `L^2` 1→4/4→1 AMR transfer `transfer_dg_field`, `dg_mass`, `dg_entrainment`; gate `G310`).
+3. **Continuous CG-SEM + scalar Entropy Viscosity (`comp_ev_fields`)**: `solve_semquad_composition_ev` (implicit BDF2/BE with Kronbichler et al. 2012 scalar EV, default `comp_ev_cmax = 0.052`, and optional physical diffusivity `comp_kappa`; gate `G310`).
+
+Single-field cards set `Params.comp_B` and `Params.deta_C` (default `0.0` and `1.0`, bit-identical when no compositional backend is active), and multi-field cards may pass `comp_B_fields`/`deta_C_fields` or a `MaterialModel`:
 
 $$
 \mathbf f_{\mathrm{comp}} = -\mathrm{Ra}\sum_k B_k\,C_k\,\nabla h,
 \qquad
-\eta_{\mathrm{eff}} = \eta\,\prod_k \left(\Delta\eta_{C,k}\right)^{C_k},
+\eta_{\mathrm{eff}} = \eta\,\prod_k \left(\Delta\eta_{C,k}\right)^{C_k}.
 $$
 
-where single-field cards set `Params.comp_B` and `Params.deta_C` (default `0.0` and `1.0`, bit-identical when `tracers === nothing`), and multi-field cards may pass vectors `comp_B_fields` and `deta_C_fields` to the driver. Tracers are advected each step with `advect_tracers!` (`tracer_scheme = :rk2 | :rk4`, optional `tracer_substeps`), projected onto the GLL scalar mesh by `project_tracers_to_semquad` (`tracer_projection = :lumped | :cell_average`, strictly non-negative partition-of-unity weights with hanging-node `C^0` conformity and zero overshoot/undershoot), relocated and population-controlled across AMR (`relocate_tracers!`, `control_tracer_population!`, `tracer_min_per_leaf`, `tracer_max_per_leaf`), and checkpointed additively in HDF5 (`tracer_x`, `tracer_y`, `tracer_C`, `tracer_names`) for bitwise-identical restarts. `semquad_entrainment` measures the fraction of dense material lifted above a reference height `z_cut` (van Keken et al. 1997; Tackley & King 2003).
+`semquad_entrainment` and `dg_entrainment` measure the fraction of compositional material lifted above a reference height `z_cut` (van Keken et al. 1997; Tackley & King 2003).
 
 ### The 2-D polar annulus
 
@@ -385,8 +392,7 @@ A corner node is shared by two walls, and a component cannot take two different 
 | `wall_u` or `wall_un` on an `:open` wall | An open wall has no Dirichlet component on either component; use `wall_tn` for a normal traction. |
 | `wall_t` on a resolved `:rigid` wall | The tangential component is Dirichlet there; the assembled load would be dropped by the constraints. |
 | `wall_tn` on a resolved `:free` or `:rigid` wall | The normal component is Dirichlet there; a normal traction needs the free normal velocity of an open wall. |
-| `linear = :schur_cg` or `linear = :lagged` with any `:open` wall | Those paths assume the closed-boundary nodal pin; `:direct`, `:mg` and `:auto` are supported. |
-| `pic_mode = :newton` with any non-default per-wall field | The per-step Newton path solves the single-`bc` problem and would silently close an `:open` wall. |
+| `linear = :schur_cg` or `linear = :lagged` with any `:open` wall | Those paths assume the closed-boundary nodal pin; `:direct`, `:mg` and `:auto` are supported (on both `:picard` and `:newton`, gate G306). |
 | Prescribed normal data whose net outward flux does not vanish, when no wall is `:open` | The discrete continuity equations are consistent only when the boundary flux integral is zero. The solver integrates the data it imposes and refuses the tuple when the flux exceeds `1e-12*max(u_max*perimeter, 1)`, reporting the measured value. |
 
 When any wall is `:open` the free normal velocity absorbs a flux imbalance by construction, so the net-flux check is skipped.
@@ -399,7 +405,7 @@ The mesh is a 2:1-balanced quadtree. A leaf is `(level, ix, iy)`, face neighbour
 
 Velocity and pressure form a Taylor-Hood pair: velocity in `Q_p`, pressure in `Q_{p-1}`, both continuous nodal bases on the Gauss-Legendre-Lobatto (GLL) points of the reference square. Velocity has `p+1` nodes per direction and pressure `p`; the default is `p = 2`, so `Q_2` velocity and `Q_1` pressure. The element integrals use Gauss-Legendre quadrature with `p+2` points per direction, the default `nq = p + 2` of `make_fedata`. There is no mass lumping: the mass matrices are the full consistent ones. The public space constructor requires `p >= 2`; the internal `Q_{p-1}` pressure builder is what `make_semstokes` calls.
 
-The space is built on an `AbstractGeometry` from the geometry layer, and every leaf metric, face normal and volume weight the assembly uses comes from that object. The production geometries are the identity-mapped `CartesianBox` and the `PolarAnnulus`; `AffineBox` and `CurvedBox` are the validation maps the mapped kernels are gated on. The box path keeps its historical arithmetic bit for bit, and a mapped card gets the map's analytic Jacobians, map curvature and face metrics, cached per leaf set and geometry stamp. A checkpoint records the geometry identity and refuses a resume under another geometry.
+The space is built on an `AbstractGeometry` from the geometry layer, and every leaf metric, face normal and volume weight the assembly uses comes from that object. The production geometries are the identity-mapped `CartesianBox`, the `PolarAnnulus`, and the ALE `FreeSurfaceBox`; `AffineBox` and `CurvedBox` are the validation maps the mapped kernels are gated on. The box path keeps its historical arithmetic bit for bit, and a mapped card gets the map's analytic Jacobians, map curvature and face metrics, cached per leaf set and geometry stamp. A checkpoint records the geometry identity and refuses a resume under another geometry.
 
 ### Hanging nodes and constraints
 
@@ -426,7 +432,7 @@ $$
 
 and the first step uses `a = b = 1/dt`, `c = 0`. The advection form is `:galerkin` by default; `:skew` is the skew-symmetric form the realistic card uses, and `:conservative` is also available. With latent heat on, the apparent capacity and the advective source are evaluated at the current iterate (`latent_scheme = :implicit`) or at the start-of-step temperature (`:lagged`); with `maxpic = 1` the two are the same sweep.
 
-Each step runs a Picard loop of up to `maxpic` iterations with tolerance `pic_tol`, under-relaxation `pic_relax` and optional rejection when a trial worsens the clamp fraction or the residual. With `maxpic = 1`, which is what the production card uses, viscosity is lagged: the single flow solve uses the start-of-step temperature, so the step is first order in the viscosity coupling and deterministic. `pic_mode = :newton` replaces the loop with a damped Newton–Krylov solve on the coupled residual and falls back to Picard on failure. It supports `linear = :direct`, `linear = :mg` (matrix-free `Kgeo`/`Kp` tangent with an SPD Picard multigrid + Schur preconditioner built once per Newton iteration and Eisenstat–Walker Choice 2 FGMRES, Fraters et al. 2019; gate G304), and `linear = :auto`, works on both `CartesianBox` and mapped geometries (including `PolarAnnulus`), and applies `eta_ref`, `eta_multiplier`, `rho_multiplier`, compositional buoyancy, and `:flux`/`:robin` thermal BCs consistently. It still refuses the reference state, the compressible momentum term, `nu_cbf`, and non-default per-wall velocity/traction data.
+Each step runs a Picard loop of up to `maxpic` iterations with tolerance `pic_tol`, under-relaxation `pic_relax` and optional rejection when a trial worsens the clamp fraction or the residual. With `maxpic = 1`, which is what the production card uses, viscosity is lagged: the single flow solve uses the start-of-step temperature, so the step is first order in the viscosity coupling and deterministic. `pic_mode = :newton` replaces the loop with a damped Newton–Krylov solve on the coupled residual and falls back to Picard on failure. It supports `linear = :direct`, `linear = :mg` (matrix-free `Kgeo`/`Kp` tangent with an SPD Picard multigrid + Schur preconditioner built once per Newton iteration and Eisenstat–Walker Choice 2 FGMRES, Fraters et al. 2019; gates G304 and G306), and `linear = :auto`, works on `CartesianBox` and mapped geometries (including `PolarAnnulus` and `FreeSurfaceBox`), and supports full orthogonality across per-wall `wall_bc` (including `:open` walls and `(x, y, t)` closures), TALA/ALA `refstate` + `compress_p` + adiabatic/viscous-dissipation heating, exact 3-D `deviatoric = true` tangents, `H_half_life`, `nu_cbf`, `eta_ref`, `eta_multiplier`, `rho_multiplier`, `MaterialModel`, variable `k`/`H`/`G`, compositional buoyancy, and `:flux`/`:robin` thermal BCs.
 
 The step size follows
 
@@ -814,8 +820,10 @@ The HDF5 file holds the state needed to continue the trajectory:
 | `ev` | Optional entropy-viscosity field, one value per leaf. |
 | `weak`, `weak_prev` | Optional strain-weakening field at its two levels. |
 | `cooldown_no_refine`, `cooldown_no_coarsen` | Optional AMR hysteresis state, one column per leaf key, plus the integer `cooldown_cycle`. |
-| `tracer_x`, `tracer_y`, `tracer_C`, `tracer_names` | Optional Lagrangian PIC tracer coordinates, composition matrix (`nfields x nparticles`), and field names; written when `tracers !== nothing`. |
-| Attributes | `format_version`, `quast_version`, `t`, `dt`, `dt_prev`, `step`, `p`, `maxlevel`, `nx0`, `ny0`, `Lx`, `seam`, `cooldown_cycle`, `velocity_stale`, free-form metadata (`meta`), and `config`: the trajectory-affecting settings as newline-separated `key=value` strings. |
+| `tracer_x`, `tracer_y`, `tracer_C`, `tracer_names` (+ optional `tracer_chi`, `tracer_txx`/`tracer_tyy`/`tracer_txy`) | Optional Lagrangian PIC tracer coordinates, composition matrix (`nfields x nparticles`), field names, and particle-borne plastic strain / Maxwell stress history; written when `tracers !== nothing`. |
+| `fs_xs`, `fs_top_h`, `fs_bot_h` (+ `fs_spline_bc` attribute) | Optional ALE `FreeSurfaceBox` spline knot coordinates and top/bottom elevation vectors; written when running on `FreeSurfaceBox`. |
+| `dg_vals`, `dg_names`, `dg_bounds` / `comp_ev`, `comp_ev_prev` | Optional Eulerian DG-SEM (`(p+1)^2 x nleaves x nfields`) or CG-EV (`N x nfields`) compositional fields; written when `dg_fields` or `comp_ev_fields` is active. |
+| Attributes | `format_version`, `quast_version`, `t`, `dt`, `dt_prev`, `step`, `p`, `maxlevel`, `nx0`, `ny0`, `Lx`, `seam`, `cooldown_cycle`, `velocity_stale`, `fs_spline_bc`, free-form metadata (`meta`), and `config`: the trajectory-affecting settings as newline-separated `key=value` strings. |
 
 A checkpoint is about 2 MB at the production state, and about 2.7 MB with a Maxwell stress history. `velocity_stale` marks a final checkpoint whose last step ran an AMR cycle: the stored velocity is a diagnostic re-solve, and a restart zeroes it so the trajectory continues from the state the uninterrupted run would have had.
 
@@ -876,7 +884,7 @@ The [validation scope](validation.md#scope-and-limits) is the full list of what 
 
 | Limit or symptom | What it means | What to do |
 |---|---|---|
-| Three dimensions, a spherical shell, a free surface, melt, tabulated material properties | Outside the model class. | [Validation §Scope](validation.md#scope-and-limits). |
+| Three dimensions, a 3-D spherical shell, two-phase melt transport | Outside the model class (2-D ALE free surface `FreeSurfaceBox` and Perple_X/HeFESTo/BurnMan `ThermoTable` EOS are supported in gates `G309` and `G310`). | [Validation §Scope](validation.md#scope-and-limits). |
 | A keyword refused on any mapped geometry | The mapped path supports `linear = :direct`, `:mg` and `:auto`, `pic_mode = :picard` and `:newton`, `symmetry = :none`, `refstate`/EOS, `shear_modulus > 0` (`maxwell_corotation = :linear`/`:exact`), `rho_multiplier`, `nu_cbf`, `extdiag`, `:flux`/`:robin` thermal BCs, and none of the Cartesian-y AMR policies (`top_wall_level`, `hotspot_*`, `zero_side_eta`). | Drop the unsupported keyword or run the box. |
 | A keyword refused on the periodic annulus | `side_thermal = :fixed` is supported on `:wall` wedges but refused on `:periodic` rings because the periodic seam is an interior identification, not a boundary wall. | Keep `side_thermal = :insulating` on a closed ring, or use a `:wall` wedge. |
 | `annulus` card refused at setup | `R1 - R0` must be 1, the tree seam must match the geometry, and a closed ring needs `Phi = 2*pi` with a periodic tree. | Build the card as [Governing equations](#the-2-d-polar-annulus) describes. |

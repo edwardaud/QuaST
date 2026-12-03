@@ -3,12 +3,22 @@
 
 2-D spectral-element (`Q_p` / `Q_{p-1}` Taylor–Hood) infinite-Prandtl mantle
 convection solver on 2:1-balanced adaptive quadtrees, supporting Cartesian
-boxes and mapped 2-D polar annuli (wedges and periodic rings), Boussinesq and
-anelastic (TALA/ALA) equations, composite visco-plastic-damage rheology, phase
-transitions with latent heat, co-rotational Maxwell viscoelasticity, Lagrangian
-PIC thermochemical tracers, VTU/PVD/HDF5+XDMF export, TOML parameter cards,
-reentrant `SolverContext`, matrix-free Newton–Krylov + GMG, time-dependent
-`(x, y, t)` BCs, and Neumann/Robin thermal BCs.
+boxes, mapped 2-D polar annuli (wedges and periodic rings), and true ALE free
+surfaces (`FreeSurfaceBox` with Kaus 2010 / Rose et al. 2017 implicit FSSA
+stabilization). Physics covers Boussinesq and compressible anelastic (TALA/ALA)
+equations, composite visco-plastic-damage rheology, multi-lithology materials
+(`MaterialSpec`/`MaterialModel`), spatially/thermally variable `k`/`H`/`G`,
+phase transitions with latent heat, co-rotational Maxwell viscoelasticity,
+Lagrangian PIC thermochemical tracers with particle-borne plastic strain and
+stress history, high-resolution Eulerian composition (locally conservative
+Gauss–Legendre DG-SEM with Zhang–Shu bound limiting and CG-SEM scalar entropy
+viscosity), and zero-dependency Perple_X/HeFESTo/BurnMan `ThermoTable` EOS and
+seismic velocity (`Vp`/`Vs`) diagnostics. Services include VTU/PVD/HDF5+XDMF
+export, TOML parameter cards, reentrant `SolverContext`, full-orthogonality
+matrix-free Newton–Krylov + GMG, time-dependent `(x, y, t)` BCs, Neumann/Robin
+thermal BCs, Zhong (1993) CBF dynamic topography, 2-D Cartesian/cylindrical
+gravity/geoid anomalies, Tackley (2000) plate kinematics, and bidirectional
+`MantleScales` SI unit conversion.
 
 Dependencies are kept minimal: Julia standard libraries (`LinearAlgebra`,
 `SparseArrays`, `Printf`, `Random`, `Base64`, `TOML`) plus `HDF5` for versioned

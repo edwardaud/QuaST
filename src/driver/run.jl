@@ -1101,10 +1101,18 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
     end
     # Stage V5: High-resolution Eulerian compositional transport (DG-SEM or
     # CG-SEM + scalar Entropy Viscosity).  Mutually exclusive with PIC tracers.
-    dg_vec = dg_fields === nothing ? nothing :
-             (dg_fields isa DGField ? DGField[deepcopy(dg_fields)] :
-              DGField[deepcopy(f) for f in dg_fields])
-    comp_ev_active = comp_ev_fields !== nothing
+    dg_vec = if restart !== nothing && hasproperty(restart, :dg_fields) &&
+                restart.dg_fields !== nothing
+        DGField[deepcopy(f) for f in restart.dg_fields]
+    elseif dg_fields !== nothing
+        dg_fields isa DGField ? DGField[deepcopy(dg_fields)] :
+            DGField[deepcopy(f) for f in dg_fields]
+    else
+        nothing
+    end
+    comp_ev_resumed = restart !== nothing && hasproperty(restart, :comp_ev) &&
+                      restart.comp_ev !== nothing
+    comp_ev_active = comp_ev_resumed || comp_ev_fields !== nothing
     comp_ev_prev = nothing
     n_comp_backends = (swarm !== nothing ? 1 : 0) + (dg_vec !== nothing ? 1 : 0) +
                       (comp_ev_active ? 1 : 0)
@@ -1135,11 +1143,12 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         comp_eta_active = any(v -> v != 0.0, log_deta_C_vec)
         comp_fields = [dg_to_semquad(f, sq, qt; clamp_bounds=f.bounds) for f in dg_vec]
     elseif comp_ev_active
-        !isempty(comp_ev_fields) || throw(ArgumentError("comp_ev_fields must be non-empty"))
-        ncomp = length(comp_ev_fields)
+        ev_src = comp_ev_resumed ? restart.comp_ev : comp_ev_fields
+        !isempty(ev_src) || throw(ArgumentError("comp_ev_fields must be non-empty"))
+        ncomp = length(ev_src)
         for m in 1:ncomp
-            length(comp_ev_fields[m]) == sq.N ||
-                throw(ArgumentError("comp_ev_fields[$m] has $(length(comp_ev_fields[m])) entries, mesh needs $(sq.N)"))
+            length(ev_src[m]) == sq.N ||
+                throw(ArgumentError("comp_ev_fields[$m] has $(length(ev_src[m])) entries, mesh needs $(sq.N)"))
         end
         if comp_B_fields !== nothing
             length(comp_B_fields) == ncomp ||
@@ -1161,8 +1170,13 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         end
         comp_buoy_active = any(v -> v != 0.0, comp_B_vec)
         comp_eta_active = any(v -> v != 0.0, log_deta_C_vec)
-        comp_fields = [copy(v) for v in comp_ev_fields]
-        comp_ev_prev = [copy(v) for v in comp_ev_fields]
+        comp_fields = [copy(v) for v in ev_src]
+        comp_ev_prev = if comp_ev_resumed && hasproperty(restart, :comp_ev_prev) &&
+                          restart.comp_ev_prev !== nothing
+            [copy(v) for v in restart.comp_ev_prev]
+        else
+            [copy(v) for v in ev_src]
+        end
     end
     # Stage V2/V5: MaterialModel compatibility (works with tracers, dg_fields,
     # or comp_ev_fields) & particle-borne history init.
@@ -2612,6 +2626,9 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                ev=ev_field, weak=chi, weak_prev=chi_prev,
                                txx=txx, tyy=tyy, txy=txy, tracers=swarm,
                                free_surface=(fs_geom_ref === nothing ? nothing : fs_geom_ref[]),
+                               dg_fields=dg_vec,
+                               comp_ev=(comp_ev_active ? comp_fields : nothing),
+                               comp_ev_prev=comp_ev_prev,
                                cooldown=cooldown_state)
         end
 
@@ -2687,6 +2704,9 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                            ev=ev_field, weak=chi, weak_prev=chi_prev,
                            txx=txx, tyy=tyy, txy=txy, tracers=swarm,
                            free_surface=(fs_geom_ref === nothing ? nothing : fs_geom_ref[]),
+                           dg_fields=dg_vec,
+                           comp_ev=(comp_ev_active ? comp_fields : nothing),
+                           comp_ev_prev=comp_ev_prev,
                            cooldown=cooldown_state,
                            velocity_stale=final_velocity_stale)
     end

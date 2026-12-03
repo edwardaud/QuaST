@@ -209,6 +209,9 @@ function save_semquad_state(path::AbstractString, qt::Quadtree,
                             txy::Union{Nothing,AbstractVector{<:Real}}=nothing,
                             tracers::Union{Nothing,TracerSwarm}=nothing,
                             free_surface::Union{Nothing,FreeSurfaceBox}=nothing,
+                            dg_fields::Union{Nothing,Vector{DGField}}=nothing,
+                            comp_ev::Union{Nothing,Vector{Vector{Float64}}}=nothing,
+                            comp_ev_prev::Union{Nothing,Vector{Vector{Float64}}}=nothing,
                             cooldown::Union{Nothing,AmrCooldown}=nothing,
                             velocity_stale::Bool=false)
     leaves = sort(collect(qt.leaves))
@@ -292,6 +295,50 @@ function save_semquad_state(path::AbstractString, qt::Quadtree,
             f["fs_top_h"] = collect(Float64, free_surface.top_h)
             f["fs_bot_h"] = collect(Float64, free_surface.bot_h)
             HDF5.attrs(f)["fs_spline_bc"] = String(free_surface.spline_bc)
+        end
+        if dg_fields !== nothing && !isempty(dg_fields)
+            ncomp_dg = length(dg_fields)
+            nv_dg = (p + 1) * (p + 1)
+            dg_arr = Array{Float64,3}(undef, nv_dg, nl, ncomp_dg)
+            dg_names = Vector{String}(undef, ncomp_dg)
+            dg_bounds = Matrix{Float64}(undef, 2, ncomp_dg)
+            for (m, df) in enumerate(dg_fields)
+                df.p == p ||
+                    throw(ArgumentError("DGField[$m] degree ($(df.p)) != checkpoint p ($p)"))
+                size(df.vals, 1) == nv_dg && size(df.vals, 2) == nl ||
+                    throw(ArgumentError("DGField[$m] size $(size(df.vals)) != ($nv_dg, $nl)"))
+                for (li, lf) in enumerate(leaves)
+                    oi = df.leaf_index[lf]
+                    @inbounds for k in 1:nv_dg
+                        dg_arr[k, li, m] = df.vals[k, oi]
+                    end
+                end
+                dg_names[m] = df.name
+                dg_bounds[1, m] = df.bounds[1]
+                dg_bounds[2, m] = df.bounds[2]
+            end
+            f["dg_vals"] = dg_arr
+            f["dg_names"] = dg_names
+            f["dg_bounds"] = dg_bounds
+        end
+        if comp_ev !== nothing && !isempty(comp_ev)
+            ncomp_ev = length(comp_ev)
+            ev_mat = Matrix{Float64}(undef, ntheta, ncomp_ev)
+            for (m, v) in enumerate(comp_ev)
+                length(v) == ntheta ||
+                    throw(ArgumentError("comp_ev[$m] length ($(length(v))) != theta ($ntheta)"))
+                ev_mat[:, m] = v
+            end
+            f["comp_ev"] = ev_mat
+            if comp_ev_prev !== nothing && length(comp_ev_prev) == ncomp_ev
+                evp_mat = Matrix{Float64}(undef, ntheta, ncomp_ev)
+                for (m, v) in enumerate(comp_ev_prev)
+                    length(v) == ntheta ||
+                        throw(ArgumentError("comp_ev_prev[$m] length ($(length(v))) != theta ($ntheta)"))
+                    evp_mat[:, m] = v
+                end
+                f["comp_ev_prev"] = evp_mat
+            end
         end
         if cooldown !== nothing
             # Optional `:balanced` hysteresis state (empty dict -> no dataset).
@@ -568,6 +615,60 @@ function load_semquad_state(path::AbstractString)
         p_val = _require_int_attr(f, "p", path)
         p_val >= 1 ||
             throw(ArgumentError("checkpoint $path has invalid polynomial order p=$p_val"))
+        dg_fields = nothing
+        if haskey(f, "dg_vals")
+            dg_raw = _read_dataset_raw(f, "dg_vals", path)
+            nv_dg = (p_val + 1) * (p_val + 1)
+            (dg_raw isa AbstractArray{<:Real,3} && !(eltype(dg_raw) <: Bool) &&
+             size(dg_raw, 1) == nv_dg && size(dg_raw, 2) == nl && size(dg_raw, 3) >= 1) ||
+                throw(ArgumentError("checkpoint $path has malformed `dg_vals` dataset " *
+                                    "(expected ($nv_dg, $nl, ncomp) real array)"))
+            ncomp_dg = size(dg_raw, 3)
+            dg_names = if haskey(f, "dg_names")
+                raw_dn = _read_dataset_raw(f, "dg_names", path)
+                raw_dn isa AbstractVector{<:AbstractString} && length(raw_dn) == ncomp_dg ||
+                    throw(ArgumentError("checkpoint $path has malformed `dg_names` dataset"))
+                String[String(s) for s in raw_dn]
+            else
+                ["C$m" for m in 1:ncomp_dg]
+            end
+            dg_bounds = if haskey(f, "dg_bounds")
+                raw_db = _read_dataset_raw(f, "dg_bounds", path)
+                (raw_db isa AbstractMatrix{<:Real} && size(raw_db) == (2, ncomp_dg)) ||
+                    throw(ArgumentError("checkpoint $path has malformed `dg_bounds` dataset"))
+                Matrix{Float64}(raw_db)
+            else
+                repeat([0.0; 1.0], 1, ncomp_dg)
+            end
+            lidx_dg = Dict{NTuple{3,Int},Int}()
+            sizehint!(lidx_dg, nl)
+            for (li, lf) in enumerate(leaves)
+                lidx_dg[lf] = li
+            end
+            dg_fields = DGField[
+                DGField(p_val, p_val + 1, copy(leaves), copy(lidx_dg),
+                        Matrix{Float64}(@view dg_raw[:, :, m]),
+                        dg_names[m], (dg_bounds[1, m], dg_bounds[2, m]))
+                for m in 1:ncomp_dg
+            ]
+        end
+        comp_ev = nothing
+        comp_ev_prev = nothing
+        if haskey(f, "comp_ev")
+            ev_raw = _read_dataset_raw(f, "comp_ev", path)
+            (ev_raw isa AbstractMatrix{<:Real} && !(eltype(ev_raw) <: Bool) &&
+             size(ev_raw, 1) == ntheta && size(ev_raw, 2) >= 1) ||
+                throw(ArgumentError("checkpoint $path has malformed `comp_ev` dataset"))
+            ncomp_ev = size(ev_raw, 2)
+            comp_ev = Vector{Float64}[collect(Float64, @view ev_raw[:, m]) for m in 1:ncomp_ev]
+            if haskey(f, "comp_ev_prev")
+                evp_raw = _read_dataset_raw(f, "comp_ev_prev", path)
+                (evp_raw isa AbstractMatrix{<:Real} && !(eltype(evp_raw) <: Bool) &&
+                 size(evp_raw) == (ntheta, ncomp_ev)) ||
+                    throw(ArgumentError("checkpoint $path has malformed `comp_ev_prev` dataset"))
+                comp_ev_prev = Vector{Float64}[collect(Float64, @view evp_raw[:, m]) for m in 1:ncomp_ev]
+            end
+        end
         (qt = qt,
          theta = theta,
          theta_prev = theta_prev,
@@ -588,6 +689,9 @@ function load_semquad_state(path::AbstractString)
          txy = txy,
          tracers = tracers,
          free_surface = free_surface,
+         dg_fields = dg_fields,
+         comp_ev = comp_ev,
+         comp_ev_prev = comp_ev_prev,
          cooldown = cool,
          velocity_stale = vstale,
          format_version = fmt_ver)
