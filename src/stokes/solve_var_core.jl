@@ -565,28 +565,53 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
     fixed, cons2, u0, Cu, free, wd = _semquad_velocity_boundary(
         ss, geom, su, qt, bmask, resolved_wall_bc, wall_u, wall_un, uDx, uDz,
         fd, n, nu, Nu2)
-    # Mapped rotation-gauge compatibility with Maxwell elastic loads: the
-    # continuum internal stress load `-int (a tau^n):eps(v) dV` has identically
-    # zero net torque (eps(Z) == 0 for rigid rotation Z = (-y, x)), so any
-    # nonzero discrete `Z_h' * fv_el` is a curved-element O(h^p) quadrature
-    # defect.  Check the external load (body forces + tractions) untouched so
-    # genuine torque imbalances (G275) are still refused, then project out only
-    # the discrete torque defect of `fv_el` before forming `fr`.
-    if wd.gauge === :rotation && elastic_stress !== nothing
-        fv_el = _semquad_elastic_load_mapped(geom, su, fd, elastic_stress)
-        _semquad_check_rotation_load(su, fv .- fv_el, wd.gauge)
-        ztf_el = 0.0
-        nz_el = 0.0
+    # Mapped rotation-gauge compatibility with Maxwell elastic loads and
+    # periodic free-surface normal tractions (`V3-BUG-007`):
+    # - The continuum internal stress load `-int (a tau^n):eps(v) dV` has
+    #   identically zero net torque (`eps((-y, x)) == 0`).
+    # - On a closed periodic `FreeSurfaceAnnulus`, any normal restoring traction
+    #   `t_n(r) * n` has identically zero continuum torque because
+    #   `int_0^{2pi} (x x n) t_n(r) dS = -int_0^{2pi} r t_n(r) r' dphi = 0`.
+    # Check the remaining external load untouched so genuine torque imbalances
+    # (G275) are still refused, then project out only the curved-element O(h^p)
+    # discrete quadrature torque defect before forming `fr`.
+    if wd.gauge === :rotation &&
+       (elastic_stress !== nothing ||
+        (geom isa FreeSurfaceAnnulus && any(f -> f !== nothing, wall_tn)))
+        fv_proj = zeros(Float64, Nu2)
+        if elastic_stress !== nothing
+            fv_proj .+= _semquad_elastic_load_mapped(geom, su, fd, elastic_stress)
+        end
+        if geom isa FreeSurfaceAnnulus && any(f -> f !== nothing, wall_tn)
+            _semquad_boundary_traction!(fv_proj, geom, su, bmask, fd,
+                                        (nothing, nothing, nothing, nothing),
+                                        wall_tn, resolved_wall_bc)
+        end
+        _semquad_check_rotation_load(su, fv .- fv_proj, wd.gauge)
+        ztf_p = 0.0
+        nz_p = 0.0
+        nf_p = 0.0
         @inbounds for (gid, pt) in enumerate(su.coords)
             zx = -pt[2]
             zy = pt[1]
-            ztf_el += fv_el[gid] * zx + fv_el[nu + gid] * zy
-            nz_el += zx * zx + zy * zy
+            fx_p = fv_proj[gid]
+            fy_p = fv_proj[nu + gid]
+            ztf_p += fx_p * zx + fy_p * zy
+            nz_p += zx * zx + zy * zy
+            nf_p += fx_p * fx_p + fy_p * fy_p
         end
-        alpha_el = ztf_el / nz_el
+        # Guard against a genuinely torque-imbalanced external normal load on a
+        # deformed free surface (e.g., an asymmetric external pressure out of
+        # phase with h'): discrete O(h^p) quadrature defect is small, whereas a
+        # gross torque imbalance is O(1).
+        if elastic_stress === nothing && nf_p > 0.0 &&
+           abs(ztf_p) > 1.0e-2 * sqrt(nz_p) * sqrt(nf_p)
+            _semquad_check_rotation_load(su, fv, wd.gauge)
+        end
+        alpha_p = ztf_p / nz_p
         @inbounds for (gid, pt) in enumerate(su.coords)
-            fv[gid] -= alpha_el * (-pt[2])
-            fv[nu + gid] -= alpha_el * pt[1]
+            fv[gid] -= alpha_p * (-pt[2])
+            fv[nu + gid] -= alpha_p * pt[1]
         end
     end
     # BC stage 3: is there an `:open` wall?  It decides the pressure gauge (pin
@@ -787,7 +812,8 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
     if assemble_only !== false
         return (K=K, B=Bref, Bc=Bc, Bm=Bm, Bmm=Bmm, Cu=Cu, Cp=Cp, u0=u0, p0=p0,
                 fv=fv, fr=fr, gr=gr, Kred=Kred, Bs=Bs, Bt=Bt, Kgeo=Kgeo, Kp=Kp,
-                Kp_red=Kp_red, free=free, pfree=pfree,
+                Kp_red=Kp_red, K_extra=K_extra, K_extra_red=K_extra_red,
+                free=free, pfree=pfree,
                 mfop=mfop, mfetav=mfetav, mfwork=mfwork, mfapplyK=mfapplyK,
                 mfpar=mfpar, gauge=wd.gauge, gauge_dof=wd.gauge_dof)
     end

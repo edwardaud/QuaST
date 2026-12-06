@@ -296,4 +296,9 @@ using QuaST
     # spherical shell geometry (`AxisymmetricShell`, 2*pi*R measure, hoop strain
     # rate u_R/R, exact 3-D 1/r conduction base state) (G313)
     include("t_g313_dgp_axisymmetric_shell.jl")
+    # Stage W4: Generalized ALE free surface (`FreeSurfaceAnnulus` wedge & ring,
+    # embedded harmonic/weighted-Laplace internal ALE smoothing, Roering 1999 &
+    # Braun-Willett 2013 surface processes, WaterLoadModel & GIA loads, full
+    # Newton-FSSA, V3-BUG-002/003/004/007 fixes) (G314)
+    include("t_g314_ale_extended.jl")
 end

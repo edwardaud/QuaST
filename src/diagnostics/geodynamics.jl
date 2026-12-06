@@ -56,7 +56,7 @@ function _wall_boundary_info(sq::SemQuad, wall::Symbol)
     if g isa CartesianBox
         sort!(nodes; by=gid -> sq.coords[gid][1])
         s_coord = Float64[sq.coords[gid][1] for gid in nodes]
-    elseif g isa PolarAnnulus
+    elseif g isa PolarAnnulus || g isa FreeSurfaceAnnulus
         s_coord_raw = Vector{Float64}(undef, length(nodes))
         for (k, gid) in enumerate(nodes)
             c = sq.coords[gid]
@@ -151,7 +151,7 @@ function _wall_boundary_info(sq::SemQuad, wall::Symbol)
     if g isa CartesianBox
         fill!(nx, 0.0)
         fill!(ny, wall === :top ? 1.0 : -1.0)
-    elseif g isa PolarAnnulus
+    elseif g isa PolarAnnulus || g isa FreeSurfaceAnnulus
         sgn = wall === :top ? 1.0 : -1.0
         for (k, gid) in enumerate(nodes)
             x, y = sq.coords[gid]
@@ -509,20 +509,31 @@ function _wall_spectral_project_box(sq::SemQuad, wb,
                         ComplexF64(norm_f * c_acc, 0.0)
 end
 
-function _wall_spectral_project_annulus(sq::SemQuad, g::PolarAnnulus, wb,
+function _wall_spectral_project_annulus(sq::SemQuad,
+                                        g::Union{PolarAnnulus,FreeSurfaceAnnulus},
+                                        wb,
                                         h_src::Union{Vector{Float64},Function},
                                         m::Int, fd::FEData)
     n = sq.p + 1
     side = wb.side
     c_acc = 0.0; s_acc = 0.0
     R_wall = side === :xplus ? g.R1 : g.R0
+    is_fsa = g isa FreeSurfaceAnnulus
     for lf in wb.wleaves
         ids = sq.elem[lf]
         fm = face_metric(g, sq, lf, side, fd)
         for qq in 1:fd.nq
-            # dphi = ds / R_wall
-            dphi = face_weight(fm, fd, qq) / R_wall
             xq, yq = face_point(fm, qq)
+            # Exact angular measure `dphi`: on `PolarAnnulus`, `ds / R_wall`;
+            # on deformed `FreeSurfaceAnnulus`, `ds * |n . e_r| / r`.
+            dphi = if is_fsa
+                rq = max(hypot(xq, yq), 1.0e-30)
+                nxq, nyq = face_normal(fm, qq)
+                nr = abs((xq * nxq + yq * nyq) / rq)
+                face_weight(fm, fd, qq) * nr / rq
+            else
+                face_weight(fm, fd, qq) / R_wall
+            end
             phiq = atan(yq, xq)
             hq = if h_src isa Vector{Float64}
                 s = 0.0
@@ -595,8 +606,8 @@ function semquad_gravity_geoid(sq::SemQuad, qt::Quadtree,
 
     eff_basis = if basis === :auto
         geom isa CartesianBox ? :cosine :
-        (geom isa PolarAnnulus ? :cylindrical :
-         throw(ArgumentError("semquad_gravity_geoid supports CartesianBox and PolarAnnulus; got $(geometry_name(geom))")))
+        ((geom isa PolarAnnulus || geom isa FreeSurfaceAnnulus) ? :cylindrical :
+         throw(ArgumentError("semquad_gravity_geoid supports CartesianBox, PolarAnnulus, and FreeSurfaceAnnulus; got $(geometry_name(geom))")))
     else
         basis
     end
@@ -711,11 +722,11 @@ function semquad_gravity_geoid(sq::SemQuad, qt::Quadtree,
                 geoid=geoid, gravity=gravity,
                 geoid_int=geoid_int, geoid_top=geoid_top, geoid_bot=geoid_bot,
                 basis=eff_basis)
-    elseif geom isa PolarAnnulus
+    elseif geom isa PolarAnnulus || geom isa FreeSurfaceAnnulus
         eff_basis === :cylindrical ||
-            throw(ArgumentError("PolarAnnulus requires basis=:cylindrical, got :$eff_basis"))
+            throw(ArgumentError("$(geometry_name(geom)) requires basis=:cylindrical, got :$eff_basis"))
         _geom_periodic(geom) ||
-            throw(ArgumentError("PolarAnnulus cylindrical harmonic geoid requires a closed periodic ring (seam=:periodic, Phi=2*pi)"))
+            throw(ArgumentError("$(geometry_name(geom)) cylindrical harmonic geoid requires a closed periodic ring (seam=:periodic, Phi=2*pi)"))
         R0 = geom.R0; R1 = geom.R1
         I_acc = zeros(ComplexF64, nm)
         inv_pi = 1.0 / pi

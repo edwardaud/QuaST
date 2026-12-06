@@ -59,6 +59,9 @@ const CHECKPOINT_RESERVED_ATTRS = (
     "t", "dt", "dt_prev", "step", "p",
     "maxlevel", "nx0", "ny0", "Lx", "seam",
     "cooldown_cycle", "velocity_stale", "config",
+    "fs_kind", "fs_spline_bc", "fs_R0", "fs_R1", "fs_Phi", "fs_seam",
+    "fs_ale_smoothing", "fs_ale_stiff_wall", "fs_h_res",
+    "T_cmb",
 )
 const _QUAST_VERSION_STR = let v = Base.pkgversion(@__MODULE__)
     v === nothing ? "unknown" : string(v)
@@ -208,7 +211,7 @@ function save_semquad_state(path::AbstractString, qt::Quadtree,
                             tyy::Union{Nothing,AbstractVector{<:Real}}=nothing,
                             txy::Union{Nothing,AbstractVector{<:Real}}=nothing,
                             tracers::Union{Nothing,TracerSwarm}=nothing,
-                            free_surface::Union{Nothing,FreeSurfaceBox}=nothing,
+                            free_surface::Union{Nothing,FreeSurfaceBox,FreeSurfaceAnnulus}=nothing,
                             dg_fields::Union{Nothing,Vector{DGField}}=nothing,
                             comp_ev::Union{Nothing,Vector{Vector{Float64}}}=nothing,
                             comp_ev_prev::Union{Nothing,Vector{Vector{Float64}}}=nothing,
@@ -305,10 +308,15 @@ function save_semquad_state(path::AbstractString, qt::Quadtree,
             end
         end
         if free_surface !== nothing
-            f["fs_xs"] = collect(Float64, free_surface.xs)
-            f["fs_top_h"] = collect(Float64, free_surface.top_h)
-            f["fs_bot_h"] = collect(Float64, free_surface.bot_h)
-            HDF5.attrs(f)["fs_spline_bc"] = String(free_surface.spline_bc)
+            if free_surface isa FreeSurfaceBox
+                f["fs_xs"] = collect(Float64, free_surface.xs)
+                f["fs_top_h"] = collect(Float64, free_surface.top_h)
+                f["fs_bot_h"] = collect(Float64, free_surface.bot_h)
+            else
+                f["fs_xs"] = collect(Float64, free_surface.phis)
+                f["fs_top_h"] = collect(Float64, free_surface.top_h)
+                f["fs_bot_h"] = collect(Float64, free_surface.bot_h)
+            end
         end
         if dg_fields !== nothing && !isempty(dg_fields)
             ncomp_dg = length(dg_fields)
@@ -399,6 +407,24 @@ function save_semquad_state(path::AbstractString, qt::Quadtree,
         # the cut ring (T = 0 and T = 1 separate nodes, seam faces as walls).
         # Absent in old files = the bounded topology (`:none`).
         HDF5.attrs(f)["seam"] = String(qt.seam)
+        if free_surface !== nothing
+            HDF5.attrs(f)["fs_spline_bc"] = String(free_surface.spline_bc)
+            if free_surface isa FreeSurfaceAnnulus
+                HDF5.attrs(f)["fs_kind"] = "FreeSurfaceAnnulus"
+                HDF5.attrs(f)["fs_R0"] = Float64(free_surface.R0)
+                HDF5.attrs(f)["fs_R1"] = Float64(free_surface.R1)
+                HDF5.attrs(f)["fs_Phi"] = Float64(free_surface.Φ)
+                HDF5.attrs(f)["fs_seam"] = String(free_surface.seam)
+            end
+            if free_surface.harmonic !== nothing
+                hf = free_surface.harmonic
+                HDF5.attrs(f)["fs_ale_smoothing"] = String(hf.mode)
+                HDF5.attrs(f)["fs_ale_stiff_wall"] = Float64(hf.stiff_wall)
+                HDF5.attrs(f)["fs_h_res"] = Int64(free_surface isa FreeSurfaceBox ?
+                                                  length(hf.t_knots) :
+                                                  length(hf.s_knots))
+            end
+        end
         if !isempty(config)
             HDF5.attrs(f)["config"] = join([string(k, "=", config_value_string(v))
                                             for (k, v) in sort(collect(config), by=first)],
@@ -615,14 +641,51 @@ function load_semquad_state(path::AbstractString)
             fs_xs = _require_real_vector(f, "fs_xs", path)
             fs_top = _require_real_vector(f, "fs_top_h", path)
             fs_bot = _optional_real_vector(f, "fs_bot_h", path)
-            fs_bc = haskey(attrs, "fs_spline_bc") ?
-                    Symbol(_as_string_attr(attrs["fs_spline_bc"], "fs_spline_bc", path)) :
-                    :clamped
+            fs_kind = haskey(attrs, "fs_kind") ?
+                      _as_string_attr(attrs["fs_kind"], "fs_kind", path) :
+                      "FreeSurfaceBox"
+            fs_ale_sm = haskey(attrs, "fs_ale_smoothing") ?
+                        Symbol(_as_string_attr(attrs["fs_ale_smoothing"], "fs_ale_smoothing", path)) :
+                        :linear
+            fs_ale_sw = haskey(attrs, "fs_ale_stiff_wall") ?
+                        _as_real_attr(attrs["fs_ale_stiff_wall"], "fs_ale_stiff_wall", path) :
+                        0.0
+            fs_h_res = haskey(attrs, "fs_h_res") ?
+                       _as_int_attr(attrs["fs_h_res"], "fs_h_res", path) : 17
             fs_bot_v = fs_bot === nothing ? zeros(Float64, length(fs_xs)) :
                        collect(Float64, fs_bot)
-            free_surface = FreeSurfaceBox(qt.Lx, collect(Float64, fs_xs),
-                                          collect(Float64, fs_top);
-                                          bot_h=fs_bot_v, spline_bc=fs_bc)
+            if fs_kind == "FreeSurfaceAnnulus"
+                fs_R0 = _require_real_attr(f, "fs_R0", path)
+                fs_R1 = _require_real_attr(f, "fs_R1", path)
+                fs_Phi = _require_real_attr(f, "fs_Phi", path)
+                fs_seam = haskey(attrs, "fs_seam") ?
+                          Symbol(_as_string_attr(attrs["fs_seam"], "fs_seam", path)) :
+                          :wall
+                fs_bc = haskey(attrs, "fs_spline_bc") ?
+                        Symbol(_as_string_attr(attrs["fs_spline_bc"], "fs_spline_bc", path)) :
+                        (fs_seam === :periodic ? :periodic : :clamped)
+                free_surface = FreeSurfaceAnnulus(fs_R0, fs_R1, fs_Phi,
+                                                  collect(Float64, fs_xs),
+                                                  collect(Float64, fs_top);
+                                                  bot_h=fs_bot_v,
+                                                  seam=fs_seam,
+                                                  spline_bc=fs_bc,
+                                                  ale_smoothing=fs_ale_sm,
+                                                  ale_stiff_wall=fs_ale_sw,
+                                                  nr_h=fs_h_res)
+            elseif fs_kind == "FreeSurfaceBox"
+                fs_bc = haskey(attrs, "fs_spline_bc") ?
+                        Symbol(_as_string_attr(attrs["fs_spline_bc"], "fs_spline_bc", path)) :
+                        :clamped
+                free_surface = FreeSurfaceBox(qt.Lx, collect(Float64, fs_xs),
+                                              collect(Float64, fs_top);
+                                              bot_h=fs_bot_v, spline_bc=fs_bc,
+                                              ale_smoothing=fs_ale_sm,
+                                              ale_stiff_wall=fs_ale_sw,
+                                              ny_h=fs_h_res)
+            else
+                throw(ArgumentError("checkpoint $path has unknown fs_kind = $(repr(fs_kind))"))
+            end
         end
         cfg = haskey(attrs, "config") ?
               parse_config_string(_as_string_attr(attrs["config"], "config", path)) :

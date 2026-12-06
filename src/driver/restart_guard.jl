@@ -151,7 +151,9 @@ function _run_config(pr::Params;
                      phases::Vector{PhaseTransition},
                      weak_chi0::Float64,
                      geom::AbstractGeometry,
-                     pressure::Symbol=:continuous)
+                     pressure::Symbol=:continuous,
+                     fs_ale_smoothing::Symbol=:linear,
+                     fs_ale_stiff_wall::Float64=0.0)
     run_config = Dict{String,Any}(
         "amr_every" => amr_every,
         "refine_frac" => refine_frac, "coarsen_frac" => coarsen_frac,
@@ -408,6 +410,10 @@ function _run_config(pr::Params;
     # mapped run's attempt to continue one.
     run_config["geometry"] = geometry_identity(geom)
     run_config["pressure"] = pressure
+    if fs_ale_smoothing !== :linear
+        run_config["fs_ale_smoothing"] = fs_ale_smoothing
+        run_config["fs_ale_stiff_wall"] = fs_ale_stiff_wall
+    end
     return run_config
 end
 

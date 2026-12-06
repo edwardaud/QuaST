@@ -919,7 +919,8 @@ function semquad_free_surface_indicator(sq::SemQuad, qt::Quadtree;
     end
     (top || bot) || return eta
     fd = make_fedata(sq.p, max(sq.p - 1, 1))
-    is_fs = geom isa FreeSurfaceBox
+    is_fs_box = geom isa FreeSurfaceBox
+    is_fs_ann = geom isa FreeSurfaceAnnulus
     for lf in sq.leaves
         lm = geom isa CartesianBox ? nothing : leaf_metric(geom, sq, lf, fd)
         hx = geom isa CartesianBox ? leaf_hx(sq, lf[1]) : 0.0
@@ -943,10 +944,16 @@ function semquad_free_surface_indicator(sq::SemQuad, qt::Quadtree;
                 d_top = max(1.0 - h, 0.0)
                 if d_top <= 5.0 * strip
                     wt = exp(-d_top / strip)
-                    if is_fs
+                    if is_fs_box
                         _, dh1, dh2 = _fs_spline_eval(geom.xs, geom.top_h, geom.top_m,
                                                       geom.uniform, geom.inv_dx, x)
                         wt *= (1.0 + dh1 * dh1 + abs(dh2))
+                    elseif is_fs_ann
+                        phi = _fsa_phi_from_xy(geom, x, y)
+                        _, dh1, dh2 = _fs_spline_eval(geom.phis, geom.top_h, geom.top_m,
+                                                      geom.uniform, geom.inv_dphi, phi)
+                        inv_r = 1.0 / geom.R1
+                        wt *= (1.0 + (dh1 * inv_r)^2 + abs(dh2) * inv_r * inv_r)
                     end
                     s_val += wt
                 end
@@ -955,10 +962,16 @@ function semquad_free_surface_indicator(sq::SemQuad, qt::Quadtree;
                 d_bot = max(h, 0.0)
                 if d_bot <= 5.0 * strip
                     wb = exp(-d_bot / strip)
-                    if is_fs
+                    if is_fs_box
                         _, db1, db2 = _fs_spline_eval(geom.xs, geom.bot_h, geom.bot_m,
                                                       geom.uniform, geom.inv_dx, x)
                         wb *= (1.0 + db1 * db1 + abs(db2))
+                    elseif is_fs_ann
+                        phi = _fsa_phi_from_xy(geom, x, y)
+                        _, db1, db2 = _fs_spline_eval(geom.phis, geom.bot_h, geom.bot_m,
+                                                      geom.uniform, geom.inv_dphi, phi)
+                        inv_r = 1.0 / geom.R0
+                        wb *= (1.0 + (db1 * inv_r)^2 + abs(db2) * inv_r * inv_r)
                     end
                     s_val += wb
                 end

@@ -66,7 +66,7 @@ struct SemQuadEnergyCfg
     # heating `H_fun` (Stage V2); `nothing` keeps the historical kernels verbatim.
     k_fun::Union{Nothing,Function}
     H_fun::Union{Nothing,Function}
-    # Optional vertical ALE mesh velocity `u_mesh_z` on `sq` nodes (Stage V4);
+    # Optional ALE mesh velocity `(u_mesh_x, u_mesh_z)` on `sq` nodes (Stage V4/W4);
     # `nothing` keeps the Eulerian kernels verbatim.
     uz_mesh::Union{Nothing,Vector{Float64}}
     # Optional 2-D quadrature-point dimensionless `(rho * c_p) / (rho0 * cp0)`
@@ -75,9 +75,10 @@ struct SemQuadEnergyCfg
     # the historical kernels verbatim.
     rho_cp_fun::Union{Nothing,Function}
     alpha_rho_fun::Union{Nothing,Function}
+    ux_mesh::Union{Nothing,Vector{Float64}}
 end
 
-# Legacy 21-, 22-, 24-, and 25-argument constructors keep existing callers/gates compatible.
+# Legacy 21-, 22-, 24-, 25-, and 27-argument constructors keep existing callers/gates compatible.
 SemQuadEnergyCfg(pr, ux, uz, theta, theta_lat, rho_heating, rho_cp, ev,
                  ev_cmax, ev_alpha, ev_timestep, evg, theta_prev, dt,
                  ev_field, ev_out, heating_adiabatic, heating_dissipation,
@@ -86,7 +87,7 @@ SemQuadEnergyCfg(pr, ux, uz, theta, theta_lat, rho_heating, rho_cp, ev,
                      ev_cmax, ev_alpha, ev_timestep, evg, theta_prev, dt,
                      ev_field, ev_out, heating_adiabatic, heating_dissipation,
                      eta_fun, rho_ref, phases, 1.0, nothing, nothing, nothing,
-                     nothing, nothing)
+                     nothing, nothing, nothing)
 
 SemQuadEnergyCfg(pr, ux, uz, theta, theta_lat, rho_heating, rho_cp, ev,
                  ev_cmax, ev_alpha, ev_timestep, evg, theta_prev, dt,
@@ -96,7 +97,7 @@ SemQuadEnergyCfg(pr, ux, uz, theta, theta_lat, rho_heating, rho_cp, ev,
                      ev_cmax, ev_alpha, ev_timestep, evg, theta_prev, dt,
                      ev_field, ev_out, heating_adiabatic, heating_dissipation,
                      eta_fun, rho_ref, phases, heating_scale, nothing, nothing,
-                     nothing, nothing, nothing)
+                     nothing, nothing, nothing, nothing)
 
 SemQuadEnergyCfg(pr, ux, uz, theta, theta_lat, rho_heating, rho_cp, ev,
                  ev_cmax, ev_alpha, ev_timestep, evg, theta_prev, dt,
@@ -106,7 +107,7 @@ SemQuadEnergyCfg(pr, ux, uz, theta, theta_lat, rho_heating, rho_cp, ev,
                      ev_cmax, ev_alpha, ev_timestep, evg, theta_prev, dt,
                      ev_field, ev_out, heating_adiabatic, heating_dissipation,
                      eta_fun, rho_ref, phases, heating_scale, k_fun, H_fun,
-                     nothing, nothing, nothing)
+                     nothing, nothing, nothing, nothing)
 
 SemQuadEnergyCfg(pr, ux, uz, theta, theta_lat, rho_heating, rho_cp, ev,
                  ev_cmax, ev_alpha, ev_timestep, evg, theta_prev, dt,
@@ -116,7 +117,18 @@ SemQuadEnergyCfg(pr, ux, uz, theta, theta_lat, rho_heating, rho_cp, ev,
                      ev_cmax, ev_alpha, ev_timestep, evg, theta_prev, dt,
                      ev_field, ev_out, heating_adiabatic, heating_dissipation,
                      eta_fun, rho_ref, phases, heating_scale, k_fun, H_fun,
-                     uz_mesh, nothing, nothing)
+                     uz_mesh, nothing, nothing, nothing)
+
+SemQuadEnergyCfg(pr, ux, uz, theta, theta_lat, rho_heating, rho_cp, ev,
+                 ev_cmax, ev_alpha, ev_timestep, evg, theta_prev, dt,
+                 ev_field, ev_out, heating_adiabatic, heating_dissipation,
+                 eta_fun, rho_ref, phases, heating_scale, k_fun, H_fun, uz_mesh,
+                 rho_cp_fun, alpha_rho_fun) =
+    SemQuadEnergyCfg(pr, ux, uz, theta, theta_lat, rho_heating, rho_cp, ev,
+                     ev_cmax, ev_alpha, ev_timestep, evg, theta_prev, dt,
+                     ev_field, ev_out, heating_adiabatic, heating_dissipation,
+                     eta_fun, rho_ref, phases, heating_scale, k_fun, H_fun,
+                     uz_mesh, rho_cp_fun, alpha_rho_fun, nothing)
 
 function _semquad_energy_buf_alloc(nleaf::Int, nv::Int, N::Int)
     IM = Int[]; JM = Int[]; VM = Float64[]

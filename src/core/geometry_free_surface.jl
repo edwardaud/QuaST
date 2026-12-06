@@ -217,11 +217,15 @@ struct FreeSurfaceBox <: AbstractGeometry
     spline_bc::Symbol
     uniform::Bool
     inv_dx::Float64
+    harmonic::Union{Nothing,_HarmonicALEField}
     stamp::UInt64
 
     function FreeSurfaceBox(Lx::Float64, xs_in::Vector{Float64},
                             top_in::Vector{Float64}, bot_in::Vector{Float64},
-                            spline_bc::Symbol)
+                            spline_bc::Symbol;
+                            ale_smoothing::Symbol=:linear,
+                            ale_stiff_wall::Float64=0.0,
+                            ny_h::Int=17)
         isfinite(Lx) && Lx > 0.0 ||
             throw(ArgumentError("FreeSurfaceBox: Lx must be positive and finite (got $Lx)"))
         n = length(xs_in)
@@ -233,6 +237,10 @@ struct FreeSurfaceBox <: AbstractGeometry
             throw(ArgumentError("FreeSurfaceBox: bot_h length ($(length(bot_in))) != xs length ($n)"))
         spline_bc in (:clamped, :natural) ||
             throw(ArgumentError("FreeSurfaceBox: spline_bc must be :clamped or :natural (got :$spline_bc)"))
+        ale_smoothing in (:linear, :laplace, :weighted_laplace) ||
+            throw(ArgumentError("FreeSurfaceBox: ale_smoothing must be :linear, :laplace, or :weighted_laplace (got :$ale_smoothing)"))
+        isfinite(ale_stiff_wall) && ale_stiff_wall >= 0.0 ||
+            throw(ArgumentError("FreeSurfaceBox: ale_stiff_wall must be finite and >= 0 (got $ale_stiff_wall)"))
         xs = copy(xs_in)
         top_h = copy(top_in)
         bot_h = copy(bot_in)
@@ -274,35 +282,70 @@ struct FreeSurfaceBox <: AbstractGeometry
             Hm > 1.0e-6 ||
                 throw(ArgumentError("FreeSurfaceBox: spline overshoot produced non-positive thickness H=$Hm at x=$xm"))
         end
+        hf = if ale_smoothing === :linear
+            nothing
+        else
+            hfield = _solve_harmonic_box_field(Lx, xs, top_h, bot_h, spline_bc;
+                                               ny_h=ny_h, mode=ale_smoothing,
+                                               stiff_wall=ale_stiff_wall)
+            # Verify strictly positive dy/dT = 1 + D_T > 1e-6 everywhere on grid
+            for T_c in range(0.0, 1.0; length=max(2 * ny_h - 1, 9)),
+                S_c in range(0.0, 1.0; length=max(2 * n - 1, 9))
+                _, _, dT, _, _, _ = _harmonic_eval(hfield, S_c, T_c)
+                1.0 + dT > 1.0e-6 ||
+                    throw(ArgumentError("FreeSurfaceBox: harmonic ALE smoothing folded mesh " *
+                                        "(1 + dD/dT = $(1.0 + dT) <= 1e-6 at S=$S_c, T=$T_c); " *
+                                        "use ale_smoothing=:weighted_laplace with larger ale_stiff_wall"))
+            end
+            hfield
+        end
         st = _fs_compute_stamp(Lx, xs, top_h, bot_h, spline_bc)
-        return new(Lx, xs, top_h, top_m, bot_h, bot_m, spline_bc, unif, inv_dx, st)
+        if hf !== nothing
+            st = UInt64(hash(hf.stamp, st))
+        end
+        return new(Lx, xs, top_h, top_m, bot_h, bot_m, spline_bc, unif, inv_dx, hf, st)
     end
 end
 
 function FreeSurfaceBox(Lx::Real, xs::AbstractVector{<:Real},
                         top_h::AbstractVector{<:Real};
                         bot_h::AbstractVector{<:Real}=zeros(Float64, length(xs)),
-                        spline_bc::Symbol=:clamped)
+                        spline_bc::Symbol=:clamped,
+                        ale_smoothing::Symbol=:linear,
+                        ale_stiff_wall::Real=0.0,
+                        ny_h::Integer=17)
     return FreeSurfaceBox(Float64(Lx), Float64.(collect(xs)),
                           Float64.(collect(top_h)), Float64.(collect(bot_h)),
-                          spline_bc)
+                          spline_bc;
+                          ale_smoothing=ale_smoothing,
+                          ale_stiff_wall=Float64(ale_stiff_wall),
+                          ny_h=Int(ny_h))
 end
 
 function FreeSurfaceBox(Lx::Real, top_h::AbstractVector{<:Real};
                         bot_h::AbstractVector{<:Real}=zeros(Float64, length(top_h)),
-                        spline_bc::Symbol=:clamped)
+                        spline_bc::Symbol=:clamped,
+                        ale_smoothing::Symbol=:linear,
+                        ale_stiff_wall::Real=0.0,
+                        ny_h::Integer=17)
     n = length(top_h)
     n >= 2 || throw(ArgumentError("FreeSurfaceBox: top_h needs at least 2 entries (got $n)"))
     Lxf = Float64(Lx)
     xs = collect(range(0.0, Lxf; length=n))
     return FreeSurfaceBox(Lxf, xs, Float64.(collect(top_h)),
-                          Float64.(collect(bot_h)), spline_bc)
+                          Float64.(collect(bot_h)), spline_bc;
+                          ale_smoothing=ale_smoothing,
+                          ale_stiff_wall=Float64(ale_stiff_wall),
+                          ny_h=Int(ny_h))
 end
 
 function FreeSurfaceBox(; Lx::Real=1.0, nx::Integer=33,
                         top_fun::Union{Nothing,Function}=nothing,
                         bot_fun::Union{Nothing,Function}=nothing,
-                        spline_bc::Symbol=:clamped)
+                        spline_bc::Symbol=:clamped,
+                        ale_smoothing::Symbol=:linear,
+                        ale_stiff_wall::Real=0.0,
+                        ny_h::Integer=17)
     nx >= 2 || throw(ArgumentError("FreeSurfaceBox: nx must be >= 2 (got $nx)"))
     Lxf = Float64(Lx)
     xs = collect(range(0.0, Lxf; length=Int(nx)))
@@ -310,21 +353,32 @@ function FreeSurfaceBox(; Lx::Real=1.0, nx::Integer=33,
             Float64[Float64(top_fun(x)) for x in xs]
     bot_h = bot_fun === nothing ? zeros(Float64, Int(nx)) :
             Float64[Float64(bot_fun(x)) for x in xs]
-    return FreeSurfaceBox(Lxf, xs, top_h, bot_h, spline_bc)
+    return FreeSurfaceBox(Lxf, xs, top_h, bot_h, spline_bc;
+                          ale_smoothing=ale_smoothing,
+                          ale_stiff_wall=Float64(ale_stiff_wall),
+                          ny_h=Int(ny_h))
 end
 
 function FreeSurfaceBox(qt::Quadtree;
                         nx::Integer=max(33, 4 * qt.nx0 * (1 << qt.maxlevel) + 1),
                         top_fun::Union{Nothing,Function}=nothing,
                         bot_fun::Union{Nothing,Function}=nothing,
-                        spline_bc::Symbol=:clamped)
+                        spline_bc::Symbol=:clamped,
+                        ale_smoothing::Symbol=:linear,
+                        ale_stiff_wall::Real=0.0,
+                        ny_h::Integer=17)
     return FreeSurfaceBox(; Lx=qt.Lx, nx=nx, top_fun=top_fun,
-                          bot_fun=bot_fun, spline_bc=spline_bc)
+                          bot_fun=bot_fun, spline_bc=spline_bc,
+                          ale_smoothing=ale_smoothing,
+                          ale_stiff_wall=ale_stiff_wall, ny_h=ny_h)
 end
 
 Base.:(==)(a::FreeSurfaceBox, b::FreeSurfaceBox) =
     a.stamp == b.stamp && a.Lx == b.Lx && a.spline_bc === b.spline_bc &&
-    a.xs == b.xs && a.top_h == b.top_h && a.bot_h == b.bot_h
+    a.xs == b.xs && a.top_h == b.top_h && a.bot_h == b.bot_h &&
+    ((a.harmonic === nothing && b.harmonic === nothing) ||
+     (a.harmonic !== nothing && b.harmonic !== nothing &&
+      a.harmonic.stamp == b.harmonic.stamp))
 
 Base.hash(g::FreeSurfaceBox, h::UInt) = hash(g.stamp, h)
 
@@ -390,28 +444,47 @@ end
 
 @inline geometry_stamp(g::FreeSurfaceBox) = g.stamp
 
-@inline function logical_map(g::FreeSurfaceBox, S::Float64, T::Float64)
+function logical_map(g::FreeSurfaceBox, S::Float64, T::Float64)
     x = g.Lx * S
+    hf = g.harmonic
+    if hf !== nothing
+        d = _harmonic_eval(hf, S, T)[1]
+        return (x, T + d)
+    end
     h = _fs_spline_eval(g.xs, g.top_h, g.top_m, g.uniform, g.inv_dx, x)[1]
     b = _fs_spline_eval(g.xs, g.bot_h, g.bot_m, g.uniform, g.inv_dx, x)[1]
     return (x, b + T * (1.0 + h - b))
 end
 
-@inline function element_inverse(g::FreeSurfaceBox, lay, x::Float64, y::Float64)
+function element_inverse(g::FreeSurfaceBox, lay, x::Float64, y::Float64)
     S = x / g.Lx
     h = _fs_spline_eval(g.xs, g.top_h, g.top_m, g.uniform, g.inv_dx, x)[1]
     b = _fs_spline_eval(g.xs, g.bot_h, g.bot_m, g.uniform, g.inv_dx, x)[1]
     H = 1.0 + h - b
-    return (S, (y - b) / H)
+    T0 = (y - b) / H
+    hf = g.harmonic
+    if hf !== nothing
+        return (S, _harmonic_invert_box_T(hf, S, y, T0))
+    end
+    return (S, T0)
 end
 
-@inline function element_jacobian(g::FreeSurfaceBox, lay, lf::NTuple{3,Int},
+function element_jacobian(g::FreeSurfaceBox, lay, lf::NTuple{3,Int},
                                   xi::Float64, eta::Float64)
     S, T = global_logical(lay, lf, xi, eta)
-    x = g.Lx * S
     l = lf[1]
-    dx_dxi = g.Lx * (0.5 / leaf_nside_x(lay, l))
+    dS_dxi = 0.5 / leaf_nside_x(lay, l)
+    dx_dxi = g.Lx * dS_dxi
     dT_deta = 0.5 / leaf_nside_y(lay, l)
+    hf = g.harmonic
+    if hf !== nothing
+        _, dS, dT, _, _, _ = _harmonic_eval(hf, S, T)
+        a = dx_dxi
+        c = dS * dS_dxi
+        d = (1.0 + dT) * dT_deta
+        return ((a, 0.0, c, d), a * d)
+    end
+    x = g.Lx * S
     h, hp, _ = _fs_spline_eval(g.xs, g.top_h, g.top_m, g.uniform, g.inv_dx, x)
     b, bp, _ = _fs_spline_eval(g.xs, g.bot_h, g.bot_m, g.uniform, g.inv_dx, x)
     H = 1.0 + h - b
@@ -423,13 +496,22 @@ end
     return ((a, bb, c, d), a * d)
 end
 
-@inline function element_hessian(g::FreeSurfaceBox, lay, lf::NTuple{3,Int},
+function element_hessian(g::FreeSurfaceBox, lay, lf::NTuple{3,Int},
                                  xi::Float64, eta::Float64)
     S, T = global_logical(lay, lf, xi, eta)
-    x = g.Lx * S
     l = lf[1]
-    dx_dxi = g.Lx * (0.5 / leaf_nside_x(lay, l))
+    dS_dxi = 0.5 / leaf_nside_x(lay, l)
+    dx_dxi = g.Lx * dS_dxi
     dT_deta = 0.5 / leaf_nside_y(lay, l)
+    hf = g.harmonic
+    if hf !== nothing
+        _, _, _, dSS, dST, dTT = _harmonic_eval(hf, S, T)
+        y11 = dSS * dS_dxi * dS_dxi
+        y12 = dST * dS_dxi * dT_deta
+        y22 = dTT * dT_deta * dT_deta
+        return (0.0, 0.0, 0.0, y11, y12, y22)
+    end
+    x = g.Lx * S
     _, hp, hpp = _fs_spline_eval(g.xs, g.top_h, g.top_m, g.uniform, g.inv_dx, x)
     _, bp, bpp = _fs_spline_eval(g.xs, g.bot_h, g.bot_m, g.uniform, g.inv_dx, x)
     Hp = hp - bp
@@ -439,16 +521,29 @@ end
     return (0.0, 0.0, 0.0, y11, y12, 0.0)
 end
 
-@inline function height(g::FreeSurfaceBox, x::Float64, y::Float64)
+function height(g::FreeSurfaceBox, x::Float64, y::Float64)
     h = _fs_spline_eval(g.xs, g.top_h, g.top_m, g.uniform, g.inv_dx, x)[1]
     b = _fs_spline_eval(g.xs, g.bot_h, g.bot_m, g.uniform, g.inv_dx, x)[1]
-    return (y - b) / (1.0 + h - b)
+    T0 = (y - b) / (1.0 + h - b)
+    hf = g.harmonic
+    if hf !== nothing
+        return _harmonic_invert_box_T(hf, x / g.Lx, y, T0)
+    end
+    return T0
 end
 
 @inline depth(g::FreeSurfaceBox, x::Float64, y::Float64) =
     1.0 - height(g, x, y)
 
-@inline function grad_height(g::FreeSurfaceBox, x::Float64, y::Float64)
+function grad_height(g::FreeSurfaceBox, x::Float64, y::Float64)
+    hf = g.harmonic
+    if hf !== nothing
+        S = x / g.Lx
+        T = height(g, x, y)
+        _, dS, dT, _, _, _ = _harmonic_eval(hf, S, T)
+        inv_fy = 1.0 / (1.0 + dT)
+        return (-dS * inv_fy / g.Lx, inv_fy)
+    end
     h, hp, _ = _fs_spline_eval(g.xs, g.top_h, g.top_m, g.uniform, g.inv_dx, x)
     b, bp, _ = _fs_spline_eval(g.xs, g.bot_h, g.bot_m, g.uniform, g.inv_dx, x)
     H = 1.0 + h - b
@@ -457,7 +552,20 @@ end
     return ((-bp - T * Hp) / H, 1.0 / H)
 end
 
-@inline function height_laplacian(g::FreeSurfaceBox, x::Float64, y::Float64)
+function height_laplacian(g::FreeSurfaceBox, x::Float64, y::Float64)
+    hf = g.harmonic
+    if hf !== nothing
+        S = x / g.Lx
+        T = height(g, x, y)
+        _, dS, dT, dSS, dST, dTT = _harmonic_eval(hf, S, T)
+        inv_Lx = 1.0 / g.Lx
+        inv_fy = 1.0 / (1.0 + dT)
+        Tx = -dS * inv_Lx * inv_fy
+        Ty = inv_fy
+        Txx = -(dSS * inv_Lx * inv_Lx + 2.0 * dST * inv_Lx * Tx + dTT * Tx * Tx) * inv_fy
+        Tyy = -(dTT * Ty * Ty) * inv_fy
+        return Txx + Tyy
+    end
     h, hp, hpp = _fs_spline_eval(g.xs, g.top_h, g.top_m, g.uniform, g.inv_dx, x)
     b, bp, bpp = _fs_spline_eval(g.xs, g.bot_h, g.bot_m, g.uniform, g.inv_dx, x)
     H = 1.0 + h - b

@@ -6,7 +6,7 @@ docstrings by `julia --project=. scripts/check_api.jl --write` and verified by
 
 ## Stability tiers and compatibility
 
-All 378 historical exports remain exported across the `0.2.x` line
+All 384 historical exports remain exported across the `0.2.x` line
 so no existing caller breaks. Exports are partitioned into five explicit
 stability tiers in `QuaST.API_TIERS`, and 7 non-exported
 qualified-access bindings are listed in `QuaST.PUBLIC_QUALIFIED_SYMBOLS` and
@@ -22,7 +22,7 @@ semantic-versioning and 1-minor-release deprecation rules, and
 | Surface | Access | Count | Stability contract |
 |---|---|---:|---|
 | `:core` (Tier 1: Core) | `export` | 70 | Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` entry. |
-| `:geometry_physics` (Tier 2: Geometry and physics) | `export` | 192 | Stable in 0.2.x; geometry dispatch interface and physical constitutive closures. |
+| `:geometry_physics` (Tier 2: Geometry and physics) | `export` | 198 | Stable in 0.2.x; geometry dispatch interface and physical constitutive closures. |
 | `:advanced` (Tier 3: Advanced) | `export` | 71 | Supported for library extensions and verification; lower-level assembly, KOp, AMR and cache helpers. |
 | `:diagnostics_state` (Tier 4: Diagnostics and state) | `export` | 38 | Constants, caches and process-global diagnostic `Ref`s (read-only after calls; not thread-safe across concurrent solves). |
 | `:legacy_deprecated` (Tier 5: Legacy and deprecated) | `export` | 7 | Kept exported across 0.2.x for backward compatibility; deprecated names follow a 1-minor-release removal window. |
@@ -129,13 +129,14 @@ Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` ent
 | `wall_graded_tree` | function | Uniform tree at `base`, then geometric wall refinement: a leaf at distance `d` from the nearest wall is refined while its level is below `min(wall_level, base +`… |
 | `with_solver_context` | function | Execute `f()` with `ctx` bound as the active `SolverContext` for the current task (restoring any outer context on return or exception). |
 
-## Tier 2: Geometry and physics (`:geometry_physics`, 192 exports)
+## Tier 2: Geometry and physics (`:geometry_physics`, 198 exports)
 
 Stable in 0.2.x; geometry dispatch interface and physical constitutive closures.
 
 | Symbol | Kind | Summary |
 |---|---|---|
 | `AbstractGeometry` | type | A global map from the logical rectangle `[0,Lx] x [0,1]` to the physical domain, plus its derived metrics and boundary classification. |
+| `AbstractSurfaceProcess` | type | Abstract supertype for 1-D surface erosion/deposition models coupled into `advance_free_surface` and `run_semquad_simulation` via `surface_process` / `fs_surface_process`. |
 | `AffineBox` | type | Stage-0 validation geometry: the box under a general affine map |
 | `AxisymmetricShell` | type | 2-D axisymmetric spherical shell geometry in meridian coordinates `(x, y) = (R, z) = (r cos phi, r sin phi)` with radius `r in [R0, R1]` and latitude `phi in [phi_min, phi_max]`… |
 | `BoxFaceMetric` | type | The box face metric: `half` is the historical face factor `0.5*hy` on an x-face / `0.5*hx` on a y-face (GEOM_DESIGN E8), and `(nx,ny)`/`(tx,ty)` are the outward unit normal and… |
@@ -144,6 +145,8 @@ Stable in 0.2.x; geometry dispatch interface and physical constitutive closures.
 | `CompositeIsoState` | type | Diagnostics of one `comp_rule = :isostress` quadrature-point solve, returned by `composite_isostress_state`: |
 | `CurvedBox` | type | Stage-0 validation geometry: a smooth non-affine map with an analytic inverse and one curved side, |
 | `DGField` | type | Locally conservative Discontinuous Galerkin (`Q_p` GLL nodal) compositional field living on the leaves of a 2:1-balanced quadtree (`CartesianBox`, `CurvedBox`, `PolarAnnulus`… |
+| `FluvialPelagicProcess` | type | Coupled subaerial fluvial incision + marine pelagic sedimentation and diffusion surface process model (Whipple & Tucker 1999; Braun & Willett 2013): |
+| `FreeSurfaceAnnulus` | type | Production annular ALE free-surface geometry (`FreeSurfaceAnnulus <: AbstractGeometry`): a smoothly deformed 2-D polar annulus (bounded wedge `seam = :wall` or closed periodic… |
 | `FreeSurfaceBox` | type | Production ALE free-surface geometry: a smoothly deformed box mapping the logical rectangle `[0, 1]^2` onto |
 | `K_to_nd` | function | Convert absolute temperature `[K]` to nondimensional temperature `(T_K - T_surf) / dT`. |
 | `LogicalBoundary` | type | One logical side of the domain and its physical meaning: `side` is the logical side (`:xminus`, `:xplus`, `:yminus`, `:yplus`), `kind` its physical type (`:wall`, `:periodic`,… |
@@ -154,16 +157,19 @@ Stable in 0.2.x; geometry dispatch interface and physical constitutive closures.
 | `MaterialModel` | type | Multi-lithology composite material model coupling a vector of `MaterialSpec` entries to compositional fields (from a `TracerSwarm` or Eulerian composition fields). |
 | `MaterialSpec` | type | Independent physical and rheological specification for a single rock lithology or compositional unit (e.g. background mantle, oceanic crust, continental lithosphere, LLSVP pile). |
 | `Myr_to_nd` | function | Convert time in `[Myr]` to nondimensional thermal-diffusion time. |
+| `NonlinearHillslopeProcess` | type | Critical-slope nonlinear hillslope diffusion model (Roering, Kirchner & Dietrich 1999, *Water Resour. Res.* 35:853–870): |
 | `Pa_s_to_nd` | function | Convert viscosity in `[Pa s]` to nondimensional viscosity. |
 | `PolarAnnulus` | type | Stage 0.5a geometry: the 2-D polar annulus `R0 <= r <= R1`, `0 <= phi <= Φ`, a wedge of the plane with an inner and an outer circular wall and (for the wedge) two radial seam… |
 | `Tbar` | function | 1-D Cartesian steady conductive base temperature profile `(1 - z) + (H / 2) * z * (1 - z)` for internal heating rate `H` on `z in [0, 1]`. |
 | `ThermoTable` | type | Immutable 2-D `(T, P)` thermodynamic property lookup table in SI units (`T` in K, `P` in Pa, `rho` in kg/m^3, `alpha` in 1/K, `cp` in J/(kg K), `vp`/`vs` in m/s), loaded from… |
 | `TracerSwarm` | type | Lagrangian Particle-in-Cell (PIC) tracer swarm carrying `nfields >= 1` compositional fields and optional particle-borne history variables on a QuaST quadtree mesh (`CartesianBox`… |
+| `WaterLoadModel` | type | Hydrostatic ocean/water-column loading model on a free surface (Crameri et al. 2012; Rose et al. 2017): wherever surface elevation `h < y_sea`, the water column of depth `y_sea -`… |
 | `advance_dg_field!` | function | Advance the discontinuous Galerkin compositional field `dg` in place over time step `dt` using 3rd-order Shu–Osher SSP-RK3 with automatic CFL substepping (`dt_sub <= cfl * h_min`… |
-| `advance_free_surface` | function | Advance the free-surface elevation profile(s) of `g` over time step `dt` by solving the 1-D kinematic free-surface equation |
+| `advance_free_surface` | function | Advance the free-surface elevation profile(s) of `g` over time step `dt` by solving the 1-D kinematic free-surface equation along the top/outer (`top = true`) and/or bottom/inner… |
 | `advance_tracer_plastic_strain!` | function | Advance particle-borne accumulated plastic strain weakening `swarm.chi in [0, 1]` over one time step `dt` using an unconditionally stable backward-Euler ODE step at each… |
 | `advance_tracer_stress!` | function | Advance particle-borne deviatoric Maxwell stress `(swarm.txx, swarm.tyy, swarm.txy)` over one step `dt` by sampling the local physical strain rate and spin at each particle's… |
 | `advect_tracers!` | function | Advect all particles of `swarm` in physical coordinates `(x, y)` through the velocity field `(ux, uz)` on `sq` over time step `dt` using midpoint RK2 (`scheme = :rk2`, default)… |
+| `ale_mesh_velocity` | function | Compute the 2-D ALE mesh velocity `(u_mesh_x, u_mesh_z) = (x_new - x_old, y_new - y_old) / dt` at every global node of `sq` (built on `g_old`) as a free-surface geometry… |
 | `ale_mesh_velocity_z` | function | Compute the vertical ALE mesh velocity `u_mesh_z = (y_new - y_old) / dt` at every global node of `sq` (built on `g_old`) as the free-surface geometry deforms from `g_old` to… |
 | `basis_grad` | function | Physical gradient of the tensor-product basis function `(i,j)` at the quadrature point `(qx,qy)`. |
 | `boundaries` | function | The logical boundary registry, in `(:xminus, :xplus, :yminus, :yplus)` order. |

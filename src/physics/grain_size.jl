@@ -251,9 +251,11 @@ function _solve_semquad_scalar_cn(sq::SemQuad, qt::Quadtree,
                                   kappa::Float64=0.0,
                                   advection::Symbol=:galerkin,
                                   clamp_bounds::Union{Nothing,Tuple{Float64,Float64}}=nothing,
+                                  ux_mesh::Union{Nothing,Vector{Float64}}=nothing,
                                   uz_mesh::Union{Nothing,Vector{Float64}}=nothing)
+    ux_eff = ux_mesh === nothing ? ux : (ux .- ux_mesh)
     uz_eff = uz_mesh === nothing ? uz : (uz .- uz_mesh)
-    nu_ev = _comp_ev_field(sq, s_n, s_nm1, ux, uz_eff, dt_prev, ev, ev_cmax,
+    nu_ev = _comp_ev_field(sq, s_n, s_nm1, ux_eff, uz_eff, dt_prev, ev, ev_cmax,
                            kappa, firststep)
     g = sq.geom
     N = sq.N
@@ -281,7 +283,7 @@ function _solve_semquad_scalar_cn(sq::SemQuad, qt::Quadtree,
                 phi[k] = fd.phi_v[i, qx] * fd.phi_v[j, qy]
                 gx[k], gz[k] = basis_grad(lm, fd, qx, qy, i, j)
                 gid = ids[k]
-                uxq += ux[gid] * phi[k]
+                uxq += ux_eff[gid] * phi[k]
                 uzq += uz_eff[gid] * phi[k]
             end
             cK = w * k_eff
@@ -337,7 +339,8 @@ end
                              dt, dt_prev, firststep;
                              ev=0.5, ev_cmax=0.052, kappa=0.0,
                              advection=:galerkin, adv_scheme=:cn,
-                             react_method=:sdirk2, uz_mesh=nothing,
+                             react_method=:sdirk2, ux_mesh=nothing,
+                             uz_mesh=nothing,
                              work_rate=nothing, eta_fun=nothing) -> Vector{Float64}
 
 Advance the nodal microphysical grain-size field `d` over one time step `dt`
@@ -369,6 +372,7 @@ function solve_semquad_grain_size(sq::SemQuad, qt::Quadtree, pr::Params,
                                   advection::Symbol=:galerkin,
                                   adv_scheme::Symbol=:cn,
                                   react_method::Symbol=:sdirk2,
+                                  ux_mesh::Union{Nothing,Vector{Float64}}=nothing,
                                   uz_mesh::Union{Nothing,Vector{Float64}}=nothing,
                                   work_rate::Union{Nothing,Vector{Float64}}=nothing,
                                   eta_fun::Union{Nothing,Function}=nothing)
@@ -409,8 +413,9 @@ function solve_semquad_grain_size(sq::SemQuad, qt::Quadtree, pr::Params,
     has_transport = kappa > 0.0
     if !has_transport
         @inbounds for gid in 1:N
+            ux_g = ux_mesh === nothing ? ux[gid] : (ux[gid] - ux_mesh[gid])
             uz_g = uz_mesh === nothing ? uz[gid] : (uz[gid] - uz_mesh[gid])
-            if ux[gid] != 0.0 || uz_g != 0.0
+            if ux_g != 0.0 || uz_g != 0.0
                 has_transport = true
                 break
             end
@@ -432,7 +437,7 @@ function solve_semquad_grain_size(sq::SemQuad, qt::Quadtree, pr::Params,
                                      ev=ev, ev_cmax=ev_cmax, kappa=kappa,
                                      advection=advection,
                                      clamp_bounds=(log_lo, log_hi),
-                                     uz_mesh=uz_mesh)
+                                     ux_mesh=ux_mesh, uz_mesh=uz_mesh)
         else
             solve_semquad_composition_ev(sq, qt, s_half, s_prev, ux, uz,
                                          dt, dt_prev,
@@ -440,7 +445,7 @@ function solve_semquad_grain_size(sq::SemQuad, qt::Quadtree, pr::Params,
                                          ev=ev, ev_cmax=ev_cmax, kappa=kappa,
                                          advection=advection,
                                          clamp_bounds=(log_lo, log_hi),
-                                         uz_mesh=uz_mesh)
+                                         ux_mesh=ux_mesh, uz_mesh=uz_mesh)
         end
         d_adv = Vector{Float64}(undef, N)
         @inbounds for gid in 1:N

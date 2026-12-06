@@ -219,6 +219,27 @@ end
     return (r_c * cos(phi_c), r_c * sin(phi_c))
 end
 
+@inline function _wrap_clamp_particle(g::FreeSurfaceAnnulus, sq::SemQuad,
+                                      x::Float64, y::Float64)
+    phi = _fsa_phi_from_xy(g, x, y)
+    r = hypot(x, y)
+    rin = g.R0 + fs_bot_elevation(g, phi)
+    rout = g.R1 + fs_top_elevation(g, phi)
+    r_c = clamp(r, rin, rout)
+    if g.seam === :periodic
+        if r_c == r
+            return (x, y)
+        end
+        if r == 0.0
+            return (rin, 0.0)
+        end
+        sc = r_c / r
+        return (x * sc, y * sc)
+    end
+    sp, cp = sincos(phi)
+    return (r_c * cp, r_c * sp)
+end
+
 @inline function _wrap_clamp_particle(g::AbstractGeometry, sq::SemQuad,
                                       x::Float64, y::Float64)
     S, T = element_inverse(g, sq, x, y)

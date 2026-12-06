@@ -60,25 +60,34 @@ function _semquad_assemble_energy_block_mapped!(buf::SemQuadEnergyBuf,
     phases = cfg.phases
     k_fun = cfg.k_fun
     H_fun = cfg.H_fun
+    ux_mesh = cfg.ux_mesh
     uz_mesh = cfg.uz_mesh
     rho_cp_fun = cfg.rho_cp_fun
     alpha_rho_fun = cfg.alpha_rho_fun
     var_k = k_fun !== nothing
     var_H = H_fun !== nothing
-    has_ale = uz_mesh !== nothing
+    has_ale_x = ux_mesh !== nothing
+    has_ale_z = uz_mesh !== nothing
+    has_ale = has_ale_x || has_ale_z
     has_rcp_fun = rho_cp_fun !== nothing
     has_ar_fun = alpha_rho_fun !== nothing
-    # On `FreeSurfaceBox`, the top/bottom walls are piecewise C^2 cubic splines
-    # whose second derivatives have kinks at spline knots; integrating the weak
-    # form `-int k grad(phi) . grad(Tbar)` instead of strong `lap(Tbar)` eliminates
-    # quadrature mismatch and guarantees exact discrete GCL (`T = const` to 1e-14).
-    weak_base = var_k || (g isa FreeSurfaceBox)
+    # On `FreeSurfaceBox` / `FreeSurfaceAnnulus`, the top/bottom walls are piecewise
+    # C^2 cubic splines whose second derivatives have kinks at spline knots; integrating
+    # the weak form `-int k grad(phi) . grad(Tbar)` instead of strong `lap(Tbar)`
+    # eliminates quadrature mismatch and guarantees exact discrete GCL (`T = const` to 1e-14).
+    weak_base = var_k || _geom_weak_base(g)
+    # On `FreeSurfaceAnnulus`, `Tbar(r_eff)` is logarithmic (non-polynomial in S),
+    # so discretizing `grad(Tbar)` from the nodal Q_p interpolant `Tbar_h` makes
+    # `grad(theta_h + Tbar_h) == 0` identically for any constant `T = const`,
+    # giving exact machine-precision discrete GCL (`< 1e-14`) even on coarse meshes.
+    nodal_weak_base = weak_base && (g isa FreeSurfaceAnnulus)
     k_takes_T = var_k && applicable(k_fun, 0.0, 0.0, 0.0)
     H_base_map = pr.refstate === nothing ? pr.H : 0.0
     lcoef = semquad_latent_coefficients(pr, phases)
     latent_active = semquad_latent_active(pr, phases)
     n = sq.p + 1
     nv = n * n
+    tb_loc = nodal_weak_base ? Vector{Float64}(undef, nv) : Float64[]
     IM = buf.IM; JM = buf.JM; VM = buf.VM
     IK = buf.IK; JK = buf.JK; VK = buf.VK
     IC = buf.IC; JC = buf.JC; VC = buf.VC
@@ -95,6 +104,12 @@ function _semquad_assemble_energy_block_mapped!(buf::SemQuadEnergyBuf,
         lf = leafvec[ileaf]
         ids = sq.elem[lf]
         lm = leaf_metric(g, sq, lf, fd)
+        if nodal_weak_base
+            @inbounds for k in 1:nv
+                cx_k, cy_k = sq.coords[ids[k]]
+                tb_loc[k] = semquad_base_T(pr, g, cx_k, cy_k)
+            end
+        end
         nu_ev = ev_field !== nothing ? ev_field[ileaf] :
                 (ev > 0.0 ?
                  semquad_ev_nu(g, sq, pr, theta, theta_prev, ux, uz, dt, lf, evg;
@@ -105,18 +120,22 @@ function _semquad_assemble_energy_block_mapped!(buf::SemQuadEnergyBuf,
             x, y = quad_point(lm, sq, lf, fd, qx, qy)
             w = quad_measure(lm, fd, qx, qy)
             h = height(g, x, y)
-            uxq = 0.0; uzq = 0.0; uzmq = 0.0
+            uxq = 0.0; uzq = 0.0; uxmq = 0.0; uzmq = 0.0
             for j in 1:n, i in 1:n
                 k = (j - 1) * n + i
                 phi[k] = fd.phi_v[i, qx] * fd.phi_v[j, qy]
                 gx[k], gz[k] = basis_grad(lm, fd, qx, qy, i, j)
                 uxq += ux[ids[k]] * phi[k]
                 uzq += uz[ids[k]] * phi[k]
-                if has_ale
+                if has_ale_x
+                    uxmq += (ux_mesh::Vector{Float64})[ids[k]] * phi[k]
+                end
+                if has_ale_z
                     uzmq += (uz_mesh::Vector{Float64})[ids[k]] * phi[k]
                 end
             end
-            uz_adv = has_ale ? (uzq - uzmq) : uzq
+            ux_adv = has_ale_x ? (uxq - uxmq) : uxq
+            uz_adv = has_ale_z ? (uzq - uzmq) : uzq
             rho = (rho_ref === nothing ? 1.0 : rho_ref(h))::Float64
             Tq = 0.0
             if rho_heating || rho_cp || (heating_adiabatic && pr.Di > 0.0) ||
@@ -150,7 +169,7 @@ function _semquad_assemble_energy_block_mapped!(buf::SemQuadEnergyBuf,
             # so `T = const` satisfies the exact discrete GCL, while physical
             # latent/adiabatic terms retain the material velocity `u`.
             ugh = upward_velocity(g, x, y, uxq, uzq)
-            ugh_adv = has_ale ? upward_velocity(g, x, y, uxq, uz_adv) : ugh
+            ugh_adv = has_ale ? upward_velocity(g, x, y, ux_adv, uz_adv) : ugh
             lat_cp = 0.0
             lat_src = 0.0
             if latent_active
@@ -176,7 +195,17 @@ function _semquad_assemble_energy_block_mapped!(buf::SemQuadEnergyBuf,
                                         "the phase transitions"))
                 end
             end
-            src = -rho * ugh_adv * semquad_base_gradient(pr, g, x, y) + lat_src
+            dTb_x = 0.0; dTb_y = 0.0
+            if nodal_weak_base
+                @inbounds for k in 1:nv
+                    tbk = tb_loc[k]
+                    dTb_x += tbk * gx[k]
+                    dTb_y += tbk * gz[k]
+                end
+                src = -rho * (ux_adv * dTb_x + uz_adv * dTb_y) + lat_src
+            else
+                src = -rho * ugh_adv * semquad_base_gradient(pr, g, x, y) + lat_src
+            end
             if weak_base
                 H_eff = var_H ? (H_fun::Function)(x, y)::Float64 :
                         pr.H * heating_scale
@@ -245,10 +274,15 @@ function _semquad_assemble_energy_block_mapped!(buf::SemQuadEnergyBuf,
             cK = w * (k_q + nu_ev)
             ws = w * src
             if weak_base
-                dTbar_dh = semquad_base_gradient(pr, g, x, y)
-                ghx, ghy = grad_height(g, x, y)
-                wk_gx = -w * k_q * dTbar_dh * ghx
-                wk_gy = -w * k_q * dTbar_dh * ghy
+                if nodal_weak_base
+                    wk_gx = -w * k_q * dTb_x
+                    wk_gy = -w * k_q * dTb_y
+                else
+                    dTbar_dh = semquad_base_gradient(pr, g, x, y)
+                    ghx, ghy = grad_height(g, x, y)
+                    wk_gx = -w * k_q * dTbar_dh * ghx
+                    wk_gy = -w * k_q * dTbar_dh * ghy
+                end
                 for k in 1:nv
                     F[ids[k]] += ws * phi[k] + wk_gx * gx[k] + wk_gy * gz[k]
                 end
@@ -261,7 +295,7 @@ function _semquad_assemble_energy_block_mapped!(buf::SemQuadEnergyBuf,
                 pl = phi[l]
                 xl = gx[l]
                 zl = gz[l]
-                cx = uxq * xl + uz_adv * zl
+                cx = ux_adv * xl + uz_adv * zl
                 @simd for k in 1:nv
                     pk = phi[k]
                     ck = cM * pk

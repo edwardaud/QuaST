@@ -88,7 +88,9 @@ include("core/geometry_metrics.jl")
 include("core/geometry_measures.jl")
 include("core/geometry_topology.jl")
 include("core/geometry_polar_annulus.jl")
+include("core/ale_harmonic.jl")
 include("core/geometry_free_surface.jl")
+include("core/geometry_free_surface_annulus.jl")
 include("core/geometry_axisymmetric_shell.jl")
 include("core/wall_strip.jl")
 # Stage 0.5b1: the geometry-dependent conductive base state.  It adds methods to
@@ -275,8 +277,11 @@ export run_semquad_simulation, Params, PhaseTransition, TosiLaw,
 # Tier 2 (:geometry_physics) — geometry abstraction, metrics/measures, base
 # states, EOS, rheology, phases, plasticity, weakening, and Maxwell closures.
 export AbstractGeometry, CartesianBox, AffineBox, CurvedBox, PolarAnnulus,
-       AxisymmetricShell, FreeSurfaceBox, fs_top_elevation, fs_bot_elevation, fs_mean_elevation,
-       advance_free_surface, ale_mesh_velocity_z,
+       AxisymmetricShell, FreeSurfaceBox, FreeSurfaceAnnulus,
+       fs_top_elevation, fs_bot_elevation, fs_mean_elevation,
+       advance_free_surface, ale_mesh_velocity, ale_mesh_velocity_z,
+       AbstractSurfaceProcess, NonlinearHillslopeProcess, FluvialPelagicProcess,
+       WaterLoadModel,
        LogicalBoundary, BoxLeafMetric, MappedLeafMetric, BoxFaceMetric,
        MappedFaceMetric, boundaries, geometry_name, geometry_identity,
        geometry_stamp, logical_map, element_map, element_inverse,
@@ -430,8 +435,11 @@ const API_TIERS = (
     ),
     geometry_physics = (
         :AbstractGeometry, :CartesianBox, :AffineBox, :CurvedBox,
-        :PolarAnnulus, :AxisymmetricShell, :FreeSurfaceBox, :fs_top_elevation, :fs_bot_elevation,
-        :fs_mean_elevation, :advance_free_surface, :ale_mesh_velocity_z,
+        :PolarAnnulus, :AxisymmetricShell, :FreeSurfaceBox, :FreeSurfaceAnnulus,
+        :fs_top_elevation, :fs_bot_elevation, :fs_mean_elevation,
+        :advance_free_surface, :ale_mesh_velocity, :ale_mesh_velocity_z,
+        :AbstractSurfaceProcess, :NonlinearHillslopeProcess, :FluvialPelagicProcess,
+        :WaterLoadModel,
         :LogicalBoundary, :BoxLeafMetric, :MappedLeafMetric,
         :BoxFaceMetric, :MappedFaceMetric, :boundaries, :geometry_name,
         :geometry_identity, :geometry_stamp, :logical_map, :element_map,

@@ -1014,7 +1014,7 @@ function export_vtp_surface(path::AbstractString, sq::SemQuad,
             push!(seen, gid)
             push!(gids, gid)
             xw, yw = sq.coords[gid]
-            sv = if g isa PolarAnnulus
+            sv = if g isa PolarAnnulus || g isa FreeSurfaceAnnulus
                 phi = atan(yw, xw)
                 phi < 0.0 && (phi += 2.0 * pi)
                 phi

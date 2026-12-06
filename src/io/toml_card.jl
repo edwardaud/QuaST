@@ -30,7 +30,8 @@ const _TOML_META_KEYS = Set(["name", "description", "schema_version"])
 const _TOML_GEOM_KEYS = Set([
     "type", "Lx", "A", "b", "a", "R0", "R1", "Phi", "seam",
     "phi_min", "phi_max",
-    "xs", "top_h", "bot_h", "nx", "spline_bc",
+    "xs", "phis", "top_h", "bot_h", "nx", "nphi", "spline_bc",
+    "ale_smoothing", "ale_stiff_wall",
 ])
 const _TOML_MESH_KEYS = Set(["p", "pressure", "maxlevel", "cells_x", "cells_y", "uniform_level", "seam"])
 const _TOML_SCALES_KEYS = Set([
@@ -99,7 +100,7 @@ const _TOML_MATERIAL_SPEC_KEYS = Set([
 
 const _TOML_FREE_SURFACE_KEYS = Set([
     "fs_theta", "fs_gamma_top", "fs_gamma_bot", "fs_kappa_surf",
-    "fs_top", "fs_bot", "fs_scheme",
+    "fs_top", "fs_bot", "fs_scheme", "fs_ale_smoothing", "fs_ale_stiff_wall",
 ])
 
 const _TOML_DRIVER_KEYS = Set([
@@ -159,7 +160,7 @@ const _TOML_SYMBOL_KEYS = Set([
     "nu_undefined", "annulus_ic", "restart_physics", "grain_adv_scheme",
     "symmetry", "transfer_mode", "amr_indicator", "amr_policy", "hotspot_mode",
     "placement", "tracer_scheme", "tracer_projection",
-    "fs_scheme",
+    "fs_scheme", "fs_ale_smoothing", "ale_smoothing",
     "eta_averaging", "k_averaging", "G_averaging", "H_averaging", "B_averaging",
     "table_interp", "table_format",
 ])
@@ -211,14 +212,14 @@ function _toml_parse_geometry(tbl)
     _toml_check_keys(tbl, _TOML_GEOM_KEYS, "geometry")
     gtype = String(get(tbl, "type", "CartesianBox"))
     if gtype == "CartesianBox"
-        for bad in ("A", "b", "a", "R0", "R1", "Phi", "seam", "phi_min", "phi_max", "xs", "top_h", "bot_h", "nx", "spline_bc")
+        for bad in ("A", "b", "a", "R0", "R1", "Phi", "seam", "phi_min", "phi_max", "xs", "phis", "top_h", "bot_h", "nx", "nphi", "spline_bc", "ale_smoothing", "ale_stiff_wall")
             haskey(tbl, bad) && throw(ArgumentError(
                 "geometry key \"$bad\" is not valid for CartesianBox"))
         end
         Lx = _toml_as_float(get(tbl, "Lx", 1.0), "geometry.Lx")
         return CartesianBox(Lx)
     elseif gtype == "AffineBox"
-        for bad in ("a", "R0", "R1", "Phi", "seam", "phi_min", "phi_max", "xs", "top_h", "bot_h", "nx", "spline_bc")
+        for bad in ("a", "R0", "R1", "Phi", "seam", "phi_min", "phi_max", "xs", "phis", "top_h", "bot_h", "nx", "nphi", "spline_bc", "ale_smoothing", "ale_stiff_wall")
             haskey(tbl, bad) && throw(ArgumentError(
                 "geometry key \"$bad\" is not valid for AffineBox"))
         end
@@ -233,7 +234,7 @@ function _toml_parse_geometry(tbl)
         Lx = _toml_as_float(get(tbl, "Lx", 1.0), "geometry.Lx")
         return AffineBox(A, b, Lx)
     elseif gtype == "CurvedBox"
-        for bad in ("A", "b", "R0", "R1", "Phi", "seam", "phi_min", "phi_max", "xs", "top_h", "bot_h", "nx", "spline_bc")
+        for bad in ("A", "b", "R0", "R1", "Phi", "seam", "phi_min", "phi_max", "xs", "phis", "top_h", "bot_h", "nx", "nphi", "spline_bc", "ale_smoothing", "ale_stiff_wall")
             haskey(tbl, bad) && throw(ArgumentError(
                 "geometry key \"$bad\" is not valid for CurvedBox"))
         end
@@ -241,7 +242,7 @@ function _toml_parse_geometry(tbl)
         Lx = _toml_as_float(get(tbl, "Lx", 1.0), "geometry.Lx")
         return CurvedBox(a, Lx)
     elseif gtype == "PolarAnnulus"
-        for bad in ("Lx", "A", "b", "a", "phi_min", "phi_max", "xs", "top_h", "bot_h", "nx", "spline_bc")
+        for bad in ("Lx", "A", "b", "a", "phi_min", "phi_max", "xs", "phis", "top_h", "bot_h", "nx", "nphi", "spline_bc", "ale_smoothing", "ale_stiff_wall")
             haskey(tbl, bad) && throw(ArgumentError(
                 "geometry key \"$bad\" is not valid for PolarAnnulus"))
         end
@@ -251,7 +252,7 @@ function _toml_parse_geometry(tbl)
         seam = _toml_as_symbol(get(tbl, "seam", "wall"), "geometry.seam")
         return PolarAnnulus(R0, R1, Phi; seam=seam)
     elseif gtype == "AxisymmetricShell"
-        for bad in ("Lx", "A", "b", "a", "Phi", "seam", "xs", "top_h", "bot_h", "nx", "spline_bc")
+        for bad in ("Lx", "A", "b", "a", "Phi", "seam", "xs", "phis", "top_h", "bot_h", "nx", "nphi", "spline_bc", "ale_smoothing", "ale_stiff_wall")
             haskey(tbl, bad) && throw(ArgumentError(
                 "geometry key \"$bad\" is not valid for AxisymmetricShell"))
         end
@@ -261,12 +262,14 @@ function _toml_parse_geometry(tbl)
         phi_max = _toml_as_float(get(tbl, "phi_max", 0.5 * pi), "geometry.phi_max")
         return AxisymmetricShell(R0, R1; phi_min=phi_min, phi_max=phi_max)
     elseif gtype == "FreeSurfaceBox"
-        for bad in ("A", "b", "a", "R0", "R1", "Phi", "seam", "phi_min", "phi_max")
+        for bad in ("A", "b", "a", "R0", "R1", "Phi", "seam", "phi_min", "phi_max", "phis", "nphi")
             haskey(tbl, bad) && throw(ArgumentError(
                 "geometry key \"$bad\" is not valid for FreeSurfaceBox"))
         end
         Lx = _toml_as_float(get(tbl, "Lx", 1.0), "geometry.Lx")
         sbc = _toml_as_symbol(get(tbl, "spline_bc", "clamped"), "geometry.spline_bc")
+        ale_sm = _toml_as_symbol(get(tbl, "ale_smoothing", "linear"), "geometry.ale_smoothing")
+        ale_sw = _toml_as_float(get(tbl, "ale_stiff_wall", 0.0), "geometry.ale_stiff_wall")
         if haskey(tbl, "top_h")
             th_raw = tbl["top_h"]
             th_raw isa AbstractVector || throw(ArgumentError("geometry.top_h must be a numeric array"))
@@ -282,21 +285,66 @@ function _toml_parse_geometry(tbl)
                 xs_raw = tbl["xs"]
                 xs_raw isa AbstractVector || throw(ArgumentError("geometry.xs must be a numeric array"))
                 xs = Float64[_toml_as_float(v, "geometry.xs") for v in xs_raw]
-                return FreeSurfaceBox(Lx, xs, th; bot_h=bh, spline_bc=sbc)
+                return FreeSurfaceBox(Lx, xs, th; bot_h=bh, spline_bc=sbc,
+                                      ale_smoothing=ale_sm, ale_stiff_wall=ale_sw)
             end
-            return FreeSurfaceBox(Lx, th; bot_h=bh, spline_bc=sbc)
+            return FreeSurfaceBox(Lx, th; bot_h=bh, spline_bc=sbc,
+                                  ale_smoothing=ale_sm, ale_stiff_wall=ale_sw)
         else
             nx = _toml_as_int(get(tbl, "nx", 33), "geometry.nx")
-            return FreeSurfaceBox(; Lx=Lx, nx=nx, spline_bc=sbc)
+            return FreeSurfaceBox(; Lx=Lx, nx=nx, spline_bc=sbc,
+                                  ale_smoothing=ale_sm, ale_stiff_wall=ale_sw)
+        end
+    elseif gtype == "FreeSurfaceAnnulus"
+        for bad in ("Lx", "A", "b", "a", "phi_min", "phi_max", "xs", "nx")
+            haskey(tbl, bad) && throw(ArgumentError(
+                "geometry key \"$bad\" is not valid for FreeSurfaceAnnulus"))
+        end
+        R0 = _toml_as_float(get(tbl, "R0", 1.22), "geometry.R0")
+        R1 = _toml_as_float(get(tbl, "R1", 2.22), "geometry.R1")
+        Phi = _toml_as_float(get(tbl, "Phi", 2.0 * pi), "geometry.Phi")
+        seam = _toml_as_symbol(get(tbl, "seam", abs(Phi - 2.0 * pi) <= 1.0e-12 ? "periodic" : "wall"),
+                               "geometry.seam")
+        sbc = _toml_as_symbol(get(tbl, "spline_bc", seam === :periodic ? "periodic" : "clamped"),
+                              "geometry.spline_bc")
+        ale_sm = _toml_as_symbol(get(tbl, "ale_smoothing", "linear"), "geometry.ale_smoothing")
+        ale_sw = _toml_as_float(get(tbl, "ale_stiff_wall", 0.0), "geometry.ale_stiff_wall")
+        if haskey(tbl, "top_h")
+            th_raw = tbl["top_h"]
+            th_raw isa AbstractVector || throw(ArgumentError("geometry.top_h must be a numeric array"))
+            th = Float64[_toml_as_float(v, "geometry.top_h") for v in th_raw]
+            bh = if haskey(tbl, "bot_h")
+                bh_raw = tbl["bot_h"]
+                bh_raw isa AbstractVector || throw(ArgumentError("geometry.bot_h must be a numeric array"))
+                Float64[_toml_as_float(v, "geometry.bot_h") for v in bh_raw]
+            else
+                zeros(Float64, length(th))
+            end
+            if haskey(tbl, "phis")
+                ph_raw = tbl["phis"]
+                ph_raw isa AbstractVector || throw(ArgumentError("geometry.phis must be a numeric array"))
+                phis = Float64[_toml_as_float(v, "geometry.phis") for v in ph_raw]
+                return FreeSurfaceAnnulus(R0, R1, Phi, phis, th; bot_h=bh,
+                                          seam=seam, spline_bc=sbc,
+                                          ale_smoothing=ale_sm, ale_stiff_wall=ale_sw)
+            end
+            return FreeSurfaceAnnulus(R0, R1, Phi, th; bot_h=bh,
+                                      seam=seam, spline_bc=sbc,
+                                      ale_smoothing=ale_sm, ale_stiff_wall=ale_sw)
+        else
+            nphi = _toml_as_int(get(tbl, "nphi", 65), "geometry.nphi")
+            return FreeSurfaceAnnulus(; R0=R0, R1=R1, Phi=Phi, nphi=nphi,
+                                      seam=seam, spline_bc=sbc,
+                                      ale_smoothing=ale_sm, ale_stiff_wall=ale_sw)
         end
     else
         throw(ArgumentError(
-            "unknown geometry.type \"$gtype\" (expected CartesianBox, AffineBox, CurvedBox, PolarAnnulus, AxisymmetricShell, or FreeSurfaceBox)"))
+            "unknown geometry.type \"$gtype\" (expected CartesianBox, AffineBox, CurvedBox, PolarAnnulus, AxisymmetricShell, FreeSurfaceBox, or FreeSurfaceAnnulus)"))
     end
 end
 
 function _toml_parse_mesh(tbl, geom::AbstractGeometry)
-    default_seam = (geom isa PolarAnnulus && geom.seam === :periodic) ? :periodic : :none
+    default_seam = _geom_periodic(geom) ? :periodic : :none
     if tbl === nothing
         return (p=2, pressure=:continuous, maxlevel=4, cells_x=1, cells_y=1,
                 uniform_level=0, seam=default_seam)
@@ -705,7 +753,7 @@ and [`SemQuad`](@ref) space described by a parsed TOML card.
 function make_card_mesh(card)
     m = card.mesh
     g = card.geom
-    qt = if g isa PolarAnnulus || g isa AxisymmetricShell
+    qt = if g isa PolarAnnulus || g isa AxisymmetricShell || g isa FreeSurfaceAnnulus
         Quadtree(m.maxlevel; Lx=m.cells_x / m.cells_y,
                  cells_x=m.cells_x, cells_y=m.cells_y, seam=m.seam)
     else
@@ -821,6 +869,23 @@ function save_toml_card(path::AbstractString, pr::Params;
         gd["top_h"] = copy(geom.top_h)
         gd["bot_h"] = copy(geom.bot_h)
         gd["spline_bc"] = String(geom.spline_bc)
+        if geom.harmonic !== nothing
+            gd["ale_smoothing"] = String(geom.harmonic.mode)
+            gd["ale_stiff_wall"] = geom.harmonic.stiff_wall
+        end
+    elseif geom isa FreeSurfaceAnnulus
+        gd["R0"] = geom.R0
+        gd["R1"] = geom.R1
+        gd["Phi"] = geom.Φ
+        gd["seam"] = String(geom.seam)
+        gd["phis"] = copy(geom.phis)
+        gd["top_h"] = copy(geom.top_h)
+        gd["bot_h"] = copy(geom.bot_h)
+        gd["spline_bc"] = String(geom.spline_bc)
+        if geom.harmonic !== nothing
+            gd["ale_smoothing"] = String(geom.harmonic.mode)
+            gd["ale_stiff_wall"] = geom.harmonic.stiff_wall
+        end
     else
         throw(ArgumentError("save_toml_card: unsupported geometry type $(typeof(geom))"))
     end

@@ -288,8 +288,8 @@ end
 # single-gradient convention (it is the mapped twin of the box body and is used
 # only by the box-in-height validation geometries), so the annulus dispatches to
 # this method.
-function _semquad_nu_walls_mapped(g::Union{PolarAnnulus,AxisymmetricShell}, sq::SemQuad,
-                                  qt::Quadtree, theta::Vector{Float64},
+function _semquad_nu_walls_mapped(g::Union{PolarAnnulus,AxisymmetricShell,FreeSurfaceAnnulus},
+                                  sq::SemQuad, qt::Quadtree, theta::Vector{Float64},
                                   pr::Params)
     sideb, sidet = nu_wall_sides(g)
     bot_ref, top_ref = semquad_base_wall_refs(pr, g)
@@ -303,9 +303,10 @@ function _semquad_nu_walls_mapped(g::Union{PolarAnnulus,AxisymmetricShell}, sq::
                             "-dTbar/dr > 0 at both radii (the per-wall " *
                             "Q_ref(r_wall) normalisation of ANNULUS_REFS " *
                             "§6.5)."))
-    if pr.k_fun !== nothing
-        st, wt = _semquad_wall_flux_k(g, sq, theta, sidet, pr, pr.k_fun)
-        sb, wb = _semquad_wall_flux_k(g, sq, theta, sideb, pr, pr.k_fun)
+    if pr.k_fun !== nothing || _geom_weak_base(g)
+        kf = pr.k_fun === nothing ? ((x, y) -> 1.0) : pr.k_fun
+        st, wt = _semquad_wall_flux_k(g, sq, theta, sidet, pr, kf)
+        sb, wb = _semquad_wall_flux_k(g, sq, theta, sideb, pr, kf)
         return (-st / wt) / top_ref, (sb / wb) / bot_ref
     end
     st, wt = _semquad_wall_flux(g, sq, theta, sidet)

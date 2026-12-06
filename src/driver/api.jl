@@ -312,6 +312,9 @@ function run_semquad_simulation(qt::Quadtree, pr::Params,
                                 annulus_seam::Symbol=:wall,
                                 axisym_phi_min::Real=-0.5 * pi,
                                 axisym_phi_max::Real=0.5 * pi,
+                                fs_load_top::Union{Nothing,WaterLoadModel,Function}=nothing,
+                                fs_load_bot::Union{Nothing,WaterLoadModel,Function}=nothing,
+                                fs_surface_process::Union{Nothing,AbstractSurfaceProcess}=nothing,
                                 context::Union{Nothing,SolverContext}=nothing,
                                 kwargs...)
     # The knob is resolved before the implementation body, which is dispatched
@@ -322,12 +325,16 @@ function run_semquad_simulation(qt::Quadtree, pr::Params,
     # design uses for the mapped kernels.
     g = _resolve_run_geometry(geom, annulus_R0, annulus_R1, annulus_Phi,
                               annulus_seam, axisym_phi_min, axisym_phi_max)
+    fs_hooks = (fs_load_top === nothing && fs_load_bot === nothing &&
+                fs_surface_process === nothing) ?
+               _NO_FS_HOOKS :
+               _FSRunHooks(fs_load_top, fs_load_bot, fs_surface_process)
     if context !== nothing
         return with_solver_context(context) do
-            _run_semquad_simulation(qt, pr, theta0, g; kwargs...)
+            _run_semquad_simulation(qt, pr, theta0, g; fs_hooks=fs_hooks, kwargs...)
         end
     end
-    return _run_semquad_simulation(qt, pr, theta0, g; kwargs...)
+    return _run_semquad_simulation(qt, pr, theta0, g; fs_hooks=fs_hooks, kwargs...)
 end
 
 # Resolve the `geom` card knob: an `AbstractGeometry` passes through; `:annulus`

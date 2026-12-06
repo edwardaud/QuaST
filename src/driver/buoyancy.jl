@@ -31,6 +31,10 @@
 @inline _buoyancy_up_dir(g::AbstractGeometry, x::Float64, y::Float64) =
     grad_height(g, x, y)
 @inline _buoyancy_up_dir(::FreeSurfaceBox, x::Float64, y::Float64) = (0.0, 1.0)
+@inline function _buoyancy_up_dir(::FreeSurfaceAnnulus, x::Float64, y::Float64)
+    inv_r = 1.0 / max(hypot(x, y), 1.0e-30)
+    return (x * inv_r, y * inv_r)
+end
 
 function _semquad_buoyancy_load(pr::Params, geom::G, Tfun::F,
                                 phases::Vector{PhaseTransition};

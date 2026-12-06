@@ -1195,7 +1195,7 @@ end
     solve_semquad_composition_ev(sq, qt, C_n, C_nm1, ux, uz, dt, dt_prev,
                                  firststep; ev=0.5, ev_cmax=0.052, kappa=0.0,
                                  advection=:galerkin, clamp_bounds=(0.0, 1.0),
-                                 uz_mesh=nothing) -> Vector{Float64}
+                                 ux_mesh=nothing, uz_mesh=nothing) -> Vector{Float64}
 
 Advance a continuous `SemQuad` compositional field `C` over one implicit BDF2
 (or backward-Euler when `firststep = true`) step solving
@@ -1218,6 +1218,7 @@ function solve_semquad_composition_ev(sq::SemQuad, qt::Quadtree,
                                       kappa::Float64=0.0,
                                       advection::Symbol=:galerkin,
                                       clamp_bounds::Union{Nothing,Tuple{Real,Real}}=(0.0, 1.0),
+                                      ux_mesh::Union{Nothing,Vector{Float64}}=nothing,
                                       uz_mesh::Union{Nothing,Vector{Float64}}=nothing)
     advection in (:galerkin, :skew, :conservative) ||
         throw(ArgumentError("advection must be :galerkin, :skew, or :conservative (got :$advection)"))
@@ -1225,8 +1226,9 @@ function solve_semquad_composition_ev(sq::SemQuad, qt::Quadtree,
         throw(ArgumentError("dt must be finite and > 0 (got $dt)"))
     isfinite(kappa) && kappa >= 0.0 ||
         throw(ArgumentError("kappa must be finite and >= 0 (got $kappa)"))
+    ux_eff = ux_mesh === nothing ? ux : (ux .- ux_mesh)
     uz_eff = uz_mesh === nothing ? uz : (uz .- uz_mesh)
-    nu_ev = _comp_ev_field(sq, C_n, C_nm1, ux, uz_eff, dt_prev, ev, ev_cmax,
+    nu_ev = _comp_ev_field(sq, C_n, C_nm1, ux_eff, uz_eff, dt_prev, ev, ev_cmax,
                            kappa, firststep)
 
     g = sq.geom
@@ -1256,7 +1258,7 @@ function solve_semquad_composition_ev(sq::SemQuad, qt::Quadtree,
                 phi[k] = fd.phi_v[i, qx] * fd.phi_v[j, qy]
                 gx[k], gz[k] = basis_grad(lm, fd, qx, qy, i, j)
                 gid = ids[k]
-                uxq += ux[gid] * phi[k]
+                uxq += ux_eff[gid] * phi[k]
                 uzq += uz_eff[gid] * phi[k]
             end
             cK = w * k_eff

@@ -65,7 +65,9 @@
 `ln(R1/R0) > 0` (the `|ln f|`), evaluated from
 the geometry's two radii.
 """
-@inline _annulus_ln_ratio(g::PolarAnnulus) = log(g.R1 / g.R0)
+const _AnnulusGeom = Union{PolarAnnulus,FreeSurfaceAnnulus}
+
+@inline _annulus_ln_ratio(g::_AnnulusGeom) = log(g.R1 / g.R0)
 
 """
     _annulus_Tbar(pr, g, r) -> Float64
@@ -74,7 +76,7 @@ Radial conduction base state at radius `r`; `H = 0` gives
 `ln(R1/r)/ln(R1/R0)`, and the H-inclusive form is the solution of
 `T'' + T'/r = -H` with `T(R0) = 1`, `T(R1) = 0` (see the section header).
 """
-@inline function _annulus_Tbar(pr::Params, g::PolarAnnulus, r::Float64)
+@inline function _annulus_Tbar(pr::Params, g::_AnnulusGeom, r::Float64)
     H = pr.H
     lnr = _annulus_ln_ratio(g)
     drop = 1.0 - 0.25 * H * (g.R1 * g.R1 - g.R0 * g.R0)
@@ -86,7 +88,7 @@ end
 
 `dTbar/dr` of [`_annulus_Tbar`](@ref); at `H = 0` this is `1/(r ln f) < 0`.
 """
-@inline function _annulus_dTbar_dr(pr::Params, g::PolarAnnulus, r::Float64)
+@inline function _annulus_dTbar_dr(pr::Params, g::_AnnulusGeom, r::Float64)
     H = pr.H
     lnr = _annulus_ln_ratio(g)
     drop = 1.0 - 0.25 * H * (g.R1 * g.R1 - g.R0 * g.R0)
@@ -131,6 +133,12 @@ end
     pr.refstate === nothing || return semquad_Tad(pr.refstate, height(g, x, y))
     return _annulus_Tbar(pr, g, hypot(x, y))
 end
+@inline function semquad_base_T(pr, g::FreeSurfaceAnnulus, x::Float64, y::Float64)
+    h = height(g, x, y)
+    pr.refstate === nothing || return semquad_Tad(pr.refstate, h)
+    r_eff = g.R0 + (g.R1 - g.R0) * h
+    return _annulus_Tbar(pr, g, r_eff)
+end
 @inline function semquad_base_T(pr, g::AxisymmetricShell, x::Float64, y::Float64)
     pr.refstate === nothing || return semquad_Tad(pr.refstate, height(g, x, y))
     return _axisym_Tbar(pr, g, hypot(x, y))
@@ -157,6 +165,14 @@ end
     pr.refstate === nothing || return semquad_dTad_dz(pr.refstate, height(g, x, y))
     return _annulus_dTbar_dr(pr, g, hypot(x, y))
 end
+@inline function semquad_base_gradient(pr, g::FreeSurfaceAnnulus, x::Float64,
+                                       y::Float64)
+    h = height(g, x, y)
+    pr.refstate === nothing || return semquad_dTad_dz(pr.refstate, h)
+    dR = g.R1 - g.R0
+    r_eff = g.R0 + dR * h
+    return _annulus_dTbar_dr(pr, g, r_eff) * dR
+end
 @inline function semquad_base_gradient(pr, g::AxisymmetricShell, x::Float64,
                                        y::Float64)
     pr.refstate === nothing || return semquad_dTad_dz(pr.refstate, height(g, x, y))
@@ -180,7 +196,7 @@ conduction gives `Nu = 1` even when `Tsurf = 0`.
 @inline function semquad_base_wall_refs(pr, g::AbstractGeometry)
     return (-semquad_base_gradient(pr, 0.0), -semquad_base_gradient(pr, 1.0))
 end
-@inline function semquad_base_wall_refs(pr, g::PolarAnnulus)
+@inline function semquad_base_wall_refs(pr, g::_AnnulusGeom)
     return (-_annulus_dTbar_dr(pr, g, g.R0),
             -_annulus_dTbar_dr(pr, g, g.R1))
 end
@@ -262,16 +278,16 @@ Documented benchmark initial *total* temperature at `(x,y)` (`kind` is
 `:firedrake` or `:aspect`, see the section header).  Relative accuracy only: the
 values are smooth functions of the position and both vanish at `r = R0`/`R1`.
 """
-function _annulus_ic_total(kind::Symbol, g::PolarAnnulus, x::Float64,
+function _annulus_ic_total(kind::Symbol, g::_AnnulusGeom, x::Float64,
                            y::Float64)
-    r = hypot(x, y)
+    h = g isa PolarAnnulus ? (hypot(x, y) - g.R0) / (g.R1 - g.R0) : height(g, x, y)
+    r = g.R0 + (g.R1 - g.R0) * h
     th = atan(y, x)                      # the paper's angle atan2(y, x)
     if kind === :firedrake
         A = 0.02
         return (g.R1 - r) + A * cos(4.0 * th) * sinpi(r - g.R0)
     elseif kind === :aspect
-        d = g.R1 - g.R0
-        s = (g.R1 - r) / d
+        s = 1.0 - h
         return s + 0.2 * s * (1.0 - s) * cos(4.0 * th)
     end
     throw(ArgumentError("unknown annular initial condition :$kind; use " *
@@ -287,7 +303,7 @@ The annular initial condition as the solver's perturbation:
 base state.  This is the function the driver samples for `annulus_ic=...` and
 re-samples after every AMR cycle (`theta_ic`).
 """
-function _annulus_ic_theta(kind::Symbol, g::PolarAnnulus, pr::Params,
+function _annulus_ic_theta(kind::Symbol, g::_AnnulusGeom, pr::Params,
                            x::Float64, y::Float64)
     T_ic = _annulus_ic_total(kind, g, x, y)
     if pr.Twall_bot != 1.0 || pr.Twall_top != 0.0
@@ -296,12 +312,5 @@ function _annulus_ic_theta(kind::Symbol, g::PolarAnnulus, pr::Params,
     return T_ic - semquad_base_T(pr, g, x, y)
 end
 
-# The geometry dispatch costs inference budget exactly like the stage-0.5a
-# geometry API: `SemQuad.geom` is a non-parametric `AbstractGeometry` field, so
-# a call site that only knows the abstract type resolves one method per concrete
-# subtype, and Julia's default budget (3) would give up at the fourth.  These
-# are inference settings, not code paths (no body, dispatch result or
-# allocation on a concrete call changes); a fifth production geometry raises
-# them to 5.
-Base.Experimental.@max_methods 6 function semquad_base_T end
-Base.Experimental.@max_methods 6 function semquad_base_gradient end
+Base.Experimental.@max_methods 7 function semquad_base_T end
+Base.Experimental.@max_methods 7 function semquad_base_gradient end

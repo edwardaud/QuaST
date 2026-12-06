@@ -67,6 +67,22 @@ diagnostic: the measured orders and the benchmark recommendation are recorded.
 @inline _is_unit_constraint(C::SparseMatrixCSC{Float64,Int}) =
     nnz(C) == size(C, 2)
 
+struct _NewtonALEHooks
+    vel::Any
+    vel_lin::Any
+end
+
+@noinline function _eval_ale_vel(h::_NewtonALEHooks, ux::Vector{Float64},
+                                 uz::Vector{Float64})::Tuple{Vector{Float64},Vector{Float64}}
+    return h.vel(ux, uz)
+end
+
+@noinline function _eval_ale_vel_lin(h::_NewtonALEHooks, ux::Vector{Float64},
+                                     uz::Vector{Float64}, dux::Vector{Float64},
+                                     duz::Vector{Float64})::Tuple{Vector{Float64},Vector{Float64}}
+    return h.vel_lin(ux, uz, dux, duz)
+end
+
 function _semquad_step_residual_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
                                     theta_nm1::Vector{Float64},
                                     theta_n::Vector{Float64},
@@ -94,6 +110,8 @@ function _semquad_step_residual_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
                                     alpha_rho_fun::Union{Nothing,Function}=nothing,
                                     mass_form::Symbol=:anelastic,
                                     compress_block::Union{Nothing,SparseMatrixCSC{Float64,Int}}=nothing,
+                                    K_extra::Union{Nothing,SparseMatrixCSC{Float64,Int}}=nothing,
+                                    ale_hooks::Union{Nothing,_NewtonALEHooks}=nothing,
                                     heating_scale::Float64=1.0,
                                     use_mg::Bool=false,
                                     mg_threads::Int=1)
@@ -171,6 +189,7 @@ function _semquad_step_residual_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
                                        compress_block=Pcm,
                                        deviatoric=pr.deviatoric,
                                        elastic_stress=el_stress_use,
+                                       K_extra=K_extra,
                                        assemble_only=:mg)
         if deta_eps_fun !== nothing
             geo_data = semquad_kgeo_data(sys.mfop, ufull, deta_eps_fun;
@@ -194,6 +213,7 @@ function _semquad_step_residual_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
                                        compress_block=Pcm,
                                        deviatoric=pr.deviatoric,
                                        elastic_stress=el_stress_use,
+                                       K_extra=K_extra,
                                        assemble_only=true,
                                        geo_u=deta_eps_fun === nothing ? nothing : ufull,
                                        geo_coef=deta_eps_fun,
@@ -210,6 +230,7 @@ function _semquad_step_residual_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
                                        compress_block=Pcm,
                                        deviatoric=pr.deviatoric,
                                        elastic_stress=el_stress_use,
+                                       K_extra=K_extra,
                                        assemble_only=true,
                                        geo_u=deta_eps_fun === nothing ? nothing : ufull,
                                        geo_coef=deta_eps_fun,
@@ -218,23 +239,39 @@ function _semquad_step_residual_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
     end
     latent_implicit = semquad_latent_active(pr, phases) &&
                       latent_scheme === :implicit
-    parts = solve_semquad_energy(sq, qt, pr, theta_n, theta_nm1,
-                                 ufull[1:N], ufull[(N + 1):(2N)], dt, dt_prev,
-                                 firststep; advection=advection,
-                                 heating_scale=heating_scale, ev=ev,
-                                 ev_cmax=ev_cmax, ev_alpha=ev_alpha,
-                                 ev_timestep=ev_timestep, eta_fun=eta_fun,
-                                 phases=phases,
-                                 latent_theta=latent_implicit ? theta : nothing,
-                                 rho_cp_fun=rho_cp_fun,
-                                 alpha_rho_fun=alpha_rho_fun,
-                                 return_parts=true)
+    parts = if ale_hooks === nothing
+        solve_semquad_energy(sq, qt, pr, theta_n, theta_nm1,
+                             ufull[1:N], ufull[(N + 1):(2N)], dt, dt_prev,
+                             firststep; advection=advection,
+                             heating_scale=heating_scale, ev=ev,
+                             ev_cmax=ev_cmax, ev_alpha=ev_alpha,
+                             ev_timestep=ev_timestep, eta_fun=eta_fun,
+                             phases=phases,
+                             latent_theta=latent_implicit ? theta : nothing,
+                             rho_cp_fun=rho_cp_fun,
+                             alpha_rho_fun=alpha_rho_fun,
+                             return_parts=true)
+    else
+        ux_m_use, uz_m_use = _eval_ale_vel(ale_hooks, ufull[1:N], ufull[(N + 1):(2N)])
+        solve_semquad_energy(sq, qt, pr, theta_n, theta_nm1,
+                             ufull[1:N], ufull[(N + 1):(2N)], dt, dt_prev,
+                             firststep; advection=advection,
+                             heating_scale=heating_scale, ev=ev,
+                             ev_cmax=ev_cmax, ev_alpha=ev_alpha,
+                             ev_timestep=ev_timestep, eta_fun=eta_fun,
+                             phases=phases,
+                             latent_theta=latent_implicit ? theta : nothing,
+                             ux_mesh=ux_m_use, uz_mesh=uz_m_use,
+                             rho_cp_fun=rho_cp_fun,
+                             alpha_rho_fun=alpha_rho_fun,
+                             return_parts=true)
+    end
     nf = size(sys.Cu, 2)
     nfp = size(sys.Cp, 2)
     nt = size(parts.Cfree, 2)
     if use_mg
         # Matrix-free exact full-space residual (UPG-016): valid on arbitrary
-        # hanging-node AMR, curved free-slip walls, open walls, and compress_p.
+        # hanging-node AMR, curved free-slip walls, open walls, FSSA, and compress_p.
         Ku_full = zeros(Float64, 2 * N)
         if sys.mfpar !== nothing
             _semquad_apply_K_raw_threaded!(Ku_full, sys.mfop, sys.mfetav,
@@ -243,6 +280,7 @@ function _semquad_step_residual_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
             _semquad_apply_K_raw!(Ku_full, sys.mfop, sys.mfetav,
                                   ufull, sys.mfwork)
         end
+        K_extra === nothing || mul!(Ku_full, K_extra, ufull, 1.0, 1.0)
         Kred_true = nothing
         Bmm_p = sys.Bmm === nothing ? (sys.Bm' * pfull) : (sys.Bmm * pfull)
         rS = sys.Cu' * (sys.fv .- Ku_full .+ Bmm_p)
@@ -252,14 +290,28 @@ function _semquad_step_residual_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
         # Historical unconstrained box direct path verbatim (bitwise pin).
         uhat = sys.Cu' * (ufull - sys.u0)
         phat = sys.Cp' * (pfull - sys.p0)
-        Kred_true = sys.Kgeo === nothing ? sys.Kred : sys.Cu' * sys.K * sys.Cu
+        Kred_true = if sys.Kgeo === nothing
+            sys.Kred
+        elseif sys.K_extra_red === nothing
+            sys.Cu' * sys.K * sys.Cu
+        else
+            sys.Cu' * sys.K * sys.Cu + sys.K_extra_red
+        end
         rS = sys.fr - Kred_true * uhat - sys.Bt * phat
         rC = sys.gr - sys.Bs * uhat
     else
-        # UPG-016 fix on direct constrained/mapped paths (AMR, curved, compress_p).
-        Kred_true = sys.Kgeo === nothing ? sys.Kred : sys.Cu' * sys.K * sys.Cu
+        # UPG-016 / V3-BUG-004 fix on direct constrained/mapped/FSSA paths.
+        Kred_true = if sys.Kgeo === nothing
+            sys.Kred
+        elseif sys.K_extra_red === nothing
+            sys.Cu' * sys.K * sys.Cu
+        else
+            sys.Cu' * sys.K * sys.Cu + sys.K_extra_red
+        end
+        Ku_full = sys.K * ufull
+        K_extra === nothing || mul!(Ku_full, K_extra, ufull, 1.0, 1.0)
         Bmm_p = sys.Bmm === nothing ? (sys.Bm' * pfull) : (sys.Bmm * pfull)
-        rS = sys.Cu' * (sys.fv .- sys.K * ufull .+ Bmm_p)
+        rS = sys.Cu' * (sys.fv .- Ku_full .+ Bmm_p)
         rC = sys.Cp' * (sys.Bc * ufull)
     end
     rE = parts.Cfree' * (parts.A * theta - parts.rhs)
@@ -429,7 +481,7 @@ function _semquad_step_phase_tangent_mass(sq::SemQuad, qt::Quadtree, pr::Params,
         for pt in phases
             s -= pt.B * phase_dgamma_dT(pt, h, T)
         end
-        pr.Ra * s * grad_height(g, x, y)[1]
+        pr.Ra * s * _buoyancy_up_dir(g, x, y)[1]
     end
     wfun_z = (x, y) -> begin
         h = height(g, x, y)
@@ -440,7 +492,7 @@ function _semquad_step_phase_tangent_mass(sq::SemQuad, qt::Quadtree, pr::Params,
         for pt in phases
             s -= pt.B * phase_dgamma_dT(pt, h, T)
         end
-        pr.Ra * s * grad_height(g, x, y)[2]
+        pr.Ra * s * _buoyancy_up_dir(g, x, y)[2]
     end
     return (assemble_semquad_pressure_mass(sq; weight=wfun_x),
             assemble_semquad_pressure_mass(sq; weight=wfun_z))
@@ -452,23 +504,23 @@ function _semquad_mapped_buoyancy_masses(sq::SemQuad, pr::Params)
     rs = pr.refstate
     if rs === nothing
         wx = m === nothing ?
-             ((x, y) -> grad_height(g, x, y)[1]) :
-             ((x, y) -> m(x, y) * grad_height(g, x, y)[1])
+             ((x, y) -> _buoyancy_up_dir(g, x, y)[1]) :
+             ((x, y) -> m(x, y) * _buoyancy_up_dir(g, x, y)[1])
         wz = m === nothing ?
-             ((x, y) -> grad_height(g, x, y)[2]) :
-             ((x, y) -> m(x, y) * grad_height(g, x, y)[2])
+             ((x, y) -> _buoyancy_up_dir(g, x, y)[2]) :
+             ((x, y) -> m(x, y) * _buoyancy_up_dir(g, x, y)[2])
     else
         wx = (x, y) -> begin
             h = height(g, x, y)
             s = semquad_rho(rs, h) * semquad_alpha(rs, h)
             m === nothing || (s *= m(x, y))
-            s * grad_height(g, x, y)[1]
+            s * _buoyancy_up_dir(g, x, y)[1]
         end
         wz = (x, y) -> begin
             h = height(g, x, y)
             s = semquad_rho(rs, h) * semquad_alpha(rs, h)
             m === nothing || (s *= m(x, y))
-            s * grad_height(g, x, y)[2]
+            s * _buoyancy_up_dir(g, x, y)[2]
         end
     end
     return (assemble_semquad_pressure_mass(sq; weight=wx),
@@ -670,6 +722,7 @@ function semquad_step_jvp(ctx, theta::Vector{Float64}, ufull::Vector{Float64},
                           Mv_buoy::Union{Nothing,Any}=nothing,
                           rho_cp_fun::Union{Nothing,Function}=nothing,
                           alpha_rho_fun::Union{Nothing,Function}=nothing,
+                          ale_hooks::Union{Nothing,_NewtonALEHooks}=nothing,
                           latent_tangent::Bool=true)
     nf, nfp = ctx.nf, ctx.nfp
     Cu, Cp, Cfree = ctx.sys.Cu, ctx.sys.Cp, ctx.parts.Cfree
@@ -738,22 +791,40 @@ function semquad_step_jvp(ctx, theta::Vector{Float64}, ufull::Vector{Float64},
     rho_ref = (pr.rho_ref_weight && pr.refstate !== nothing) ?
               (y -> semquad_rho(pr.refstate, y) * pr.refstate.cp) : nothing
     rho_cp_eff = pr.rho_cp || pr.rho_heating
-    _, _, Cd, Fdu = assemble_semquad_energy(
-        sq, ctx.qt, pr, du[1:N], du[(N + 1):(2N)];
-        advection=advection, theta=ctx.theta_n,
-        theta_lat=ctx.latent_implicit ? theta : nothing,
-        rho_cp=rho_cp_eff,
-        heating_adiabatic=pr.heating_adiabatic,
-        rho_ref=rho_ref,
-        rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
-        ev=ev, ev_cmax=ev_cmax,
-        ev_alpha=ev_alpha, ev_timestep=ev_timestep,
-        ev_field=ctx.parts.ev_field, phases=ctx.phases)
+    _, _, Cd, Fdu = if ale_hooks === nothing
+        assemble_semquad_energy(
+            sq, ctx.qt, pr, du[1:N], du[(N + 1):(2N)];
+            advection=advection, theta=ctx.theta_n,
+            theta_lat=ctx.latent_implicit ? theta : nothing,
+            rho_cp=rho_cp_eff,
+            heating_adiabatic=pr.heating_adiabatic,
+            rho_ref=rho_ref,
+            rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
+            ev=ev, ev_cmax=ev_cmax,
+            ev_alpha=ev_alpha, ev_timestep=ev_timestep,
+            ev_field=ctx.parts.ev_field, phases=ctx.phases)
+    else
+        dux_m, duz_m = _eval_ale_vel_lin(ale_hooks, ufull[1:N], ufull[(N + 1):(2N)],
+                                         du[1:N], du[(N + 1):(2N)])
+        assemble_semquad_energy(
+            sq, ctx.qt, pr, du[1:N], du[(N + 1):(2N)];
+            advection=advection, theta=ctx.theta_n,
+            theta_lat=ctx.latent_implicit ? theta : nothing,
+            rho_cp=rho_cp_eff,
+            heating_adiabatic=pr.heating_adiabatic,
+            rho_ref=rho_ref,
+            rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
+            ux_mesh=dux_m, uz_mesh=duz_m,
+            ev=ev, ev_cmax=ev_cmax,
+            ev_alpha=ev_alpha, ev_timestep=ev_timestep,
+            ev_field=ctx.parts.ev_field, phases=ctx.phases)
+    end
     # UPG-022 / V2-BUG-005: on refstate (box or mapped) or curved/affine mapped
     # geometries with H != 0, base-curvature adds a `du`-independent constant
     # offset into `Fdu` that breaks Krylov linearity (`F(0) != 0`); subtract
     # `F(0)` to isolate the exact linear directional derivative `dF/du * du`.
     if pr.refstate !== nothing || (!(sq.geom isa CartesianBox) && pr.H != 0.0) ||
+       _geom_weak_base(sq.geom) ||
        pr.k_fun !== nothing || pr.H_fun !== nothing ||
        rho_cp_fun !== nothing || alpha_rho_fun !== nothing
         z0 = zeros(Float64, N)
@@ -889,6 +960,8 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
                              rho_cp_fun::Union{Nothing,Function}=nothing,
                              alpha_rho_fun::Union{Nothing,Function}=nothing,
                              mass_form::Symbol=:anelastic,
+                             K_extra::Union{Nothing,SparseMatrixCSC{Float64,Int}}=nothing,
+                             ale_hooks::Union{Nothing,_NewtonALEHooks}=nothing,
                              heating_scale::Float64=1.0,
                              linear::Symbol=:direct,
                              mg_threads::Int=1,
@@ -960,6 +1033,7 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
         make_buoy=make_buoy, rho_cp_fun=rho_cp_fun,
         alpha_rho_fun=alpha_rho_fun,
         mass_form=mass_form, compress_block=Pcm,
+        K_extra=K_extra, ale_hooks=ale_hooks,
         heating_scale=heating_scale,
         use_mg=use_mg, mg_threads=mg_nt)
     c = ctx(theta, ufull, pfull, chi_v)
@@ -1052,6 +1126,7 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
         # per Newton iteration when refstate is active (box or mapped) or
         # H != 0 on curved/affine maps so `F(du) - F(0)` is strictly linear.
         F0_du = if pr.refstate !== nothing || (!(g isa CartesianBox) && pr.H != 0.0) ||
+                   _geom_weak_base(g) ||
                    pr.k_fun !== nothing || pr.H_fun !== nothing ||
                    rho_cp_fun !== nothing || alpha_rho_fun !== nothing
             z0 = zeros(Float64, N)
@@ -1071,17 +1146,35 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
         end
         # energy row of a velocity direction: one energy assembly, no Stokes solve
         energy_coupling(du) = begin
-            _, _, Cd, Fdu = assemble_semquad_energy(
-                sq, qt, pr, du[1:N], du[(N + 1):(2N)];
-                advection=advection, theta=theta_n,
-                theta_lat=c.latent_implicit ? theta : nothing,
-                rho_cp=rho_cp_eff,
-                heating_adiabatic=pr.heating_adiabatic,
-                rho_ref=rho_ref,
-                rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
-                ev=ev, ev_cmax=ev_cmax,
-                ev_alpha=ev_alpha, ev_timestep=ev_timestep,
-                ev_field=c.parts.ev_field, phases=phases)
+            _, _, Cd, Fdu = if ale_hooks === nothing
+                assemble_semquad_energy(
+                    sq, qt, pr, du[1:N], du[(N + 1):(2N)];
+                    advection=advection, theta=theta_n,
+                    theta_lat=c.latent_implicit ? theta : nothing,
+                    rho_cp=rho_cp_eff,
+                    heating_adiabatic=pr.heating_adiabatic,
+                    rho_ref=rho_ref,
+                    rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
+                    ev=ev, ev_cmax=ev_cmax,
+                    ev_alpha=ev_alpha, ev_timestep=ev_timestep,
+                    ev_field=c.parts.ev_field, phases=phases)
+            else
+                dux_mc, duz_mc = _eval_ale_vel_lin(ale_hooks, ufull[1:N],
+                                                   ufull[(N + 1):(2N)],
+                                                   du[1:N], du[(N + 1):(2N)])
+                assemble_semquad_energy(
+                    sq, qt, pr, du[1:N], du[(N + 1):(2N)];
+                    advection=advection, theta=theta_n,
+                    theta_lat=c.latent_implicit ? theta : nothing,
+                    rho_cp=rho_cp_eff,
+                    heating_adiabatic=pr.heating_adiabatic,
+                    rho_ref=rho_ref,
+                    rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
+                    ux_mesh=dux_mc, uz_mesh=duz_mc,
+                    ev=ev, ev_cmax=ev_cmax,
+                    ev_alpha=ev_alpha, ev_timestep=ev_timestep,
+                    ev_field=c.parts.ev_field, phases=phases)
+            end
             F0_du === nothing || (Fdu = Fdu .- F0_du)
             if pr.Di > 0.0 && pr.heating_dissipation
                 Fdu = Fdu .+ _semquad_energy_dissipation_jvp(
@@ -1118,9 +1211,12 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
                                       fine_Cu=Cu,
                                       fine_free=c.sys.free,
                                       fine_mfop=c.sys.mfop,
-                                      fine_mfeta=c.sys.mfetav)
-            nonsym_tag = (c.sys.Bc !== c.sys.Bm || Pcm !== nothing || ss.sp isa SemDGP) ?
-                         hash((c.sys.Bc !== c.sys.Bm, Pcm !== nothing, ss.sp isa SemDGP)) :
+                                      fine_mfeta=c.sys.mfetav,
+                                      K_extra_red=c.sys.K_extra_red)
+            nonsym_tag = (c.sys.Bc !== c.sys.Bm || Pcm !== nothing ||
+                          c.sys.K_extra !== nothing || ss.sp isa SemDGP) ?
+                         hash((c.sys.Bc !== c.sys.Bm, Pcm !== nothing, ss.sp isa SemDGP,
+                               c.sys.K_extra === nothing ? UInt64(0) : hash(c.sys.K_extra.nzval))) :
                          UInt64(0)
             Fp_mg, pscale_mg = semquad_mg_pressure_precond(
                 ss, Cu, Cp, Bs, Bt, nothing, c.eta_fun;
@@ -1165,9 +1261,20 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
                 par_mf = c.sys.mfpar
                 geo_mf = c.geo_data
                 s_val = s
-                applyK_tan = (out_u, vu) -> semquad_apply_Ktan_red!(
-                    out_u, op_mf, Cu, etav_mf, geo_mf, vu, work_mf;
-                    scale=s_val, par=par_mf)
+                ke_red_mf = c.sys.K_extra_red
+                applyK_tan = if ke_red_mf === nothing
+                    (out_u, vu) -> semquad_apply_Ktan_red!(
+                        out_u, op_mf, Cu, etav_mf, geo_mf, vu, work_mf;
+                        scale=s_val, par=par_mf)
+                else
+                    (out_u, vu) -> begin
+                        semquad_apply_Ktan_red!(
+                            out_u, op_mf, Cu, etav_mf, geo_mf, vu, work_mf;
+                            scale=s_val, par=par_mf)
+                        mul!(out_u, ke_red_mf, vu, 1.0, 1.0)
+                        return out_u
+                    end
+                end
                 jac = x -> semquad_step_jvp(c, theta, ufull, x, Mv; N=N, sq=sq,
                                             q=ss.q, pr=pr, advection=advection,
                                             ev=ev, ev_cmax=ev_cmax,
@@ -1179,7 +1286,8 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
                                             Mv_phase=Mv_phase,
                                             Mv_buoy=Mv_buoy,
                                             rho_cp_fun=rho_cp_fun,
-                                            alpha_rho_fun=alpha_rho_fun)
+                                            alpha_rho_fun=alpha_rho_fun,
+                                            ale_hooks=ale_hooks)
                 ew_tol = clamp(ew_eta, eta_min, 0.1)
                 inner_tol = clamp(0.25 * ew_tol, 1.0e-6, 5.0e-2)
                 precond = b -> begin
@@ -1214,8 +1322,13 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
                 rel > max(1.0e-4, 2.0 * ew_tol) &&
                     (verbose && @printf("  step-newton %2d: kgeo=%.2g mg-fgmres rel=%.1e (%d krylov vectors) -> damp\n", it, s, rel, nit); continue)
             else
-                Kred_s = (s == 1.0 || c.sys.Kgeo === nothing) ? c.sys.Kred :
-                         c.sys.Cu' * (c.sys.K + s * c.sys.Kgeo) * c.sys.Cu
+                Kred_s = if s == 1.0 || c.sys.Kgeo === nothing
+                    c.sys.Kred
+                elseif c.sys.K_extra_red === nothing
+                    c.sys.Cu' * (c.sys.K + s * c.sys.Kgeo) * c.sys.Cu
+                else
+                    c.sys.Cu' * (c.sys.K + s * c.sys.Kgeo) * c.sys.Cu + c.sys.K_extra_red
+                end
                 solver = _semquad_step_saddle(Kred_s, Bt, Bs; b=bS0,
                                               Kp=c.sys.Kp_red,
                                               verbose=verbose, it=it)
@@ -1228,7 +1341,8 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
                                             Mv_phase=Mv_phase,
                                             Mv_buoy=Mv_buoy,
                                             rho_cp_fun=rho_cp_fun,
-                                            alpha_rho_fun=alpha_rho_fun)
+                                            alpha_rho_fun=alpha_rho_fun,
+                                            ale_hooks=ale_hooks)
                 precond = b -> begin
                     z = zeros(Float64, nf + nfp + nt + nw)
                     sol = solver.solve(vcat(-b[1:nf], -b[(nf + 1):(nf + nfp)]))
@@ -1259,7 +1373,16 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
                       chi_v .+ alpha .* (c.partsW.Cfree *
                                          dx[(nf + nfp + nt + 1):end]) :
                       nothing
-                c1 = ctx(th1, uf1, pf1, cw1)
+                c1 = try
+                    ctx(th1, uf1, pf1, cw1)
+                catch err
+                    # Reject out-of-domain trial steps (e.g. an oversized Newton
+                    # velocity step that temporarily folds a free-surface mesh or
+                    # drives apparent heat capacity negative) and halve alpha.
+                    err isa ArgumentError || rethrow()
+                    alpha *= 0.5
+                    continue
+                end
                 wC_use = wC_zero_init ?
                          max(norm(c1.sys.Bs) * norm(c1.sys.Cu' * uf1), 1.0e-30) :
                          wC

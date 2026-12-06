@@ -127,7 +127,7 @@ function _semquad_cbf_theta_flux_mapped!(g::AbstractGeometry, sq::SemQuad,
     wall in (:top, :bottom) ||
         throw(ArgumentError("wall must be :top or :bottom"))
     wkind = wall === :top ? pr.top_thermal : pr.bot_thermal
-    var_k = (get(kwargs, :k_fun, pr.k_fun) !== nothing) || (g isa FreeSurfaceBox)
+    var_k = (get(kwargs, :k_fun, pr.k_fun) !== nothing) || _geom_weak_base(g)
     if wkind !== :fixed
         return _semquad_thermal_wall_flux(sq, pr, theta, wall; var_k=var_k)
     end
@@ -223,7 +223,7 @@ function _semquad_nu_cbf_mapped(g::AbstractGeometry, sq::SemQuad,
     sideb, sidet = nu_wall_sides(g)
     wt = boundary_measure(g, sq, sidet)
     wb = boundary_measure(g, sq, sideb)
-    if (get(kwargs, :k_fun, pr.k_fun) !== nothing) || (g isa FreeSurfaceBox)
+    if (get(kwargs, :k_fun, pr.k_fun) !== nothing) || _geom_weak_base(g)
         return -st / wt, sb / wb
     end
     bot_ref, top_ref = semquad_base_wall_refs(pr, g)
@@ -235,7 +235,8 @@ end
 # `_semquad_nu_walls_mapped(g::PolarAnnulus, ...)` implements), so the CBF pair
 # is `(top_off - st/wt)/top_ref` and `(bot_off - sb/wb)/bot_ref` with
 # `sb = -flux_bottom` (the upward-positive CBF convention).
-function _semquad_nu_cbf_mapped(g::Union{PolarAnnulus,AxisymmetricShell}, sq::SemQuad, qt::Quadtree,
+function _semquad_nu_cbf_mapped(g::Union{PolarAnnulus,AxisymmetricShell,FreeSurfaceAnnulus},
+                                sq::SemQuad, qt::Quadtree,
                                 pr::Params, theta::Vector{Float64},
                                 ux::Vector{Float64}, uz::Vector{Float64};
                                 ev_field::Union{Nothing,Vector{Float64}}=nothing,
@@ -255,7 +256,7 @@ function _semquad_nu_cbf_mapped(g::Union{PolarAnnulus,AxisymmetricShell}, sq::Se
     sideb, sidet = nu_wall_sides(g)
     wt = boundary_measure(g, sq, sidet)
     wb = boundary_measure(g, sq, sideb)
-    if get(kwargs, :k_fun, pr.k_fun) !== nothing
+    if (get(kwargs, :k_fun, pr.k_fun) !== nothing) || _geom_weak_base(g)
         return (-st / wt) / top_ref, (sb / wb) / bot_ref
     end
     bot_off, top_off = _semquad_base_wall_offsets(pr, g)

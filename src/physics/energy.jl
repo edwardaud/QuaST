@@ -50,6 +50,7 @@ function solve_semquad_energy(sq::SemQuad, qt::Quadtree, pr::Params,
                               latent_theta::Union{Nothing,Vector{Float64}}=nothing,
                               k_fun::Union{Nothing,Function}=pr.k_fun,
                               H_fun::Union{Nothing,Function}=pr.H_fun,
+                              ux_mesh::Union{Nothing,Vector{Float64}}=nothing,
                               uz_mesh::Union{Nothing,Vector{Float64}}=nothing,
                               rho_cp_fun::Union{Nothing,Function}=nothing,
                               alpha_rho_fun::Union{Nothing,Function}=nothing,
@@ -92,7 +93,7 @@ function solve_semquad_energy(sq::SemQuad, qt::Quadtree, pr::Params,
                                          dt=dt_prev, ev_out=ev_out_used,
                                          heating_scale=heating_scale,
                                          k_fun=k_fun, H_fun=H_fun,
-                                         uz_mesh=uz_mesh,
+                                         ux_mesh=ux_mesh, uz_mesh=uz_mesh,
                                          rho_cp_fun=rho_cp_fun,
                                          alpha_rho_fun=alpha_rho_fun)
     fixed = Dict{Int,Float64}()
@@ -130,7 +131,7 @@ function solve_semquad_energy(sq::SemQuad, qt::Quadtree, pr::Params,
                                 "or :robin (robin_alpha > 0)"))
         end
         f_copied || (F = copy(F))
-        var_k = k_fun !== nothing || (sq.geom isa FreeSurfaceBox)
+        var_k = k_fun !== nothing || _geom_weak_base(sq.geom)
         if pr.top_thermal !== :fixed
             K, F = _add_semquad_thermal_bc!(K, F, sq, qt, pr, :top; var_k=var_k)
         end

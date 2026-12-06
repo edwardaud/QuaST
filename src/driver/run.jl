@@ -13,6 +13,410 @@ function _has_time_dep_closures(pr::Params)
            any(_is_time_fn, pr.wall_t) || any(_is_time_fn, pr.wall_tn)
 end
 
+# Stage W4: top-level `@noinline` ALE free-surface helpers (supports both
+# `FreeSurfaceBox` and `FreeSurfaceAnnulus`, water/ice surface loads, harmonic
+# internal mesh smoothing, surface processes, and Newton–FSSA; kept top-level
+# to avoid nested-closure / union-splitting bloat inside `_run_semquad_simulation`).
+# Concrete non-parametric container for free-surface load/process hooks so
+# `_run_semquad_simulation` never recompiles for distinct user closures or
+# `AbstractSurfaceProcess` subtypes (`V3-BUG-020` compiler hygiene).
+struct _FSRunHooks
+    load_top::Union{Nothing,WaterLoadModel,Function}
+    load_bot::Union{Nothing,WaterLoadModel,Function}
+    surface_process::Union{Nothing,AbstractSurfaceProcess}
+end
+const _NO_FS_HOOKS = _FSRunHooks(nothing, nothing, nothing)
+
+@inline function _fs_eval_load(load::Function, x::Float64, y::Float64, t::Float64)
+    return applicable(load, 0.0, 0.0, 0.0) ? Float64(load(x, y, t)) : Float64(load(x, y))
+end
+
+@noinline function _build_fs_stokes_terms(ss::SemStokes, qt::Quadtree,
+                                          cur_g::Union{FreeSurfaceBox,FreeSurfaceAnnulus},
+                                          base_wall_tn::NTuple{4,Union{Nothing,Function}},
+                                          dt::Float64, t_eval::Float64;
+                                          fs_top::Bool, fs_bot::Bool,
+                                          fs_theta::Float64,
+                                          fs_gamma_top::Float64,
+                                          fs_gamma_bot::Float64,
+                                          fs_load_top::Union{Nothing,WaterLoadModel,Function}=nothing,
+                                          fs_load_bot::Union{Nothing,WaterLoadModel,Function}=nothing)
+    is_ann = cur_g isa FreeSurfaceAnnulus
+    bot_idx = is_ann ? 1 : 3
+    top_idx = is_ann ? 2 : 4
+
+    wtn = Union{Nothing,Function}[base_wall_tn[1], base_wall_tn[2],
+                                  base_wall_tn[3], base_wall_tn[4]]
+    eff_gb::Union{Float64,Function} = fs_bot ? fs_gamma_bot : 0.0
+    eff_gt::Union{Float64,Function} = fs_top ? fs_gamma_top : 0.0
+
+    if fs_bot && (fs_gamma_bot > 0.0 || fs_load_bot !== nothing)
+        wb_base = wtn[bot_idx]
+        gb = fs_gamma_bot
+        lb = fs_load_bot
+        g_loc = cur_g
+        t_loc = t_eval
+        wtn[bot_idx] = (x, y) -> begin
+            val = wb_base === nothing ? 0.0 : Float64(wb_base(x, y))
+            b_el = g_loc isa FreeSurfaceBox ? fs_bot_elevation(g_loc, x) :
+                   fs_bot_elevation(g_loc, _fsa_phi_from_xy(g_loc, x, y))
+            gb > 0.0 && (val += gb * b_el)
+            if lb isa WaterLoadModel
+                d_w = lb.y_sea - b_el
+                d_w > 0.0 && (val -= lb.gamma_water * d_w)
+            elseif lb isa Function
+                val -= _fs_eval_load(lb, x, y, t_loc)
+            end
+            val
+        end
+        if lb isa WaterLoadModel
+            gw = lb.gamma_water; ys = lb.y_sea
+            eff_gb = (x, y) -> begin
+                b_el = g_loc isa FreeSurfaceBox ? fs_bot_elevation(g_loc, x) :
+                       fs_bot_elevation(g_loc, _fsa_phi_from_xy(g_loc, x, y))
+                b_el < ys ? max(gb - gw, 0.0) : gb
+            end
+        end
+    end
+
+    if fs_top && (fs_gamma_top > 0.0 || fs_load_top !== nothing)
+        wt_base = wtn[top_idx]
+        gt = fs_gamma_top
+        lt = fs_load_top
+        g_loc = cur_g
+        t_loc = t_eval
+        wtn[top_idx] = (x, y) -> begin
+            val = wt_base === nothing ? 0.0 : Float64(wt_base(x, y))
+            h_el = g_loc isa FreeSurfaceBox ? fs_top_elevation(g_loc, x) :
+                   fs_top_elevation(g_loc, _fsa_phi_from_xy(g_loc, x, y))
+            gt > 0.0 && (val -= gt * h_el)
+            if lt isa WaterLoadModel
+                d_w = lt.y_sea - h_el
+                d_w > 0.0 && (val -= lt.gamma_water * d_w)
+            elseif lt isa Function
+                val -= _fs_eval_load(lt, x, y, t_loc)
+            end
+            val
+        end
+        if lt isa WaterLoadModel
+            gw = lt.gamma_water; ys = lt.y_sea
+            eff_gt = (x, y) -> begin
+                h_el = g_loc isa FreeSurfaceBox ? fs_top_elevation(g_loc, x) :
+                       fs_top_elevation(g_loc, _fsa_phi_from_xy(g_loc, x, y))
+                h_el < ys ? max(gt - gw, 0.0) : gt
+            end
+        end
+    end
+
+    eff_wall_tn = (wtn[1], wtn[2], wtn[3], wtn[4])
+    has_fssa = fs_theta > 0.0 &&
+               ((eff_gt isa Function) || eff_gt > 0.0 ||
+                (eff_gb isa Function) || eff_gb > 0.0)
+    K_fs = has_fssa ?
+           assemble_semquad_fssa(ss, qt; gamma_top=eff_gt, gamma_bot=eff_gb,
+                                 theta_dt=fs_theta * dt) :
+           nothing
+    return eff_wall_tn, K_fs
+end
+
+@noinline function _fs_advance_and_mesh_vel(g_old::FreeSurfaceBox, sq::SemQuad,
+                                            ux::Vector{Float64}, uz::Vector{Float64},
+                                            dt::Float64;
+                                            top::Bool, bot::Bool,
+                                            kappa_surf::Float64, scheme::Symbol,
+                                            surface_process::Union{Nothing,AbstractSurfaceProcess},
+                                            ale_smoothing::Symbol,
+                                            ale_stiff_wall::Float64)
+    g_new = advance_free_surface(g_old, sq, ux, uz, dt;
+                                 top=top, bot=bot, kappa_surf=kappa_surf,
+                                 scheme=scheme, surface_process=surface_process,
+                                 ale_smoothing=ale_smoothing,
+                                 ale_stiff_wall=ale_stiff_wall)
+    uz_m = ale_mesh_velocity_z(g_old, g_new, sq, dt)
+    return g_new, nothing, uz_m
+end
+
+@noinline function _fs_advance_and_mesh_vel(g_old::FreeSurfaceAnnulus, sq::SemQuad,
+                                            ux::Vector{Float64}, uz::Vector{Float64},
+                                            dt::Float64;
+                                            top::Bool, bot::Bool,
+                                            kappa_surf::Float64, scheme::Symbol,
+                                            surface_process::Union{Nothing,AbstractSurfaceProcess},
+                                            ale_smoothing::Symbol,
+                                            ale_stiff_wall::Float64)
+    g_new = advance_free_surface(g_old, sq, ux, uz, dt;
+                                 top=top, bot=bot, kappa_surf=kappa_surf,
+                                 scheme=scheme, surface_process=surface_process,
+                                 ale_smoothing=ale_smoothing,
+                                 ale_stiff_wall=ale_stiff_wall)
+    ux_m, uz_m = ale_mesh_velocity(g_old, g_new, sq, dt)
+    return g_new, ux_m, uz_m
+end
+
+@noinline function _make_fs_ale_vel_cbs(g_old::Union{FreeSurfaceBox,FreeSurfaceAnnulus},
+                                        sq::SemQuad, dt::Float64;
+                                        top::Bool, bot::Bool,
+                                        kappa_surf::Float64, scheme::Symbol,
+                                        surface_process::Union{Nothing,AbstractSurfaceProcess},
+                                        ale_smoothing::Symbol,
+                                        ale_stiff_wall::Float64)::_NewtonALEHooks
+    is_linear_zero = (scheme !== :semi_implicit && surface_process === nothing &&
+                      kappa_surf == 0.0)
+    zN = zeros(Float64, sq.N)
+    make_vel = (ux_v::Vector{Float64}, uz_v::Vector{Float64}) -> begin
+        _, uxm, uzm = _fs_advance_and_mesh_vel(
+            g_old, sq, ux_v, uz_v, dt;
+            top=top, bot=bot, kappa_surf=kappa_surf, scheme=scheme,
+            surface_process=surface_process, ale_smoothing=ale_smoothing,
+            ale_stiff_wall=ale_stiff_wall)
+        return (uxm === nothing ? zN : uxm, uzm)
+    end
+    make_vel_lin = (ux_v::Vector{Float64}, uz_v::Vector{Float64},
+                    dux_v::Vector{Float64}, duz_v::Vector{Float64}) -> begin
+        s_du = max(maximum(abs, dux_v), maximum(abs, duz_v))
+        s_du == 0.0 && return (zN, zN)
+        if is_linear_zero
+            eps_u = min(1.0, 1.0e-3 / max(dt * s_du, 1.0e-30))
+            _, uxm, uzm = _fs_advance_and_mesh_vel(
+                g_old, sq, eps_u .* dux_v, eps_u .* duz_v, dt;
+                top=top, bot=bot, kappa_surf=0.0, scheme=scheme,
+                surface_process=nothing, ale_smoothing=ale_smoothing,
+                ale_stiff_wall=ale_stiff_wall)
+            inv_e = 1.0 / eps_u
+            return (uxm === nothing ? zN : uxm .* inv_e, uzm .* inv_e)
+        else
+            eps_u = min(1.0e-6 / max(s_du, 1.0), 1.0e-4 / max(dt * s_du, 1.0e-30))
+            _, uxmp, uzmp = _fs_advance_and_mesh_vel(
+                g_old, sq, ux_v .+ eps_u .* dux_v, uz_v .+ eps_u .* duz_v, dt;
+                top=top, bot=bot, kappa_surf=kappa_surf, scheme=scheme,
+                surface_process=surface_process, ale_smoothing=ale_smoothing,
+                ale_stiff_wall=ale_stiff_wall)
+            _, uxmm, uzmm = _fs_advance_and_mesh_vel(
+                g_old, sq, ux_v .- eps_u .* dux_v, uz_v .- eps_u .* duz_v, dt;
+                top=top, bot=bot, kappa_surf=kappa_surf, scheme=scheme,
+                surface_process=surface_process, ale_smoothing=ale_smoothing,
+                ale_stiff_wall=ale_stiff_wall)
+            inv_2e = 0.5 / eps_u
+            return (uxmp === nothing ? zN : (uxmp .- uxmm) .* inv_2e,
+                    (uzmp .- uzmm) .* inv_2e)
+        end
+    end
+    return _NewtonALEHooks(make_vel, make_vel_lin)
+end
+
+@noinline function _driver_invoke_newton(
+        ss::SemStokes, qt::Quadtree, sq::SemQuad,
+        pr_step::Params, geom::AbstractGeometry,
+        fs_geom_ref, fs_active::Bool,
+        fs_top::Bool, fs_bot::Bool, fs_theta::Float64,
+        fs_gamma_top::Float64, fs_gamma_bot::Float64,
+        fs_kappa_surf::Float64, fs_scheme::Symbol,
+        fs_hooks::_FSRunHooks, fs_ale_sm_eff::Symbol, fs_ale_sw_eff::Float64,
+        theta_prev::Vector{Float64}, theta_iter::Vector{Float64},
+        ux::Vector{Float64}, uz::Vector{Float64}, pv::Vector{Float64},
+        newton_make_eta, newton_make_eta_law,
+        vep_rm_active::Bool, has_G_fun::Bool, _step_G_fun,
+        txx, tyy, txy,
+        has_mm::Bool, has_mm_table::Bool, material_model,
+        comp_fields, mm_nmat::Int, grain_d,
+        comp_eta_active::Bool, log_deta_C_vec,
+        comp_buoy_active::Bool, comp_B_vec,
+        chi_iter, chi, chi_prev,
+        dt::Float64, dt_prev::Float64, step::Int, t::Float64,
+        advection::Symbol, ev::Float64, ev_cmax::Float64, ev_alpha::Int,
+        pic_tol::Float64, newton_maxit::Int, newton_krylov::Int,
+        newton_restart::Int, newton_ls::Int, newton_geo_safety::Float64,
+        phases::Vector{PhaseTransition}, latent_scheme::Symbol,
+        mass_form::Symbol, linear::Symbol,
+        mg_threads::Int, mg_vel_solver::Symbol, mg_smoothing::Symbol,
+        mg_omega, mg_pressure_eta_tol::Float64, mg_tol::Float64,
+        verbose::Bool)
+    lvs_n = Set(sq.leaves)
+    G_fun_n = has_G_fun ? _step_G_fun(lvs_n) : nothing
+    newton_eta_cb = newton_make_eta
+    newton_make_el = nothing
+    ve_elastic = nothing
+    if vep_rm_active
+        cur_g_vep = fs_geom_ref === nothing ? geom : fs_geom_ref[]
+        G_vep_n = G_fun_n !== nothing ? G_fun_n : pr_step.shear_modulus
+        newton_eta_cb, newton_make_el = _ss_vep_newton_factories(
+            sq, ss, pr_step, cur_g_vep, txx, tyy, txy, dt,
+            G_vep_n, material_model, comp_fields, mm_nmat,
+            grain_d, comp_eta_active, log_deta_C_vec, lvs_n)
+    elseif G_fun_n !== nothing
+        eta_mat = newton_make_eta_law(theta_iter, vcat(ux, uz), pv)[1]
+        G_nodes_n = Float64[G_fun_n(x, y) for (x, y) in sq.coords]
+        ve_elastic = pr_step.maxwell_corot_load ?
+            maxwell_force_stress(txx, tyy, txy,
+                                 _nodal_eta(eta_mat, sq), dt,
+                                 G_nodes_n;
+                                 wxy=semquad_spin_component(sq, ux, uz),
+                                 corotation=pr_step.maxwell_corotation) :
+            maxwell_force_stress(txx, tyy, txy,
+                                 _nodal_eta(eta_mat, sq), dt,
+                                 G_nodes_n)
+    elseif pr_step.shear_modulus > 0.0
+        eta_mat = newton_make_eta_law(theta_iter, vcat(ux, uz), pv)[1]
+        ve_elastic = pr_step.maxwell_corot_load ?
+            maxwell_force_stress(txx, tyy, txy,
+                                 _nodal_eta(eta_mat, sq), dt,
+                                 pr_step.shear_modulus;
+                                 wxy=semquad_spin_component(sq, ux, uz),
+                                 corotation=pr_step.maxwell_corotation) :
+            maxwell_force_stress(txx, tyy, txy,
+                                 _nodal_eta(eta_mat, sq), dt,
+                                 pr_step.shear_modulus)
+    end
+    newton_comp_buoy = nothing
+    mm_B_n = has_mm && _model_has_B(material_model)
+    if mm_B_n || (comp_buoy_active && comp_fields !== nothing)
+        cf_nb = comp_fields
+        cbv_n = comp_B_vec
+        mm_nb = material_model
+        nm_nb = mm_nmat
+        has_cb_n = comp_buoy_active && comp_fields !== nothing
+        newton_comp_buoy = (x, y) -> begin
+            s = 0.0
+            if mm_B_n
+                s += material_mix_B(mm_nb,
+                                    _eval_mm_weights(sq, cf_nb, x, y,
+                                                     lvs_n, nm_nb))
+            end
+            if has_cb_n
+                @inbounds for m in eachindex(cbv_n)
+                    cbv_n[m] == 0.0 && continue
+                    s += cbv_n[m] * _semquad_eval_at(sq, cf_nb[m], x, y, lvs_n)
+                end
+            end
+            s
+        end
+    end
+    heat_scale_n = isfinite(pr_step.H_half_life) ?
+        exp(-log(2.0) * (t + dt) / pr_step.H_half_life) : 1.0
+    newton_make_buoy = nothing
+    rcp_n = nothing
+    ar_n = nothing
+    if has_mm_table
+        cur_g_n = fs_geom_ref === nothing ? geom : fs_geom_ref[]
+        mm_n = material_model::MaterialModel
+        sq_n = sq
+        cf_n = comp_fields
+        nm_n = mm_nmat
+        pr_n = pr_step
+        newton_make_buoy = th_v -> _make_mm_thermo_buoy(
+            mm_n, sq_n, cf_n, nm_n, pr_n, cur_g_n, th_v, lvs_n)
+        rcp_n, ar_n = _make_mm_thermo_energy(
+            mm_n, sq_n, cf_n, nm_n, pr_n, cur_g_n, lvs_n)
+    end
+    pr_newton = pr_step
+    K_fs_n = nothing
+    ale_hooks_n = nothing
+    if fs_geom_ref !== nothing
+        cur_g_fs_n = fs_geom_ref[]
+        eff_wtn_n, K_fs_n = _build_fs_stokes_terms(
+            ss, qt, cur_g_fs_n, pr_step.wall_tn, dt, t + dt;
+            fs_top=fs_top, fs_bot=fs_bot, fs_theta=fs_theta,
+            fs_gamma_top=fs_gamma_top, fs_gamma_bot=fs_gamma_bot,
+            fs_load_top=fs_hooks.load_top, fs_load_bot=fs_hooks.load_bot)
+        pr_newton = _copy_params(pr_step; wall_tn=eff_wtn_n)
+        ale_hooks_n = _make_fs_ale_vel_cbs(
+            cur_g_fs_n, sq, dt;
+            top=fs_top, bot=fs_bot, kappa_surf=fs_kappa_surf,
+            scheme=fs_scheme, surface_process=fs_hooks.surface_process,
+            ale_smoothing=fs_ale_sm_eff,
+            ale_stiff_wall=fs_ale_sw_eff)
+    end
+    nrs = semquad_step_newton(ss, qt, pr_newton, theta_prev, theta_iter,
+                              ux, uz, pv, newton_eta_cb;
+                              dt=dt, dt_prev=dt_prev,
+                              firststep=(step == 0),
+                              advection=advection, ev=ev,
+                              ev_cmax=ev_cmax, ev_alpha=ev_alpha,
+                              ev_timestep=step, tol=pic_tol,
+                              maxit=newton_maxit,
+                              krylov=newton_krylov,
+                              restart=newton_restart,
+                              ls_halvings=newton_ls,
+                              geo_spd_safety=newton_geo_safety,
+                              phases=phases,
+                              latent_scheme=latent_scheme,
+                              elastic_stress=ve_elastic,
+                              make_elastic=newton_make_el,
+                              comp_buoy=newton_comp_buoy,
+                              make_buoy=newton_make_buoy,
+                              rho_cp_fun=rcp_n,
+                              alpha_rho_fun=ar_n,
+                              chi=chi_iter, chi_n=chi,
+                              chi_nm1=chi_prev,
+                              mass_form=mass_form,
+                              K_extra=K_fs_n,
+                              ale_hooks=ale_hooks_n,
+                              heating_scale=heat_scale_n,
+                              linear=linear,
+                              mg_threads=mg_threads,
+                              mg_vel_solver=mg_vel_solver,
+                              mg_smoothing=mg_smoothing,
+                              mg_omega=mg_omega,
+                              mg_pressure_eta_tol=mg_pressure_eta_tol,
+                              mg_tol=mg_tol,
+                              verbose=verbose)
+    return nrs, lvs_n
+end
+
+@noinline function _dg_ale_rescale!(dg_vec::Vector{DGField},
+                                    sq_old::SemQuad, sq_new::SemQuad)
+    p = sq_old.p
+    fd = make_fedata(p, max(p - 1, 1))
+    g_old = sq_old.geom
+    g_new = sq_new.geom
+    leaves = sq_old.leaves
+    nv = (p + 1) * (p + 1)
+    tmp = Vector{Float64}(undef, nv)
+    @inbounds for (li, lf) in enumerate(leaves)
+        Mold = _dg_mapped_mass_matrix(g_old, sq_old, lf, fd)
+        Mnew = _dg_mapped_mass_matrix(g_new, sq_new, lf, fd)
+        Fnew = cholesky(Symmetric(Mnew))
+        for dg in dg_vec
+            vcol = view(dg.vals, :, li)
+            mul!(tmp, Mold, vcol)
+            ldiv!(vcol, Fnew, tmp)
+        end
+    end
+    return dg_vec
+end
+
+@noinline function _fs_clamp_tracers!(swarm::TracerSwarm,
+                                      g_next::FreeSurfaceBox,
+                                      sq::SemQuad)
+    @inbounds for k in eachindex(swarm.x)
+        xk = clamp(swarm.x[k], 0.0, g_next.Lx)
+        swarm.x[k] = xk
+        ylo = fs_bot_elevation(g_next, xk) + 1.0e-12
+        yhi = 1.0 + fs_top_elevation(g_next, xk) - 1.0e-12
+        swarm.y[k] = clamp(swarm.y[k], ylo, yhi)
+    end
+    relocate_tracers!(swarm, sq)
+    return swarm
+end
+
+@noinline function _fs_clamp_tracers!(swarm::TracerSwarm,
+                                      g_next::FreeSurfaceAnnulus,
+                                      sq::SemQuad)
+    @inbounds for k in eachindex(swarm.x)
+        xk = swarm.x[k]; yk = swarm.y[k]
+        phi = _fsa_phi_from_xy(g_next, xk, yk)
+        r = hypot(xk, yk)
+        rlo = g_next.R0 + fs_bot_elevation(g_next, phi) + 1.0e-12
+        rhi = g_next.R1 + fs_top_elevation(g_next, phi) - 1.0e-12
+        rc = clamp(r, rlo, rhi)
+        sp, cp = sincos(phi)
+        swarm.x[k] = rc * cp
+        swarm.y[k] = rc * sp
+    end
+    relocate_tracers!(swarm, sq)
+    return swarm
+end
+
 # Unified Params clone helper (fixes V3-BUG-012 so every Params field is
 # preserved identically by `_bind_params_time` and `_with_kH_params`).
 function _copy_params(pr::Params;
@@ -707,10 +1111,10 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                 material_model::Union{Nothing,MaterialModel}=nothing,
                                 tracer_history_weak::Bool=false,
                                 tracer_history_stress::Bool=false,
-                                # Stage V4: true ALE free-surface controls
-                                # (active only when `geom isa FreeSurfaceBox`;
-                                # completely inert on CartesianBox and all other
-                                # static geometries).
+                                # Stage V4 / W4: true ALE free-surface controls
+                                # (active only when `geom isa FreeSurfaceBox` or
+                                # `geom isa FreeSurfaceAnnulus`; completely inert
+                                # on CartesianBox and all other static geometries).
                                 fs_theta::Float64=1.0,
                                 fs_gamma_top::Float64=0.0,
                                 fs_gamma_bot::Float64=0.0,
@@ -718,6 +1122,9 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                 fs_top::Bool=true,
                                 fs_bot::Bool=false,
                                 fs_scheme::Symbol=:kinematic,
+                                fs_hooks::_FSRunHooks=_NO_FS_HOOKS,
+                                fs_ale_smoothing::Union{Nothing,Symbol}=nothing,
+                                fs_ale_stiff_wall::Union{Nothing,Float64}=nothing,
                                 # Stage V5: High-resolution Eulerian compositional
                                 # transport (`DGField` locally conservative DG-SEM
                                 # with SSP-RK3 + Zhang-Shu limiter, or CG-SEM +
@@ -748,7 +1155,11 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                 verbose::Bool=false) where {G<:AbstractGeometry}
     has_mm = material_model !== nothing
     has_mm_table = has_mm && _model_has_table(material_model)
-    fs_active = geom isa FreeSurfaceBox
+    fs_active = geom isa FreeSurfaceBox || geom isa FreeSurfaceAnnulus
+    fs_ale_sm_eff = fs_ale_smoothing !== nothing ? fs_ale_smoothing :
+                    (fs_active && geom.harmonic !== nothing ? geom.harmonic.mode : :linear)
+    fs_ale_sw_eff = fs_ale_stiff_wall !== nothing ? fs_ale_stiff_wall :
+                    (fs_active && geom.harmonic !== nothing ? geom.harmonic.stiff_wall : 0.0)
     if has_mm_table
         isempty(phases) ||
             throw(ArgumentError("MaterialModel with ThermoTable(s) cannot be combined " *
@@ -782,14 +1193,20 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
             throw(ArgumentError("fs_kappa_surf must be finite and >= 0 (got $fs_kappa_surf)"))
         fs_scheme in (:kinematic, :semi_implicit, :euler) ||
             throw(ArgumentError("fs_scheme must be :kinematic, :semi_implicit or :euler (got :$fs_scheme)"))
+        fs_ale_sm_eff in (:linear, :laplace, :weighted_laplace) ||
+            throw(ArgumentError("fs_ale_smoothing must be :linear, :laplace, or :weighted_laplace (got :$fs_ale_sm_eff)"))
+        (isfinite(fs_ale_sw_eff) && fs_ale_sw_eff >= 0.0) ||
+            throw(ArgumentError("fs_ale_stiff_wall must be finite and >= 0 (got $fs_ale_sw_eff)"))
         resolved_wbc = ntuple(i -> pr.wall_bc[i] === :same ? pr.bc : pr.wall_bc[i], 4)
-        if fs_top && resolved_wbc[4] !== :open
-            throw(ArgumentError("FreeSurfaceBox with fs_top=true requires top wall :open " *
-                                "(set wall_bc=(..., :open) in Params; got :$(resolved_wbc[4]))"))
+        top_widx = geom isa FreeSurfaceAnnulus ? 2 : 4
+        bot_widx = geom isa FreeSurfaceAnnulus ? 1 : 3
+        if fs_top && resolved_wbc[top_widx] !== :open
+            throw(ArgumentError("$(geometry_name(geom)) with fs_top=true requires top/outer wall :open " *
+                                "(wall_bc[$top_widx] = :open in Params; got :$(resolved_wbc[top_widx]))"))
         end
-        if fs_bot && resolved_wbc[3] !== :open
-            throw(ArgumentError("FreeSurfaceBox with fs_bot=true requires bottom wall :open " *
-                                "(set wall_bc=(..., :open, ...) in Params; got :$(resolved_wbc[3]))"))
+        if fs_bot && resolved_wbc[bot_widx] !== :open
+            throw(ArgumentError("$(geometry_name(geom)) with fs_bot=true requires bottom/inner wall :open " *
+                                "(wall_bc[$bot_widx] = :open in Params; got :$(resolved_wbc[bot_widx]))"))
         end
     end
     tracer_scheme in (:rk2, :rk4) ||
@@ -990,7 +1407,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                 "top_wall_level=0, hotspot_weight=0.0, " *
                                 "hotspot_min_level=0 and zero_side_eta=false."))
     end
-    if geom isa PolarAnnulus
+    if geom isa PolarAnnulus || geom isa FreeSurfaceAnnulus
         # ------------------------------------------------------------------
         # Stage 0.5b1 / Stage U1: the annulus physics contract.
         # ------------------------------------------------------------------
@@ -1149,7 +1566,9 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                              mass_form=mass_form,
                              stokes_scaling=stokes_scaling,
                              latent_scheme=latent_scheme, phases=phases,
-                             weak_chi0=weak_chi0, geom=geom, pressure=pressure)
+                             weak_chi0=weak_chi0, geom=geom, pressure=pressure,
+                             fs_ale_smoothing=fs_ale_sm_eff,
+                             fs_ale_stiff_wall=fs_ale_sw_eff)
     # The restart guard: load the checkpoint, refuse another physics revision,
     # warn for a key-less file, compare the configuration and check theta; it
     # returns the resumed state (the arguments unchanged when there is none).
@@ -1163,10 +1582,10 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
     qt = guard.qt
     p = guard.p
     theta0 = guard.theta0
-    fs_geom_ref = geom isa FreeSurfaceBox ? Ref{FreeSurfaceBox}(geom) : nothing
+    fs_geom_ref = fs_active ? Ref{G}(geom) : nothing
     if restart !== nothing && fs_geom_ref !== nothing &&
        hasproperty(restart, :free_surface) && restart.free_surface !== nothing
-        fs_geom_ref[] = restart.free_surface
+        fs_geom_ref[] = restart.free_surface::G
     end
     ss = make_semstokes(qt, p; geom=(fs_geom_ref === nothing ? geom : fs_geom_ref[]),
                         pressure=pressure)
@@ -1182,11 +1601,11 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
     # transferred coarse field).  A resumed run carries theta in the checkpoint,
     # so the startup knob is refused with `restart_from`.
     if annulus_ic !== :none
-        geom isa PolarAnnulus ||
+        (geom isa PolarAnnulus || geom isa FreeSurfaceAnnulus) ||
             throw(ArgumentError("annulus_ic=$(annulus_ic) needs the annulus " *
                                 "geometry: pass geom=:annulus with " *
                                 "annulus_R0/annulus_R1/annulus_Phi (or a " *
-                                "PolarAnnulus object).  Got $(geometry_name(geom))."))
+                                "PolarAnnulus / FreeSurfaceAnnulus object).  Got $(geometry_name(geom))."))
         theta_ic === nothing ||
             throw(ArgumentError("annulus_ic=$(annulus_ic) builds theta0 from " *
                                 "the documented total temperature, so it cannot " *
@@ -2114,27 +2533,11 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         eff_wall_tn = pr_loc.wall_tn
         K_fs = nothing
         if fs_active
-            g_fs = cur_geom::FreeSurfaceBox
-            wt3 = eff_wall_tn[3]
-            wt4 = eff_wall_tn[4]
-            if fs_bot && fs_gamma_bot > 0.0
-                gb = fs_gamma_bot
-                wt3 = wt3 === nothing ? ((x, y) -> gb * fs_bot_elevation(g_fs, x)) :
-                      ((x, y) -> wt3(x, y) + gb * fs_bot_elevation(g_fs, x))
-            end
-            if fs_top && fs_gamma_top > 0.0
-                gt = fs_gamma_top
-                wt4 = wt4 === nothing ? ((x, y) -> -gt * fs_top_elevation(g_fs, x)) :
-                      ((x, y) -> wt4(x, y) - gt * fs_top_elevation(g_fs, x))
-            end
-            eff_wall_tn = (eff_wall_tn[1], eff_wall_tn[2], wt3, wt4)
-            if fs_theta > 0.0 && ((fs_top && fs_gamma_top > 0.0) ||
-                                  (fs_bot && fs_gamma_bot > 0.0))
-                K_fs = assemble_semquad_fssa(ss, qt;
-                                             gamma_top=(fs_top ? fs_gamma_top : 0.0),
-                                             gamma_bot=(fs_bot ? fs_gamma_bot : 0.0),
-                                             theta_dt=fs_theta * dt)
-            end
+            eff_wall_tn, K_fs = _build_fs_stokes_terms(
+                ss, qt, cur_geom, pr_loc.wall_tn, dt, t_eval;
+                fs_top=fs_top, fs_bot=fs_bot, fs_theta=fs_theta,
+                fs_gamma_top=fs_gamma_top, fs_gamma_bot=fs_gamma_bot,
+                fs_load_top=fs_hooks.load_top, fs_load_bot=fs_hooks.load_bot)
         end
         # Keep the viscosity closure of the state this solve *used*, so the
         # Stokes-failure diagnostic can report the eta range without rebuilding
@@ -2474,6 +2877,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         newton_res = NaN
         newton_done = false
         fs_geom_step = fs_geom_ref === nothing ? nothing : fs_geom_ref[]
+        ux_mesh_step = nothing
         uz_mesh_step = nothing
         it = 0
         while it < maxpic
@@ -2590,117 +2994,31 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                 # and it is frozen with the load for the step, exactly like the
                 # load itself; the stiffness inside the Newton uses the softened
                 # `newton_make_eta`, so this is the same backward-Euler split.
-                lvs_n = Set(sq.leaves)
-                G_fun_n = has_G_fun ? _step_G_fun(lvs_n) : nothing
-                newton_eta_cb = newton_make_eta
-                newton_make_el = nothing
-                ve_elastic = nothing
-                if vep_rm_active
-                    cur_g_vep = fs_geom_ref === nothing ? geom : fs_geom_ref[]
-                    G_vep_n = G_fun_n !== nothing ? G_fun_n : pr_step.shear_modulus
-                    newton_eta_cb, newton_make_el = _ss_vep_newton_factories(
-                        sq, ss, pr_step, cur_g_vep, txx, tyy, txy, dt,
-                        G_vep_n, material_model, comp_fields, mm_nmat,
-                        grain_d, comp_eta_active, log_deta_C_vec, lvs_n)
-                elseif G_fun_n !== nothing
-                    eta_mat = newton_make_eta_law(theta_iter, vcat(ux, uz),
-                                                  pv)[1]
-                    G_nodes_n = Float64[G_fun_n(x, y) for (x, y) in sq.coords]
-                    ve_elastic = pr_step.maxwell_corot_load ?
-                        maxwell_force_stress(txx, tyy, txy,
-                                             _nodal_eta(eta_mat, sq), dt,
-                                             G_nodes_n;
-                                             wxy=semquad_spin_component(sq, ux, uz),
-                                             corotation=pr_step.maxwell_corotation) :
-                        maxwell_force_stress(txx, tyy, txy,
-                                             _nodal_eta(eta_mat, sq), dt,
-                                             G_nodes_n)
-                elseif pr_step.shear_modulus > 0.0
-                    eta_mat = newton_make_eta_law(theta_iter, vcat(ux, uz),
-                                                  pv)[1]
-                    ve_elastic = pr_step.maxwell_corot_load ?
-                        maxwell_force_stress(txx, tyy, txy,
-                                             _nodal_eta(eta_mat, sq), dt,
-                                             pr_step.shear_modulus;
-                                             wxy=semquad_spin_component(sq, ux, uz),
-                                             corotation=pr_step.maxwell_corotation) :
-                        maxwell_force_stress(txx, tyy, txy,
-                                             _nodal_eta(eta_mat, sq), dt,
-                                             pr_step.shear_modulus)
-                end
-                newton_comp_buoy = nothing
-                mm_B_n = has_mm && _model_has_B(material_model)
-                if mm_B_n || (comp_buoy_active && comp_fields !== nothing)
-                    cf_nb = comp_fields
-                    cbv_n = comp_B_vec
-                    mm_nb = material_model
-                    nm_nb = mm_nmat
-                    has_cb_n = comp_buoy_active && comp_fields !== nothing
-                    newton_comp_buoy = (x, y) -> begin
-                        s = 0.0
-                        if mm_B_n
-                            s += material_mix_B(mm_nb,
-                                                _eval_mm_weights(sq, cf_nb, x, y,
-                                                                 lvs_n, nm_nb))
-                        end
-                        if has_cb_n
-                            @inbounds for m in eachindex(cbv_n)
-                                cbv_n[m] == 0.0 && continue
-                                s += cbv_n[m] * _semquad_eval_at(sq, cf_nb[m], x, y, lvs_n)
-                            end
-                        end
-                        s
-                    end
-                end
-                heat_scale_n = isfinite(pr_step.H_half_life) ?
-                    exp(-log(2.0) * (t + dt) / pr_step.H_half_life) : 1.0
-                newton_make_buoy = nothing
-                rcp_n = nothing
-                ar_n = nothing
-                if has_mm_table
-                    cur_g_n = fs_geom_ref === nothing ? geom : fs_geom_ref[]
-                    mm_n = material_model::MaterialModel
-                    sq_n = sq
-                    cf_n = comp_fields
-                    nm_n = mm_nmat
-                    pr_n = pr_step
-                    newton_make_buoy = th_v -> _make_mm_thermo_buoy(
-                        mm_n, sq_n, cf_n, nm_n, pr_n, cur_g_n, th_v, lvs_n)
-                    rcp_n, ar_n = _make_mm_thermo_energy(
-                        mm_n, sq_n, cf_n, nm_n, pr_n, cur_g_n, lvs_n)
-                end
-                nrs = semquad_step_newton(ss, qt, pr_step, theta_prev, theta_iter,
-                                          ux, uz, pv, newton_eta_cb;
-                                          dt=dt, dt_prev=dt_prev,
-                                          firststep=(step == 0),
-                                          advection=advection, ev=ev,
-                                          ev_cmax=ev_cmax, ev_alpha=ev_alpha,
-                                          ev_timestep=step, tol=pic_tol,
-                                          maxit=newton_maxit,
-                                          krylov=newton_krylov,
-                                          restart=newton_restart,
-                                          ls_halvings=newton_ls,
-                                          geo_spd_safety=newton_geo_safety,
-                                          phases=phases,
-                                          latent_scheme=latent_scheme,
-                                          elastic_stress=ve_elastic,
-                                          make_elastic=newton_make_el,
-                                          comp_buoy=newton_comp_buoy,
-                                          make_buoy=newton_make_buoy,
-                                          rho_cp_fun=rcp_n,
-                                          alpha_rho_fun=ar_n,
-                                          chi=chi_iter, chi_n=chi,
-                                          chi_nm1=chi_prev,
-                                          mass_form=mass_form,
-                                          heating_scale=heat_scale_n,
-                                          linear=linear,
-                                          mg_threads=mg_threads,
-                                          mg_vel_solver=mg_vel_solver,
-                                          mg_smoothing=mg_smoothing,
-                                          mg_omega=mg_omega,
-                                          mg_pressure_eta_tol=mg_pressure_eta_tol,
-                                          mg_tol=mg_tol,
-                                          verbose=verbose)
+                nrs, lvs_n = _driver_invoke_newton(
+                    ss, qt, sq, pr_step, geom,
+                    fs_geom_ref, fs_active,
+                    fs_top, fs_bot, fs_theta,
+                    fs_gamma_top, fs_gamma_bot,
+                    fs_kappa_surf, fs_scheme,
+                    fs_hooks, fs_ale_sm_eff, fs_ale_sw_eff,
+                    theta_prev, theta_iter, ux, uz, pv,
+                    newton_make_eta, newton_make_eta_law,
+                    vep_rm_active, has_G_fun, _step_G_fun,
+                    txx, tyy, txy,
+                    has_mm, has_mm_table, material_model,
+                    comp_fields, mm_nmat, grain_d,
+                    comp_eta_active, log_deta_C_vec,
+                    comp_buoy_active, comp_B_vec,
+                    chi_iter, chi, chi_prev,
+                    dt, dt_prev, step, t,
+                    advection, ev, ev_cmax, ev_alpha,
+                    pic_tol, newton_maxit, newton_krylov,
+                    newton_restart, newton_ls, newton_geo_safety,
+                    phases, latent_scheme,
+                    mass_form, linear,
+                    mg_threads, mg_vel_solver, mg_smoothing,
+                    mg_omega, mg_pressure_eta_tol, mg_tol,
+                    verbose)
                 # The per-step Newton is the last solver-side call before the
                 # residual below is read; snapshot after it, so that read cannot
                 # depend on what the Newton did to the module Refs.  (Its own
@@ -2715,6 +3033,14 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                     ux .= nrs.ux
                     uz .= nrs.uz
                     pv .= nrs.pv
+                    if fs_active
+                        fs_geom_step, ux_mesh_step, uz_mesh_step = _fs_advance_and_mesh_vel(
+                            fs_geom_ref[], sq, ux, uz, dt;
+                            top=fs_top, bot=fs_bot, kappa_surf=fs_kappa_surf,
+                            scheme=fs_scheme, surface_process=fs_hooks.surface_process,
+                            ale_smoothing=fs_ale_sm_eff,
+                            ale_stiff_wall=fs_ale_sw_eff)
+                    end
                     weak && (chi_iter = nrs.chi)
                     nrs.ev_field === nothing || (ev_field = copy(nrs.ev_field))
                     eta_for_energy = nrs.eta_fun
@@ -2778,11 +3104,12 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
             lat_theta_used = latent_scheme === :lagged ? nothing : theta_iter
             if fs_active
                 g_old_fs = fs_geom_ref[]
-                fs_geom_step = advance_free_surface(g_old_fs, sq, ux, uz, dt;
-                                                    top=fs_top, bot=fs_bot,
-                                                    kappa_surf=fs_kappa_surf,
-                                                    scheme=fs_scheme)
-                uz_mesh_step = ale_mesh_velocity_z(g_old_fs, fs_geom_step, sq, dt)
+                fs_geom_step, ux_mesh_step, uz_mesh_step = _fs_advance_and_mesh_vel(
+                    g_old_fs, sq, ux, uz, dt;
+                    top=fs_top, bot=fs_bot, kappa_surf=fs_kappa_surf,
+                    scheme=fs_scheme, surface_process=fs_hooks.surface_process,
+                    ale_smoothing=fs_ale_sm_eff,
+                    ale_stiff_wall=fs_ale_sw_eff)
             end
             rcp_e = nothing
             ar_e = nothing
@@ -2803,6 +3130,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                              phases=phases,
                                              latent_theta=lat_theta_used,
                                              heating_scale=heat_scale,
+                                             ux_mesh=ux_mesh_step,
                                              uz_mesh=uz_mesh_step,
                                              rho_cp_fun=rcp_e,
                                              alpha_rho_fun=ar_e)
@@ -3023,7 +3351,8 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                 dt, dt_prev, step == 0;
                 ev=grain_ev, ev_cmax=ev_cmax, kappa=grain_kappa,
                 advection=advection, adv_scheme=grain_adv_scheme,
-                uz_mesh=uz_mesh_step, eta_fun=eta_for_energy)
+                ux_mesh=ux_mesh_step, uz_mesh=uz_mesh_step,
+                eta_fun=eta_for_energy)
             grain_d_prev = gd_old
         end
         # Stage V2: advance particle-borne plastic strain weakening BEFORE
@@ -3043,11 +3372,24 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         # Stage V5: advance Eulerian compositional fields (locally conservative
         # DG-SEM or CG-SEM + scalar Entropy Viscosity) BEFORE AMR zeroes `ux`/`uz`.
         if dg_vec !== nothing
+            ux_dg = ux_mesh_step === nothing ? ux : (ux .- ux_mesh_step)
             uz_dg = uz_mesh_step === nothing ? uz : (uz .- uz_mesh_step)
-            dg_closed = !(any(w -> w === :open, pr.wall_bc) ||
-                          any(f -> f !== nothing, pr.wall_un))
+            # Active free-surface walls are closed material boundaries
+            # `(u - u_mesh) . n = 0`, not open inflow/outflow boundaries.
+            dg_closed = !any(f -> f !== nothing, pr.wall_un)
+            if dg_closed
+                fs_top_w = fs_active && fs_top ? (geom isa FreeSurfaceAnnulus ? 2 : 4) : 0
+                fs_bot_w = fs_active && fs_bot ? (geom isa FreeSurfaceAnnulus ? 1 : 3) : 0
+                for wi in 1:4
+                    (wi == fs_top_w || wi == fs_bot_w) && continue
+                    if pr.wall_bc[wi] === :open
+                        dg_closed = false
+                        break
+                    end
+                end
+            end
             for f in dg_vec
-                advance_dg_field!(f, sq, qt, ux, uz_dg, dt;
+                advance_dg_field!(f, sq, qt, ux_dg, uz_dg, dt;
                                   cfl=dg_cfl, limit=dg_limit,
                                   closed_walls=dg_closed)
             end
@@ -3059,7 +3401,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                     dt, dt_prev, step == 0;
                     ev=comp_ev_c, ev_cmax=comp_ev_cmax, kappa=comp_kappa,
                     advection=advection, clamp_bounds=comp_ev_clamp,
-                    uz_mesh=uz_mesh_step)
+                    ux_mesh=ux_mesh_step, uz_mesh=uz_mesh_step)
                 comp_ev_prev[m] = c_old
                 comp_fields[m] = c_new
             end
@@ -3118,30 +3460,35 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         # relocate Lagrangian tracers into the deformed domain.
         if fs_active
             g_prev_fs = fs_geom_ref[]
-            g_next_fs = if newton_done || fs_geom_step === g_prev_fs
+            g_next_fs = if fs_geom_step === g_prev_fs
                 advance_free_surface(g_prev_fs, sq, ux, uz, dt;
                                      top=fs_top, bot=fs_bot,
                                      kappa_surf=fs_kappa_surf,
-                                     scheme=fs_scheme)
+                                     scheme=fs_scheme,
+                                     surface_process=fs_hooks.surface_process,
+                                     ale_smoothing=fs_ale_sm_eff,
+                                     ale_stiff_wall=fs_ale_sw_eff)
             else
-                fs_geom_step::FreeSurfaceBox
+                fs_geom_step::G
             end
             old_stamp = g_prev_fs.stamp
             fs_geom_ref[] = g_next_fs
             if old_stamp != g_next_fs.stamp
                 evict_geometry_cache!(old_stamp; ctx=run_ctx)
             end
+            sq_prev_fs = sq
             ss = make_semstokes(qt, p; geom=g_next_fs, pressure=pressure)
             sq = ss.su
-            if swarm !== nothing
-                @inbounds for k in eachindex(swarm.x)
-                    xk = clamp(swarm.x[k], 0.0, g_next_fs.Lx)
-                    swarm.x[k] = xk
-                    ylo = fs_bot_elevation(g_next_fs, xk) + 1.0e-12
-                    yhi = 1.0 + fs_top_elevation(g_next_fs, xk) - 1.0e-12
-                    swarm.y[k] = clamp(swarm.y[k], ylo, yhi)
+            if dg_vec !== nothing
+                _dg_ale_rescale!(dg_vec, sq_prev_fs, sq)
+                if dg_limit
+                    for f in dg_vec
+                        dg_limit_bounds!(f, sq; bounds=f.bounds)
+                    end
                 end
-                relocate_tracers!(swarm, sq)
+            end
+            if swarm !== nothing
+                _fs_clamp_tracers!(swarm, g_next_fs, sq)
             end
         end
 

@@ -393,21 +393,21 @@ logical `y` sides (GEOM_DESIGN §6.3/§6.6).
 # mapped public apply is 0 B again, and `semquad_work_dissipation`'s box
 # inference is `Tuple{Float64, Float64}` again; G188/G271 pass exactly as on the
 # cut-6 tree.  A fifth production geometry would raise these to 5.
-# Stage W3 raises the compiler inference budget from 5 to 6 so `SemQuad.geom`
+# Stage W4 raises the compiler inference budget from 6 to 7 so `SemQuad.geom`
 # union-splitting stays type-stable across `CartesianBox`, `AffineBox`,
-# `CurvedBox`, `PolarAnnulus`, `FreeSurfaceBox`, and `AxisymmetricShell`
-# (`G188` `@inferred`, `G271` 0 B warm mapped apply).
-Base.Experimental.@max_methods 6 function logical_map end
-Base.Experimental.@max_methods 6 function element_inverse end
-Base.Experimental.@max_methods 6 function element_jacobian end
-Base.Experimental.@max_methods 6 function element_hessian end
-Base.Experimental.@max_methods 6 function height end
-Base.Experimental.@max_methods 6 function depth end
-Base.Experimental.@max_methods 6 function grad_height end
-Base.Experimental.@max_methods 6 function height_laplacian end
-Base.Experimental.@max_methods 6 function gravity end
-Base.Experimental.@max_methods 6 function gravity_magnitude end
-Base.Experimental.@max_methods 6 function boundaries end
-Base.Experimental.@max_methods 6 function geometry_name end
-Base.Experimental.@max_methods 6 function geometry_identity end
-Base.Experimental.@max_methods 6 function geometry_stamp end
+# `CurvedBox`, `PolarAnnulus`, `FreeSurfaceBox`, `AxisymmetricShell`, and
+# `FreeSurfaceAnnulus` (`G188` `@inferred`, `G271` 0 B warm mapped apply).
+Base.Experimental.@max_methods 7 function logical_map end
+Base.Experimental.@max_methods 7 function element_inverse end
+Base.Experimental.@max_methods 7 function element_jacobian end
+Base.Experimental.@max_methods 7 function element_hessian end
+Base.Experimental.@max_methods 7 function height end
+Base.Experimental.@max_methods 7 function depth end
+Base.Experimental.@max_methods 7 function grad_height end
+Base.Experimental.@max_methods 7 function height_laplacian end
+Base.Experimental.@max_methods 7 function gravity end
+Base.Experimental.@max_methods 7 function gravity_magnitude end
+Base.Experimental.@max_methods 7 function boundaries end
+Base.Experimental.@max_methods 7 function geometry_name end
+Base.Experimental.@max_methods 7 function geometry_identity end
+Base.Experimental.@max_methods 7 function geometry_stamp end

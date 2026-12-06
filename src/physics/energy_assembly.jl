@@ -73,6 +73,7 @@ function assemble_semquad_energy(sq::SemQuad, qt::Quadtree, pr::Params,
                                  heating_scale::Float64=1.0,
                                  k_fun::Union{Nothing,Function}=pr.k_fun,
                                  H_fun::Union{Nothing,Function}=pr.H_fun,
+                                 ux_mesh::Union{Nothing,Vector{Float64}}=nothing,
                                  uz_mesh::Union{Nothing,Vector{Float64}}=nothing,
                                  rho_cp_fun::Union{Nothing,Function}=nothing,
                                  alpha_rho_fun::Union{Nothing,Function}=nothing,
@@ -108,6 +109,11 @@ function assemble_semquad_energy(sq::SemQuad, qt::Quadtree, pr::Params,
             throw(ArgumentError("theta_lat has $(length(theta_lat)) entries, " *
                                 "mesh has $(sq.N) dofs"))
     end
+    if ux_mesh !== nothing
+        length(ux_mesh) == sq.N ||
+            throw(ArgumentError("ux_mesh has $(length(ux_mesh)) entries, " *
+                                "mesh has $(sq.N) dofs"))
+    end
     if uz_mesh !== nothing
         length(uz_mesh) == sq.N ||
             throw(ArgumentError("uz_mesh has $(length(uz_mesh)) entries, " *
@@ -130,6 +136,9 @@ function assemble_semquad_energy(sq::SemQuad, qt::Quadtree, pr::Params,
     ev_field === nothing ||
         _require_finite!(ev_field, "the entropy-viscosity field ev_field",
                          "the assemble_semquad_energy ev_field argument")
+    ux_mesh === nothing ||
+        _require_finite!(ux_mesh, "the ALE mesh velocity field ux_mesh",
+                         "the assemble_semquad_energy ux_mesh argument")
     uz_mesh === nothing ||
         _require_finite!(uz_mesh, "the ALE mesh velocity field uz_mesh",
                          "the assemble_semquad_energy uz_mesh argument")
@@ -142,7 +151,7 @@ function assemble_semquad_energy(sq::SemQuad, qt::Quadtree, pr::Params,
                            dt, ev_field, ev_out, heating_adiabatic,
                            heating_dissipation, eta_fun, rho_ref, phases,
                            heating_scale, k_fun, H_fun, uz_mesh,
-                           rho_cp_fun, alpha_rho_fun)
+                           rho_cp_fun, alpha_rho_fun, ux_mesh)
     asm = if sq.geom isa CartesianBox
         # Box path: the historical body, reached by a *static* call (no
         # dispatch frame, 0 B extra; GEOM_DESIGN §5.8, the cut-2 lesson).
