@@ -541,7 +541,8 @@ function _dg_rhs!(rhs::Matrix{Float64}, C::Matrix{Float64},
                   phi_hi::Matrix{Float64},
                   bmask::Vector{UInt8},
                   inflow_fun::Union{Nothing,Function},
-                  closed_walls::Bool)
+                  closed_walls::Bool;
+                  nthreads::Int=1)
     fill!(rhs, 0.0)
     g = sq.geom
     n = dg.n
@@ -551,41 +552,116 @@ function _dg_rhs!(rhs::Matrix{Float64}, C::Matrix{Float64},
     phiv = fd.phi_v
     dphiv = fd.dphi_v
     glw = fd.gl_w
+    nt_l = _par_thread_count(nthreads, nl)
+
+    # Pre-warm mapped geometry metric caches before launching parallel regions
+    if !(g isa CartesianBox) && nt_l > 1
+        table = _geom_cache(g, sq, fd)
+        _ensure_leaf_metrics!(table; nthreads=nt_l)
+        for side in LOGICAL_SIDES
+            _ensure_face_metrics!(table, side, fd.gl_x)
+        end
+    end
 
     # --- 1. Volume integral (exact Gauss-Legendre, sum-factorized O(nq^3)) ---
-    Tc = Matrix{Float64}(undef, nq, n)
-    Tux = Matrix{Float64}(undef, nq, n)
-    Tuz = Matrix{Float64}(undef, nq, n)
-    Fxi = Matrix{Float64}(undef, nq, nq)
-    Feta = Matrix{Float64}(undef, nq, nq)
-    Gxi = Matrix{Float64}(undef, nq, n)
-    Geta = Matrix{Float64}(undef, nq, n)
     if g isa CartesianBox
-        @inbounds for li in 1:nl
-            lf = dg.leaves[li]
-            ids = sq.elem[lf]
-            hhx = 0.5 * leaf_hx(sq, lf[1])
-            hhy = 0.5 * leaf_hy(sq, lf[1])
-            for j in 1:n
-                off = (j - 1) * n
-                for qx in 1:nq
-                    sc = 0.0; sx = 0.0; sz = 0.0
-                    for i in 1:n
-                        p_iq = phiv[i, qx]
-                        k = off + i
-                        gid = ids[k]
-                        sc += p_iq * C[k, li]
-                        sx += p_iq * ux[gid]
-                        sz += p_iq * uz[gid]
+        _par_for_chunks!(nl, nt_l) do _, rng
+            Tc = Matrix{Float64}(undef, nq, n)
+            Tux = Matrix{Float64}(undef, nq, n)
+            Tuz = Matrix{Float64}(undef, nq, n)
+            Fxi = Matrix{Float64}(undef, nq, nq)
+            Feta = Matrix{Float64}(undef, nq, nq)
+            Gxi = Matrix{Float64}(undef, nq, n)
+            Geta = Matrix{Float64}(undef, nq, n)
+            @inbounds for li in rng
+                lf = dg.leaves[li]
+                ids = sq.elem[lf]
+                hhx = 0.5 * leaf_hx(sq, lf[1])
+                hhy = 0.5 * leaf_hy(sq, lf[1])
+                for j in 1:n
+                    off = (j - 1) * n
+                    for qx in 1:nq
+                        sc = 0.0; sx = 0.0; sz = 0.0
+                        for i in 1:n
+                            p_iq = phiv[i, qx]
+                            k = off + i
+                            gid = ids[k]
+                            sc += p_iq * C[k, li]
+                            sx += p_iq * ux[gid]
+                            sz += p_iq * uz[gid]
+                        end
+                        Tc[qx, j] = sc
+                        Tux[qx, j] = sx
+                        Tuz[qx, j] = sz
                     end
-                    Tc[qx, j] = sc
-                    Tux[qx, j] = sx
-                    Tuz[qx, j] = sz
+                end
+                for qy in 1:nq
+                    wy = glw[qy]
+                    for qx in 1:nq
+                        cq = 0.0; uxq = 0.0; uzq = 0.0
+                        for j in 1:n
+                            p_jq = phiv[j, qy]
+                            cq += p_jq * Tc[qx, j]
+                            uxq += p_jq * Tux[qx, j]
+                            uzq += p_jq * Tuz[qx, j]
+                        end
+                        wq = glw[qx] * wy * cq
+                        Fxi[qx, qy] = hhy * wq * uxq
+                        Feta[qx, qy] = hhx * wq * uzq
+                    end
+                end
+                for b in 1:n, qx in 1:nq
+                    s1 = 0.0; s2 = 0.0
+                    for qy in 1:nq
+                        s1 += phiv[b, qy] * Fxi[qx, qy]
+                        s2 += dphiv[b, qy] * Feta[qx, qy]
+                    end
+                    Gxi[qx, b] = s1
+                    Geta[qx, b] = s2
+                end
+                for b in 1:n
+                    off = (b - 1) * n
+                    for a in 1:n
+                        s = 0.0
+                        for qx in 1:nq
+                            s += dphiv[a, qx] * Gxi[qx, b] + phiv[a, qx] * Geta[qx, b]
+                        end
+                        rhs[off + a, li] = s
+                    end
                 end
             end
-            for qy in 1:nq
-                wy = glw[qy]
-                for qx in 1:nq
+        end
+    else
+        _par_for_chunks!(nl, nt_l) do _, rng
+            Tc = Matrix{Float64}(undef, nq, n)
+            Tux = Matrix{Float64}(undef, nq, n)
+            Tuz = Matrix{Float64}(undef, nq, n)
+            Fxi = Matrix{Float64}(undef, nq, nq)
+            Feta = Matrix{Float64}(undef, nq, nq)
+            Gxi = Matrix{Float64}(undef, nq, n)
+            Geta = Matrix{Float64}(undef, nq, n)
+            @inbounds for li in rng
+                lf = dg.leaves[li]
+                ids = sq.elem[lf]
+                lm = leaf_metric(g, sq, lf, fd)
+                for j in 1:n
+                    off = (j - 1) * n
+                    for qx in 1:nq
+                        sc = 0.0; sx = 0.0; sz = 0.0
+                        for i in 1:n
+                            p_iq = phiv[i, qx]
+                            k = off + i
+                            gid = ids[k]
+                            sc += p_iq * C[k, li]
+                            sx += p_iq * ux[gid]
+                            sz += p_iq * uz[gid]
+                        end
+                        Tc[qx, j] = sc
+                        Tux[qx, j] = sx
+                        Tuz[qx, j] = sz
+                    end
+                end
+                for qy in 1:nq, qx in 1:nq
                     cq = 0.0; uxq = 0.0; uzq = 0.0
                     for j in 1:n
                         p_jq = phiv[j, qy]
@@ -593,85 +669,31 @@ function _dg_rhs!(rhs::Matrix{Float64}, C::Matrix{Float64},
                         uxq += p_jq * Tux[qx, j]
                         uzq += p_jq * Tuz[qx, j]
                     end
-                    wq = glw[qx] * wy * cq
-                    Fxi[qx, qy] = hhy * wq * uxq
-                    Feta[qx, qy] = hhx * wq * uzq
+                    w = quad_measure(lm, fd, qx, qy)
+                    kq = (qy - 1) * nq + qx
+                    fx = uxq * cq
+                    fz = uzq * cq
+                    Fxi[qx, qy] = w * (lm.jinv[1][kq] * fx + lm.jinv[3][kq] * fz)
+                    Feta[qx, qy] = w * (lm.jinv[2][kq] * fx + lm.jinv[4][kq] * fz)
                 end
-            end
-            for b in 1:n, qx in 1:nq
-                s1 = 0.0; s2 = 0.0
-                for qy in 1:nq
-                    s1 += phiv[b, qy] * Fxi[qx, qy]
-                    s2 += dphiv[b, qy] * Feta[qx, qy]
-                end
-                Gxi[qx, b] = s1
-                Geta[qx, b] = s2
-            end
-            for b in 1:n
-                off = (b - 1) * n
-                for a in 1:n
-                    s = 0.0
-                    for qx in 1:nq
-                        s += dphiv[a, qx] * Gxi[qx, b] + phiv[a, qx] * Geta[qx, b]
+                for b in 1:n, qx in 1:nq
+                    s1 = 0.0; s2 = 0.0
+                    for qy in 1:nq
+                        s1 += phiv[b, qy] * Fxi[qx, qy]
+                        s2 += dphiv[b, qy] * Feta[qx, qy]
                     end
-                    rhs[off + a, li] = s
+                    Gxi[qx, b] = s1
+                    Geta[qx, b] = s2
                 end
-            end
-        end
-    else
-        @inbounds for li in 1:nl
-            lf = dg.leaves[li]
-            ids = sq.elem[lf]
-            lm = leaf_metric(g, sq, lf, fd)
-            for j in 1:n
-                off = (j - 1) * n
-                for qx in 1:nq
-                    sc = 0.0; sx = 0.0; sz = 0.0
-                    for i in 1:n
-                        p_iq = phiv[i, qx]
-                        k = off + i
-                        gid = ids[k]
-                        sc += p_iq * C[k, li]
-                        sx += p_iq * ux[gid]
-                        sz += p_iq * uz[gid]
+                for b in 1:n
+                    off = (b - 1) * n
+                    for a in 1:n
+                        s = 0.0
+                        for qx in 1:nq
+                            s += dphiv[a, qx] * Gxi[qx, b] + phiv[a, qx] * Geta[qx, b]
+                        end
+                        rhs[off + a, li] = s
                     end
-                    Tc[qx, j] = sc
-                    Tux[qx, j] = sx
-                    Tuz[qx, j] = sz
-                end
-            end
-            for qy in 1:nq, qx in 1:nq
-                cq = 0.0; uxq = 0.0; uzq = 0.0
-                for j in 1:n
-                    p_jq = phiv[j, qy]
-                    cq += p_jq * Tc[qx, j]
-                    uxq += p_jq * Tux[qx, j]
-                    uzq += p_jq * Tuz[qx, j]
-                end
-                w = quad_measure(lm, fd, qx, qy)
-                kq = (qy - 1) * nq + qx
-                fx = uxq * cq
-                fz = uzq * cq
-                Fxi[qx, qy] = w * (lm.jinv[1][kq] * fx + lm.jinv[3][kq] * fz)
-                Feta[qx, qy] = w * (lm.jinv[2][kq] * fx + lm.jinv[4][kq] * fz)
-            end
-            for b in 1:n, qx in 1:nq
-                s1 = 0.0; s2 = 0.0
-                for qy in 1:nq
-                    s1 += phiv[b, qy] * Fxi[qx, qy]
-                    s2 += dphiv[b, qy] * Feta[qx, qy]
-                end
-                Gxi[qx, b] = s1
-                Geta[qx, b] = s2
-            end
-            for b in 1:n
-                off = (b - 1) * n
-                for a in 1:n
-                    s = 0.0
-                    for qx in 1:nq
-                        s += dphiv[a, qx] * Gxi[qx, b] + phiv[a, qx] * Geta[qx, b]
-                    end
-                    rhs[off + a, li] = s
                 end
             end
         end
@@ -679,60 +701,126 @@ function _dg_rhs!(rhs::Matrix{Float64}, C::Matrix{Float64},
 
     # --- 2. Interior mortar face fluxes (reusing `face_pairs(qt, g)`) -------
     lidx = dg.leaf_index
-    edgeL = Vector{Int}(undef, n)
-    edgeR = Vector{Int}(undef, n)
-    @inbounds for fp in fps
-        lfL = fp.leafL
-        lfR = fp.leafR
-        sideL = fp.dir
-        sideR = _flip_dir(sideL)
-        iL = lidx[lfL]
-        iR = lidx[lfR]
-        sh = lfR[1] - lfL[1]
-        phiL = if sh == 0
-            phi_full
-        else
-            half = (sideL === :xplus || sideL === :xminus) ? (lfR[3] & 1) : (lfR[2] & 1)
-            half == 0 ? phi_lo : phi_hi
-        end
-        for k in 1:n
-            edgeL[k] = _dg_face_local_idx(n, sideL, k)
-            edgeR[k] = _dg_face_local_idx(n, sideR, k)
-        end
-        idsR = sq.elem[lfR]
-        fmR = face_metric(g, sq, lfR, sideR, fd)
-        for q in 1:nq
-            wt = face_weight(fmR, fd, q)
-            nxR, nyR = face_normal(fmR, q)
-            # Outward normal from L to R is -n_R:
-            nxL = -nxR
-            nyL = -nyR
-            cL = 0.0
-            cR = 0.0
-            vx = 0.0
-            vz = 0.0
-            for k in 1:n
-                pr = phi_full[k, q]
-                pl = phiL[k, q]
-                cL += pl * C[edgeL[k], iL]
-                cR += pr * C[edgeR[k], iR]
-                gidR = idsR[edgeR[k]]
-                vx += pr * ux[gidR]
-                vz += pr * uz[gidR]
+    nfp = length(fps)
+    nt_f = _par_thread_count(nthreads, nfp)
+    if nt_f <= 1
+        edgeL = Vector{Int}(undef, n)
+        edgeR = Vector{Int}(undef, n)
+        @inbounds for fp in fps
+            lfL = fp.leafL
+            lfR = fp.leafR
+            sideL = fp.dir
+            sideR = _flip_dir(sideL)
+            iL = lidx[lfL]
+            iR = lidx[lfR]
+            sh = lfR[1] - lfL[1]
+            phiL = if sh == 0
+                phi_full
+            else
+                half = (sideL === :xplus || sideL === :xminus) ? (lfR[3] & 1) : (lfR[2] & 1)
+                half == 0 ? phi_lo : phi_hi
             end
-            un = vx * nxL + vz * nyL
-            # Exact upwind / local Lax-Friedrichs numerical flux for scalar advection:
-            fn = un >= 0.0 ? (un * cL) : (un * cR)
-            wfn = wt * fn
             for k in 1:n
-                rhs[edgeL[k], iL] -= wfn * phiL[k, q]
-                rhs[edgeR[k], iR] += wfn * phi_full[k, q]
+                edgeL[k] = _dg_face_local_idx(n, sideL, k)
+                edgeR[k] = _dg_face_local_idx(n, sideR, k)
+            end
+            idsR = sq.elem[lfR]
+            fmR = face_metric(g, sq, lfR, sideR, fd)
+            for q in 1:nq
+                wt = face_weight(fmR, fd, q)
+                nxR, nyR = face_normal(fmR, q)
+                nxL = -nxR
+                nyL = -nyR
+                cL = 0.0
+                cR = 0.0
+                vx = 0.0
+                vz = 0.0
+                for k in 1:n
+                    pr = phi_full[k, q]
+                    pl = phiL[k, q]
+                    cL += pl * C[edgeL[k], iL]
+                    cR += pr * C[edgeR[k], iR]
+                    gidR = idsR[edgeR[k]]
+                    vx += pr * ux[gidR]
+                    vz += pr * uz[gidR]
+                end
+                un = vx * nxL + vz * nyL
+                fn = un >= 0.0 ? (un * cL) : (un * cR)
+                wfn = wt * fn
+                for k in 1:n
+                    rhs[edgeL[k], iL] -= wfn * phiL[k, q]
+                    rhs[edgeR[k], iR] += wfn * phi_full[k, q]
+                end
+            end
+        end
+    else
+        # Parallel per-face flux evaluation + serial face-order scatter (bitwise == nt=1!)
+        wfn_all = Matrix{Float64}(undef, nq, nfp)
+        _par_for_chunks!(nfp, nt_f) do _, rng
+            edgeL_b = Vector{Int}(undef, n)
+            edgeR_b = Vector{Int}(undef, n)
+            @inbounds for f in rng
+                fp = fps[f]
+                lfL = fp.leafL; lfR = fp.leafR
+                sideL = fp.dir; sideR = _flip_dir(sideL)
+                iL = lidx[lfL]; iR = lidx[lfR]
+                sh = lfR[1] - lfL[1]
+                phiL = sh == 0 ? phi_full :
+                       (((sideL === :xplus || sideL === :xminus) ? (lfR[3] & 1) : (lfR[2] & 1)) == 0 ?
+                        phi_lo : phi_hi)
+                for k in 1:n
+                    edgeL_b[k] = _dg_face_local_idx(n, sideL, k)
+                    edgeR_b[k] = _dg_face_local_idx(n, sideR, k)
+                end
+                idsR = sq.elem[lfR]
+                fmR = face_metric(g, sq, lfR, sideR, fd)
+                for q in 1:nq
+                    wt = face_weight(fmR, fd, q)
+                    nxR, nyR = face_normal(fmR, q)
+                    nxL = -nxR; nyL = -nyR
+                    cL = 0.0; cR = 0.0; vx = 0.0; vz = 0.0
+                    for k in 1:n
+                        pr = phi_full[k, q]; pl = phiL[k, q]
+                        cL += pl * C[edgeL_b[k], iL]
+                        cR += pr * C[edgeR_b[k], iR]
+                        gidR = idsR[edgeR_b[k]]
+                        vx += pr * ux[gidR]
+                        vz += pr * uz[gidR]
+                    end
+                    un = vx * nxL + vz * nyL
+                    fn = un >= 0.0 ? (un * cL) : (un * cR)
+                    wfn_all[q, f] = wt * fn
+                end
+            end
+        end
+        edgeL = Vector{Int}(undef, n)
+        edgeR = Vector{Int}(undef, n)
+        @inbounds for f in 1:nfp
+            fp = fps[f]
+            lfL = fp.leafL; lfR = fp.leafR
+            sideL = fp.dir; sideR = _flip_dir(sideL)
+            iL = lidx[lfL]; iR = lidx[lfR]
+            sh = lfR[1] - lfL[1]
+            phiL = sh == 0 ? phi_full :
+                   (((sideL === :xplus || sideL === :xminus) ? (lfR[3] & 1) : (lfR[2] & 1)) == 0 ?
+                    phi_lo : phi_hi)
+            for k in 1:n
+                edgeL[k] = _dg_face_local_idx(n, sideL, k)
+                edgeR[k] = _dg_face_local_idx(n, sideR, k)
+            end
+            for q in 1:nq
+                wfn = wfn_all[q, f]
+                for k in 1:n
+                    rhs[edgeL[k], iL] -= wfn * phiL[k, q]
+                    rhs[edgeR[k], iR] += wfn * phi_full[k, q]
+                end
             end
         end
     end
 
     # --- 3. Domain boundary faces (open outflow/inflow; zero on closed walls)
     if !closed_walls
+        edgeL = Vector{Int}(undef, n)
         @inbounds for li in 1:nl
             b = 4 * (li - 1)
             (bmask[b + 1] | bmask[b + 2] | bmask[b + 3] | bmask[b + 4]) != 0x00 ||
@@ -773,39 +861,43 @@ function _dg_rhs!(rhs::Matrix{Float64}, C::Matrix{Float64},
 
     # --- 4. Apply exact per-leaf mass-matrix inverse M_e^{-1} ---------------
     if g isa CartesianBox
-        tmp_m = Matrix{Float64}(undef, n, n)
-        @inbounds for li in 1:nl
-            lf = dg.leaves[li]
-            iwfac = 4.0 / (leaf_hx(sq, lf[1]) * leaf_hy(sq, lf[1]))
-            for j in 1:n, i in 1:n
-                s = 0.0
-                for a in 1:n
-                    s += Minv1d[i, a] * rhs[(j - 1) * n + a, li]
+        _par_for_chunks!(nl, nt_l) do _, rng
+            tmp_m = Matrix{Float64}(undef, n, n)
+            @inbounds for li in rng
+                lf = dg.leaves[li]
+                iwfac = 4.0 / (leaf_hx(sq, lf[1]) * leaf_hy(sq, lf[1]))
+                for j in 1:n, i in 1:n
+                    s = 0.0
+                    for a in 1:n
+                        s += Minv1d[i, a] * rhs[(j - 1) * n + a, li]
+                    end
+                    tmp_m[i, j] = s
                 end
-                tmp_m[i, j] = s
-            end
-            for j in 1:n, i in 1:n
-                s = 0.0
-                for b in 1:n
-                    s += tmp_m[i, b] * Minv1d[j, b]
+                for j in 1:n, i in 1:n
+                    s = 0.0
+                    for b in 1:n
+                        s += tmp_m[i, b] * Minv1d[j, b]
+                    end
+                    rhs[(j - 1) * n + i, li] = iwfac * s
                 end
-                rhs[(j - 1) * n + i, li] = iwfac * s
             end
         end
     else
         Minv_list = Minv_mapped::Vector{Matrix{Float64}}
-        tmp_v = Vector{Float64}(undef, nv)
-        @inbounds for li in 1:nl
-            Minv_e = Minv_list[li]
-            for k in 1:nv
-                s = 0.0
-                for l in 1:nv
-                    s += Minv_e[k, l] * rhs[l, li]
+        _par_for_chunks!(nl, nt_l) do _, rng
+            tmp_v = Vector{Float64}(undef, nv)
+            @inbounds for li in rng
+                Minv_e = Minv_list[li]
+                for k in 1:nv
+                    s = 0.0
+                    for l in 1:nv
+                        s += Minv_e[k, l] * rhs[l, li]
+                    end
+                    tmp_v[k] = s
                 end
-                tmp_v[k] = s
-            end
-            for k in 1:nv
-                rhs[k, li] = tmp_v[k]
+                for k in 1:nv
+                    rhs[k, li] = tmp_v[k]
+                end
             end
         end
     end
@@ -839,7 +931,8 @@ function advance_dg_field!(dg::DGField, sq::SemQuad, qt::Quadtree,
                            limit::Bool=true,
                            bounds::Tuple{Real,Real}=dg.bounds,
                            inflow_fun::Union{Nothing,Function}=nothing,
-                           closed_walls::Bool=(inflow_fun === nothing))
+                           closed_walls::Bool=(inflow_fun === nothing),
+                           nthreads::Int=1)
     isfinite(dt) && dt >= 0.0 ||
         throw(ArgumentError("advance_dg_field!: dt must be finite and >= 0 (got $dt)"))
     isfinite(cfl) && cfl > 0.0 ||
@@ -897,7 +990,8 @@ function advance_dg_field!(dg::DGField, sq::SemQuad, qt::Quadtree,
     for _ in 1:nsub
         # Stage 1: U1 = U0 + dts * R(U0)
         _dg_rhs!(rhs, U0, dg, sq, qt, ux, uz, Minv1d, Minv_mapped, fd, fps,
-                 phi_full, phi_lo, phi_hi, bmask, inflow_fun, closed_walls)
+                 phi_full, phi_lo, phi_hi, bmask, inflow_fun, closed_walls;
+                 nthreads=nthreads)
         @. U1 = U0 + dts * rhs
         if limit
             dg.vals = U1
@@ -906,7 +1000,8 @@ function advance_dg_field!(dg::DGField, sq::SemQuad, qt::Quadtree,
 
         # Stage 2: U2 = 3/4 U0 + 1/4 (U1 + dts * R(U1))
         _dg_rhs!(rhs, U1, dg, sq, qt, ux, uz, Minv1d, Minv_mapped, fd, fps,
-                 phi_full, phi_lo, phi_hi, bmask, inflow_fun, closed_walls)
+                 phi_full, phi_lo, phi_hi, bmask, inflow_fun, closed_walls;
+                 nthreads=nthreads)
         @. U2 = 0.75 * U0 + 0.25 * (U1 + dts * rhs)
         if limit
             dg.vals = U2
@@ -915,7 +1010,8 @@ function advance_dg_field!(dg::DGField, sq::SemQuad, qt::Quadtree,
 
         # Stage 3: U0 = 1/3 U0 + 2/3 (U2 + dts * R(U2))
         _dg_rhs!(rhs, U2, dg, sq, qt, ux, uz, Minv1d, Minv_mapped, fd, fps,
-                 phi_full, phi_lo, phi_hi, bmask, inflow_fun, closed_walls)
+                 phi_full, phi_lo, phi_hi, bmask, inflow_fun, closed_walls;
+                 nthreads=nthreads)
         @. U0 = (1.0 / 3.0) * U0 + (2.0 / 3.0) * (U2 + dts * rhs)
         dg.vals = U0
         if limit

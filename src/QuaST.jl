@@ -60,6 +60,8 @@ include("physics/params_validation.jl")
 include("physics/params_base.jl")
 include("physics/constitutive.jl")
 include("physics/scales.jl")
+include("physics/melting.jl")
+include("physics/core_cooling.jl")
 include("physics/materials.jl")
 include("physics/phase.jl")
 
@@ -173,6 +175,7 @@ include("stokes/rotation_gauge.jl")
 include("stokes/solve_var_core.jl")
 include("stokes/solve_var_fallback.jl")
 include("stokes/solve_var.jl")
+include("physics/two_phase.jl")
 include("stokes/fssa.jl")
 include("stokes/operators.jl")
 
@@ -194,6 +197,7 @@ include("driver/strain_rate.jl")
 include("driver/picard_control.jl")
 include("driver/newton_tangent.jl")
 include("driver/step_newton.jl")
+include("driver/adjoint.jl")
 include("driver/maxwell_state.jl")
 include("driver/maxwell_reports.jl")
 include("driver/eta_ref_report.jl")
@@ -272,7 +276,10 @@ export run_semquad_simulation, Params, PhaseTransition, TosiLaw,
        semquad_seismic_velocities,
        semquad_base_advection_integral, semquad_theta2_divu_integral,
        semquad_eval, transfer_semquad, semquad_strain_rate_field,
-       semquad_strain_rate_at
+       semquad_strain_rate_at,
+       solve_semquad_darcy_compaction, solve_semquad_two_phase_stokes,
+       solve_semquad_adjoint_steady, solve_semquad_adjoint_transient,
+       semquad_sensitivity_gradient
 
 # Tier 2 (:geometry_physics) — geometry abstraction, metrics/measures, base
 # states, EOS, rheology, phases, plasticity, weakening, and Maxwell closures.
@@ -337,7 +344,12 @@ export AbstractGeometry, CartesianBox, AffineBox, CurvedBox, PolarAnnulus,
        nd_to_Myr, Myr_to_nd, nd_to_cm_yr, cm_yr_to_nd,
        nd_to_K, K_to_nd, nd_to_MPa, MPa_to_nd,
        nd_to_mW_m2, mW_m2_to_nd, nd_to_km, km_to_nd,
-       nd_to_Pa_s, Pa_s_to_nd, si_to_mGal, mGal_to_si
+       nd_to_Pa_s, Pa_s_to_nd, si_to_mGal, mGal_to_si,
+       KatzMeltingModel, katz_solidus, katz_liquidus_lherz, katz_liquidus,
+       katz_melt_fraction, katz_melt_derivatives, nondim_melt_state,
+       eta_melt_factor, update_melt_depletion!,
+       CoreCoolingModel, core_heat_capacity, core_radiogenic_heating,
+       advance_core_temperature
 
 # Tier 3 (:advanced) — low-level GLL/FE/quadtree primitives, assembly,
 # matrix-free operators, AMR indicators, Picard/Newton helpers, and caches.
@@ -356,7 +368,8 @@ export GLLRule, gll_rule, gauss_legendre, legendre_with_derivs,
        semquad_kop, semquad_eta_field, semquad_eta_contrast,
        semquad_choose_linear, semquad_apply_K!, semquad_apply_Kred!,
        SemQuadKGeoData, semquad_kgeo_data, semquad_apply_Kgeo!,
-       semquad_apply_Ktan_red!,
+       semquad_apply_Kgeo_transpose!, semquad_apply_Ktan_red!,
+       semquad_adjoint_jtvp,
        semquad_gradient_jump, semquad_velocity_jump, semquad_combined_jump,
        semquad_composition_indicator, semquad_plastic_indicator,
        semquad_phase_indicator, semquad_free_surface_indicator,
@@ -432,6 +445,9 @@ const API_TIERS = (
         :semquad_base_advection_integral, :semquad_theta2_divu_integral,
         :semquad_eval, :transfer_semquad, :semquad_strain_rate_field,
         :semquad_strain_rate_at,
+        :solve_semquad_darcy_compaction, :solve_semquad_two_phase_stokes,
+        :solve_semquad_adjoint_steady, :solve_semquad_adjoint_transient,
+        :semquad_sensitivity_gradient,
     ),
     geometry_physics = (
         :AbstractGeometry, :CartesianBox, :AffineBox, :CurvedBox,
@@ -497,6 +513,11 @@ const API_TIERS = (
         :cm_yr_to_nd, :nd_to_K, :K_to_nd, :nd_to_MPa, :MPa_to_nd,
         :nd_to_mW_m2, :mW_m2_to_nd, :nd_to_km, :km_to_nd, :nd_to_Pa_s,
         :Pa_s_to_nd, :si_to_mGal, :mGal_to_si,
+        :KatzMeltingModel, :katz_solidus, :katz_liquidus_lherz, :katz_liquidus,
+        :katz_melt_fraction, :katz_melt_derivatives, :nondim_melt_state,
+        :eta_melt_factor, :update_melt_depletion!,
+        :CoreCoolingModel, :core_heat_capacity, :core_radiogenic_heating,
+        :advance_core_temperature,
     ),
     advanced = (
         :GLLRule, :gll_rule, :gauss_legendre, :legendre_with_derivs,
@@ -514,7 +535,8 @@ const API_TIERS = (
         :SemQuadKOpMapped, :SemQuadKWork, :semquad_kop, :semquad_eta_field,
         :semquad_eta_contrast, :semquad_choose_linear, :semquad_apply_K!,
         :semquad_apply_Kred!, :SemQuadKGeoData, :semquad_kgeo_data,
-        :semquad_apply_Kgeo!, :semquad_apply_Ktan_red!,
+        :semquad_apply_Kgeo!, :semquad_apply_Kgeo_transpose!,
+        :semquad_apply_Ktan_red!, :semquad_adjoint_jtvp,
         :semquad_gradient_jump, :semquad_velocity_jump,
         :semquad_combined_jump, :semquad_composition_indicator,
         :semquad_plastic_indicator, :semquad_phase_indicator,

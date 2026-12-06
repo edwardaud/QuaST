@@ -315,6 +315,13 @@ function run_semquad_simulation(qt::Quadtree, pr::Params,
                                 fs_load_top::Union{Nothing,WaterLoadModel,Function}=nothing,
                                 fs_load_bot::Union{Nothing,WaterLoadModel,Function}=nothing,
                                 fs_surface_process::Union{Nothing,AbstractSurfaceProcess}=nothing,
+                                core_cooling::Union{Nothing,CoreCoolingModel}=nothing,
+                                melting_model::Union{Nothing,KatzMeltingModel}=nothing,
+                                melting_scales::Union{Nothing,MantleScales}=nothing,
+                                melting_X_H2O::Real=0.0,
+                                assemble_threads::Int=1,
+                                tracer_threads::Int=1,
+                                dg_threads::Int=1,
                                 context::Union{Nothing,SolverContext}=nothing,
                                 kwargs...)
     # The knob is resolved before the implementation body, which is dispatched
@@ -329,12 +336,23 @@ function run_semquad_simulation(qt::Quadtree, pr::Params,
                 fs_surface_process === nothing) ?
                _NO_FS_HOOKS :
                _FSRunHooks(fs_load_top, fs_load_bot, fs_surface_process)
+    xh2o = Float64(melting_X_H2O)
+    w5_hooks = (core_cooling === nothing && melting_model === nothing &&
+                melting_scales === nothing && xh2o == 0.0 &&
+                assemble_threads == 1 && tracer_threads == 1 && dg_threads == 1) ?
+               _NO_W5_HOOKS :
+               _W5RunHooks(core_cooling, melting_model, melting_scales,
+                           xh2o, assemble_threads, tracer_threads, dg_threads)
     if context !== nothing
         return with_solver_context(context) do
-            _run_semquad_simulation(qt, pr, theta0, g; fs_hooks=fs_hooks, kwargs...)
+            _run_semquad_simulation(qt, pr, theta0, g;
+                                    fs_hooks=fs_hooks, w5_hooks=w5_hooks,
+                                    kwargs...)
         end
     end
-    return _run_semquad_simulation(qt, pr, theta0, g; fs_hooks=fs_hooks, kwargs...)
+    return _run_semquad_simulation(qt, pr, theta0, g;
+                                   fs_hooks=fs_hooks, w5_hooks=w5_hooks,
+                                   kwargs...)
 end
 
 # Resolve the `geom` card knob: an `AbstractGeometry` passes through; `:annulus`

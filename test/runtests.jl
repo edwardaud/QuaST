@@ -301,4 +301,9 @@ using QuaST
     # Braun-Willett 2013 surface processes, WaterLoadModel & GIA loads, full
     # Newton-FSSA, V3-BUG-002/003/004/007 fixes) (G314)
     include("t_g314_ale_extended.jl")
+    # Stage W5: Partial melting & two-phase Darcy-Stokes compaction (Katz 2003 /
+    # McKenzie 1984 / Dannberg-Heister 2016), 1-D core cooling (`CoreCoolingModel`),
+    # deterministic multi-threaded speedup, and discrete steady/transient
+    # Stokes-energy adjoint solver (G315)
+    include("t_g315_melting_core_threads_adjoint.jl")
 end

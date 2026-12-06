@@ -928,16 +928,27 @@ end
 # Gauss-Legendre nodes every `make_fedata` builds for that `nq`).
 _geom_rule(nq::Int) = make_fedata(2, 2; nq=nq)
 
-function _ensure_leaf_metrics!(t::GeometryCacheEntry)
+function _ensure_leaf_metrics!(t::GeometryCacheEntry; nthreads::Int=1)
     lm0 = t.lm
     lm0 === nothing || return lm0
     ctx = current_context()
     return lock(ctx.geom_lock) do
         t.lm === nothing || return t.lm
         fd = _geom_rule(t.nq)
-        lm = Vector{MappedLeafMetric}(undef, length(t.leaves))
-        @inbounds for li in eachindex(t.leaves)
-            lm[li] = _build_mapped_leaf_metric(t.geom, t.lay, t.leaves[li], fd)
+        nl = length(t.leaves)
+        lm = Vector{MappedLeafMetric}(undef, nl)
+        nt = _par_thread_count(nthreads, nl)
+        if nt <= 1
+            @inbounds for li in 1:nl
+                lm[li] = _build_mapped_leaf_metric(t.geom, t.lay, t.leaves[li], fd)
+            end
+        else
+            g = t.geom; lay = t.lay; lvs = t.leaves
+            _par_for_chunks!(nl, nt) do _, rng
+                @inbounds for li in rng
+                    lm[li] = _build_mapped_leaf_metric(g, lay, lvs[li], fd)
+                end
+            end
         end
         t.lm = lm
         return lm

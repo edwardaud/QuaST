@@ -409,17 +409,33 @@ function _semquad_kop_mapped(ss::SemStokes, qt::Quadtree, deviatoric::Bool)
 end
 
 """Viscosity sampled once at every leaf/quadrature point of `op`."""
-function semquad_eta_field(op::AbstractSemQuadKOp, eta::Function)
-    vals = Vector{Float64}(undef, length(op.xq))
-    @inbounds for i in eachindex(vals)
-        x = op.xq[i]
-        y = op.yq[i]
-        e = eta(x, y)
-        # F5/F6 guard (cold throw path): the matrix-free/MG paths sample the raw
-        # closure here, so a non-finite or non-positive viscosity must be
-        # refused at the sample rather than become part of the operator.
-        _require_eta!(e, x, y)
-        vals[i] = e
+function semquad_eta_field(op::AbstractSemQuadKOp, eta::Function;
+                           nthreads::Int=1)
+    n = length(op.xq)
+    vals = Vector{Float64}(undef, n)
+    nt = _par_thread_count(nthreads, n)
+    if nt <= 1
+        @inbounds for i in 1:n
+            x = op.xq[i]
+            y = op.yq[i]
+            e = eta(x, y)
+            # F5/F6 guard (cold throw path): the matrix-free/MG paths sample the raw
+            # closure here, so a non-finite or non-positive viscosity must be
+            # refused at the sample rather than become part of the operator.
+            _require_eta!(e, x, y)
+            vals[i] = e
+        end
+        return vals
+    end
+    xq = op.xq; yq = op.yq
+    _par_for_chunks!(n, nt) do _, rng
+        @inbounds for i in rng
+            x = xq[i]
+            y = yq[i]
+            e = eta(x, y)
+            _require_eta!(e, x, y)
+            vals[i] = e
+        end
     end
     return vals
 end

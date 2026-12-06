@@ -55,3 +55,62 @@ function _semquad_asm_thread_count(assemble_threads::Int)
     return nt
 end
 
+# ---------------------------------------------------------------------------
+# Stage W5.3: Shared deterministic shared-memory partitioning utilities.
+# All helpers resolve `nthreads` against `Threads.nthreads()`, preserve the
+# exact serial path at `nt == 1`, and propagate the caller's `SolverContext`
+# (`_with_ctx_if_custom`, G300) into every worker task.
+# ---------------------------------------------------------------------------
+
+@inline function _par_thread_count(nthreads::Int, nwork::Int)
+    nthreads >= 1 || throw(ArgumentError("nthreads must be >= 1, got $nthreads"))
+    (nthreads == 1 || nwork <= 1) && return 1
+    nt = min(nthreads, Threads.nthreads(), nwork)
+    return nt <= 1 ? 1 : nt
+end
+
+"""
+    _par_chunks(n::Int, nt::Int) -> Vector{UnitRange{Int}}
+
+Partition `1:n` into `nt` contiguous deterministic index ranges differing in
+length by at most 1.
+"""
+function _par_chunks(n::Int, nt::Int)
+    k = max(1, min(nt, max(n, 1)))
+    out = Vector{UnitRange{Int}}(undef, k)
+    base, rem = divrem(n, k)
+    off = 1
+    @inbounds for b in 1:k
+        cnt = base + (b <= rem ? 1 : 0)
+        out[b] = off:(off + cnt - 1)
+        off += cnt
+    end
+    return out
+end
+
+"""
+    _par_for_chunks!(f, n::Int, nthreads::Int)
+
+Execute `f(b::Int, rng::UnitRange{Int})` across deterministic contiguous chunks
+of `1:n` using up to `nthreads` Julia threads, wrapping every worker in
+`_with_ctx_if_custom(ctx)` (`G300`).  When the effective thread count is `1`,
+calls `f(1, 1:n)` directly on the caller's thread with zero task overhead.
+"""
+function _par_for_chunks!(f, n::Int, nthreads::Int)
+    n <= 0 && return nothing
+    nt = _par_thread_count(nthreads, n)
+    if nt <= 1
+        f(1, 1:n)
+        return nothing
+    end
+    chunks = _par_chunks(n, nt)
+    ctx = current_context()
+    Threads.@threads :static for b in 1:nt
+        _with_ctx_if_custom(ctx) do
+            f(b, chunks[b])
+        end
+    end
+    return nothing
+end
+
+

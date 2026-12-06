@@ -114,7 +114,8 @@ function _semquad_step_residual_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
                                     ale_hooks::Union{Nothing,_NewtonALEHooks}=nothing,
                                     heating_scale::Float64=1.0,
                                     use_mg::Bool=false,
-                                    mg_threads::Int=1)
+                                    mg_threads::Int=1,
+                                    assemble_threads::Int=1)
     latent_scheme in (:implicit, :lagged) ||
         throw(ArgumentError("latent_scheme must be :implicit or :lagged"))
     sq = ss.su
@@ -183,6 +184,7 @@ function _semquad_step_residual_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
                                        linear=:mg,
                                        mg_operator=:matrixfree,
                                        mg_threads=mg_threads,
+                                       assemble_threads=assemble_threads,
                                        mass_rho=mrho, mass_form=mass_form,
                                        mass_drho=mdrho,
                                        mass_rho_mult=pr.rho_multiplier,
@@ -194,7 +196,8 @@ function _semquad_step_residual_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
         if deta_eps_fun !== nothing
             geo_data = semquad_kgeo_data(sys.mfop, ufull, deta_eps_fun;
                                          etav=sys.mfetav,
-                                         geo_spd_safety=geo_spd_safety)
+                                         geo_spd_safety=geo_spd_safety,
+                                         nthreads=(assemble_threads > 1 ? assemble_threads : mg_threads))
         end
         if dp_fun !== nothing
             kp_data = _semquad_kp_data(sys.mfop, ss.sp, ufull, pfull, dp_fun)
@@ -207,6 +210,7 @@ function _semquad_step_residual_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
                                        wall_u=pr.wall_u, wall_un=pr.wall_un,
                                        wall_t=pr.wall_t, wall_tn=pr.wall_tn,
                                        linear=:direct,
+                                       assemble_threads=assemble_threads,
                                        mass_rho=mrho, mass_form=mass_form,
                                        mass_drho=mdrho,
                                        mass_rho_mult=pr.rho_multiplier,
@@ -224,6 +228,7 @@ function _semquad_step_residual_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
                                        wall_u=pr.wall_u, wall_un=pr.wall_un,
                                        wall_t=pr.wall_t, wall_tn=pr.wall_tn,
                                        linear=:direct,
+                                       assemble_threads=assemble_threads,
                                        mass_rho=mrho, mass_form=mass_form,
                                        mass_drho=mdrho,
                                        mass_rho_mult=pr.rho_multiplier,
@@ -250,6 +255,7 @@ function _semquad_step_residual_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
                              latent_theta=latent_implicit ? theta : nothing,
                              rho_cp_fun=rho_cp_fun,
                              alpha_rho_fun=alpha_rho_fun,
+                             assemble_threads=assemble_threads,
                              return_parts=true)
     else
         ux_m_use, uz_m_use = _eval_ale_vel(ale_hooks, ufull[1:N], ufull[(N + 1):(2N)])
@@ -264,6 +270,7 @@ function _semquad_step_residual_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
                              ux_mesh=ux_m_use, uz_mesh=uz_m_use,
                              rho_cp_fun=rho_cp_fun,
                              alpha_rho_fun=alpha_rho_fun,
+                             assemble_threads=assemble_threads,
                              return_parts=true)
     end
     nf = size(sys.Cu, 2)
@@ -723,6 +730,7 @@ function semquad_step_jvp(ctx, theta::Vector{Float64}, ufull::Vector{Float64},
                           rho_cp_fun::Union{Nothing,Function}=nothing,
                           alpha_rho_fun::Union{Nothing,Function}=nothing,
                           ale_hooks::Union{Nothing,_NewtonALEHooks}=nothing,
+                          assemble_threads::Int=1,
                           latent_tangent::Bool=true)
     nf, nfp = ctx.nf, ctx.nfp
     Cu, Cp, Cfree = ctx.sys.Cu, ctx.sys.Cp, ctx.parts.Cfree
@@ -802,7 +810,8 @@ function semquad_step_jvp(ctx, theta::Vector{Float64}, ufull::Vector{Float64},
             rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
             ev=ev, ev_cmax=ev_cmax,
             ev_alpha=ev_alpha, ev_timestep=ev_timestep,
-            ev_field=ctx.parts.ev_field, phases=ctx.phases)
+            ev_field=ctx.parts.ev_field, phases=ctx.phases,
+            assemble_threads=assemble_threads)
     else
         dux_m, duz_m = _eval_ale_vel_lin(ale_hooks, ufull[1:N], ufull[(N + 1):(2N)],
                                          du[1:N], du[(N + 1):(2N)])
@@ -817,7 +826,8 @@ function semquad_step_jvp(ctx, theta::Vector{Float64}, ufull::Vector{Float64},
             ux_mesh=dux_m, uz_mesh=duz_m,
             ev=ev, ev_cmax=ev_cmax,
             ev_alpha=ev_alpha, ev_timestep=ev_timestep,
-            ev_field=ctx.parts.ev_field, phases=ctx.phases)
+            ev_field=ctx.parts.ev_field, phases=ctx.phases,
+            assemble_threads=assemble_threads)
     end
     # UPG-022 / V2-BUG-005: on refstate (box or mapped) or curved/affine mapped
     # geometries with H != 0, base-curvature adds a `du`-independent constant
@@ -838,7 +848,8 @@ function semquad_step_jvp(ctx, theta::Vector{Float64}, ufull::Vector{Float64},
             rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
             ev=ev, ev_cmax=ev_cmax,
             ev_alpha=ev_alpha, ev_timestep=ev_timestep,
-            ev_field=ctx.parts.ev_field, phases=ctx.phases)
+            ev_field=ctx.parts.ev_field, phases=ctx.phases,
+            assemble_threads=assemble_threads)
         Fdu = Fdu .- F0
     end
     if pr.Di > 0.0 && pr.heating_dissipation
@@ -965,6 +976,7 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
                              heating_scale::Float64=1.0,
                              linear::Symbol=:direct,
                              mg_threads::Int=1,
+                             assemble_threads::Int=1,
                              mg_vel_solver::Symbol=:vcycle,
                              mg_smoothing::Symbol=:auto,
                              mg_omega::Union{Nothing,Float64}=nothing,
@@ -1035,7 +1047,8 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
         mass_form=mass_form, compress_block=Pcm,
         K_extra=K_extra, ale_hooks=ale_hooks,
         heating_scale=heating_scale,
-        use_mg=use_mg, mg_threads=mg_nt)
+        use_mg=use_mg, mg_threads=mg_nt,
+        assemble_threads=assemble_threads)
     c = ctx(theta, ufull, pfull, chi_v)
     # Project the initial iterate(s) onto the conforming affine subspaces
     # (`u0 + range(Cfree)` for theta/chi, `u0 + range(Cu)` for velocity,
@@ -1095,7 +1108,10 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
          max(norm(c.sys.Bs) * u_red_norm, 1.0e-30) :
          max(norm(c.sys.Bs) * max(u_red_norm, norm(c.sys.u0)),
              norm(c.sys.gr), 1.0e-30)
-    wE = max(norm(c.parts.Cfree' * c.parts.rhs), 1.0e-30)
+    wE = all(iszero, c.parts.u0) ?
+         max(norm(c.parts.Cfree' * c.parts.rhs), 1.0e-30) :
+         max(norm(c.parts.Cfree' * (c.parts.rhs - c.parts.A * c.parts.u0)),
+             norm(c.parts.Cfree' * c.parts.rhs), 1.0e-30)
     chg, res = _semquad_step_change(c, theta, wS, wC, wE)
     hist = Float64[chg]
     converged = (chg <= tol) && (res <= tol)
@@ -1140,7 +1156,8 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
                 rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
                 ev=ev, ev_cmax=ev_cmax,
                 ev_alpha=ev_alpha, ev_timestep=ev_timestep,
-                ev_field=c.parts.ev_field, phases=phases)[4]
+                ev_field=c.parts.ev_field, phases=phases,
+                assemble_threads=assemble_threads)[4]
         else
             nothing
         end
@@ -1157,7 +1174,8 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
                     rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
                     ev=ev, ev_cmax=ev_cmax,
                     ev_alpha=ev_alpha, ev_timestep=ev_timestep,
-                    ev_field=c.parts.ev_field, phases=phases)
+                    ev_field=c.parts.ev_field, phases=phases,
+                    assemble_threads=assemble_threads)
             else
                 dux_mc, duz_mc = _eval_ale_vel_lin(ale_hooks, ufull[1:N],
                                                    ufull[(N + 1):(2N)],
@@ -1173,7 +1191,8 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
                     ux_mesh=dux_mc, uz_mesh=duz_mc,
                     ev=ev, ev_cmax=ev_cmax,
                     ev_alpha=ev_alpha, ev_timestep=ev_timestep,
-                    ev_field=c.parts.ev_field, phases=phases)
+                    ev_field=c.parts.ev_field, phases=phases,
+                    assemble_threads=assemble_threads)
             end
             F0_du === nothing || (Fdu = Fdu .- F0_du)
             if pr.Di > 0.0 && pr.heating_dissipation
@@ -1287,7 +1306,8 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
                                             Mv_buoy=Mv_buoy,
                                             rho_cp_fun=rho_cp_fun,
                                             alpha_rho_fun=alpha_rho_fun,
-                                            ale_hooks=ale_hooks)
+                                            ale_hooks=ale_hooks,
+                                            assemble_threads=assemble_threads)
                 ew_tol = clamp(ew_eta, eta_min, 0.1)
                 inner_tol = clamp(0.25 * ew_tol, 1.0e-6, 5.0e-2)
                 precond = b -> begin
@@ -1342,7 +1362,8 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
                                             Mv_buoy=Mv_buoy,
                                             rho_cp_fun=rho_cp_fun,
                                             alpha_rho_fun=alpha_rho_fun,
-                                            ale_hooks=ale_hooks)
+                                            ale_hooks=ale_hooks,
+                                            assemble_threads=assemble_threads)
                 precond = b -> begin
                     z = zeros(Float64, nf + nfp + nt + nw)
                     sol = solver.solve(vcat(-b[1:nf], -b[(nf + 1):(nf + nfp)]))

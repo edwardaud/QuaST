@@ -27,6 +27,116 @@ struct _FSRunHooks
 end
 const _NO_FS_HOOKS = _FSRunHooks(nothing, nothing, nothing)
 
+# Stage W5: concrete non-parametric container for core cooling, Katz partial
+# melting, and deterministic multi-threading knobs (keeps `_run_semquad_simulation`
+# free of union-splitting / closure specialization bloat).
+struct _W5RunHooks
+    core_cooling::Union{Nothing,CoreCoolingModel}
+    melting_model::Union{Nothing,KatzMeltingModel}
+    melting_scales::Union{Nothing,MantleScales}
+    melting_X_H2O::Float64
+    assemble_threads::Int
+    tracer_threads::Int
+    dg_threads::Int
+end
+const _NO_W5_HOOKS = _W5RunHooks(nothing, nothing, nothing, 0.0, 1, 1, 1)
+
+@noinline function _w5_cmb_mean_flux(g::AbstractGeometry, pr::Params,
+                                     sq::SemQuad, theta::Vector{Float64},
+                                     Nub::Float64)::Float64
+    if g isa Union{PolarAnnulus,AxisymmetricShell,FreeSurfaceAnnulus}
+        if isfinite(Nub)
+            return Nub * semquad_base_wall_refs(pr, g)[1]
+        end
+        sideb = nu_wall_sides(g)[1]
+        kf = pr.k_fun === nothing ? ((x, y) -> 1.0) : pr.k_fun
+        sb, wb = _semquad_wall_flux_k(g, sq, theta, sideb, pr, kf)
+        return sb / wb
+    end
+    return Nub
+end
+
+@noinline function _w5_preview_melting(
+        swarm::TracerSwarm, sq::SemQuad, qt::Quadtree, pr::Params,
+        cur_g::AbstractGeometry, theta::Vector{Float64}, dt::Float64,
+        mm::KatzMeltingModel, sc::MantleScales, X_H2O_def::Float64,
+        idx_dep::Int, idx_phi::Int, idx_h2o::Union{Nothing,Int},
+        lvs::Set{NTuple{3,Int}}, tracer_projection::Symbol, nthreads::Int)
+    np = length(swarm.x)
+    F_eq = Vector{Float64}(undef, np)
+    is_box = cur_g isa CartesianBox
+    nt = _par_thread_count(nthreads, np)
+    if nt == 1
+        ew_s = SemQuadEvalWork(sq.p + 1)
+        @inbounds for k in 1:np
+            xk = swarm.x[k]; yk = swarm.y[k]
+            lf = swarm.leaf[k]
+            thk = (lf in lvs) ? _semquad_eval_at_leaf!(ew_s, sq, theta, xk, yk, lf) :
+                  _semquad_eval_at(sq, theta, xk, yk, lvs)
+            h = is_box ? yk : height(cur_g, xk, yk)
+            Tb = is_box ? semquad_base_T(pr, h) : semquad_base_T(pr, cur_g, xk, yk)
+            xh = idx_h2o === nothing ? X_H2O_def : max(swarm.C[idx_h2o, k], 0.0)
+            F_eq[k] = nondim_melt_state(mm, sc, pr, Tb + thk, h; X_H2O=xh).F
+        end
+    else
+        _par_for_chunks!(np, nt) do _, rng
+            local ew_t = SemQuadEvalWork(sq.p + 1)
+            @inbounds for k in rng
+                xk = swarm.x[k]; yk = swarm.y[k]
+                lf = swarm.leaf[k]
+                thk = (lf in lvs) ? _semquad_eval_at_leaf!(ew_t, sq, theta, xk, yk, lf) :
+                      _semquad_eval_at(sq, theta, xk, yk, lvs)
+                h = is_box ? yk : height(cur_g, xk, yk)
+                Tb = is_box ? semquad_base_T(pr, h) : semquad_base_T(pr, cur_g, xk, yk)
+                xh = idx_h2o === nothing ? X_H2O_def : max(swarm.C[idx_h2o, k], 0.0)
+                F_eq[k] = nondim_melt_state(mm, sc, pr, Tb + thk, h; X_H2O=xh).F
+            end
+        end
+    end
+    dF_gen = Vector{Float64}(undef, np)
+    any_melt = false
+    @inbounds for k in 1:np
+        df = max(F_eq[k] - swarm.C[idx_dep, k], 0.0)
+        dF_gen[k] = df
+        df > 0.0 && (any_melt = true)
+    end
+    if !any_melt || mm.L_melt <= 0.0 || dt <= 0.0
+        return F_eq, nothing
+    end
+    c_lat = -(mm.L_melt / (sc.cp * sc.dT)) / dt
+    H_p = Vector{Float64}(undef, np)
+    @inbounds for k in 1:np
+        H_p[k] = c_lat * dF_gen[k]
+    end
+    H_nodal = project_tracer_property_to_semquad(swarm, H_p, sq, qt;
+                                                 method=tracer_projection,
+                                                 nthreads=nthreads)
+    return F_eq, H_nodal
+end
+
+@noinline function _w5_commit_melting!(swarm::TracerSwarm,
+                                       F_eq::Vector{Float64},
+                                       mm::KatzMeltingModel,
+                                       idx_dep::Int, idx_phi::Int)
+    dep_v = view(swarm.C, idx_dep, :)
+    phi_v = view(swarm.C, idx_phi, :)
+    dF_gen, dF_ext = update_melt_depletion!(dep_v, phi_v, F_eq; phi_max=mm.phi_max)
+    inv_n = 1.0 / max(length(F_eq), 1)
+    return sum(dF_gen) * inv_n, sum(dF_ext) * inv_n
+end
+
+@noinline function _w5_with_melt_H(pr_t::Params, sq::SemQuad,
+                                   H_nodal::Vector{Float64},
+                                   lvs::Set{NTuple{3,Int}},
+                                   heating_scale::Float64)
+    H_orig = pr_t.H_fun
+    H_const = pr_t.H * heating_scale
+    H_fn = H_orig === nothing ?
+           ((x, y) -> H_const + _semquad_eval_at(sq, H_nodal, x, y, lvs)) :
+           ((x, y) -> Float64(H_orig(x, y)) + _semquad_eval_at(sq, H_nodal, x, y, lvs))
+    return _copy_params(pr_t; H_fun=H_fn)
+end
+
 @inline function _fs_eval_load(load::Function, x::Float64, y::Float64, t::Float64)
     return applicable(load, 0.0, 0.0, 0.0) ? Float64(load(x, y, t)) : Float64(load(x, y))
 end
@@ -228,7 +338,8 @@ end
         newton_restart::Int, newton_ls::Int, newton_geo_safety::Float64,
         phases::Vector{PhaseTransition}, latent_scheme::Symbol,
         mass_form::Symbol, linear::Symbol,
-        mg_threads::Int, mg_vel_solver::Symbol, mg_smoothing::Symbol,
+        mg_threads::Int, assemble_threads::Int,
+        mg_vel_solver::Symbol, mg_smoothing::Symbol,
         mg_omega, mg_pressure_eta_tol::Float64, mg_tol::Float64,
         verbose::Bool)
     lvs_n = Set(sq.leaves)
@@ -354,6 +465,7 @@ end
                               heating_scale=heat_scale_n,
                               linear=linear,
                               mg_threads=mg_threads,
+                              assemble_threads=assemble_threads,
                               mg_vel_solver=mg_vel_solver,
                               mg_smoothing=mg_smoothing,
                               mg_omega=mg_omega,
@@ -387,7 +499,7 @@ end
 
 @noinline function _fs_clamp_tracers!(swarm::TracerSwarm,
                                       g_next::FreeSurfaceBox,
-                                      sq::SemQuad)
+                                      sq::SemQuad; nthreads::Int=1)
     @inbounds for k in eachindex(swarm.x)
         xk = clamp(swarm.x[k], 0.0, g_next.Lx)
         swarm.x[k] = xk
@@ -395,13 +507,13 @@ end
         yhi = 1.0 + fs_top_elevation(g_next, xk) - 1.0e-12
         swarm.y[k] = clamp(swarm.y[k], ylo, yhi)
     end
-    relocate_tracers!(swarm, sq)
+    relocate_tracers!(swarm, sq; nthreads=nthreads)
     return swarm
 end
 
 @noinline function _fs_clamp_tracers!(swarm::TracerSwarm,
                                       g_next::FreeSurfaceAnnulus,
-                                      sq::SemQuad)
+                                      sq::SemQuad; nthreads::Int=1)
     @inbounds for k in eachindex(swarm.x)
         xk = swarm.x[k]; yk = swarm.y[k]
         phi = _fsa_phi_from_xy(g_next, xk, yk)
@@ -413,7 +525,7 @@ end
         swarm.x[k] = rc * cp
         swarm.y[k] = rc * sp
     end
-    relocate_tracers!(swarm, sq)
+    relocate_tracers!(swarm, sq; nthreads=nthreads)
     return swarm
 end
 
@@ -426,6 +538,7 @@ function _copy_params(pr::Params;
                       wall_un=pr.wall_un,
                       wall_t=pr.wall_t,
                       wall_tn=pr.wall_tn,
+                      Twall_bot=pr.Twall_bot,
                       k_fun=pr.k_fun,
                       H_fun=pr.H_fun,
                       G_fun=pr.G_fun)
@@ -443,7 +556,7 @@ function _copy_params(pr::Params;
         pr.heating_adiabatic, pr.heating_dissipation,
         pr.refstate, pr.rho_ref_weight,
         pr.compress_p, pr.compress_gamma,
-        pr.Twall_top, pr.Twall_bot, pr.side_thermal,
+        pr.Twall_top, Float64(Twall_bot), pr.side_thermal,
         pr.Twall_left, pr.Twall_right, pr.deviatoric,
         pr.latent_L, pr.latent_mode,
         pr.comp_Ad, pr.comp_Ed, pr.comp_Vd,
@@ -887,10 +1000,12 @@ end
                                                pv::Vector{Float64},
                                                theta::Vector{Float64},
                                                pr::Params, dt::Float64;
-                                               material_model=nothing)
+                                               material_model=nothing,
+                                               nthreads::Int=1)
     return advance_tracer_plastic_strain!(swarm, sq, ss.sp, ux, uz, pv,
                                           theta, pr, dt;
-                                          material_model=material_model)
+                                          material_model=material_model,
+                                          nthreads=nthreads)
 end
 
 @noinline function _ss_vep_yield_nodes(sq::SemQuad, ss::SemStokes, pr::Params,
@@ -1145,6 +1260,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                 grain_adv_scheme::Symbol=:cn,
                                 grain_ev::Float64=0.5,
                                 grain_kappa::Float64=0.0,
+                                w5_hooks::_W5RunHooks=_NO_W5_HOOKS,
                                 # Stage 0 cut 1: the geometry/mapping layer.
                                 # The box default keeps every historical card
                                 # bitwise unchanged; a mapped geometry (a
@@ -1156,6 +1272,31 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
     has_mm = material_model !== nothing
     has_mm_table = has_mm && _model_has_table(material_model)
     fs_active = geom isa FreeSurfaceBox || geom isa FreeSurfaceAnnulus
+    cc_model = w5_hooks.core_cooling
+    cc_active = cc_model !== nothing
+    melt_model = w5_hooks.melting_model
+    melt_scales = w5_hooks.melting_scales
+    melt_X_H2O = w5_hooks.melting_X_H2O
+    melt_active = melt_model !== nothing
+    assemble_threads = w5_hooks.assemble_threads
+    tracer_threads = w5_hooks.tracer_threads
+    dg_threads = w5_hooks.dg_threads
+    assemble_threads >= 1 ||
+        throw(ArgumentError("assemble_threads must be >= 1, got $assemble_threads"))
+    tracer_threads >= 1 ||
+        throw(ArgumentError("tracer_threads must be >= 1, got $tracer_threads"))
+    dg_threads >= 1 ||
+        throw(ArgumentError("dg_threads must be >= 1, got $dg_threads"))
+    if cc_active
+        pr.bot_thermal === :fixed ||
+            throw(ArgumentError("core_cooling requires pr.bot_thermal === :fixed (got :$(pr.bot_thermal))"))
+    end
+    if melt_active
+        melt_scales !== nothing ||
+            throw(ArgumentError("melting_model requires melting_scales::MantleScales"))
+        (isfinite(melt_X_H2O) && melt_X_H2O >= 0.0) ||
+            throw(ArgumentError("melting_X_H2O must be finite and >= 0, got $melt_X_H2O"))
+    end
     fs_ale_sm_eff = fs_ale_smoothing !== nothing ? fs_ale_smoothing :
                     (fs_active && geom.harmonic !== nothing ? geom.harmonic.mode : :linear)
     fs_ale_sw_eff = fs_ale_stiff_wall !== nothing ? fs_ale_stiff_wall :
@@ -1582,6 +1723,17 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
     qt = guard.qt
     p = guard.p
     theta0 = guard.theta0
+    T_cmb_cur = pr.Twall_bot
+    q_cmb_prev = nothing
+    T_cmb_hist = nothing
+    if cc_active
+        cc_m = cc_model::CoreCoolingModel
+        T_cmb_cur = (restart !== nothing && hasproperty(restart, :T_cmb) &&
+                     restart.T_cmb !== nothing) ? Float64(restart.T_cmb) : cc_m.T_cmb0
+        q_cmb_prev = (restart !== nothing && hasproperty(restart, :q_cmb_prev) &&
+                      restart.q_cmb_prev !== nothing) ? Float64(restart.q_cmb_prev) : nothing
+        T_cmb_hist = Float64[T_cmb_cur]
+    end
     fs_geom_ref = fs_active ? Ref{G}(geom) : nothing
     if restart !== nothing && fs_geom_ref !== nothing &&
        hasproperty(restart, :free_surface) && restart.free_surface !== nothing
@@ -1638,11 +1790,12 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
     # `height(g,x,y)`; on the box that accessor is `y` exactly.  Stage 0.5b1:
     # the base temperature is the geometry's base state at the point (the
     # annulus: the radial log/H profile; the box: `Tbar(y,H)` verbatim).
+    Tbot_init_chk = cc_active ? T_cmb_cur : pr.Twall_bot
     for gid in 1:sq.N
         x = sq.coords[gid][1]
         y = sq.coords[gid][2]
         h = geom isa CartesianBox ? y : height(geom, x, y)
-        wall = (h <= 1.0e-14 && pr.bot_thermal === :fixed) ? pr.Twall_bot :
+        wall = (h <= 1.0e-14 && pr.bot_thermal === :fixed) ? Tbot_init_chk :
                ((h >= 1.0 - 1.0e-14 && pr.top_thermal === :fixed) ? pr.Twall_top : NaN)
         isnan(wall) && continue
         target = wall - semquad_base_T(pr, geom, x, y)
@@ -1663,9 +1816,11 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
     # Standard Boussinesq walls have `Twall - base_T == 0` identically; keep the
     # historical `zero_walls=true` path bit-for-bit there, and preserve nonzero
     # wall targets (`Twall - base_T`, e.g. with a reference state, custom wall
-    # temperatures, or `:flux`/`:robin` walls) across `initial_refine` and
-    # in-loop AMR passes.
-    zero_walls_theta = (pr.refstate === nothing && pr.bot_thermal === :fixed &&
+    # temperatures, `:flux`/`:robin` walls, or dynamic `core_cooling` where
+    # `T_cmb(t)` evolves away from `1.0`, V3-BUG-005) across `initial_refine`
+    # and in-loop AMR passes.
+    zero_walls_theta = (!cc_active && pr.refstate === nothing &&
+                        pr.bot_thermal === :fixed &&
                         pr.top_thermal === :fixed && pr.Twall_bot == 1.0 &&
                         pr.Twall_top == 0.0)
     cooldown_state = AmrCooldown()
@@ -2025,11 +2180,36 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         end
         comp_buoy_active = any(v -> v != 0.0, comp_B_vec)
         comp_eta_active = any(v -> v != 0.0, log_deta_C_vec)
-        relocate_tracers!(swarm, sq)
+        relocate_tracers!(swarm, sq; nthreads=tracer_threads)
         comp_fields = [project_tracers_to_semquad(swarm, sq, qt; field=m,
                                                   method=tracer_projection,
-                                                  clamp_bounds=tracer_clamp)
+                                                  clamp_bounds=tracer_clamp,
+                                                  nthreads=tracer_threads)
                        for m in 1:ncomp]
+    end
+    melt_idx_dep = 0
+    melt_idx_phi = 0
+    melt_idx_h2o = nothing
+    melt_extracted_total = 0.0
+    if melt_active
+        swarm !== nothing ||
+            throw(ArgumentError("melting_model requires a TracerSwarm with \"depletion\" and \"porosity\" channels"))
+        id_dep = findfirst(==("depletion"), swarm.names)
+        id_phi = findfirst(==("porosity"), swarm.names)
+        (id_dep !== nothing && id_phi !== nothing) ||
+            throw(ArgumentError("melting_model requires \"depletion\" and \"porosity\" channels in swarm.names (got $(swarm.names))"))
+        melt_idx_dep = id_dep::Int
+        melt_idx_phi = id_phi::Int
+        melt_idx_h2o = findfirst(==("water"), swarm.names)
+        mm_m = melt_model::KatzMeltingModel
+        sc_m = melt_scales::MantleScales
+        inv_r_a_dT = 1.0 / (sc_m.rho0 * sc_m.alpha * sc_m.dT)
+        # Buoyancy convention in `buoyancy.jl`: `fz = fz_th - Ra * comp_buoy`.
+        # Positive `drho_melt = rho_s - rho_f` and `drho_dep = rho_fertile - rho_dep`
+        # are buoyant (upward force), so their `comp_B_vec` contributions are negative.
+        comp_B_vec[melt_idx_phi] -= mm_m.drho_melt * inv_r_a_dT
+        comp_B_vec[melt_idx_dep] -= mm_m.drho_dep * inv_r_a_dT
+        comp_buoy_active = any(v -> v != 0.0, comp_B_vec)
     end
     # Stage V5: High-resolution Eulerian compositional transport (DG-SEM or
     # CG-SEM + scalar Entropy Viscosity).  Mutually exclusive with PIC tracers.
@@ -2140,7 +2320,8 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         end
         chi = project_tracer_property_to_semquad(swarm, swarm.chi, sq, qt;
                                                  method=tracer_projection,
-                                                 clamp_bounds=(0.0, 1.0))
+                                                 clamp_bounds=(0.0, 1.0),
+                                                 nthreads=tracer_threads)
         chi_prev = copy(chi)
         chi_iter = copy(chi)
     end
@@ -2154,11 +2335,14 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
             swarm.txy = zeros(Float64, np_s)
         end
         txx = project_tracer_property_to_semquad(swarm, swarm.txx, sq, qt;
-                                                 method=tracer_projection)
+                                                 method=tracer_projection,
+                                                 nthreads=tracer_threads)
         tyy = project_tracer_property_to_semquad(swarm, swarm.tyy, sq, qt;
-                                                 method=tracer_projection)
+                                                 method=tracer_projection,
+                                                 nthreads=tracer_threads)
         txy = project_tracer_property_to_semquad(swarm, swarm.txy, sq, qt;
-                                                 method=tracer_projection)
+                                                 method=tracer_projection,
+                                                 nthreads=tracer_threads)
     end
     edot_field = nothing
     eta_for_energy = nothing
@@ -2258,6 +2442,12 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                             material_model, comp_fields, mm_nmat,
                                             grain_d, comp_eta_active, log_deta_C_vec,
                                             leaves)
+            if melt_active && (melt_model::KatzMeltingModel).alpha_melt > 0.0 && comp_fields !== nothing
+                base_mv = eta_visc
+                mm_mlt = melt_model::KatzMeltingModel
+                phi_mlt = comp_fields[melt_idx_phi]
+                eta_visc = (x, y) -> base_mv(x, y) * eta_melt_factor(mm_mlt, _semquad_eval_at(sq, phi_mlt, x, y, leaves))
+            end
             eta_base_probe[] = eta_visc
             G_use = G_fun_loc !== nothing ? G_fun_loc : pr_loc.shear_modulus
             eta_fun, elastic_stress = _ss_vep_flow_closures(
@@ -2430,6 +2620,12 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                 base_ceta(x, y) * exp(exponent)
             end
         end
+        if melt_active && (melt_model::KatzMeltingModel).alpha_melt > 0.0 && comp_fields !== nothing
+            base_meta = eta_fun
+            mm_mlt = melt_model::KatzMeltingModel
+            phi_mlt = comp_fields[melt_idx_phi]
+            eta_fun = (x, y) -> base_meta(x, y) * eta_melt_factor(mm_mlt, _semquad_eval_at(sq, phi_mlt, x, y, leaves))
+        end
         # G257: the Rayleigh-number reference viscosity.  `eta_ref` is the
         # viscosity the Ra is defined with, in the units the law returns, so the
         # flow solve uses eta/eta_ref in the same wrapper chain as the weak-zone
@@ -2572,6 +2768,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                                   mg_omega=mg_omega,
                                                   mg_pressure_eta_tol=mg_pressure_eta_tol,
                                                   mg_threads=mg_threads,
+                                                  assemble_threads=assemble_threads,
                                                   mg_tol=mg_tol)
         profile_steps && (stokes_ns[] = time_ns() - tp)
         # Under-relax the velocity across Picard iterations.  The strain-rate
@@ -2784,12 +2981,16 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         end
         has_mul = pr_step.eta_multiplier !== nothing
         has_ceta = comp_eta_active && comp_fields !== nothing
+        has_melt_eta = melt_active && (melt_model::KatzMeltingModel).alpha_melt > 0.0 &&
+                       comp_fields !== nothing
         has_ref = pr_step.eta_ref != 1.0
-        if has_mul || has_ceta || has_ref
+        if has_mul || has_ceta || has_melt_eta || has_ref
             mulf = pr_step.eta_multiplier
             cf_eta = comp_fields
             ldc = log_deta_C_vec
             inv_ref = 1.0 / pr_step.eta_ref
+            mm_mlt_n = has_melt_eta ? melt_model::KatzMeltingModel : nothing
+            phi_mlt_n = has_melt_eta ? comp_fields[melt_idx_phi] : nothing
             scale_fn = (x, y) -> begin
                 s = inv_ref
                 mulf === nothing || (s *= mulf(x, y))
@@ -2800,6 +3001,9 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                         exponent += ldc[m] * _semquad_eval_at(sq, cf_eta[m], x, y, lvs)
                     end
                     s *= exp(exponent)
+                end
+                if mm_mlt_n !== nothing
+                    s *= eta_melt_factor(mm_mlt_n, _semquad_eval_at(sq, phi_mlt_n, x, y, lvs))
                 end
                 s
             end
@@ -2879,6 +3083,8 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         fs_geom_step = fs_geom_ref === nothing ? nothing : fs_geom_ref[]
         ux_mesh_step = nothing
         uz_mesh_step = nothing
+        melt_F_eq_step = nothing
+        H_melt_step_nodal = nothing
         it = 0
         while it < maxpic
             it += 1
@@ -2981,7 +3187,26 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
             end
             ev_field = ev > 0.0 ? zeros(Float64, length(qt.leaves)) : nothing
             pr_t_step = has_tdep ? _bind_params_time(pr, t + dt) : pr
-            pr_step = has_mm ? _step_pr_with_mm(pr_t_step, Set(sq.leaves)) : pr_t_step
+            if cc_active
+                pr_t_step = _copy_params(pr_t_step; Twall_bot=T_cmb_cur)
+            end
+            lvs_step = (has_mm || melt_active) ? Set(sq.leaves) : nothing
+            pr_step = has_mm ? _step_pr_with_mm(pr_t_step, lvs_step) : pr_t_step
+            if melt_active
+                if it == 1
+                    cur_g_m = fs_geom_ref === nothing ? geom : fs_geom_ref[]
+                    melt_F_eq_step, H_melt_step_nodal = _w5_preview_melting(
+                        swarm, sq, qt, pr_step, cur_g_m, theta_old, dt,
+                        melt_model::KatzMeltingModel, melt_scales::MantleScales,
+                        melt_X_H2O, melt_idx_dep, melt_idx_phi, melt_idx_h2o,
+                        lvs_step, tracer_projection, tracer_threads)
+                end
+                if H_melt_step_nodal !== nothing
+                    hs_m = isfinite(pr_step.H_half_life) ?
+                           exp(-log(2.0) * (t + dt) / pr_step.H_half_life) : 1.0
+                    pr_step = _w5_with_melt_H(pr_step, sq, H_melt_step_nodal, lvs_step, hs_m)
+                end
+            end
             if pic_mode === :newton && it == 1
                 # Globalization (ii): damped Newton on the coupled per-step
                 # residual, started from the Stokes solution of this first
@@ -3016,7 +3241,8 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                     newton_restart, newton_ls, newton_geo_safety,
                     phases, latent_scheme,
                     mass_form, linear,
-                    mg_threads, mg_vel_solver, mg_smoothing,
+                    mg_threads, assemble_threads,
+                    mg_vel_solver, mg_smoothing,
                     mg_omega, mg_pressure_eta_tol, mg_tol,
                     verbose)
                 # The per-step Newton is the last solver-side call before the
@@ -3133,7 +3359,8 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                              ux_mesh=ux_mesh_step,
                                              uz_mesh=uz_mesh_step,
                                              rho_cp_fun=rcp_e,
-                                             alpha_rho_fun=ar_e)
+                                             alpha_rho_fun=ar_e,
+                                             assemble_threads=assemble_threads)
             tprof !== nothing && (tprof[3] += (time_ns() - tp) / 1.0e9)
             change = norm(theta_new - theta_iter) / max(norm(theta_new), 1.0e-30)
             # `pic_reject` can undo this sweep; the chi iterate of the state the
@@ -3269,11 +3496,13 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                            eta_base_probe[], G_part_eval;
                                            corotation=pr.maxwell_corotation,
                                            tau_y_eval=ty_eval_ts,
-                                           eta_damper=pr.yield_damper / pr.eta_ref)
+                                           eta_damper=pr.yield_damper / pr.eta_ref,
+                                           nthreads=tracer_threads)
                 else
                     advance_tracer_stress!(swarm, sq, ux, uz, dt,
                                            eta_base_probe[], G_part_eval;
-                                           corotation=pr.maxwell_corotation)
+                                           corotation=pr.maxwell_corotation,
+                                           nthreads=tracer_threads)
                 end
             elseif vep_rm_active
                 cur_g_vep = fs_geom_ref === nothing ? geom : fs_geom_ref[]
@@ -3361,13 +3590,22 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         if tracer_history_weak && swarm !== nothing
             _ss_advance_tracer_plastic!(swarm, sq, ss, ux, uz, pv,
                                         theta, pr, dt;
-                                        material_model=material_model)
+                                        material_model=material_model,
+                                        nthreads=tracer_threads)
+        end
+        # Stage W5: commit irreversible Katz partial melting depletion/porosity
+        # update on particles BEFORE advecting them with this step's flow.
+        if melt_active && melt_F_eq_step !== nothing && swarm !== nothing
+            _, dF_ext_mean = _w5_commit_melting!(swarm, melt_F_eq_step,
+                                                 melt_model::KatzMeltingModel,
+                                                 melt_idx_dep, melt_idx_phi)
+            melt_extracted_total += dF_ext_mean
         end
         # Stage U2: advect Lagrangian PIC tracers with this step's converged
         # velocity and finalized `dt` BEFORE `_amr_step!` zeroes `ux`/`uz`.
         if swarm !== nothing
             advect_tracers!(swarm, sq, ux, uz, dt; scheme=tracer_scheme,
-                            substeps=tracer_substeps)
+                            substeps=tracer_substeps, nthreads=tracer_threads)
         end
         # Stage V5: advance Eulerian compositional fields (locally conservative
         # DG-SEM or CG-SEM + scalar Entropy Viscosity) BEFORE AMR zeroes `ux`/`uz`.
@@ -3391,7 +3629,8 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
             for f in dg_vec
                 advance_dg_field!(f, sq, qt, ux_dg, uz_dg, dt;
                                   cfl=dg_cfl, limit=dg_limit,
-                                  closed_walls=dg_closed)
+                                  closed_walls=dg_closed,
+                                  nthreads=dg_threads)
             end
         elseif comp_ev_active
             for m in eachindex(comp_fields)
@@ -3444,6 +3683,18 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         verbose && @printf("  step %4d t=%.3e dt=%.2e Nu=%.5f/%.5f Vrms=%.4e N=%d leaves=%d closure=%.3e\n",
                            step, t, dt, Nut, Nub, Vr, sq.N, length(qt.leaves), closure)
 
+        # Stage W5: advance 1-D parameterized core temperature from CMB heat flux.
+        if cc_active
+            cur_g_cc = fs_geom_ref === nothing ? geom : fs_geom_ref[]
+            q_cmb_step = _w5_cmb_mean_flux(cur_g_cc, pr_step, sq, theta, Nub)
+            T_cmb_cur = advance_core_temperature(cc_model::CoreCoolingModel,
+                                                 T_cmb_cur, q_cmb_step,
+                                                 t - dt, dt;
+                                                 q_cmb_prev=q_cmb_prev)
+            q_cmb_prev = q_cmb_step
+            push!(T_cmb_hist, T_cmb_cur)
+        end
+
         # Time averages over t >= tavg_start (the diagnostic the earlier structured-grid layer has via
         # `tavg_start`); reported in the result as `avg`.
         if t >= tavg_start
@@ -3488,7 +3739,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                 end
             end
             if swarm !== nothing
-                _fs_clamp_tracers!(swarm, g_next_fs, sq)
+                _fs_clamp_tracers!(swarm, g_next_fs, sq; nthreads=tracer_threads)
             end
         end
 
@@ -3549,10 +3800,10 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                     x = sq.coords[gid][1]
                     y = sq.coords[gid][2]
                     h = cur_g_amr isa CartesianBox ? y : height(cur_g_amr, x, y)
-                    if h <= 1.0e-14 && pr.bot_thermal === :fixed
-                        theta[gid] = pr.Twall_bot - semquad_base_T(pr, cur_g_amr, x, y)
-                    elseif h >= 1.0 - 1.0e-14 && pr.top_thermal === :fixed
-                        theta[gid] = pr.Twall_top - semquad_base_T(pr, cur_g_amr, x, y)
+                    if h <= 1.0e-14 && pr_step.bot_thermal === :fixed
+                        theta[gid] = pr_step.Twall_bot - semquad_base_T(pr_step, cur_g_amr, x, y)
+                    elseif h >= 1.0 - 1.0e-14 && pr_step.top_thermal === :fixed
+                        theta[gid] = pr_step.Twall_top - semquad_base_T(pr_step, cur_g_amr, x, y)
                     end
                 end
             end
@@ -3571,7 +3822,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
             ev_field = amr.ev_field
             velocity_stale = amr.velocity_stale
             if swarm !== nothing
-                relocate_tracers!(swarm, sq)
+                relocate_tracers!(swarm, sq; nthreads=tracer_threads)
                 if tracer_min_per_leaf > 0 || tracer_max_per_leaf > 0
                     control_tracer_population!(swarm, sq;
                                                min_per_leaf=tracer_min_per_leaf,
@@ -3597,22 +3848,27 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         if swarm !== nothing
             comp_fields = [project_tracers_to_semquad(swarm, sq, qt; field=m,
                                                       method=tracer_projection,
-                                                      clamp_bounds=tracer_clamp)
+                                                      clamp_bounds=tracer_clamp,
+                                                      nthreads=tracer_threads)
                            for m in 1:size(swarm.C, 1)]
             if tracer_history_weak
                 chi = project_tracer_property_to_semquad(swarm, swarm.chi, sq, qt;
                                                          method=tracer_projection,
-                                                         clamp_bounds=(0.0, 1.0))
+                                                         clamp_bounds=(0.0, 1.0),
+                                                         nthreads=tracer_threads)
                 chi_prev = copy(chi)
                 chi_iter = copy(chi)
             end
             if tracer_history_stress
                 txx = project_tracer_property_to_semquad(swarm, swarm.txx, sq, qt;
-                                                         method=tracer_projection)
+                                                         method=tracer_projection,
+                                                         nthreads=tracer_threads)
                 tyy = project_tracer_property_to_semquad(swarm, swarm.tyy, sq, qt;
-                                                         method=tracer_projection)
+                                                         method=tracer_projection,
+                                                         nthreads=tracer_threads)
                 txy = project_tracer_property_to_semquad(swarm, swarm.txy, sq, qt;
-                                                         method=tracer_projection)
+                                                         method=tracer_projection,
+                                                         nthreads=tracer_threads)
             end
         elseif dg_vec !== nothing
             comp_fields = [dg_to_semquad(f, sq, qt; clamp_bounds=f.bounds)
@@ -3648,6 +3904,8 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                comp_ev_prev=comp_ev_prev,
                                grain_size=grain_d,
                                grain_size_prev=grain_d_prev,
+                               T_cmb=(cc_active ? T_cmb_cur : nothing),
+                               q_cmb_prev=(cc_active ? q_cmb_prev : nothing),
                                cooldown=cooldown_state)
         end
 
@@ -3728,6 +3986,8 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                            comp_ev_prev=comp_ev_prev,
                            grain_size=grain_d,
                            grain_size_prev=grain_d_prev,
+                           T_cmb=(cc_active ? T_cmb_cur : nothing),
+                           q_cmb_prev=(cc_active ? q_cmb_prev : nothing),
                            cooldown=cooldown_state,
                            velocity_stale=final_velocity_stale)
     end
@@ -3790,6 +4050,10 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
             dg_fields=dg_vec,
             # Stage W2: final microphysical grain-size field (`nothing` unless
             # grain-size evolution is active).
-            grain_size=grain_d)
+            grain_size=grain_d,
+            # Stage W5: 1-D core-cooling state & cumulative extracted melt.
+            T_cmb=(cc_active ? T_cmb_cur : nothing),
+            T_cmb_history=T_cmb_hist,
+            melt_extracted=melt_extracted_total)
 end
 

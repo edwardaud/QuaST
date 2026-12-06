@@ -65,7 +65,8 @@ function semquad_kgeo_data(op::AnySemQuadKOp, u::AbstractVector{Float64},
                            geo_coef::Function;
                            etav=nothing,
                            eta_fun::Union{Nothing,Function}=nothing,
-                           geo_spd_safety::Float64=0.0)
+                           geo_spd_safety::Float64=0.0,
+                           nthreads::Int=1)
     N = op.N
     length(u) == 2 * N || throw(ArgumentError(
         "u has $(length(u)) entries, expected 2*N = $(2 * N)"))
@@ -78,7 +79,6 @@ function semquad_kgeo_data(op::AnySemQuadKOp, u::AbstractVector{Float64},
     exx = zeros(Float64, tot)
     ezz = zeros(Float64, tot)
     exz = zeros(Float64, tot)
-    any_nz = false
     phi = op.phi
     dphi = op.dphi
     ids = op.ids
@@ -87,123 +87,117 @@ function semquad_kgeo_data(op::AnySemQuadKOp, u::AbstractVector{Float64},
     is_axisym = !is_box && (op::SemQuadKOpMapped).axisym
     is_dev = op.deviatoric
     ephi_v = is_axisym ? zeros(Float64, tot) : Float64[]
-    ux_loc = zeros(Float64, n * n)
-    uz_loc = zeros(Float64, n * n)
-    @inbounds for li in 1:nleaf
-        for k in 1:(n * n)
-            gid = ids[k, li]
-            ux_loc[k] = u[gid]
-            uz_loc[k] = u[N + gid]
-        end
-        ihx = is_box ? op.ihx[li] : 0.0
-        ihy = is_box ? op.ihy[li] : 0.0
-        base = (li - 1) * nq2
-        for qy in 1:nq, qx in 1:nq
-            idx = base + (qy - 1) * nq + qx
-            ux_xi = 0.0; ux_et = 0.0
-            uz_xi = 0.0; uz_et = 0.0
-            ux_q = 0.0
-            for j in 1:n
-                py = phi[j, qy]
-                dy = dphi[j, qy]
-                row = (j - 1) * n
-                for i in 1:n
-                    k = row + i
-                    px = phi[i, qx]
-                    dx = dphi[i, qx]
-                    uxk = ux_loc[k]
-                    uzk = uz_loc[k]
-                    ux_xi += uxk * dx * py
-                    ux_et += uxk * px * dy
-                    uz_xi += uzk * dx * py
-                    uz_et += uzk * px * dy
-                    is_axisym && (ux_q += uxk * px * py)
+    nt = _par_thread_count(nthreads, nleaf)
+    chunk_nz = falses(nt)
+    _par_for_chunks!(nleaf, nt) do b, rng
+        ux_loc = zeros(Float64, n * n)
+        uz_loc = zeros(Float64, n * n)
+        local_nz = false
+        @inbounds for li in rng
+            for k in 1:(n * n)
+                gid = ids[k, li]
+                ux_loc[k] = u[gid]
+                uz_loc[k] = u[N + gid]
+            end
+            ihx = is_box ? op.ihx[li] : 0.0
+            ihy = is_box ? op.ihy[li] : 0.0
+            base = (li - 1) * nq2
+            for qy in 1:nq, qx in 1:nq
+                idx = base + (qy - 1) * nq + qx
+                ux_xi = 0.0; ux_et = 0.0
+                uz_xi = 0.0; uz_et = 0.0
+                ux_q = 0.0
+                for j in 1:n
+                    py = phi[j, qy]
+                    dy = dphi[j, qy]
+                    row = (j - 1) * n
+                    for i in 1:n
+                        k = row + i
+                        px = phi[i, qx]
+                        dx = dphi[i, qx]
+                        uxk = ux_loc[k]
+                        uzk = uz_loc[k]
+                        ux_xi += uxk * dx * py
+                        ux_et += uxk * px * dy
+                        uz_xi += uzk * dx * py
+                        uz_et += uzk * px * dy
+                        is_axisym && (ux_q += uxk * px * py)
+                    end
                 end
-            end
-            if is_box
-                duxdx = ux_xi * ihx
-                duxdy = ux_et * ihy
-                duzdx = uz_xi * ihx
-                duzdy = uz_et * ihy
-            else
-                j11 = op.j11[idx]; j12 = op.j12[idx]
-                j21 = op.j21[idx]; j22 = op.j22[idx]
-                duxdx = j11 * ux_xi + j12 * ux_et
-                duxdy = j21 * ux_xi + j22 * ux_et
-                duzdx = j11 * uz_xi + j12 * uz_et
-                duzdy = j21 * uz_xi + j22 * uz_et
-            end
-            exd = duxdx
-            ezd = duzdy
-            exz_q = 0.5 * (duxdy + duzdx)
-            ephi_q = is_axisym ? (ux_q / op.xq[idx]) : 0.0
-            edot = sqrt(max(0.5 * (exd * exd + ezd * ezd + ephi_q * ephi_q +
-                                   2.0 * exz_q * exz_q), 0.0))
-            exx[idx] = exd
-            ezz[idx] = ezd
-            exz[idx] = exz_q
-            is_axisym && (ephi_v[idx] = ephi_q)
-            if edot > 0.0
-                xq = op.xq[idx]
-                yq = op.yq[idx]
-                deta_q = geo_coef(xq, yq, edot)
-                if deta_q != 0.0
-                    d_a = 1.0
-                    if geo_spd_safety > 0.0
-                        etaq = eta_flat !== nothing ? eta_flat[idx] :
-                               (eta_fun !== nothing ? eta_fun(xq, yq) :
-                                throw(ArgumentError("geo_spd_safety > 0 requires etav or eta_fun")))
-                        if is_dev
-                            tr3 = (exd + ezd + ephi_q) * (1.0 / 3.0)
-                            dxd = exd - tr3; dzd = ezd - tr3
-                            dphi_d = is_axisym ? (ephi_q - tr3) : 0.0
-                        else
-                            dxd = exd; dzd = ezd; dphi_d = ephi_q
+                if is_box
+                    duxdx = ux_xi * ihx
+                    duxdy = ux_et * ihy
+                    duzdx = uz_xi * ihx
+                    duzdy = uz_et * ihy
+                else
+                    j11 = op.j11[idx]; j12 = op.j12[idx]
+                    j21 = op.j21[idx]; j22 = op.j22[idx]
+                    duxdx = j11 * ux_xi + j12 * ux_et
+                    duxdy = j21 * ux_xi + j22 * ux_et
+                    duzdx = j11 * uz_xi + j12 * uz_et
+                    duzdy = j21 * uz_xi + j22 * uz_et
+                end
+                exd = duxdx
+                ezd = duzdy
+                exz_q = 0.5 * (duxdy + duzdx)
+                ephi_q = is_axisym ? (ux_q / op.xq[idx]) : 0.0
+                edot = sqrt(max(0.5 * (exd * exd + ezd * ezd + ephi_q * ephi_q +
+                                       2.0 * exz_q * exz_q), 0.0))
+                exx[idx] = exd
+                ezz[idx] = ezd
+                exz[idx] = exz_q
+                is_axisym && (ephi_v[idx] = ephi_q)
+                if edot > 0.0
+                    xq = op.xq[idx]
+                    yq = op.yq[idx]
+                    deta_q = geo_coef(xq, yq, edot)
+                    if deta_q != 0.0
+                        d_a = 1.0
+                        if geo_spd_safety > 0.0
+                            etaq = eta_flat !== nothing ? eta_flat[idx] :
+                                   (eta_fun !== nothing ? eta_fun(xq, yq) :
+                                    throw(ArgumentError("geo_spd_safety > 0 requires etav or eta_fun")))
+                            if is_dev
+                                tr3 = (exd + ezd + ephi_q) * (1.0 / 3.0)
+                                dxd = exd - tr3; dzd = ezd - tr3
+                                dphi_d = is_axisym ? (ephi_q - tr3) : 0.0
+                            else
+                                dxd = exd; dzd = ezd; dphi_d = ephi_q
+                            end
+                            d_a = is_axisym ?
+                                  _spd_factor_3d(etaq, deta_q, edot, exd, ezd, ephi_q, exz_q,
+                                                 dxd, dzd, dphi_d, exz_q; safety=geo_spd_safety) :
+                                  spd_factor(etaq, deta_q, edot, exd, ezd, exz_q,
+                                             dxd, dzd, exz_q; safety=geo_spd_safety)
                         end
-                        d_a = is_axisym ?
-                              _spd_factor_3d(etaq, deta_q, edot, exd, ezd, ephi_q, exz_q,
-                                             dxd, dzd, dphi_d, exz_q; safety=geo_spd_safety) :
-                              spd_factor(etaq, deta_q, edot, exd, ezd, exz_q,
-                                         dxd, dzd, exz_q; safety=geo_spd_safety)
-                    end
-                    g_val = d_a * deta_q / edot
-                    if g_val != 0.0
-                        gc[idx] = g_val
-                        any_nz = true
+                        g_val = d_a * deta_q / edot
+                        if g_val != 0.0
+                            gc[idx] = g_val
+                            local_nz = true
+                        end
                     end
                 end
             end
         end
+        chunk_nz[b] = local_nz
     end
-    return SemQuadKGeoData(gc, exx, ezz, exz, ephi_v, any_nz)
+    return SemQuadKGeoData(gc, exx, ezz, exz, ephi_v, any(chunk_nz))
 end
 
-"""
-    semquad_apply_Kgeo!(out, op::AnySemQuadKOp, geo::SemQuadKGeoData, v;
-                        scale=1.0, zero_out=true)
-
-Apply the unconstrained matrix-free strain-rate Jacobian `scale * K_geo * v`
-on either [`SemQuadKOp`](@ref) (box) or [`SemQuadKOpMapped`](@ref) (mapped
-geometry).  When `zero_out=false`, adds `scale * K_geo * v` in-place into
-`out`.
-"""
-function semquad_apply_Kgeo!(out::AbstractVector{Float64},
-                             op::AnySemQuadKOp,
-                             geo::SemQuadKGeoData,
-                             v::AbstractVector{Float64};
-                             scale::Float64=1.0,
-                             zero_out::Bool=true)
+@inline function _semquad_apply_Kgeo_leaf!(ox_loc::AbstractVector{Float64},
+                                           oz_loc::AbstractVector{Float64},
+                                           vx_loc::Vector{Float64},
+                                           vz_loc::Vector{Float64},
+                                           li::Int, op::AnySemQuadKOp,
+                                           geo::SemQuadKGeoData,
+                                           v::AbstractVector{Float64},
+                                           scale::Float64,
+                                           transpose_mode::Bool)
     N = op.N
-    length(v) == 2 * N || throw(ArgumentError(
-        "v has $(length(v)) entries, expected 2*N = $(2 * N)"))
-    length(out) == 2 * N || throw(ArgumentError(
-        "out has $(length(out)) entries, expected 2*N = $(2 * N)"))
-    zero_out && fill!(out, 0.0)
-    (!geo.has_geo || scale == 0.0) && return out
     n = op.n
     nq = op.nq
     nq2 = nq * nq
-    nleaf = op.nleaf
+    nv = n * n
     phi = op.phi
     dphi = op.dphi
     gl_w = op.gl_w
@@ -215,12 +209,7 @@ function semquad_apply_Kgeo!(out::AbstractVector{Float64},
     ephi_v = geo.ephi
     is_box = op isa SemQuadKOp
     is_axisym = !is_box && (op::SemQuadKOpMapped).axisym && !isempty(ephi_v)
-    nv = n * n
-    vx_loc = zeros(Float64, nv)
-    vz_loc = zeros(Float64, nv)
-    ox_loc = zeros(Float64, nv)
-    oz_loc = zeros(Float64, nv)
-    @inbounds for li in 1:nleaf
+    @inbounds begin
         for k in 1:nv
             gid = ids[k, li]
             vx_loc[k] = v[gid]
@@ -274,18 +263,28 @@ function semquad_apply_Kgeo!(out::AbstractVector{Float64},
             ex = exx[idx]; ez = ezz[idx]; exz_q = exz[idx]
             invR = is_axisym ? (1.0 / op.xq[idx]) : 0.0
             ephi_q = is_axisym ? ephi_v[idx] : 0.0
-            t = ex * vxx + ez * vzy + exz_q * (vxy + vzx) +
-                (is_axisym ? ephi_q * (vx_q * invR) : 0.0)
-            gam = (scale * g_q * w) * t
-            if op.deviatoric
+            if transpose_mode && op.deviatoric
                 tr3 = (ex + ez + ephi_q) * (1.0 / 3.0)
-                fxx = gam * (ex - tr3)
-                fzy = gam * (ez - tr3)
-                fphi = is_axisym ? (gam * (ephi_q - tr3) * invR) : 0.0
-            else
+                t = (ex - tr3) * vxx + (ez - tr3) * vzy + exz_q * (vxy + vzx) +
+                    (is_axisym ? (ephi_q - tr3) * (vx_q * invR) : 0.0)
+                gam = (scale * g_q * w) * t
                 fxx = gam * ex
                 fzy = gam * ez
                 fphi = is_axisym ? (gam * ephi_q * invR) : 0.0
+            else
+                t = ex * vxx + ez * vzy + exz_q * (vxy + vzx) +
+                    (is_axisym ? ephi_q * (vx_q * invR) : 0.0)
+                gam = (scale * g_q * w) * t
+                if op.deviatoric
+                    tr3 = (ex + ez + ephi_q) * (1.0 / 3.0)
+                    fxx = gam * (ex - tr3)
+                    fzy = gam * (ez - tr3)
+                    fphi = is_axisym ? (gam * (ephi_q - tr3) * invR) : 0.0
+                else
+                    fxx = gam * ex
+                    fzy = gam * ez
+                    fphi = is_axisym ? (gam * ephi_q * invR) : 0.0
+                end
             end
             fxy = gam * exz_q
             fzx = gam * exz_q
@@ -318,13 +317,104 @@ function semquad_apply_Kgeo!(out::AbstractVector{Float64},
                 end
             end
         end
+    end
+    return nothing
+end
+
+function _semquad_apply_Kgeo_driver!(out::AbstractVector{Float64},
+                                     op::AnySemQuadKOp,
+                                     geo::SemQuadKGeoData,
+                                     v::AbstractVector{Float64},
+                                     scale::Float64,
+                                     zero_out::Bool,
+                                     nthreads::Int,
+                                     transpose_mode::Bool)
+    N = op.N
+    length(v) == 2 * N || throw(ArgumentError(
+        "v has $(length(v)) entries, expected 2*N = $(2 * N)"))
+    length(out) == 2 * N || throw(ArgumentError(
+        "out has $(length(out)) entries, expected 2*N = $(2 * N)"))
+    zero_out && fill!(out, 0.0)
+    (!geo.has_geo || scale == 0.0) && return out
+    nleaf = op.nleaf
+    nv = op.n * op.n
+    ids = op.ids
+    nt = _par_thread_count(nthreads, nleaf)
+    if nt <= 1
+        vx_s = zeros(Float64, nv)
+        vz_s = zeros(Float64, nv)
+        ox_s = zeros(Float64, nv)
+        oz_s = zeros(Float64, nv)
+        @inbounds for li in 1:nleaf
+            _semquad_apply_Kgeo_leaf!(ox_s, oz_s, vx_s, vz_s, li,
+                                      op, geo, v, scale, transpose_mode)
+            for k in 1:nv
+                gid = ids[k, li]
+                out[gid] += ox_s[k]
+                out[N + gid] += oz_s[k]
+            end
+        end
+        return out
+    end
+    ox_all = Matrix{Float64}(undef, nv, nleaf)
+    oz_all = Matrix{Float64}(undef, nv, nleaf)
+    _par_for_chunks!(nleaf, nt) do _, rng
+        local vx_t = zeros(Float64, nv)
+        local vz_t = zeros(Float64, nv)
+        @inbounds for li in rng
+            _semquad_apply_Kgeo_leaf!(@view(ox_all[:, li]), @view(oz_all[:, li]),
+                                      vx_t, vz_t, li, op, geo, v, scale,
+                                      transpose_mode)
+        end
+    end
+    @inbounds for li in 1:nleaf
         for k in 1:nv
             gid = ids[k, li]
-            out[gid] += ox_loc[k]
-            out[N + gid] += oz_loc[k]
+            out[gid] += ox_all[k, li]
+            out[N + gid] += oz_all[k, li]
         end
     end
     return out
+end
+
+"""
+    semquad_apply_Kgeo!(out, op::AnySemQuadKOp, geo::SemQuadKGeoData, v;
+                        scale=1.0, zero_out=true, nthreads=1)
+
+Apply the unconstrained matrix-free strain-rate Jacobian `scale * K_geo * v`
+on either [`SemQuadKOp`](@ref) (box) or [`SemQuadKOpMapped`](@ref) (mapped
+geometry).  When `zero_out=false`, adds `scale * K_geo * v` in-place into
+`out`.  With `nthreads > 1`, leaf evaluations run in parallel with a
+deterministic serial leaf-order scatter (bitwise identical to `nthreads = 1`).
+"""
+function semquad_apply_Kgeo!(out::AbstractVector{Float64},
+                             op::AnySemQuadKOp,
+                             geo::SemQuadKGeoData,
+                             v::AbstractVector{Float64};
+                             scale::Float64=1.0,
+                             zero_out::Bool=true,
+                             nthreads::Int=1)
+    return _semquad_apply_Kgeo_driver!(out, op, geo, v, scale, zero_out,
+                                       nthreads, false)
+end
+
+"""
+    semquad_apply_Kgeo_transpose!(out, op::AnySemQuadKOp, geo::SemQuadKGeoData, v;
+                                  scale=1.0, zero_out=true, nthreads=1)
+
+Apply the exact matrix-free transpose `scale * K_geo' * v` (identical to
+`K_geo * v` when `op.deviatoric == false`, and swapping the deviatoric
+projection between trial and test contractions when `op.deviatoric == true`).
+"""
+function semquad_apply_Kgeo_transpose!(out::AbstractVector{Float64},
+                                       op::AnySemQuadKOp,
+                                       geo::SemQuadKGeoData,
+                                       v::AbstractVector{Float64};
+                                       scale::Float64=1.0,
+                                       zero_out::Bool=true,
+                                       nthreads::Int=1)
+    return _semquad_apply_Kgeo_driver!(out, op, geo, v, scale, zero_out,
+                                       nthreads, true)
 end
 
 """

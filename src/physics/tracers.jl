@@ -313,7 +313,8 @@ function advect_tracers!(swarm::TracerSwarm, sq::SemQuad,
                          ux::Vector{Float64}, uz::Vector{Float64},
                          dt::Float64; scheme::Symbol=:rk2,
                          leaves::Union{Nothing,Set{NTuple{3,Int}}}=nothing,
-                         substeps::Int=1)
+                         substeps::Int=1,
+                         nthreads::Int=1)
     scheme in (:rk2, :rk4) ||
         throw(ArgumentError("advect_tracers!: scheme must be :rk2 or :rk4, got :$scheme"))
     substeps >= 1 ||
@@ -325,81 +326,84 @@ function advect_tracers!(swarm::TracerSwarm, sq::SemQuad,
     dt == 0.0 && return swarm
     lset = leaves === nothing ? Set(sq.leaves) : leaves
     return _advect_tracers_typed!(swarm, sq.geom, sq, ux, uz, dt / substeps,
-                                  scheme, lset, substeps)
+                                  scheme, lset, substeps, nthreads)
 end
 
 function _advect_tracers_typed!(swarm::TracerSwarm, g::G, sq::SemQuad,
                                 ux::Vector{Float64}, uz::Vector{Float64},
                                 hdt::Float64, scheme::Symbol,
                                 leaves::Set{NTuple{3,Int}},
-                                substeps::Int) where {G<:AbstractGeometry}
+                                substeps::Int,
+                                nthreads::Int=1) where {G<:AbstractGeometry}
     np = length(swarm.x)
     rule = gll_rule_cached(sq.p)
-    work = SemQuadEvalWork(sq.p + 1)
     px = swarm.x
     py = swarm.y
     pleaf = swarm.leaf
-    if scheme === :rk2
-        @inbounds for k in 1:np
-            xk = px[k]
-            yk = py[k]
-            lf = pleaf[k]
-            for _ in 1:substeps
-                lf, xi1, eta1 = _locate_particle_ref(g, sq, leaves, lf, xk, yk)
-                vx1, vz1 = _eval_vel_at_ref!(work, rule, sq, ux, uz, lf, xi1, eta1)
-                xm, ym = _wrap_clamp_particle(g, sq, xk + 0.5 * hdt * vx1,
-                                              yk + 0.5 * hdt * vz1)
-                lf2, xi2, eta2 = _locate_particle_ref(g, sq, leaves, lf, xm, ym)
-                vx2, vz2 = _eval_vel_at_ref!(work, rule, sq, ux, uz, lf2, xi2, eta2)
-                xk, yk = _wrap_clamp_particle(g, sq, xk + hdt * vx2, yk + hdt * vz2)
-                lf = lf2
+    _par_for_chunks!(np, nthreads) do _, rng
+        work = SemQuadEvalWork(sq.p + 1)
+        if scheme === :rk2
+            @inbounds for k in rng
+                xk = px[k]
+                yk = py[k]
+                lf = pleaf[k]
+                for _ in 1:substeps
+                    lf, xi1, eta1 = _locate_particle_ref(g, sq, leaves, lf, xk, yk)
+                    vx1, vz1 = _eval_vel_at_ref!(work, rule, sq, ux, uz, lf, xi1, eta1)
+                    xm, ym = _wrap_clamp_particle(g, sq, xk + 0.5 * hdt * vx1,
+                                                  yk + 0.5 * hdt * vz1)
+                    lf2, xi2, eta2 = _locate_particle_ref(g, sq, leaves, lf, xm, ym)
+                    vx2, vz2 = _eval_vel_at_ref!(work, rule, sq, ux, uz, lf2, xi2, eta2)
+                    xk, yk = _wrap_clamp_particle(g, sq, xk + hdt * vx2, yk + hdt * vz2)
+                    lf = lf2
+                end
+                lf, _, _ = _locate_particle_ref(g, sq, leaves, lf, xk, yk)
+                px[k] = xk
+                py[k] = yk
+                pleaf[k] = lf
             end
-            lf, _, _ = _locate_particle_ref(g, sq, leaves, lf, xk, yk)
-            px[k] = xk
-            py[k] = yk
-            pleaf[k] = lf
-        end
-    else
-        # Classical RK4
-        @inbounds for k in 1:np
-            xk = px[k]
-            yk = py[k]
-            lf = pleaf[k]
-            for _ in 1:substeps
-                lf1, xi1, eta1 = _locate_particle_ref(g, sq, leaves, lf, xk, yk)
-                vx1, vz1 = _eval_vel_at_ref!(work, rule, sq, ux, uz, lf1, xi1, eta1)
+        else
+            # Classical RK4
+            @inbounds for k in rng
+                xk = px[k]
+                yk = py[k]
+                lf = pleaf[k]
+                for _ in 1:substeps
+                    lf1, xi1, eta1 = _locate_particle_ref(g, sq, leaves, lf, xk, yk)
+                    vx1, vz1 = _eval_vel_at_ref!(work, rule, sq, ux, uz, lf1, xi1, eta1)
 
-                x2, y2 = _wrap_clamp_particle(g, sq, xk + 0.5 * hdt * vx1,
-                                              yk + 0.5 * hdt * vz1)
-                lf2, xi2, eta2 = _locate_particle_ref(g, sq, leaves, lf1, x2, y2)
-                vx2, vz2 = _eval_vel_at_ref!(work, rule, sq, ux, uz, lf2, xi2, eta2)
+                    x2, y2 = _wrap_clamp_particle(g, sq, xk + 0.5 * hdt * vx1,
+                                                  yk + 0.5 * hdt * vz1)
+                    lf2, xi2, eta2 = _locate_particle_ref(g, sq, leaves, lf1, x2, y2)
+                    vx2, vz2 = _eval_vel_at_ref!(work, rule, sq, ux, uz, lf2, xi2, eta2)
 
-                x3, y3 = _wrap_clamp_particle(g, sq, xk + 0.5 * hdt * vx2,
-                                              yk + 0.5 * hdt * vz2)
-                lf3, xi3, eta3 = _locate_particle_ref(g, sq, leaves, lf2, x3, y3)
-                vx3, vz3 = _eval_vel_at_ref!(work, rule, sq, ux, uz, lf3, xi3, eta3)
+                    x3, y3 = _wrap_clamp_particle(g, sq, xk + 0.5 * hdt * vx2,
+                                                  yk + 0.5 * hdt * vz2)
+                    lf3, xi3, eta3 = _locate_particle_ref(g, sq, leaves, lf2, x3, y3)
+                    vx3, vz3 = _eval_vel_at_ref!(work, rule, sq, ux, uz, lf3, xi3, eta3)
 
-                x4, y4 = _wrap_clamp_particle(g, sq, xk + hdt * vx3, yk + hdt * vz3)
-                lf4, xi4, eta4 = _locate_particle_ref(g, sq, leaves, lf3, x4, y4)
-                vx4, vz4 = _eval_vel_at_ref!(work, rule, sq, ux, uz, lf4, xi4, eta4)
+                    x4, y4 = _wrap_clamp_particle(g, sq, xk + hdt * vx3, yk + hdt * vz3)
+                    lf4, xi4, eta4 = _locate_particle_ref(g, sq, leaves, lf3, x4, y4)
+                    vx4, vz4 = _eval_vel_at_ref!(work, rule, sq, ux, uz, lf4, xi4, eta4)
 
-                xk, yk = _wrap_clamp_particle(
-                    g, sq,
-                    xk + (hdt / 6.0) * (vx1 + 2.0 * vx2 + 2.0 * vx3 + vx4),
-                    yk + (hdt / 6.0) * (vz1 + 2.0 * vz2 + 2.0 * vz3 + vz4))
-                lf = lf4
+                    xk, yk = _wrap_clamp_particle(
+                        g, sq,
+                        xk + (hdt / 6.0) * (vx1 + 2.0 * vx2 + 2.0 * vx3 + vx4),
+                        yk + (hdt / 6.0) * (vz1 + 2.0 * vz2 + 2.0 * vz3 + vz4))
+                    lf = lf4
+                end
+                lf, _, _ = _locate_particle_ref(g, sq, leaves, lf, xk, yk)
+                px[k] = xk
+                py[k] = yk
+                pleaf[k] = lf
             end
-            lf, _, _ = _locate_particle_ref(g, sq, leaves, lf, xk, yk)
-            px[k] = xk
-            py[k] = yk
-            pleaf[k] = lf
         end
     end
     return swarm
 end
 
 """
-    relocate_tracers!(swarm, sq; leaves=nothing) -> TracerSwarm
+    relocate_tracers!(swarm, sq; leaves=nothing, nthreads=1) -> TracerSwarm
 
 Re-assign every particle's cached owner leaf `swarm.leaf` on `sq` (required
 after AMR refinement/coarsening or after loading a checkpoint).  Particle
@@ -407,22 +411,26 @@ positions and compositions are untouched, so AMR introduces zero numerical
 diffusion into the compositional field.
 """
 function relocate_tracers!(swarm::TracerSwarm, sq::SemQuad;
-                           leaves::Union{Nothing,Set{NTuple{3,Int}}}=nothing)
+                           leaves::Union{Nothing,Set{NTuple{3,Int}}}=nothing,
+                           nthreads::Int=1)
     lset = leaves === nothing ? Set(sq.leaves) : leaves
-    return _relocate_tracers_typed!(swarm, sq.geom, sq, lset)
+    return _relocate_tracers_typed!(swarm, sq.geom, sq, lset, nthreads)
 end
 
 function _relocate_tracers_typed!(swarm::TracerSwarm, g::G, sq::SemQuad,
-                                  leaves::Set{NTuple{3,Int}}) where {G<:AbstractGeometry}
+                                  leaves::Set{NTuple{3,Int}},
+                                  nthreads::Int=1) where {G<:AbstractGeometry}
     px = swarm.x
     py = swarm.y
     pleaf = swarm.leaf
-    @inbounds for k in eachindex(px)
-        xk, yk = _wrap_clamp_particle(g, sq, px[k], py[k])
-        px[k] = xk
-        py[k] = yk
-        lf, _, _ = _locate_particle_ref(g, sq, leaves, pleaf[k], xk, yk)
-        pleaf[k] = lf
+    _par_for_chunks!(length(px), nthreads) do _, rng
+        @inbounds for k in rng
+            xk, yk = _wrap_clamp_particle(g, sq, px[k], py[k])
+            px[k] = xk
+            py[k] = yk
+            lf, _, _ = _locate_particle_ref(g, sq, leaves, pleaf[k], xk, yk)
+            pleaf[k] = lf
+        end
     end
     return swarm
 end
@@ -714,7 +722,8 @@ function project_tracer_property_to_semquad(swarm::TracerSwarm,
                                             sq::SemQuad, qt::Quadtree;
                                             method::Symbol=:lumped,
                                             clamp_bounds::Union{Nothing,Tuple{Float64,Float64}}=nothing,
-                                            fallback::Union{Nothing,Float64}=nothing)
+                                            fallback::Union{Nothing,Float64}=nothing,
+                                            nthreads::Int=1)
     np = length(swarm.x)
     length(values) == np ||
         throw(ArgumentError("values length ($(length(values))) != length(swarm) ($np)"))
@@ -728,68 +737,160 @@ function project_tracer_property_to_semquad(swarm::TracerSwarm,
     num = zeros(Float64, N)
     den = zeros(Float64, N)
     g = sq.geom
+    nt = _par_thread_count(nthreads, np)
 
     if method === :cell_average
-        sums = Dict{NTuple{3,Int},Float64}(lf => 0.0 for lf in sq.leaves)
-        cnts = Dict{NTuple{3,Int},Int}(lf => 0 for lf in sq.leaves)
-        @inbounds for k in 1:np
-            lf, _, _ = _locate_particle_ref(g, sq, lset, swarm.leaf[k],
-                                            swarm.x[k], swarm.y[k])
-            swarm.leaf[k] = lf
-            sums[lf] += values[k]
-            cnts[lf] += 1
-        end
-        for lf in sq.leaves
-            area = leaf_measure(g, sq, lf)
-            c = cnts[lf]
-            val = c > 0 ? sums[lf] / c : fb
-            ids = sq.elem[lf]
-            @inbounds for gid in ids
-                num[gid] += area * val
-                den[gid] += area
+        if nt <= 1
+            sums = Dict{NTuple{3,Int},Float64}(lf => 0.0 for lf in sq.leaves)
+            cnts = Dict{NTuple{3,Int},Int}(lf => 0 for lf in sq.leaves)
+            @inbounds for k in 1:np
+                lf, _, _ = _locate_particle_ref(g, sq, lset, swarm.leaf[k],
+                                                swarm.x[k], swarm.y[k])
+                swarm.leaf[k] = lf
+                sums[lf] += values[k]
+                cnts[lf] += 1
+            end
+            for lf in sq.leaves
+                area = leaf_measure(g, sq, lf)
+                c = cnts[lf]
+                val = c > 0 ? sums[lf] / c : fb
+                ids = sq.elem[lf]
+                @inbounds for gid in ids
+                    num[gid] += area * val
+                    den[gid] += area
+                end
+            end
+        else
+            nl_c = length(sq.leaves)
+            lidx_c = Dict{NTuple{3,Int},Int}(lf => i for (i, lf) in enumerate(sq.leaves))
+            sums_b = [zeros(Float64, nl_c) for _ in 1:nt]
+            cnts_b = [zeros(Int, nl_c) for _ in 1:nt]
+            _par_for_chunks!(np, nt) do b, rng
+                local sb = sums_b[b]; local cb = cnts_b[b]
+                @inbounds for k in rng
+                    lf, _, _ = _locate_particle_ref(g, sq, lset, swarm.leaf[k],
+                                                    swarm.x[k], swarm.y[k])
+                    swarm.leaf[k] = lf
+                    li = lidx_c[lf]
+                    sb[li] += values[k]
+                    cb[li] += 1
+                end
+            end
+            @inbounds for li in 1:nl_c
+                s = 0.0; c = 0
+                for b in 1:nt
+                    s += sums_b[b][li]
+                    c += cnts_b[b][li]
+                end
+                lf = sq.leaves[li]
+                area = leaf_measure(g, sq, lf)
+                val = c > 0 ? s / c : fb
+                for gid in sq.elem[lf]
+                    num[gid] += area * val
+                    den[gid] += area
+                end
             end
         end
     else
         # Non-negative Q_1-on-GLL-subgrid partition-of-unity nodal accumulation
         nodes = sq.xi
         p = sq.p
-        leaf_sum = Dict{NTuple{3,Int},Float64}()
-        leaf_cnt = Dict{NTuple{3,Int},Int}()
-        sizehint!(leaf_sum, length(sq.leaves))
-        sizehint!(leaf_cnt, length(sq.leaves))
-        @inbounds for k in 1:np
-            xk = swarm.x[k]
-            yk = swarm.y[k]
-            ck = values[k]
-            lf, xi, eta = _locate_particle_ref(g, sq, lset, swarm.leaf[k], xk, yk)
-            swarm.leaf[k] = lf
-            leaf_sum[lf] = get(leaf_sum, lf, 0.0) + ck
-            leaf_cnt[lf] = get(leaf_cnt, lf, 0) + 1
-            ix, sx = _gll_subcell(nodes, p, xi)
-            iy, sy = _gll_subcell(nodes, p, eta)
-            ids = sq.elem[lf]
-            w00 = (1.0 - sx) * (1.0 - sy)
-            w10 = sx * (1.0 - sy)
-            w01 = (1.0 - sx) * sy
-            w11 = sx * sy
-            g00 = ids[(iy - 1) * n + ix]
-            g10 = ids[(iy - 1) * n + ix + 1]
-            g01 = ids[iy * n + ix]
-            g11 = ids[iy * n + ix + 1]
-            num[g00] += w00 * ck; den[g00] += w00
-            num[g10] += w10 * ck; den[g10] += w10
-            num[g01] += w01 * ck; den[g01] += w01
-            num[g11] += w11 * ck; den[g11] += w11
-        end
-        # Fill any node that received zero particle weight from its leaf average
-        for lf in sq.leaves
-            ids = sq.elem[lf]
-            cnt = get(leaf_cnt, lf, 0)
-            lval = cnt > 0 ? leaf_sum[lf] / cnt : fb
-            @inbounds for gid in ids
-                if den[gid] == 0.0
-                    num[gid] += lval
-                    den[gid] += 1.0
+        if nt <= 1
+            leaf_sum = Dict{NTuple{3,Int},Float64}()
+            leaf_cnt = Dict{NTuple{3,Int},Int}()
+            sizehint!(leaf_sum, length(sq.leaves))
+            sizehint!(leaf_cnt, length(sq.leaves))
+            @inbounds for k in 1:np
+                xk = swarm.x[k]
+                yk = swarm.y[k]
+                ck = values[k]
+                lf, xi, eta = _locate_particle_ref(g, sq, lset, swarm.leaf[k], xk, yk)
+                swarm.leaf[k] = lf
+                leaf_sum[lf] = get(leaf_sum, lf, 0.0) + ck
+                leaf_cnt[lf] = get(leaf_cnt, lf, 0) + 1
+                ix, sx = _gll_subcell(nodes, p, xi)
+                iy, sy = _gll_subcell(nodes, p, eta)
+                ids = sq.elem[lf]
+                w00 = (1.0 - sx) * (1.0 - sy)
+                w10 = sx * (1.0 - sy)
+                w01 = (1.0 - sx) * sy
+                w11 = sx * sy
+                g00 = ids[(iy - 1) * n + ix]
+                g10 = ids[(iy - 1) * n + ix + 1]
+                g01 = ids[iy * n + ix]
+                g11 = ids[iy * n + ix + 1]
+                num[g00] += w00 * ck; den[g00] += w00
+                num[g10] += w10 * ck; den[g10] += w10
+                num[g01] += w01 * ck; den[g01] += w01
+                num[g11] += w11 * ck; den[g11] += w11
+            end
+            # Fill any node that received zero particle weight from its leaf average
+            for lf in sq.leaves
+                ids = sq.elem[lf]
+                cnt = get(leaf_cnt, lf, 0)
+                lval = cnt > 0 ? leaf_sum[lf] / cnt : fb
+                @inbounds for gid in ids
+                    if den[gid] == 0.0
+                        num[gid] += lval
+                        den[gid] += 1.0
+                    end
+                end
+            end
+        else
+            nl_l = length(sq.leaves)
+            lidx_l = Dict{NTuple{3,Int},Int}(lf => i for (i, lf) in enumerate(sq.leaves))
+            num_b = [zeros(Float64, N) for _ in 1:nt]
+            den_b = [zeros(Float64, N) for _ in 1:nt]
+            lsum_b = [zeros(Float64, nl_l) for _ in 1:nt]
+            lcnt_b = [zeros(Int, nl_l) for _ in 1:nt]
+            _par_for_chunks!(np, nt) do b, rng
+                local nb = num_b[b]; local db = den_b[b]
+                local sb = lsum_b[b]; local cb = lcnt_b[b]
+                @inbounds for k in rng
+                    xk = swarm.x[k]
+                    yk = swarm.y[k]
+                    ck = values[k]
+                    lf, xi, eta = _locate_particle_ref(g, sq, lset, swarm.leaf[k], xk, yk)
+                    swarm.leaf[k] = lf
+                    li = lidx_l[lf]
+                    sb[li] += ck
+                    cb[li] += 1
+                    ix, sx = _gll_subcell(nodes, p, xi)
+                    iy, sy = _gll_subcell(nodes, p, eta)
+                    ids = sq.elem[lf]
+                    w00 = (1.0 - sx) * (1.0 - sy)
+                    w10 = sx * (1.0 - sy)
+                    w01 = (1.0 - sx) * sy
+                    w11 = sx * sy
+                    g00 = ids[(iy - 1) * n + ix]
+                    g10 = ids[(iy - 1) * n + ix + 1]
+                    g01 = ids[iy * n + ix]
+                    g11 = ids[iy * n + ix + 1]
+                    nb[g00] += w00 * ck; db[g00] += w00
+                    nb[g10] += w10 * ck; db[g10] += w10
+                    nb[g01] += w01 * ck; db[g01] += w01
+                    nb[g11] += w11 * ck; db[g11] += w11
+                end
+            end
+            # Deterministic block-order reduction
+            @inbounds for b in 1:nt
+                num .+= num_b[b]
+                den .+= den_b[b]
+            end
+            @inbounds for li in 1:nl_l
+                lf = sq.leaves[li]
+                ids = sq.elem[lf]
+                s = 0.0; c = 0
+                for b in 1:nt
+                    s += lsum_b[b][li]
+                    c += lcnt_b[b][li]
+                end
+                lval = c > 0 ? s / c : fb
+                for gid in ids
+                    if den[gid] == 0.0
+                        num[gid] += lval
+                        den[gid] += 1.0
+                    end
                 end
             end
         end
@@ -839,13 +940,15 @@ function project_tracers_to_semquad(swarm::TracerSwarm, sq::SemQuad,
                                     qt::Quadtree; field::Int=1,
                                     method::Symbol=:lumped,
                                     clamp_bounds::Union{Nothing,Tuple{Float64,Float64}}=nothing,
-                                    fallback::Union{Nothing,Float64}=nothing)
+                                    fallback::Union{Nothing,Float64}=nothing,
+                                    nthreads::Int=1)
     1 <= field <= size(swarm.C, 1) ||
         throw(ArgumentError("field index $field out of range 1:$(size(swarm.C, 1))"))
     return project_tracer_property_to_semquad(swarm, @view(swarm.C[field, :]),
                                               sq, qt; method=method,
                                               clamp_bounds=clamp_bounds,
-                                              fallback=fallback)
+                                              fallback=fallback,
+                                              nthreads=nthreads)
 end
 
 # ---------------------------------------------------------------------------
@@ -944,7 +1047,8 @@ function advance_tracer_stress!(swarm::TracerSwarm, sq::SemQuad,
                                 corotation::Symbol=:exact,
                                 tau_y_eval=nothing,
                                 eta_damper::Float64=0.0,
-                                leaves::Union{Nothing,Set{NTuple{3,Int}}}=nothing)
+                                leaves::Union{Nothing,Set{NTuple{3,Int}}}=nothing,
+                                nthreads::Int=1)
     swarm.txx !== nothing ||
         throw(ArgumentError("advance_tracer_stress!: swarm has no stress history " *
                             "(initialise with init_tracers(...; track_stress=true))"))
@@ -958,7 +1062,7 @@ function advance_tracer_stress!(swarm::TracerSwarm, sq::SemQuad,
     lset = leaves === nothing ? Set(sq.leaves) : leaves
     return _advance_tracer_stress_typed!(swarm, sq.geom, sq, ux, uz, dt,
                                          eta_eval, G_eval, corotation === :exact,
-                                         tau_y_eval, eta_damper, lset)
+                                         tau_y_eval, eta_damper, lset, nthreads)
 end
 
 function _advance_tracer_stress_typed!(swarm::TracerSwarm, g::G, sq::SemQuad,
@@ -966,50 +1070,53 @@ function _advance_tracer_stress_typed!(swarm::TracerSwarm, g::G, sq::SemQuad,
                                        dt::Float64, eta_eval, G_eval,
                                        use_exact::Bool,
                                        tau_y_eval, eta_damper::Float64,
-                                       leaves::Set{NTuple{3,Int}}) where {G<:AbstractGeometry}
+                                       leaves::Set{NTuple{3,Int}},
+                                       nthreads::Int=1) where {G<:AbstractGeometry}
     np = length(swarm.x)
     n = sq.p + 1
     rule = gll_rule_cached(sq.p)
-    Lb = Vector{Float64}(undef, n)
-    dLb = Vector{Float64}(undef, n)
-    Lc = Vector{Float64}(undef, n)
-    dLc = Vector{Float64}(undef, n)
     px = swarm.x; py = swarm.y; pleaf = swarm.leaf
     txx = swarm.txx::Vector{Float64}
     tyy = swarm.tyy::Vector{Float64}
     txy = swarm.txy::Vector{Float64}
-    @inbounds for k in 1:np
-        xk = px[k]; yk = py[k]
-        Gk = _eval_particle_scalar(G_eval, xk, yk, k)
-        if Gk <= 0.0
-            txx[k] = 0.0; tyy[k] = 0.0; txy[k] = 0.0
-            continue
-        end
-        lf, xi, eta = _locate_particle_ref(g, sq, leaves, pleaf[k], xk, yk)
-        pleaf[k] = lf
-        dux_dx, dux_dy, duz_dx, duz_dy = _eval_vel_grad_at_ref!(
-            Lb, dLb, Lc, dLc, rule, g, sq, ux, uz, lf, xi, eta)
-        exx = dux_dx
-        ezz = duz_dy
-        exz = 0.5 * (dux_dy + duz_dx)
-        tr = exx + ezz
-        wxy = 0.5 * (dux_dy - duz_dx)
-        etak = _eval_particle_scalar(eta_eval, xk, yk, k)
-        rxx, ryy, rxy = use_exact ?
-            maxwell_stress_corotate_exact(txx[k], tyy[k], txy[k], wxy, dt) :
-            maxwell_stress_corotate(txx[k], tyy[k], txy[k], wxy, dt)
-        if tau_y_eval === nothing
-            txx[k] = maxwell_stress_step(rxx, exx - tr / 3.0, dt, etak, Gk)
-            tyy[k] = maxwell_stress_step(ryy, ezz - tr / 3.0, dt, etak, Gk)
-            txy[k] = maxwell_stress_step(rxy, exz, dt, etak, Gk)
-        else
-            tyk = _eval_particle_scalar(tau_y_eval, xk, yk, k)
-            rm = vep_return_map(exx - tr / 3.0, ezz - tr / 3.0, exz,
-                                rxx, ryy, rxy, etak, Gk, dt, tyk;
-                                eta_damper=eta_damper)
-            txx[k] = rm.tau_xx
-            tyy[k] = rm.tau_yy
-            txy[k] = rm.tau_xy
+    _par_for_chunks!(np, nthreads) do _, rng
+        Lb = Vector{Float64}(undef, n)
+        dLb = Vector{Float64}(undef, n)
+        Lc = Vector{Float64}(undef, n)
+        dLc = Vector{Float64}(undef, n)
+        @inbounds for k in rng
+            xk = px[k]; yk = py[k]
+            Gk = _eval_particle_scalar(G_eval, xk, yk, k)
+            if Gk <= 0.0
+                txx[k] = 0.0; tyy[k] = 0.0; txy[k] = 0.0
+                continue
+            end
+            lf, xi, eta = _locate_particle_ref(g, sq, leaves, pleaf[k], xk, yk)
+            pleaf[k] = lf
+            dux_dx, dux_dy, duz_dx, duz_dy = _eval_vel_grad_at_ref!(
+                Lb, dLb, Lc, dLc, rule, g, sq, ux, uz, lf, xi, eta)
+            exx = dux_dx
+            ezz = duz_dy
+            exz = 0.5 * (dux_dy + duz_dx)
+            tr = exx + ezz
+            wxy = 0.5 * (dux_dy - duz_dx)
+            etak = _eval_particle_scalar(eta_eval, xk, yk, k)
+            rxx, ryy, rxy = use_exact ?
+                maxwell_stress_corotate_exact(txx[k], tyy[k], txy[k], wxy, dt) :
+                maxwell_stress_corotate(txx[k], tyy[k], txy[k], wxy, dt)
+            if tau_y_eval === nothing
+                txx[k] = maxwell_stress_step(rxx, exx - tr / 3.0, dt, etak, Gk)
+                tyy[k] = maxwell_stress_step(ryy, ezz - tr / 3.0, dt, etak, Gk)
+                txy[k] = maxwell_stress_step(rxy, exz, dt, etak, Gk)
+            else
+                tyk = _eval_particle_scalar(tau_y_eval, xk, yk, k)
+                rm = vep_return_map(exx - tr / 3.0, ezz - tr / 3.0, exz,
+                                    rxx, ryy, rxy, etak, Gk, dt, tyk;
+                                    eta_damper=eta_damper)
+                txx[k] = rm.tau_xx
+                tyy[k] = rm.tau_yy
+                txy[k] = rm.tau_xy
+            end
         end
     end
     return swarm
@@ -1037,7 +1144,8 @@ function advance_tracer_plastic_strain!(swarm::TracerSwarm, sq::SemQuad,
                                         theta::Vector{Float64}, pr::Params,
                                         dt::Float64;
                                         material_model::Union{Nothing,MaterialModel}=nothing,
-                                        leaves::Union{Nothing,Set{NTuple{3,Int}}}=nothing)
+                                        leaves::Union{Nothing,Set{NTuple{3,Int}}}=nothing,
+                                        nthreads::Int=1)
     swarm.chi !== nothing ||
         throw(ArgumentError("advance_tracer_plastic_strain!: swarm has no chi history " *
                             "(initialise with init_tracers(...; track_chi=true))"))
@@ -1056,7 +1164,7 @@ function advance_tracer_plastic_strain!(swarm::TracerSwarm, sq::SemQuad,
     end
     lset = leaves === nothing ? Set(sq.leaves) : leaves
     return _advance_tracer_chi_typed!(swarm, sq.geom, sq, sp, ux, uz, pv, theta,
-                                      pr, dt, material_model, lset)
+                                      pr, dt, material_model, lset, nthreads)
 end
 
 function _advance_tracer_chi_typed!(swarm::TracerSwarm, g::G, sq::SemQuad,
@@ -1065,77 +1173,80 @@ function _advance_tracer_chi_typed!(swarm::TracerSwarm, g::G, sq::SemQuad,
                                     theta::Vector{Float64}, pr::Params,
                                     dt::Float64,
                                     material_model::Union{Nothing,MaterialModel},
-                                    leaves::Set{NTuple{3,Int}}) where {G<:AbstractGeometry,SP<:Union{SemQuad,SemDGP}}
+                                    leaves::Set{NTuple{3,Int}},
+                                    nthreads::Int=1) where {G<:AbstractGeometry,SP<:Union{SemQuad,SemDGP}}
     np = length(swarm.x)
     n = sq.p + 1
     rule = gll_rule_cached(sq.p)
-    Lb = Vector{Float64}(undef, n)
-    dLb = Vector{Float64}(undef, n)
-    Lc = Vector{Float64}(undef, n)
-    dLc = Vector{Float64}(undef, n)
-    w_u = SemQuadEvalWork(n)
     is_dgp = sp isa SemDGP
-    w_p = is_dgp ? nothing : SemQuadEvalWork(sp.p + 1)
-    dgp_vals = is_dgp ? Vector{Float64}(undef, (sp::SemDGP).nloc) : Float64[]
     px = swarm.x; py = swarm.y; pleaf = swarm.leaf
     pchi = swarm.chi::Vector{Float64}
-    w_mat = material_model === nothing ? Float64[] :
-            Vector{Float64}(undef, length(material_model.materials))
-    @inbounds for k in 1:np
-        xk = px[k]; yk = py[k]
-        lf, xi, eta = _locate_particle_ref(g, sq, leaves, pleaf[k], xk, yk)
-        pleaf[k] = lf
-        dux_dx, dux_dy, duz_dx, duz_dy = _eval_vel_grad_at_ref!(
-            Lb, dLb, Lc, dLc, rule, g, sq, ux, uz, lf, xi, eta)
-        exx = dux_dx
-        ezz = duz_dy
-        exz = 0.5 * (dux_dy + duz_dx)
-        if g isa AxisymmetricShell
-            uxk = _semquad_eval_ref!(w_u, sq, ux, xi, eta, lf)
-            ephi = xk > 1.0e-12 ? (uxk / xk) : dux_dx
-            edot = sqrt(0.5 * (exx * exx + ezz * ezz + ephi * ephi + 2.0 * exz * exz))
-        else
-            edot = sqrt(0.5 * (exx * exx + ezz * ezz + 2.0 * exz * exz))
-        end
-        thk = _semquad_eval_ref!(w_u, sq, theta, xi, eta, lf)
-        pk = is_dgp ?
-             _dgp_eval_leaf(sp::SemDGP, pv, (sp::SemDGP).leaf_index[lf], xk, yk, dgp_vals) :
-             _semquad_eval_ref!(w_p::SemQuadEvalWork, sp::SemQuad, pv, xi, eta, lf)
-        Tk = (g isa CartesianBox ? Tbar(yk, pr.H) : semquad_base_T(pr, g, xk, yk)) + thk
-        hk = g isa CartesianBox ? yk : height(g, xk, yk)
-        chik = pchi[k]
-        P_lin = 0.0
-        P_rate = 0.0
-        H_rate = 0.0
-        if material_model === nothing
-            eps_pl = semquad_plastic_strain_rate(Tk, hk, edot, pk, chik, pr)
-            src = eps_pl / pr.weak_eps_ref
-            if pr.weak_mode === :linear
-                P_lin = src
+    _par_for_chunks!(np, nthreads) do _, rng
+        Lb = Vector{Float64}(undef, n)
+        dLb = Vector{Float64}(undef, n)
+        Lc = Vector{Float64}(undef, n)
+        dLc = Vector{Float64}(undef, n)
+        w_u = SemQuadEvalWork(n)
+        w_p = is_dgp ? nothing : SemQuadEvalWork(sp.p + 1)
+        dgp_vals = is_dgp ? Vector{Float64}(undef, (sp::SemDGP).nloc) : Float64[]
+        w_mat = material_model === nothing ? Float64[] :
+                Vector{Float64}(undef, length(material_model.materials))
+        @inbounds for k in rng
+            xk = px[k]; yk = py[k]
+            lf, xi, eta = _locate_particle_ref(g, sq, leaves, pleaf[k], xk, yk)
+            pleaf[k] = lf
+            dux_dx, dux_dy, duz_dx, duz_dy = _eval_vel_grad_at_ref!(
+                Lb, dLb, Lc, dLc, rule, g, sq, ux, uz, lf, xi, eta)
+            exx = dux_dx
+            ezz = duz_dy
+            exz = 0.5 * (dux_dy + duz_dx)
+            if g isa AxisymmetricShell
+                uxk = _semquad_eval_ref!(w_u, sq, ux, xi, eta, lf)
+                ephi = xk > 1.0e-12 ? (uxk / xk) : dux_dx
+                edot = sqrt(0.5 * (exx * exx + ezz * ezz + ephi * ephi + 2.0 * exz * exz))
             else
-                P_rate = src
-                isfinite(pr.weak_heal_time) && (H_rate = 1.0 / pr.weak_heal_time)
+                edot = sqrt(0.5 * (exx * exx + ezz * ezz + 2.0 * exz * exz))
             end
-        else
-            mats = material_model.materials
-            material_weights!(w_mat, @view(swarm.C[:, k]), length(mats))
-            for i in eachindex(mats)
-                wi = w_mat[i]
-                wi == 0.0 && continue
-                mi = mats[i]
-                _spec_weak_active(mi) || continue
-                eps_pl = material_plastic_strain_rate(mi, Tk, hk, edot, pk, chik)
-                src = eps_pl / mi.weak_eps_ref
-                if mi.weak_mode === :linear
-                    P_lin += wi * src
+            thk = _semquad_eval_ref!(w_u, sq, theta, xi, eta, lf)
+            pk = is_dgp ?
+                 _dgp_eval_leaf(sp::SemDGP, pv, (sp::SemDGP).leaf_index[lf], xk, yk, dgp_vals) :
+                 _semquad_eval_ref!(w_p::SemQuadEvalWork, sp::SemQuad, pv, xi, eta, lf)
+            Tk = (g isa CartesianBox ? Tbar(yk, pr.H) : semquad_base_T(pr, g, xk, yk)) + thk
+            hk = g isa CartesianBox ? yk : height(g, xk, yk)
+            chik = pchi[k]
+            P_lin = 0.0
+            P_rate = 0.0
+            H_rate = 0.0
+            if material_model === nothing
+                eps_pl = semquad_plastic_strain_rate(Tk, hk, edot, pk, chik, pr)
+                src = eps_pl / pr.weak_eps_ref
+                if pr.weak_mode === :linear
+                    P_lin = src
                 else
-                    P_rate += wi * src
-                    isfinite(mi.weak_heal_time) && (H_rate += wi / mi.weak_heal_time)
+                    P_rate = src
+                    isfinite(pr.weak_heal_time) && (H_rate = 1.0 / pr.weak_heal_time)
+                end
+            else
+                mats = material_model.materials
+                material_weights!(w_mat, @view(swarm.C[:, k]), length(mats))
+                for i in eachindex(mats)
+                    wi = w_mat[i]
+                    wi == 0.0 && continue
+                    mi = mats[i]
+                    _spec_weak_active(mi) || continue
+                    eps_pl = material_plastic_strain_rate(mi, Tk, hk, edot, pk, chik)
+                    src = eps_pl / mi.weak_eps_ref
+                    if mi.weak_mode === :linear
+                        P_lin += wi * src
+                    else
+                        P_rate += wi * src
+                        isfinite(mi.weak_heal_time) && (H_rate += wi / mi.weak_heal_time)
+                    end
                 end
             end
+            chi_new = (chik + dt * (P_lin + P_rate)) / (1.0 + dt * (P_rate + H_rate))
+            pchi[k] = clamp(chi_new, 0.0, 1.0)
         end
-        chi_new = (chik + dt * (P_lin + P_rate)) / (1.0 + dt * (P_rate + H_rate))
-        pchi[k] = clamp(chi_new, 0.0, 1.0)
     end
     return swarm
 end

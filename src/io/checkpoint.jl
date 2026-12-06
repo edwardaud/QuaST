@@ -61,7 +61,7 @@ const CHECKPOINT_RESERVED_ATTRS = (
     "cooldown_cycle", "velocity_stale", "config",
     "fs_kind", "fs_spline_bc", "fs_R0", "fs_R1", "fs_Phi", "fs_seam",
     "fs_ale_smoothing", "fs_ale_stiff_wall", "fs_h_res",
-    "T_cmb",
+    "T_cmb", "q_cmb_prev",
 )
 const _QUAST_VERSION_STR = let v = Base.pkgversion(@__MODULE__)
     v === nothing ? "unknown" : string(v)
@@ -217,6 +217,8 @@ function save_semquad_state(path::AbstractString, qt::Quadtree,
                             comp_ev_prev::Union{Nothing,Vector{Vector{Float64}}}=nothing,
                             grain_size::Union{Nothing,AbstractVector{<:Real}}=nothing,
                             grain_size_prev::Union{Nothing,AbstractVector{<:Real}}=nothing,
+                            T_cmb::Union{Nothing,Real}=nothing,
+                            q_cmb_prev::Union{Nothing,Real}=nothing,
                             cooldown::Union{Nothing,AmrCooldown}=nothing,
                             velocity_stale::Bool=false)
     leaves = sort(collect(qt.leaves))
@@ -233,6 +235,14 @@ function save_semquad_state(path::AbstractString, qt::Quadtree,
         throw(ArgumentError("uz field has $(length(uz)) entries, theta has $ntheta"))
     length(pv) > 0 || throw(ArgumentError("cannot checkpoint an empty pressure field"))
     p >= 1 || throw(ArgumentError("checkpoint polynomial order p must be >= 1, got $p"))
+    if T_cmb !== nothing
+        isfinite(Float64(T_cmb)) ||
+            throw(ArgumentError("checkpoint T_cmb must be finite, got $T_cmb"))
+    end
+    if q_cmb_prev !== nothing
+        isfinite(Float64(q_cmb_prev)) ||
+            throw(ArgumentError("checkpoint q_cmb_prev must be finite, got $q_cmb_prev"))
+    end
     for (k, _) in meta
         string(k) == "format_version" &&
             throw(ArgumentError("checkpoint meta cannot set reserved attribute \"format_version\""))
@@ -407,6 +417,8 @@ function save_semquad_state(path::AbstractString, qt::Quadtree,
         # the cut ring (T = 0 and T = 1 separate nodes, seam faces as walls).
         # Absent in old files = the bounded topology (`:none`).
         HDF5.attrs(f)["seam"] = String(qt.seam)
+        T_cmb !== nothing && (HDF5.attrs(f)["T_cmb"] = Float64(T_cmb))
+        q_cmb_prev !== nothing && (HDF5.attrs(f)["q_cmb_prev"] = Float64(q_cmb_prev))
         if free_surface !== nothing
             HDF5.attrs(f)["fs_spline_bc"] = String(free_surface.spline_bc)
             if free_surface isa FreeSurfaceAnnulus
@@ -698,6 +710,10 @@ function load_semquad_state(path::AbstractString)
         dt_prev_val = _require_real_attr(f, "dt_prev", path)
         step_val = _require_int_attr(f, "step", path)
         p_val = _require_int_attr(f, "p", path)
+        T_cmb_val = haskey(attrs, "T_cmb") ?
+                    _as_real_attr(attrs["T_cmb"], "T_cmb", path) : nothing
+        q_cmb_prev_val = haskey(attrs, "q_cmb_prev") ?
+                         _as_real_attr(attrs["q_cmb_prev"], "q_cmb_prev", path) : nothing
         p_val >= 1 ||
             throw(ArgumentError("checkpoint $path has invalid polynomial order p=$p_val"))
         dg_fields = nothing
@@ -779,6 +795,8 @@ function load_semquad_state(path::AbstractString)
          comp_ev_prev = comp_ev_prev,
          grain_size = grain_size,
          grain_size_prev = grain_size_prev,
+         T_cmb = T_cmb_val,
+         q_cmb_prev = q_cmb_prev_val,
          cooldown = cool,
          velocity_stale = vstale,
          format_version = fmt_ver)
