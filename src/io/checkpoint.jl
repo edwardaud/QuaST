@@ -61,7 +61,7 @@ const CHECKPOINT_RESERVED_ATTRS = (
     "cooldown_cycle", "velocity_stale", "config",
     "fs_kind", "fs_spline_bc", "fs_R0", "fs_R1", "fs_Phi", "fs_seam",
     "fs_ale_smoothing", "fs_ale_stiff_wall", "fs_h_res",
-    "T_cmb", "q_cmb_prev",
+    "T_cmb", "q_cmb_prev", "melt_extracted",
 )
 const _QUAST_VERSION_STR = let v = Base.pkgversion(@__MODULE__)
     v === nothing ? "unknown" : string(v)
@@ -219,6 +219,7 @@ function save_semquad_state(path::AbstractString, qt::Quadtree,
                             grain_size_prev::Union{Nothing,AbstractVector{<:Real}}=nothing,
                             T_cmb::Union{Nothing,Real}=nothing,
                             q_cmb_prev::Union{Nothing,Real}=nothing,
+                            melt_extracted::Union{Nothing,Real}=nothing,
                             cooldown::Union{Nothing,AmrCooldown}=nothing,
                             velocity_stale::Bool=false)
     leaves = sort(collect(qt.leaves))
@@ -242,6 +243,10 @@ function save_semquad_state(path::AbstractString, qt::Quadtree,
     if q_cmb_prev !== nothing
         isfinite(Float64(q_cmb_prev)) ||
             throw(ArgumentError("checkpoint q_cmb_prev must be finite, got $q_cmb_prev"))
+    end
+    if melt_extracted !== nothing
+        isfinite(Float64(melt_extracted)) ||
+            throw(ArgumentError("checkpoint melt_extracted must be finite, got $melt_extracted"))
     end
     for (k, _) in meta
         string(k) == "format_version" &&
@@ -419,6 +424,7 @@ function save_semquad_state(path::AbstractString, qt::Quadtree,
         HDF5.attrs(f)["seam"] = String(qt.seam)
         T_cmb !== nothing && (HDF5.attrs(f)["T_cmb"] = Float64(T_cmb))
         q_cmb_prev !== nothing && (HDF5.attrs(f)["q_cmb_prev"] = Float64(q_cmb_prev))
+        melt_extracted !== nothing && (HDF5.attrs(f)["melt_extracted"] = Float64(melt_extracted))
         if free_surface !== nothing
             HDF5.attrs(f)["fs_spline_bc"] = String(free_surface.spline_bc)
             if free_surface isa FreeSurfaceAnnulus
@@ -714,6 +720,8 @@ function load_semquad_state(path::AbstractString)
                     _as_real_attr(attrs["T_cmb"], "T_cmb", path) : nothing
         q_cmb_prev_val = haskey(attrs, "q_cmb_prev") ?
                          _as_real_attr(attrs["q_cmb_prev"], "q_cmb_prev", path) : nothing
+        melt_ext_val = haskey(attrs, "melt_extracted") ?
+                       _as_real_attr(attrs["melt_extracted"], "melt_extracted", path) : nothing
         p_val >= 1 ||
             throw(ArgumentError("checkpoint $path has invalid polynomial order p=$p_val"))
         dg_fields = nothing
@@ -797,6 +805,7 @@ function load_semquad_state(path::AbstractString)
          grain_size_prev = grain_size_prev,
          T_cmb = T_cmb_val,
          q_cmb_prev = q_cmb_prev_val,
+         melt_extracted = melt_ext_val,
          cooldown = cool,
          velocity_stale = vstale,
          format_version = fmt_ver)

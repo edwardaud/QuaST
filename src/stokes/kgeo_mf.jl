@@ -88,7 +88,7 @@ function semquad_kgeo_data(op::AnySemQuadKOp, u::AbstractVector{Float64},
     is_dev = op.deviatoric
     ephi_v = is_axisym ? zeros(Float64, tot) : Float64[]
     nt = _par_thread_count(nthreads, nleaf)
-    chunk_nz = falses(nt)
+    chunk_nz = fill(false, nt)
     _par_for_chunks!(nleaf, nt) do b, rng
         ux_loc = zeros(Float64, n * n)
         uz_loc = zeros(Float64, n * n)

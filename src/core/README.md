@@ -11,21 +11,25 @@ AMR policy live in the other folders.
 
 | File | Lines | Responsibility |
 |---|---:|---|
+| `ale_harmonic.jl` | 521 | Harmonic and anisotropic weighted-Laplace internal mesh smoothing (`ale_smoothing = :harmonic | :weighted_laplace`) for deforming ALE free-surface geometries. |
 | `constraints.jl` | 218 | Hanging-node constraint matrix `C` and the affine-constraint builder (`_affine_constraint`, with fixed dofs and offsets) shared by the solves and the energy/weakening steps. |
 | `context.jl` | 368 | Reentrant `SolverContext`, `DEFAULT_CONTEXT`, `with_solver_context`, `current_context`, and `reset_solver_context!` isolating all mutable caches, workspaces, and diagnostic counters for concurrent multi-threaded runs. |
 | `eval.jl` | 310 | Point evaluation of a quadtree SEM field (leaf search) and the reference-space evaluate/gradient primitives, with a reusable Lagrange workspace. |
 | `fe.jl` | 58 | `FEData`: GLL nodes for the nodal basis, Gauss–Legendre points for quadrature, and the 1-D Lagrange tables at those points. |
+| `geometry_axisymmetric_shell.jl` | 213 | `AxisymmetricShell`: 2-D axisymmetric spherical shell geometry with exact $2\pi r$ cylindrical metric, spherical radial base profile, and polar-axis regularity. |
+| `geometry_free_surface.jl` | 590 | `FreeSurfaceBox`: 2-D ALE free-surface box with $C^2$ cubic-spline top/bottom elevation, surface processes (`LinearDiffusionSurface`, `RoeringNonlinearSurface`, `StreamPowerSurface`), `WaterLoadModel`, and `advance_free_surface`. |
+| `geometry_free_surface_annulus.jl` | 504 | `FreeSurfaceAnnulus`: 2-D annular ALE free-surface wedge/periodic ring with radial $C^2$ spline elevation, harmonic smoothing, and `ale_mesh_velocity`. |
 | `geometry_map.jl` | 312 | Global logical coordinates, the point map/inverse/Jacobian and leaf location (`global_logical`, `leaf_ref`, `locate_leaf*`, `logical_map`, `element_*`). |
 | `geometry_measures.jl` | 490 | Physical height/depth/gradient/Laplacian/gravity, the physical leaf and boundary measures and normal sizes, and the wall-node helpers. |
-| `geometry_metrics.jl` | 894 | Leaf and face metrics, the quadrature-loop accessors, map curvature, and the metric cache (`SEMQUAD_GEOM_CACHE`) keyed by `geometry_stamp`. |
-| `geometry_polar_annulus.jl` | 409 | `PolarAnnulus`: the annular map, its inverse/Jacobian/Hessian, radial height and gravity, circle boundaries, canonical identity and the inference-budget block. |
+| `geometry_metrics.jl` | 992 | Leaf and face metrics, the quadrature-loop accessors, map curvature, and the metric cache (`SEMQUAD_GEOM_CACHE`) keyed by `geometry_stamp`. |
+| `geometry_polar_annulus.jl` | 413 | `PolarAnnulus`: the annular map, its inverse/Jacobian/Hessian, radial height and gravity, circle boundaries, and canonical identity. |
 | `geometry_topology.jl` | 161 | The logical boundary registry (`LogicalBoundary`, `boundaries`), perimeters, and the tree/geometry seam check `check_seam_compat`. |
 | `geometry_types.jl` | 190 | `AbstractGeometry`, the `CartesianBox`/`AffineBox`/`CurvedBox` types and their canonical identity (`geometry_identity`, `geometry_name`). |
 | `gll.jl` | 299 | GLL nodes and weights, the Legendre recurrence, the barycentric Lagrange basis and derivatives, and the Gauss–Legendre rule. |
 | `guards.jl` | 124 | Named, allocation-free finite/positive input guards for the assembly and driver entry points. |
-| `parallel.jl` | 56 | Thread-count resolution and deterministic per-block buffer concatenation for the threaded leaf assemblies. |
+| `parallel.jl` | 116 | Deterministic single-node thread-count resolution (`_par_thread_count`, `_par_for_chunks!`) and per-block buffer concatenation for threaded leaf/particle loops. |
 | `poisson.jl` | 111 | Verification-only SIPG/Nitsche Poisson assembler and its constrained solve. |
-| `quadtree.jl` | 777 | The leaf type and split/merge primitives, neighbour and face-pair queries with their caches, and the wall-graded builder. |
+| `quadtree.jl` | 782 | The leaf type and split/merge primitives, neighbour and face-pair queries with their caches, and the wall-graded builder. |
 | `quadtree_balance.jl` | 502 | The 2:1 balancer `balance!`, the local `LocalBalance` worklist, and the x-mirror closure (`mirror_close!`, `LAST_MIRROR_CLOSE`). |
 | `quadtree_table.jl` | 349 | Maintenance and queries of the flat face table that answers the quadtree topology requests. |
 | `semquad.jl` | 240 | `SemQuad`: the continuous `Q_p` space and its constructor, the mass matrix and the velocity-mass assembly. |

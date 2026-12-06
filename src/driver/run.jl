@@ -44,7 +44,7 @@ const _NO_W5_HOOKS = _W5RunHooks(nothing, nothing, nothing, 0.0, 1, 1, 1)
 @noinline function _w5_cmb_mean_flux(g::AbstractGeometry, pr::Params,
                                      sq::SemQuad, theta::Vector{Float64},
                                      Nub::Float64)::Float64
-    if g isa Union{PolarAnnulus,AxisymmetricShell,FreeSurfaceAnnulus}
+    if !(g isa CartesianBox)
         if isfinite(Nub)
             return Nub * semquad_base_wall_refs(pr, g)[1]
         end
@@ -1709,7 +1709,10 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                              latent_scheme=latent_scheme, phases=phases,
                              weak_chi0=weak_chi0, geom=geom, pressure=pressure,
                              fs_ale_smoothing=fs_ale_sm_eff,
-                             fs_ale_stiff_wall=fs_ale_sw_eff)
+                             fs_ale_stiff_wall=fs_ale_sw_eff,
+                             core_cooling=cc_model,
+                             melting_model=melt_model,
+                             melting_X_H2O=melt_X_H2O)
     # The restart guard: load the checkpoint, refuse another physics revision,
     # warn for a key-less file, compare the configuration and check theta; it
     # returns the resumed state (the arguments unchanged when there is none).
@@ -1768,7 +1771,8 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                 "condition and cannot be combined with " *
                                 "restart_from: the resumed checkpoint carries " *
                                 "theta.  Drop annulus_ic, or restart without it."))
-        icfun = (x, y) -> _annulus_ic_theta(annulus_ic, geom, pr, x, y)
+        pr_ic_use = cc_active ? _copy_params(pr; Twall_bot=T_cmb_cur) : pr
+        icfun = (x, y) -> _annulus_ic_theta(annulus_ic, geom, pr_ic_use, x, y)
         theta0 = [Float64(icfun(x, y)) for (x, y) in sq.coords]
         theta_ic = icfun
     end
@@ -1945,7 +1949,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                     x = ss2.su.coords[gid][1]
                     y = ss2.su.coords[gid][2]
                     h = geom isa CartesianBox ? y : height(geom, x, y)
-                    wall = (h <= 1.0e-14 && pr.bot_thermal === :fixed) ? pr.Twall_bot :
+                    wall = (h <= 1.0e-14 && pr.bot_thermal === :fixed) ? Tbot_init_chk :
                            ((h >= 1.0 - 1.0e-14 && pr.top_thermal === :fixed) ? pr.Twall_top : NaN)
                     isnan(wall) && continue
                     target = wall - semquad_base_T(pr, geom, x, y)
@@ -2190,7 +2194,10 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
     melt_idx_dep = 0
     melt_idx_phi = 0
     melt_idx_h2o = nothing
-    melt_extracted_total = 0.0
+    melt_extracted_total = (melt_active && restart !== nothing &&
+                            hasproperty(restart, :melt_extracted) &&
+                            restart.melt_extracted !== nothing) ?
+                           Float64(restart.melt_extracted) : 0.0
     if melt_active
         swarm !== nothing ||
             throw(ArgumentError("melting_model requires a TracerSwarm with \"depletion\" and \"porosity\" channels"))
@@ -3275,16 +3282,26 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                     # stress advance uses tau_M = eta(theta^{n+1})/G rather than
                     # the stale sweep-1 start-of-step eta(theta^n).
                     if stress
-                        eta_base_probe[] = vep_rm_active ?
-                            _vep_pure_viscous_fn(sq, pr_step,
-                                                 fs_geom_ref === nothing ? geom : fs_geom_ref[],
-                                                 theta_iter, ux, uz,
-                                                 material_model, comp_fields, mm_nmat,
-                                                 grain_d, comp_eta_active, log_deta_C_vec,
-                                                 lvs_n) :
-                            newton_make_eta_law(theta_iter,
-                                                vcat(ux, uz),
-                                                pv, chi_iter)[1]
+                        if vep_rm_active
+                            ep_vep = _vep_pure_viscous_fn(
+                                sq, pr_step,
+                                fs_geom_ref === nothing ? geom : fs_geom_ref[],
+                                theta_iter, ux, uz,
+                                material_model, comp_fields, mm_nmat,
+                                grain_d, comp_eta_active, log_deta_C_vec,
+                                lvs_n)
+                            if melt_active && (melt_model::KatzMeltingModel).alpha_melt > 0.0 && comp_fields !== nothing
+                                base_ep_m = ep_vep
+                                mm_ep_m = melt_model::KatzMeltingModel
+                                phi_ep_m = comp_fields[melt_idx_phi]
+                                ep_vep = (x, y) -> base_ep_m(x, y) * eta_melt_factor(mm_ep_m, _semquad_eval_at(sq, phi_ep_m, x, y, lvs_n))
+                            end
+                            eta_base_probe[] = ep_vep
+                        else
+                            eta_base_probe[] = newton_make_eta_law(theta_iter,
+                                                                   vcat(ux, uz),
+                                                                   pv, chi_iter)[1]
+                        end
                     end
                     lat_theta_used = latent_scheme === :lagged ? nothing : theta_iter
                     # V2-BUG-011: refresh W_last / U_last / bal_last from the
@@ -3906,6 +3923,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                grain_size_prev=grain_d_prev,
                                T_cmb=(cc_active ? T_cmb_cur : nothing),
                                q_cmb_prev=(cc_active ? q_cmb_prev : nothing),
+                               melt_extracted=(melt_active ? melt_extracted_total : nothing),
                                cooldown=cooldown_state)
         end
 
@@ -3988,6 +4006,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                            grain_size_prev=grain_d_prev,
                            T_cmb=(cc_active ? T_cmb_cur : nothing),
                            q_cmb_prev=(cc_active ? q_cmb_prev : nothing),
+                           melt_extracted=(melt_active ? melt_extracted_total : nothing),
                            cooldown=cooldown_state,
                            velocity_stale=final_velocity_stale)
     end

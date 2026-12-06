@@ -78,12 +78,20 @@ using QuaST
             @test dFdP < 0.0   # decompression melting!
         end
 
-        # C^1 smooth solidus option
+        # C^1 smooth solidus option (exact C^1 slope continuity & M_cpx == 0 opx smoothing, V3-BUG-030)
         ms = KatzMeltingModel(smooth_eps=10.0)
         @test katz_melt_fraction(ms, Tsol0 - 10.0, 0.0) == 0.0
         @test katz_melt_fraction(ms, Tsol0, 0.0) > 0.0
         @test katz_melt_fraction(ms, Tsol0 + 15.0, 0.0) ≈
               katz_melt_fraction(m, Tsol0 + 15.0, 0.0) atol=1e-12
+        _, dF_lo, _ = katz_melt_derivatives(ms, Tsol0 + 10.0 - 1e-3, 0.0)
+        _, dF_hi, _ = katz_melt_derivatives(ms, Tsol0 + 10.0 + 1e-3, 0.0)
+        @test abs(dF_lo - dF_hi) / max(abs(dF_hi), 1e-12) < 5e-3
+        ms_opx = KatzMeltingModel(M_cpx=0.0, smooth_eps=10.0)
+        @test katz_melt_fraction(ms_opx, Tsol0 - 10.0, 0.0) == 0.0
+        @test katz_melt_fraction(ms_opx, Tsol0, 0.0) > 0.0
+        @test katz_melt_fraction(ms_opx, Tsol0 + 10.0, 0.0) ≈
+              katz_melt_fraction(KatzMeltingModel(M_cpx=0.0), Tsol0 + 10.0, 0.0) atol=1e-12
 
         # Nondimensional bridge (linear hydrostatic and SemRefState EOS)
         sc = MantleScales(D=300.0e3, dT=1500.0, T_surf=300.0, rho0=3300.0, g=9.81)
@@ -100,6 +108,8 @@ using QuaST
         st_aw = nondim_melt_state(m, sc, pr_aw, 0.95, 0.50)
         P_aw_exp = semquad_P_hydro(rs_aw, 0.50) * sc.rho0 * sc.g * sc.D * 1e-9
         @test st_aw.P_GPa ≈ P_aw_exp atol=1e-12
+        # V3-BUG-031: when refstate.Tsurf > 0, T_nd already includes Tsurf (no sc.T_surf double-count)
+        @test st_aw.T_C ≈ (0.95 * sc.dT) - 273.15 atol=1e-12
 
         # Melt-weakening factor & irreversible depletion/extraction update
         @test eta_melt_factor(m, 0.0) == 1.0
@@ -159,6 +169,33 @@ using QuaST
                                                           p=2, tstop=1e-3, dt0=5e-4, maxsteps=1,
                                                           tracers=sw_bad,
                                                           melting_model=mm_run, melting_scales=sc)
+        # V3-BUG-039: melt_extracted HDF5 checkpoint round-trip & restart_guard refusal
+        ck_melt = tempname() * ".h5"
+        try
+            rm1 = run_semquad_simulation(deepcopy(qt_m), pr_m, copy(th0_m);
+                                         p=2, tstop=2e-3, dt0=5e-4, maxsteps=2,
+                                         linear=:direct, tracers=copy(sw_m),
+                                         melting_model=mm_run, melting_scales=sc_run,
+                                         checkpoint_path=ck_melt)
+            st_mck = load_semquad_state(ck_melt)
+            @test st_mck.melt_extracted == rm1.melt_extracted
+            @test st_mck.melt_extracted > 0.0
+            rm2 = run_semquad_simulation(deepcopy(qt_m), pr_m, copy(th0_m);
+                                         p=2, tstop=2e-3, dt0=5e-4, maxsteps=4,
+                                         linear=:direct, tracers=copy(sw_m),
+                                         melting_model=mm_run, melting_scales=sc_run,
+                                         restart_from=ck_melt)
+            @test rm2.melt_extracted ≈ res_melt.melt_extracted rtol=1e-12
+            # Changing melting_model on restart must be refused by _restart_guard
+            @test_throws ArgumentError run_semquad_simulation(
+                deepcopy(qt_m), pr_m, copy(th0_m);
+                p=2, tstop=2e-3, dt0=5e-4, maxsteps=4,
+                linear=:direct, tracers=copy(sw_m),
+                melting_model=mm_nolat, melting_scales=sc_run,
+                restart_from=ck_melt)
+        finally
+            isfile(ck_melt) && rm(ck_melt)
+        end
     end
 
     # -----------------------------------------------------------------------
@@ -306,6 +343,24 @@ using QuaST
                 @test sol_mix.p_c[i] == 0.0
             end
         end
+
+        # 5. AMR hanging-node C^0 conformity of p_c (V3-BUG-035) & AbstractVector view (V3-BUG-038)
+        qt_hn = Quadtree(4; Lx=1.0, cells_x=2, cells_y=2)
+        refine!(qt_hn, (0, 0, 0))
+        refine!(qt_hn, (1, 1, 1))
+        balance!(qt_hn)
+        ss_hn = make_semstokes(qt_hn, 3)
+        phi_vec = [((0.15 < x < 0.85 && 0.15 < y < 0.85) ? 0.04 : 0.0) for (x, y) in ss_hn.sp.coords]
+        sol_hn = solve_semquad_two_phase_stokes(
+            ss_hn, qt_hn, (x, y) -> 1.0, (x, y) -> 0.0, (x, y) -> -4.0,
+            view(phi_vec, :); k0=10.0, n_perm=2.0, eta_f=1.0, eta_s=1.0,
+            rho_f_gy=-1.0, bc=:free, deviatoric=true)
+        @test all(isfinite, sol_hn.p_c) && maximum(abs, sol_hn.p_c) > 1e-4
+        cons_hn = semquad_constraints(ss_hn.sp, qt_hn)
+        @test !isempty(cons_hn)
+        max_hang_err = maximum(abs(sol_hn.p_c[s] - sum(ws[k] * sol_hn.p_c[mids[k]] for k in eachindex(mids)))
+                               for (s, (mids, ws)) in cons_hn)
+        @test max_hang_err < 1e-13
     end
 
     # -----------------------------------------------------------------------
@@ -415,6 +470,14 @@ using QuaST
             # Verify AMR did NOT wipe bottom wall theta back to 0 (V3-BUG-005!)
             bot_amr = [i for (i, (_, y)) in enumerate(res_full.ss.su.coords) if y <= 1e-14]
             @test maximum(abs, res_full.theta[bot_amr]) > 1e-3
+            # V3-BUG-039: changing core_cooling on restart must be refused by _restart_guard
+            cc_other = CoreCoolingModel(C_core=2.0, T_cmb0=1.0, geom_factor=1.0)
+            @test_throws ArgumentError run_semquad_simulation(
+                deepcopy(qt_amr), pr_amr, copy(th0_amr);
+                p=2, tstop=1.0, dt0=0.01, maxsteps=6,
+                amr_every=2, refine_frac=0.25, max_level=3,
+                linear=:direct, core_cooling=cc_other,
+                restart_from=ckpath)
         finally
             isfile(ckpath) && rm(ckpath)
         end
@@ -552,6 +615,28 @@ using QuaST
                                       linear=:direct, dg_fields=deepcopy(dg_dr),
                                       assemble_threads=nt_req, dg_threads=nt_req)
         @test maximum(abs, rdg1.dg_fields[1].vals .- rdgN.dg_fields[1].vals) < 1e-13
+
+        # 6. TOML parameter card round-trip of W5 threading driver keys (V3-BUG-040)
+        toml_thr = """
+        [meta]
+        schema_version = 1
+        [geometry]
+        type = "CartesianBox"
+        Lx = 1.0
+        [mesh]
+        p = 2
+        maxlevel = 3
+        [physics]
+        Ra = 1000.0
+        [driver]
+        assemble_threads = 2
+        tracer_threads = 3
+        dg_threads = 4
+        """
+        card_thr = parse_toml_card(toml_thr)
+        @test card_thr.driver.assemble_threads == 2
+        @test card_thr.driver.tracer_threads == 3
+        @test card_thr.driver.dg_threads == 4
     end
 
     # -----------------------------------------------------------------------
@@ -631,6 +716,42 @@ using QuaST
             dp2 = dot(v_r, JTw)
             rel_dp = abs(dp1 - dp2) / max(abs(dp1), abs(dp2), 1e-30)
             @test rel_dp < 1e-13
+        end
+
+        # 1b. V3-BUG-037: Exact dot-product identity with Di > 0 & Drucker-Prager dp_fun != nothing
+        let ss_dp = make_semstokes(qt_ad, 2),
+            sq_dp = ss_dp.su, N_dp = sq_dp.N, lvs_dp = Set(qt_ad.leaves),
+            pr_dp = Params(Ra=2e3, eta_law=:expT, deta_T=2.0, yield_c=0.4, yield_phi=0.2,
+                           eta_min=1e-3, deviatoric=true, Di=0.2,
+                           heating_dissipation=true, bc=:free),
+            th_dp = [0.15 * sin(pi * y) * cos(pi * x) for (x, y) in sq_dp.coords],
+            uf_dp = vcat([0.8 * sin(pi * x) * cos(pi * y) for (x, y) in sq_dp.coords],
+                         [-0.8 * cos(pi * x) * sin(pi * y) for (x, y) in sq_dp.coords]),
+            pf_dp = [0.5 * (1.0 - y) + 0.1 * sin(pi * x) for (x, y) in ss_dp.sp.coords],
+            mk_dp = (th, uf, pf) -> begin
+                uxv = uf[1:N_dp]; uzv = uf[(N_dp + 1):(2 * N_dp)]
+                T_at = (x, y) -> Tbar(y, pr_dp.H) + QuaST._semquad_eval_at(sq_dp, th, x, y, lvs_dp)
+                ed_at = (x, y) -> semquad_strain_rate_at(sq_dp, uxv, uzv, x, y, lvs_dp)
+                p_at = (x, y) -> QuaST._semquad_eval_at(ss_dp.sp, pf, x, y, lvs_dp)
+                ef = (x, y) -> semquad_visco_plastic_eta(T_at(x, y), y, ed_at(x, y), p_at(x, y), 0.0, pr_dp)
+                dTf = (x, y) -> semquad_dp_deta_T(T_at(x, y), y, ed_at(x, y), p_at(x, y), 0.0, pr_dp)
+                def = (x, y, ed) -> semquad_deta_dp_eps(T_at(x, y), y, ed, p_at(x, y), 0.0, pr_dp)
+                dpf = (x, y, ed, pq) -> semquad_deta_dp(T_at(x, y), y, ed, pq, 0.0, pr_dp)
+                return (ef, dTf, def, dpf)
+            end,
+            ctx_dp = QuaST._semquad_step_residual_ctx(
+                ss_dp, qt_ad, pr_dp, th_dp, th_dp, th_dp, uf_dp, pf_dp, mk_dp, lvs_dp;
+                dt=0.05, dt_prev=0.05, firststep=true, use_mg=false),
+            Mv_dp = buoyancy_mass_matrix(sq_dp, pr_dp),
+            ndof_dp = ctx_dp.nf + ctx_dp.nfp + ctx_dp.nt,
+            vr_dp = [sin(1.3 * i) for i in 1:ndof_dp],
+            wr_dp = [cos(2.1 * i + 0.3) for i in 1:ndof_dp]
+            Jv_dp = QuaST.semquad_step_jvp(ctx_dp, th_dp, uf_dp, vr_dp, Mv_dp;
+                                           N=N_dp, sq=sq_dp, q=ss_dp.q, pr=pr_dp)
+            JTw_dp = semquad_adjoint_jtvp(ctx_dp, th_dp, uf_dp, wr_dp, Mv_dp;
+                                          N=N_dp, sq=sq_dp, q=ss_dp.q, pr=pr_dp)
+            dp1_dp = dot(Jv_dp, wr_dp); dp2_dp = dot(vr_dp, JTw_dp)
+            @test abs(dp1_dp - dp2_dp) / max(abs(dp1_dp), abs(dp2_dp), 1e-30) < 1e-13
         end
 
         # 2. Steady sensitivity gradients vs centered FD for :Ra, :H, :Twall_bot, and :eta_field
@@ -804,5 +925,22 @@ using QuaST
         fd_Ra_tr = (obj_tr(forward_transient(Params(Ra=pr_tr.Ra + dRa_tr, eta_law=:expT, deta_T=3.0, bc=:free), th_init)) -
                     obj_tr(forward_transient(Params(Ra=pr_tr.Ra - dRa_tr, eta_law=:expT, deta_T=3.0, bc=:free), th_init))) / (2 * dRa_tr)
         @test abs(g_Ra_tr - fd_Ra_tr) / max(abs(fd_Ra_tr), 1e-12) < 1e-7
+
+        # Transient `:Twall_bot` gradient vs FD across all 5 variable-dt BDF2 steps (V3-BUG-032)
+        obj_tr_int(tr) = 0.5 * dot(w_int .* tr[end].theta, M_st * (w_int .* tr[end].theta)) +
+                         0.25 * (dot(tr[3].ux, M_st * tr[3].ux) + dot(tr[3].uz, M_st * tr[3].uz))
+        dPhi_dth_int = [n == length(dts_tr) ? (w_int .* (M_st * (w_int .* traj0[end].theta))) : zeros(N_st)
+                        for n in 1:length(dts_tr)]
+        adj_tr_int = solve_semquad_adjoint_transient(
+            ss_st, qt_ad, pr_tr, th_init, traj0, mk_tr,
+            dPhi_du_l, dPhi_dp_l, dPhi_dth_int; tol=1e-12)
+        @test adj_tr_int.max_rel < 1e-11
+        g_Tb_tr = semquad_sensitivity_gradient(
+            ss_st, qt_ad, pr_tr, traj0, adj_tr_int.adjoints, mk_tr, :Twall_bot;
+            theta0=th_init)
+        dTb_tr = 1e-5
+        fd_Tb_tr = (obj_tr_int(forward_transient(Params(Ra=pr_tr.Ra, Twall_bot=1.0 + dTb_tr, eta_law=:expT, deta_T=3.0, bc=:free), th_init)) -
+                    obj_tr_int(forward_transient(Params(Ra=pr_tr.Ra, Twall_bot=1.0 - dTb_tr, eta_law=:expT, deta_T=3.0, bc=:free), th_init))) / (2 * dTb_tr)
+        @test abs(g_Tb_tr - fd_Tb_tr) / max(abs(fd_Tb_tr), 1e-12) < 1e-7
     end
 end

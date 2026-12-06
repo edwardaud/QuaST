@@ -692,11 +692,10 @@ frame,step,t,dt,N,leaves,nlev,Tmin,Tmax,Tmean,Nu_top,Nu_bot,Vrms,umax,eta_min,et
 
 求解器内置面向 ParaView、VisIt 与 PyVista 的标准格式导出（同时支持盒子、2:1 平衡 AMR 网格与弯曲周期 `PolarAnnulus` 圆环）以及声明式 TOML 参数卡（基于 Julia 标准库 `TOML` 与 `Base64`，零新增第三方依赖）：
 
-- `export_vtu(path, sq; fields, vectors, cell_fields, p_field, sp, mode=:auto, encoding=:binary)`：写出标准 VTK XML `.vtu` 非结构化网格（`p = 2` 自动使用 9 节点二阶 `VTK_BIQUADRATIC_QUAD` 类型 `28`，任意 `p >= 2` 支持 `p x p` 双线性 `VTK_QUAD` 类型 `9` 细分），自动将 `sp` 上的压力 `p_field` 插值到 `sq` 节点、写出三分量向量 `(vx, vy, 0.0)` 并附带 `"leaf_level"` 单元层级数据。
-- `export_vtu_tracers(path, swarm)`：将 `TracerSwarm` 导出为 `VTK_VERTEX`（类型 `1`）点云 `.vtu`，含全部组分场与 `"leaf_level"`。
+- `export_vtu(path, sq; fields, vectors, cell_fields, p_field, sp, mode=:auto, encoding=:binary)`、`export_vtp(path, swarm)`、`export_vtu_dg(path, dg, sq)` 与 `export_vtu_tracers(path, swarm)`：写出标准 VTK XML `.vtu`（支持 `Q_p`、`SemDGP` 与 DG-SEM 场）及 `.vtp` 粒子云文件。
 - `export_pvd(path, entries)`：写出 ParaView `.pvd` 时间序列索引。
 - `export_xdmf(h5_path, xdmf_path, sq; ...)` 与 `export_xdmf_series(xdmf_path, snapshots)`：写出 C 序布局 `(N, 3)` / `(ncells, k)` 的 HDF5 重数据与 XDMF v2.0（`Quadrilateral_9`/`Quadrilateral`）轻量 XML，支持跨 AMR 网格变化的时间序列。
-- `parse_toml_card`、`load_toml_card`、`save_toml_card` 与 `make_card_mesh`：提供严格校验的声明式 TOML 参数卡（`TOML_CARD_SCHEMA_VERSION = 1`），覆盖 `[meta]`、`[geometry]`、`[mesh]`、`[physics]`、`[rheology]`、`[tosi]`、`[refstate]`、`[[phases]]`、`[driver]`、`[amr]` 与 `[tracers]`，未知键直接报错并支持往返序列化。
+- `parse_toml_card`、`load_toml_card`、`save_toml_card` 与 `make_card_mesh`：提供严格校验的声明式 TOML 参数卡（`TOML_CARD_SCHEMA_VERSION = 1`），覆盖 `[meta]`、`[geometry]`（含 `AxisymmetricShell`、`FreeSurfaceBox`、`FreeSurfaceAnnulus`）、`[mesh]`（含 `pressure = "discontinuous"`）、`[scales]`、`[physics]`、`[rheology]`（含 Peierls、VEP、晶粒尺寸）、`[tosi]`、`[refstate]`、`[[phases]]`、`[material_model]`、`[[materials]]`、`[free_surface]`、`[driver]`（含 `assemble_threads`/`tracer_threads`/`dg_threads`）、`[amr]`（含 `amr_indicator = "composite"` / `amr_weights`）、`[tracers]`、`[dg_fields]` 与 `[comp_ev]`，未知键直接报错并支持往返序列化。
 
 ## 重启与 checkpoint
 
@@ -713,8 +712,11 @@ frame,step,t,dt,N,leaves,nlev,Tmin,Tmax,Tmean,Nu_top,Nu_bot,Vrms,umax,eta_min,et
 | `weak`、`weak_prev` | 可选，两个层的应变弱化场。 |
 | `txx`、`tyy`、`txy` | 可选，三个 Maxwell 偏应力分量；`shear_modulus = 0` 时不存在。 |
 | `cooldown_no_refine`、`cooldown_no_coarsen` | 可选，平衡循环的迟滞状态。 |
-| `tracer_x`、`tracer_y`、`tracer_C`、`tracer_names` | 可选，拉格朗日 PIC 示踪粒子坐标、组分矩阵与名称；`tracers !== nothing` 时写出。 |
-| 属性 | `format_version`、`quast_version`、`t`、`dt`、`dt_prev`、`step`、`p`、`maxlevel`、`nx0`、`ny0`、`Lx`、`seam`、`cooldown_cycle`、`velocity_stale`、自由格式元数据，以及 `config`：影响轨迹的设置，写成按换行分隔的 `key=value` 字符串。 |
+| `tracer_x`、`tracer_y`、`tracer_C`、`tracer_names`（及可选 `tracer_chi`、`tracer_txx`/`tracer_tyy`/`tracer_txy`） | 可选，拉格朗日 PIC 示踪粒子坐标、组分矩阵、名称及粒子携带塑性应变/Maxwell 应力历史；`tracers !== nothing` 时写出。 |
+| `fs_xs`、`fs_top_h`、`fs_bot_h` | 可选，ALE 自由表面（`FreeSurfaceBox`/`FreeSurfaceAnnulus`）样条节点与顶/底面高程。 |
+| `dg_vals`、`dg_names`、`dg_bounds` / `comp_ev`、`comp_ev_prev` | 可选，欧拉 DG-SEM 或 CG-EV 组分场。 |
+| `grain_size`、`grain_size_prev` | 可选，两个 BDF2 层的古瓦特计晶粒尺寸场。 |
+| 属性 | `format_version`、`quast_version`、`t`、`dt`、`dt_prev`、`step`、`p`、`maxlevel`、`nx0`、`ny0`、`Lx`、`seam`、`cooldown_cycle`、`velocity_stale`、`fs_*`、`T_cmb`、`q_cmb_prev`、`melt_extracted`、自由格式元数据，以及 `config`：影响轨迹的设置，写成按换行分隔的 `key=value` 字符串。 |
 
 `velocity_stale` 标记最后一步是自适应步的收尾检查点：里面存的速度只是诊断性重解，重启时会被清零。`restart_from` 会在第一步之前用检查点内容替换网格、`p` 和初始状态；`checkpoint_path` 让续算写到自己的文件；`maxsteps` 与 `tstop` 始终按绝对量解释。
 
@@ -749,7 +751,7 @@ frame,step,t,dt,N,leaves,nlev,Tmin,Tmax,Tmean,Nu_top,Nu_bot,Vrms,umax,eta_min,et
 
 ### 线程
 
-用 `--threads=N` 启动 Julia。默认算例唯一用到 Julia 线程池的地方是 `linear = :auto` 选中的无矩阵 V 循环，它被限制在八个线程（`mg_threads = min(8, Threads.nthreads())`），所以开超过八个对 `auto` 路径没有收益。单线程时 `auto` 会警告一次并串行运行。显式指定 `linear = :mg` 时 `mg_threads` 保持为 1，除非调用方自己设置；直接分解在任何情况下都是串行的 UMFPACK，加线程不会让它变快。
+用 `--threads=N` 启动 Julia。单节点多线程可加速无矩阵 V 循环（`mg_threads`，`linear = :auto` 自动设为 `min(8, Threads.nthreads())`）、无矩阵 `Kgeo`/`Kgeo'` 与能量/黏度装配（`assemble_threads`）、PIC 示踪粒子平流/定位/历史更新/投影（`tracer_threads`）以及 DG-SEM 平流（`dg_threads`），且均与串行运行保持确定性逐位一致（门禁 `G315`）。直接分解在任何情况下都是串行的 UMFPACK，显式指定 `linear = :mg` 时 `mg_threads` 保持为 1，单线程时 `auto` 会警告一次并串行运行。
 
 实测线程收益：八线程下完整求解相对单线程的加速是 1.30 到 1.42 倍，V 循环本身是 1.77 到 2.05 倍；差值来自外迭代中串行的部分。需要逐位可复现时固定用 `linear = :direct`，并保持相同的线程数。
 
@@ -767,7 +769,7 @@ frame,step,t,dt,N,leaves,nlev,Tmin,Tmax,Tmean,Nu_top,Nu_bot,Vrms,umax,eta_min,et
 
 ### 方法本身的限制
 
-能力边界（三维、球壳、自由表面、熔体、MPI 等）的唯一清单在[验证](validation.md#适用范围与限制)的「这个求解器不能做什么」一节。本节只讲这套离散与实现自身的数值限制，每条只给结论和归属章节：
+能力边界（三维、三维球壳、分布式 MPI 等）的唯一清单在[验证](validation.md#适用范围与限制)的「这个求解器不能做什么」一节。本节只讲这套离散与实现自身的数值限制，每条只给结论和归属章节：
 
 - **基准证据对应固定网格。** 收敛阶梯与跨代码对照用的是固定非自适应树；自适应改变的是分辨率分布，没有对基准答案做过已发表的敏感性研究。引用自适应结果时先做一次分辨率检查。
 - **名义 Ra 不是内部 Ra。** 材料黏度跨越多个数量级，`Ra = 1e5` 描述标定点，引用时必须带上 `Ra_interior` 或同约定说明（见「控制方程」）。
@@ -792,7 +794,7 @@ frame,step,t,dt,N,leaves,nlev,Tmin,Tmax,Tmean,Nu_top,Nu_bot,Vrms,umax,eta_min,et
 | 网格停在最高层不动 | 先排除叶数上限、层级上限、壁面规则与 `freeze`；都排除后，标准 Dörfler 在最高层停住属于已知现象，可使用 opt-in 的 `amr_cap_aware`（见「自适应网格」）。 |
 | 圆环上逐壁 Nu 对报错 | `H` 超过 `H_crit`（本环约 2.4127），逐壁对无定义；降低 `H`，或在不需要该诊断的演示里用 `nu_undefined = :nan`。 |
 | 映射几何卡在装配前报错 | 该配置不被支持（见本节上面的清单）；按报错换回支持的配置。 |
-| `pic_mode = :newton` 报错 | Newton 支持 `linear = :direct`/`:mg`/`:auto`、映射几何、`eta_ref`、`eta_multiplier` 与 `:flux`/`:robin` 热边界，但仍拒绝参考态、可压缩动量项、`nu_cbf` 与非默认逐壁速度/牵引数据；按报错改回 Picard 或去掉对应配置。 |
+| `pic_mode = :newton` 报错 | Newton 已全正交支持 `linear = :direct`/`:mg`/`:auto`、映射几何（含 `PolarAnnulus`/`AxisymmetricShell`/ALE Newton–FSSA）、不连续压力 `SemDGP`、逐壁/`:open` 与时变闭包、TALA/ALA 参考态、`compress_p`、三维 `deviatoric`、`H_half_life`、`nu_cbf`、`eta_ref`、`eta_multiplier` 与 `:flux`/`:robin` 热边界；仅拒绝 `linear = :schur_cg`/`:lagged`。 |
 | `eta_law = :tosi` 且 `maxpic > 1` 报错 | Tosi 律要求 `maxpic = 1`（滞后黏度），否则步内迭代会发散。 |
 | 壁面 CFL 中止 | `cfl_tol` 触发：`umax*dt/hmin` 超过上限；调小 `dtmax` 或 `cfl`。 |
 

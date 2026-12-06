@@ -109,6 +109,7 @@ const _TOML_DRIVER_KEYS = Set([
     "schur_maxiter", "schur_precond",
     "mg_operator", "mg_vel_solver", "mg_smoothing", "mg_omega",
     "mg_pressure_eta_tol", "mg_tol", "mg_threads",
+    "assemble_threads", "tracer_threads", "dg_threads",
     "maxpic", "pic_tol", "pic_relax", "pic_adapt", "pic_relax_min",
     "pic_eta_relax", "pic_u_relax", "pic_div_window", "pic_div_factor",
     "pic_mode", "pic_reject", "pic_reject_clamp", "pic_reject_res",

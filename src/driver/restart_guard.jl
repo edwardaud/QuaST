@@ -90,6 +90,8 @@ const _RESTART_PHYSICS_KEYS = (
     "phases", "latent_L", "latent_mode",
     "refstate", "ref_Tsurf", "ref_alpha", "ref_cp", "ref_g", "ref_rho0",
     "ref_nz", "ref_K0", "ref_K0prime",
+    # Stage W5: core cooling and partial melting
+    "core_cooling", "melting_model",
     # numerical terms that are physical-model coefficients of Params
     "supg", "div_penalty",
 )
@@ -153,7 +155,10 @@ function _run_config(pr::Params;
                      geom::AbstractGeometry,
                      pressure::Symbol=:continuous,
                      fs_ale_smoothing::Symbol=:linear,
-                     fs_ale_stiff_wall::Float64=0.0)
+                     fs_ale_stiff_wall::Float64=0.0,
+                     core_cooling::Union{Nothing,CoreCoolingModel}=nothing,
+                     melting_model::Union{Nothing,KatzMeltingModel}=nothing,
+                     melting_X_H2O::Float64=0.0)
     run_config = Dict{String,Any}(
         "amr_every" => amr_every,
         "refine_frac" => refine_frac, "coarsen_frac" => coarsen_frac,
@@ -413,6 +418,21 @@ function _run_config(pr::Params;
     if fs_ale_smoothing !== :linear
         run_config["fs_ale_smoothing"] = fs_ale_smoothing
         run_config["fs_ale_stiff_wall"] = fs_ale_stiff_wall
+    end
+    if core_cooling === nothing
+        run_config["core_cooling"] = "none"
+    else
+        cc = core_cooling
+        run_config["core_cooling"] = join(
+            (getfield(cc, f) for f in fieldnames(CoreCoolingModel)), ",")
+    end
+    if melting_model === nothing
+        run_config["melting_model"] = "none"
+    else
+        mm = melting_model
+        run_config["melting_model"] = join(
+            (getfield(mm, f) for f in fieldnames(KatzMeltingModel)), ",") *
+            "," * string(melting_X_H2O)
     end
     return run_config
 end

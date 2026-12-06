@@ -9,18 +9,22 @@
 
 QuaST solves the incompressible Boussinesq or anelastic (TALA/ALA) Stokes and
 energy equations for thermochemical mantle convection in a two-dimensional
-Cartesian box, on a 2-D polar annulus (wedge or closed periodic ring), or on a
-deforming Arbitrary Lagrangian–Eulerian (ALE) free-surface box (`FreeSurfaceBox`
-with Kaus 2010 / Rose et al. 2017 implicit FSSA stabilization). Velocity and
-pressure are Taylor–Hood elements of degree `p` and `p - 1` on
-Gauss–Legendre–Lobatto nodes; the mesh is a 2:1-balanced quadtree; temperature
-is advanced with BDF2. Nonlinear steps use Picard iteration or full-orthogonality
-matrix-free Newton–Krylov + GMG (`pic_mode = :newton`); the Stokes saddle is
-solved by sparse direct factorization or matrix-free geometric multigrid, and
-`linear = :auto` chooses between them from the saddle size and viscosity
-contrast. The same discretization runs across boxes, annuli, and ALE free
+Cartesian box, on a 2-D polar annulus (wedge or closed periodic ring), in a 2-D
+axisymmetric spherical shell (`AxisymmetricShell`), or on deforming Arbitrary
+Lagrangian–Eulerian (ALE) free surfaces (`FreeSurfaceBox` and
+`FreeSurfaceAnnulus` with Kaus 2010 / Rose et al. 2017 implicit FSSA
+stabilization, harmonic/weighted-Laplace mesh smoothing, surface processes, and
+water/GIA loads). Velocity and pressure use Taylor–Hood `Q_p / Q_{p-1}` or
+locally conservative discontinuous-pressure `Q_p / P_{-(p-1)}` (`SemDGP`)
+elements on Gauss–Legendre–Lobatto nodes; the mesh is a 2:1-balanced quadtree;
+temperature is advanced with BDF2. Nonlinear steps use Picard iteration or
+full-orthogonality matrix-free Newton–Krylov + GMG (`pic_mode = :newton`,
+including Newton–FSSA); the Stokes saddle is solved by sparse direct
+factorization or matrix-free geometric multigrid, and `linear = :auto` chooses
+between them from the saddle size and viscosity contrast. The same
+discretization runs across boxes, annuli, axisymmetric shells, and ALE free
 surfaces through a geometry/mapping layer that carries the mapped metrics into
-assembly, diagnostics, and versioned HDF5 checkpoints.
+assembly, diagnostics, discrete adjoints, and versioned HDF5 checkpoints.
 
 ![The same realistic case run by QuaST and by ASPECT](docs/assets/quast_vs_aspect_realistic.gif)
 
@@ -39,22 +43,32 @@ and the evidence is discussed in the [validation page](docs/en/validation.md).*
 ## At a glance
 
 - **Physics.** Boussinesq and compressible anelastic (TALA/ALA) equations,
-  composite diffusion–dislocation creep, depth-dependent Drucker–Prager
-  yielding, strain weakening, multi-lithology `MaterialModel` mixing,
-  spatially/thermally variable `k`/`H`/`G`, phase transitions with latent heat,
-  co-rotational Maxwell viscoelasticity, thermochemical composition via
-  Lagrangian PIC tracers (with particle-borne plastic strain and stress history)
-  or high-resolution Eulerian DG-SEM / CG-EV, and zero-dependency Perple_X /
+  composite diffusion–dislocation–Peierls creep, depth-dependent Drucker–Prager
+  yielding, strain weakening, true viscoelastic-plastic (VEP) trial-stress
+  return mapping, paleowattmeter grain-size evolution and damage,
+  multi-lithology `MaterialModel` mixing, spatially/thermally variable
+  `k`/`H`/`G`, phase transitions with latent heat, co-rotational Maxwell
+  viscoelasticity, Katz (2003) peridotite partial melting, lock-free McKenzie
+  (1984) / Dannberg–Heister (2016) two-phase Darcy–Stokes compaction, 1-D core
+  cooling (`CoreCoolingModel`), thermochemical composition via Lagrangian PIC
+  tracers (with particle-borne plastic strain and stress history) or
+  high-resolution Eulerian DG-SEM / CG-EV, and 2-D quadrature-point Perple_X /
   HeFESTo / BurnMan `ThermoTable` EOS.
 - **Geometries & boundaries.** Cartesian box, 2-D polar annulus (wedge or
-  closed periodic ring), and deforming ALE free surface (`FreeSurfaceBox` +
-  implicit FSSA); per-wall free-slip, rigid, or open conditions with optional
-  time-dependent `(x, y, t)` closures and Neumann/Robin thermal BCs.
+  closed periodic ring), 2-D axisymmetric spherical shell (`AxisymmetricShell`),
+  and deforming ALE free surfaces (`FreeSurfaceBox` and `FreeSurfaceAnnulus` +
+  implicit FSSA, harmonic/weighted-Laplace smoothing, nonlinear/fluvial surface
+  processes, and water/GIA loads); continuous `Q_{p-1}` or locally conservative
+  discontinuous `P_{-(p-1)}` (`SemDGP`) pressure; per-wall free-slip, rigid, or
+  open conditions with optional time-dependent `(x, y, t)` closures and
+  Neumann/Robin thermal BCs.
 - **Solvers & adaptivity.** Matrix-free geometric multigrid (`linear = :auto` /
   `:mg`), full-orthogonality matrix-free Newton–Krylov + GMG (`pic_mode =
-  :newton`), gradient-jump AMR on 2:1-balanced quadtrees, reentrant
-  `SolverContext` for concurrent sweeps, VTU/PVD/HDF5+XDMF export, TOML cards,
-  and schema-versioned HDF5 checkpoints.
+  :newton`, including Newton–FSSA), discrete steady and transient Stokes–energy
+  adjoints, gradient-jump and weighted `:composite` AMR on 2:1-balanced
+  quadtrees, deterministic single-node multi-threading, reentrant
+  `SolverContext` for concurrent sweeps, VTU/VTP/PVD/HDF5+XDMF export, TOML
+  cards, and schema-versioned HDF5 checkpoints.
 - **Geodynamics & cases.** Zhong (1993) CBF dynamic topography, 2-D Cartesian /
   cylindrical gravity and geoid anomalies, Tackley (2000) plate kinematics,
   seismic tomography (`Vp`/`Vs`) anomalies, `MantleScales` SI unit conversion,

@@ -206,7 +206,7 @@ function _semquad_adj_eta_kernel(sq::SemQuad, q::Int, pr::Params,
 end
 
 # Exact transpose of `d r_E / d(u, p, theta_diss)` acting on energy adjoint
-# `w = Cfree * lth`, returning `(gu_full::Vector{Float64}, gth_diss::Vector{Float64})`.
+# `w = Cfree * lth`, returning `(gu_full, gth_diss, gp_diss)`.
 # Matches `assemble_semquad_energy` (`advection = :galerkin`) +
 # `_semquad_energy_dissipation_jvp` to machine precision (~1e-14).
 function _semquad_adj_energy_u_T(sq::SemQuad, pr::Params,
@@ -217,6 +217,9 @@ function _semquad_adj_energy_u_T(sq::SemQuad, pr::Params,
                                  eta_fun::Union{Nothing,Function}=nothing,
                                  deta_T_fun::Union{Nothing,Function}=nothing,
                                  deta_eps_fun::Union{Nothing,Function}=nothing,
+                                 dp_fun::Union{Nothing,Function}=nothing,
+                                 pfull::Union{Nothing,Vector{Float64}}=nothing,
+                                 sp::Union{Nothing,SemQuad,SemDGP}=nothing,
                                  phases::Vector{PhaseTransition}=PhaseTransition[],
                                  latent_implicit::Bool=false,
                                  rho_cp_fun::Union{Nothing,Function}=nothing,
@@ -226,6 +229,7 @@ function _semquad_adj_energy_u_T(sq::SemQuad, pr::Params,
     n = p + 1
     nv = n * n
     fd = make_fedata(p, p - 1)
+    q1 = p
     g = sq.geom
     is_box = g isa CartesianBox
     is_axisym = g isa AxisymmetricShell
@@ -239,6 +243,9 @@ function _semquad_adj_energy_u_T(sq::SemQuad, pr::Params,
     lat_active = semquad_latent_active(pr, phases)
     lcoef = lat_active ? semquad_latent_coefficients(pr, phases) : Float64[]
     do_diss = (pr.Di > 0.0 && pr.heating_dissipation && eta_fun !== nothing)
+    need_p = (do_diss && dp_fun !== nothing && pfull !== nothing && sp !== nothing)
+    is_dgp = need_p && (sp isa SemDGP)
+    pvals = is_dgp ? Vector{Float64}(undef, (sp::SemDGP).nloc) : Float64[]
     do_adiab = (pr.Di > 0.0 && pr.heating_adiabatic)
     c_di = pr.Di / pr.Ra
 
@@ -248,9 +255,18 @@ function _semquad_adj_energy_u_T(sq::SemQuad, pr::Params,
     tb_loc = nodal_weak_base ? Vector{Float64}(undef, nv) : Float64[]
     gu = zeros(Float64, 2 * N)
     gth_diss = zeros(Float64, N)
+    gp_diss = need_p ? zeros(Float64, sp.N) : nothing
 
     for lf in sq.leaves
         ids = sq.elem[lf]
+        pids = need_p ? sp.elem[lf] : nothing
+        xc = 0.0; yc = 0.0; inv_sx = 1.0; inv_sy = 1.0
+        if is_dgp
+            li_p = (sp::SemDGP).leaf_index[lf]
+            xc, yc = (sp::SemDGP).centers[li_p]
+            sx, sy = (sp::SemDGP).scales[li_p]
+            inv_sx = 1.0 / sx; inv_sy = 1.0 / sy
+        end
         if is_box
             hx = leaf_hx(sq, lf[1]); hy = leaf_hy(sq, lf[1])
             x0 = lf[2] * hx; y0 = lf[3] * hy
@@ -313,7 +329,7 @@ function _semquad_adj_energy_u_T(sq::SemQuad, pr::Params,
             elseif rho_ref !== nothing
                 Float64(rho_ref(h))
             elseif rho_cp_eff
-                1.0 - Tq
+                max(1.0 - Tq, 1.0e-6)
             else
                 1.0
             end
@@ -420,10 +436,33 @@ function _semquad_adj_energy_u_T(sq::SemQuad, pr::Params,
                         gth_diss[ids[k]] += cth * phi[k]
                     end
                 end
+                if need_p
+                    pq = 0.0
+                    if is_dgp
+                        _dgp_basis!(pvals, (sp::SemDGP).p, (x - xc) * inv_sx, (y - yc) * inv_sy)
+                        @inbounds for lp in 1:length(pvals)
+                            pq += pfull[pids[lp]] * pvals[lp]
+                        end
+                        cp_q = fac * (2.0 * Float64(dp_fun(x, y, edot, pq)) * eed)
+                        @inbounds for lp in 1:length(pvals)
+                            gp_diss[pids[lp]] += cp_q * pvals[lp]
+                        end
+                    else
+                        @inbounds for b in 1:q1, a in 1:q1
+                            lp = (b - 1) * q1 + a
+                            pq += pfull[pids[lp]] * fd.phi_p[a, qx] * fd.phi_p[b, qy]
+                        end
+                        cp_q = fac * (2.0 * Float64(dp_fun(x, y, edot, pq)) * eed)
+                        @inbounds for b in 1:q1, a in 1:q1
+                            lp = (b - 1) * q1 + a
+                            gp_diss[pids[lp]] += cp_q * fd.phi_p[a, qx] * fd.phi_p[b, qy]
+                        end
+                    end
+                end
             end
         end
     end
-    return gu, gth_diss
+    return gu, gth_diss, gp_diss
 end
 
 """
@@ -450,6 +489,9 @@ function semquad_adjoint_jtvp(ctx, theta::Vector{Float64},
                               Mv_buoy::Union{Nothing,Any}=nothing,
                               rho_cp_fun::Union{Nothing,Function}=nothing,
                               alpha_rho_fun::Union{Nothing,Function}=nothing)
+    ctx.latent_implicit && throw(ArgumentError(
+        "semquad_adjoint_jtvp does not support latent_scheme=:implicit; " *
+        "build ctx with latent_scheme=:lagged"))
     nf, nfp, nt = ctx.nf, ctx.nfp, ctx.nt
     Cu, Cp, Cfree = ctx.sys.Cu, ctx.sys.Cp, ctx.parts.Cfree
     Kred_jac = Kred === nothing ? ctx.sys.Kred : Kred
@@ -471,17 +513,23 @@ function semquad_adjoint_jtvp(ctx, theta::Vector{Float64},
     else
         transpose(Kred_jac) * lu
     end
-    gu_E, gth_diss = _semquad_adj_energy_u_T(
+    gu_E, gth_diss, gp_diss = _semquad_adj_energy_u_T(
         sq, pr, theta, ctx.theta_n, ufull, w_th;
         eta_fun=ctx.eta_fun, deta_T_fun=ctx.deta_T_fun,
         deta_eps_fun=ctx.deta_eps_fun,
+        dp_fun=ctx.dp_fun,
+        pfull=hasproperty(ctx, :pfull) ? ctx.pfull : nothing,
+        sp=hasproperty(ctx, :sp) ? ctx.sp : nothing,
         phases=ctx.phases, latent_implicit=ctx.latent_implicit,
         rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun)
     yu = -Ktlu - (transpose(ctx.sys.Bs) * lp) + (Cu' * gu_E)
 
     # 2. Row p of J' * lambda:
-    #    -(Bt + Kp)' * lu
+    #    -(Bt + Kp)' * lu + (d r_E / d p)' * lth
     yp = -(transpose(Bt_jac) * lu)
+    if gp_diss !== nothing
+        yp .+= Cp' * gp_diss
+    end
 
     # 3. Row theta of J' * lambda:
     #    (d r_S / d theta)' * lu + Ar' * lth + gth_diss_red
@@ -642,13 +690,18 @@ function _solve_adjoint_from_ctx(ctx, ss::SemStokes, qt::Quadtree, pr::Params,
         z = zeros(Float64, nf + nfp + nt)
         zth = FArT \ b[(nf + nfp + 1):end]
         z[(nf + nfp + 1):end] = zth
-        gu_E, _ = _semquad_adj_energy_u_T(
+        gu_E, _, gp_diss = _semquad_adj_energy_u_T(
             sq, pr, theta, ctx.theta_n, ufull, Cfree * zth;
             eta_fun=ctx.eta_fun, deta_T_fun=ctx.deta_T_fun,
             deta_eps_fun=ctx.deta_eps_fun,
+            dp_fun=ctx.dp_fun,
+            pfull=hasproperty(ctx, :pfull) ? ctx.pfull : nothing,
+            sp=hasproperty(ctx, :sp) ? ctx.sp : nothing,
             phases=ctx.phases, latent_implicit=ctx.latent_implicit,
             rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun)
-        rhs_sad = vcat(-(b[1:nf] .- Cu' * gu_E), -b[(nf + 1):(nf + nfp)])
+        rhs_p_adj = gp_diss === nothing ? -b[(nf + 1):(nf + nfp)] :
+                    -(b[(nf + 1):(nf + nfp)] .- Cp' * gp_diss)
+        rhs_sad = vcat(-(b[1:nf] .- Cu' * gu_E), rhs_p_adj)
         sol_s = ST_lu \ rhs_sad
         z[1:nf] = sol_s[1:nf]
         z[(nf + 1):(nf + nfp)] = sol_s[(nf + 1):end]
@@ -687,6 +740,11 @@ Returns:
   accounting for both the Backward Euler term at step 1 and the BDF2 `theta_nm1`
   term at step 2.
 - `max_rel`: maximum relative GMRES residual across all reverse steps.
+
+Note: lagged-`theta_n` energy-operator coefficients (`heating_adiabatic`,
+`rho_cp`, `rho_heating`, `T`-dependent `k_fun`, or lagged phase latent heat)
+are treated as frozen per step in the reverse sweep (exact for constant-property
+Boussinesq convection and temperature-/strain-rate-dependent viscosity).
 """
 function solve_semquad_adjoint_transient(ss::SemStokes, qt::Quadtree, pr::Params,
                                          theta0::Vector{Float64},
@@ -799,7 +857,9 @@ NamedTuple for steady-state, or matching vectors for a transient trajectory).
 Supported `param` targets:
 - `:Ra`: scalar Rayleigh-number sensitivity `Float64`.
 - `:H`: scalar internal-heating sensitivity `Float64`.
-- `:Twall_bot`: scalar bottom-wall temperature sensitivity `Float64`.
+- `:Twall_bot`: scalar bottom-wall temperature sensitivity `Float64` (any direct
+  dependence of `Phi` on the Dirichlet wall values of `theta` should be included
+  in `dPhi_dm_partial`).
 - `:eta_field`: nodal viscosity sensitivity field `Vector{Float64}` of length
   `sq.N` (`dPhi / d(eta_a)` for `eta(x,y) -> eta(x,y) + delta_eta_a * phi_a(x,y)`),
   computed analytically in one `O(nleaves)` quadrature loop with zero extra solves.
@@ -987,20 +1047,30 @@ function semquad_sensitivity_gradient(ss::SemStokes, qt::Quadtree, pr::Params,
             comp_buoy=comp_buoy, make_buoy=make_buoy,
             rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
             K_extra=K_extra, use_mg=false)
-        if param === :Twall_bot
+        if param === :Twall_bot || (param === :H && pr.side_thermal === :fixed)
             # For inhomogeneous Dirichlet BC `theta = u0(m) + Cfree * x_th`,
-            # holding `x_th` fixed means evaluating `r_E(u0(m) + Cfree * x_th)`!
+            # holding the reduced unknowns `x_th` fixed means shifting the
+            # current state AND any solved previous BDF2 levels (`n >= 2` for
+            # `th_n`, `n >= 3` for `th_nm1`, leaving fixed `theta0` untouched).
             th_p = cp.parts.u0 + cp.parts.Cfree * st.theta[cp.parts.free]
             th_m = cm.parts.u0 + cm.parts.Cfree * st.theta[cm.parts.free]
+            thn_p = (!is_trans || n >= 2) ?
+                    (cp.parts.u0 + cp.parts.Cfree * th_n[cp.parts.free]) : th_n
+            thn_m = (!is_trans || n >= 2) ?
+                    (cm.parts.u0 + cm.parts.Cfree * th_n[cm.parts.free]) : th_n
+            thnm1_p = (!is_trans || n >= 3) ?
+                      (cp.parts.u0 + cp.parts.Cfree * th_nm1[cp.parts.free]) : th_nm1
+            thnm1_m = (!is_trans || n >= 3) ?
+                      (cm.parts.u0 + cm.parts.Cfree * th_nm1[cm.parts.free]) : th_nm1
             cp = _semquad_step_residual_ctx(
-                ss, qt, pr_p, th_nm1, th_n, th_p, uf, st.pv, make_eta, leaves;
+                ss, qt, pr_p, thnm1_p, thn_p, th_p, uf, st.pv, make_eta, leaves;
                 dt=dt_n, dt_prev=dt_prev, firststep=firststep,
                 phases=phases, latent_scheme=:lagged,
                 comp_buoy=comp_buoy, make_buoy=make_buoy,
                 rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
                 K_extra=K_extra, use_mg=false)
             cm = _semquad_step_residual_ctx(
-                ss, qt, pr_m, th_nm1, th_n, th_m, uf, st.pv, make_eta, leaves;
+                ss, qt, pr_m, thnm1_m, thn_m, th_m, uf, st.pv, make_eta, leaves;
                 dt=dt_n, dt_prev=dt_prev, firststep=firststep,
                 phases=phases, latent_scheme=:lagged,
                 comp_buoy=comp_buoy, make_buoy=make_buoy,

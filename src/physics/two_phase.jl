@@ -29,11 +29,11 @@ end
     return Float64(f(x, y))
 end
 
-@inline function _tp_eval_nodal(sq::SemQuad, v::Vector{Float64},
+@inline function _tp_eval_nodal(sq::SemQuad, v::AbstractVector{<:Real},
                                 ids::Vector{Int}, phi::Vector{Float64}, nv::Int)
     s = 0.0
     @inbounds for k in 1:nv
-        s += v[ids[k]] * phi[k]
+        s += Float64(v[ids[k]]) * phi[k]
     end
     return s
 end
@@ -94,7 +94,7 @@ function _assemble_darcy_compaction_ops(sp::SemQuad, qt::Quadtree,
     phi_1d = use_p_basis ? fd.phi_p : fd.phi_v
     dphi_1d = use_p_basis ? fd.dphi_p : fd.dphi_v
     Np = sp.N
-    phi_is_vec = phi_src isa Vector{Float64}
+    phi_is_vec = phi_src isa AbstractVector{<:Real}
     phi_is_vec && length(phi_src) != Np &&
         throw(ArgumentError("phi vector length ($(length(phi_src))) != space N ($Np)"))
     p_t_vec !== nothing && length(p_t_vec) != Np &&
@@ -231,7 +231,7 @@ function _project_darcy_fluid_velocity(su::SemQuad, sp::SemQuad,
     nq_p = q + 1
     npv = nq_p * nq_p
     fd = make_fedata(p, same_space ? p : q)
-    phi_is_vec = phi_src isa Vector{Float64}
+    phi_is_vec = phi_src isa AbstractVector{<:Real}
     phi_on_su = phi_is_vec && length(phi_src) == Nu
     phi_on_sp = phi_is_vec && !phi_on_su && length(phi_src) == sp.N
     phi_is_vec && !phi_on_su && !phi_on_sp &&
@@ -338,14 +338,17 @@ end
 
 function _tp_wall_dofs(sp::SemQuad, wall::Symbol)
     g = sp.geom
+    sideb, sidet = nu_wall_sides(g)
+    sidel, sider = (sideb === :xminus || sidet === :xminus) ?
+                   (:yminus, :yplus) : (:xminus, :xplus)
     side = if wall === :bottom
-        nu_wall_sides(g)[1]
+        sideb
     elseif wall === :top
-        nu_wall_sides(g)[2]
+        sidet
     elseif wall === :left
-        :xminus
+        sidel
     elseif wall === :right
-        :xplus
+        sider
     elseif wall in (:xminus, :xplus, :yminus, :yplus)
         wall
     else
@@ -428,9 +431,13 @@ function solve_semquad_darcy_compaction(sq::SemQuad, qt::Quadtree,
         return (p_c=p_c, p_f=p_f, ux_f=copy(ux_s), uz_f=copy(uz_s))
     end
 
+    cons = semquad_constraints(sq, qt)
     fixed = Dict{Int,Float64}()
     for i in 1:N
-        active[i] || (fixed[i] = 0.0)
+        # Preserve C^0 hanging-node conformity across active/inactive AMR faces:
+        # only pin free (non-slave) inactive DOFs; slaves whose masters are all
+        # inactive are automatically eliminated to 0 by `_affine_constraint`.
+        (!active[i] && !haskey(cons, i)) && (fixed[i] = 0.0)
     end
     if !isempty(pc_dirichlet_walls)
         for w in pc_dirichlet_walls
@@ -439,7 +446,6 @@ function solve_semquad_darcy_compaction(sq::SemQuad, qt::Quadtree,
             end
         end
     end
-    cons = semquad_constraints(sq, qt)
     u0, Cfree, _ = _affine_constraint(N, cons, fixed)
     A_tot = A_D + M_xi
     nf = size(Cfree, 2)
@@ -448,7 +454,14 @@ function solve_semquad_darcy_compaction(sq::SemQuad, qt::Quadtree,
     else
         Ar = Cfree' * A_tot * Cfree
         br = Cfree' * (rhs - A_tot * u0)
-        u0 + Cfree * (lu(Ar) \ br)
+        sol_c = try
+            lu(Ar) \ br
+        catch err
+            err isa SingularException || rethrow()
+            dmax_c = maximum(abs, diag(Ar)) + 1.0
+            lu(Ar + (1.0e-12 * dmax_c) * I) \ br
+        end
+        u0 + Cfree * sol_c
     end
     p_f = p_s .- p_c
     ux_f, uz_f = _project_darcy_fluid_velocity(
@@ -549,6 +562,9 @@ function solve_semquad_two_phase_stokes(ss::SemStokes, qt::Quadtree,
             lu(S + (1.0e-12 * dmax) * I) \ rhs_s
         end
         ufull = sys.u0 + Cu * sol[1:nf]
+        if sys.gauge === :rotation
+            _semquad_project_rotation!(ufull, su.geom, su)
+        end
         p_t = sys.p0 + Cp * sol[(nf + 1):(nf + nfp)]
         p_c = zeros(Float64, Np)
         ux_s = ufull[1:Nu]; uz_s = ufull[(Nu + 1):(2 * Nu)]
@@ -556,11 +572,12 @@ function solve_semquad_two_phase_stokes(ss::SemStokes, qt::Quadtree,
                 ux_f=copy(ux_s), uz_f=copy(uz_s))
     end
 
-    # Compaction pressure constraints: hanging nodes + pin inactive (phi == 0) DOFs
-    # and any optional Dirichlet walls (no artificial constant-mode pin).
+    # Compaction pressure constraints: hanging nodes + pin non-slave inactive
+    # (phi == 0) DOFs and any optional Dirichlet walls (no artificial constant-mode pin).
+    cons_p = semquad_constraints(sp, qt)
     fixed_pc = Dict{Int,Float64}()
     for i in 1:Np
-        active[i] || (fixed_pc[i] = 0.0)
+        (!active[i] && !haskey(cons_p, i)) && (fixed_pc[i] = 0.0)
     end
     if !isempty(pc_dirichlet_walls)
         for w in pc_dirichlet_walls
@@ -569,7 +586,6 @@ function solve_semquad_two_phase_stokes(ss::SemStokes, qt::Quadtree,
             end
         end
     end
-    cons_p = semquad_constraints(sp, qt)
     pc0, Cpc, _ = _affine_constraint(Np, cons_p, fixed_pc)
     nfpc = size(Cpc, 2)
 

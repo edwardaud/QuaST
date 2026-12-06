@@ -232,16 +232,13 @@ julia --project=. --threads=8 test/runtests.jl
 
 **这个求解器不能做什么。** 本页是能力边界的唯一清单；下面这些都不在本代码实现之列，仓库里也没有对应的测量：
 
-- 三维：网格是二维四叉树，单元是二维张量积单元，Stokes 求解器只装配两个速度分量和一个压力。
-- 笛卡尔盒与二维极坐标圆环之外的任何几何：球壳、三维球几何、倾斜界面、圆面以外的非轴对齐壁都不支持。圆环可以是闭合周期环，也可以是对称切割的楔形。
-- 自由表面或地形。
-- 熔体输运（热-化学组分场与化学浮力已通过拉格朗日 PIC 示踪粒子支持，见[用户指南](guide.md#热-化学组分与-pic-示踪粒子)）。
-- 依赖压力与温度的表格式物性。
-- 完全可压缩：只支持 Boussinesq 近似或 anelastic 质量形式。
-- 有限应变弹性：唯一的弹性行为是 Maxwell 黏弹模型。
-- 分布式内存并行：只有共享内存线程。这就是圆环基准的实测限制：已发表的 Firedrake 级网格按实测每叶内存需要 66–72 GB，而本机只有 25 GB。
+- 三维：网格是二维四叉树，单元是二维张量积单元，Stokes 求解器只装配两个速度分量和一个压力（注：带精确柱坐标度量 $2\pi r$ 与环向应变 $u\_x/r$ 的二维轴对称球壳已通过 `AxisymmetricShell` 支持，见门禁 `G313`）。
+- 三维球壳或任意非结构网格：生产几何包括二维笛卡尔盒、二维极坐标圆环（闭合周期环或楔形）、二维轴对称球壳（`AxisymmetricShell`），以及变形二维 ALE 自由表面（`FreeSurfaceBox` 与 `FreeSurfaceAnnulus`，支持隐式 FSSA 稳定化、调和/加权 Laplace 网格光滑、地表过程、水/GIA 载荷与全 Newton–FSSA，见门禁 `G309`、`G314`）。
+- 完全可压缩：只支持 Boussinesq 近似或滞弹性（TALA/ALA，含解析、Adams–Williamson、Murnaghan 及二维积分点多岩性 Perple_X/HeFESTo/BurnMan `ThermoTable` 状态方程）质量形式。
+- 有限应变弹性：只支持共转 Maxwell 黏弹性与真 VEP 试应力返回映射（`Params.maxwell_vep = :return_mapping`，门禁 `G312`）。
+- 分布式内存并行：只有单节点共享内存线程（含 `mg_threads`/`assemble_threads`/`tracer_threads`/`dg_threads` 确定性多线程加速与可重入并发 `SolverContext`）。这就是圆环基准的实测限制：已发表的 Firedrake 级网格按实测每叶内存需要 66–72 GB，而本机只有 25 GB。
 
-时变边界与物性闭包 `(x, y, t)` 以及由 `Params` 驱动的 Neumann/Robin 热通量边界已在门禁 `G305` 上通过解析解、AMR 与映射几何验证；无矩阵 Newton–Krylov + GMG 与映射几何 Newton 已在门禁 `G304` 上验证。
+时变边界与物性闭包 `(x, y, t)` 以及 `Params` 驱动的 Neumann/Robin 热通量边界已在门禁 `G305` 上验证；无矩阵 Newton–Krylov + GMG 及全物理/边界正交性（逐壁/`:open`、TALA/ALA/`compress_p`、三维 `deviatoric`、`H_half_life`、`nu_cbf`）在 `G304` 与 `G306` 上验证；多岩性 `MaterialModel`、变 `k`/`H`/`G` 与粒子携带历史在 `G307` 上验证；CBF 动态地形、重力/大地水准面、板块性诊断与 `MantleScales` SI 单位换算在 `G308` 上验证；ALE `FreeSurfaceBox` + FSSA 在 `G309` 上验证；欧拉 DG-SEM/CG-EV 组分场（van Keken 1997 与 PIC 三向校验）及 `ThermoTable` 与波速诊断在 `G310` 上验证；二维积分点多岩性 `ThermoTable` 驱动、V2–V5 TOML/VTK/VTP/DG 与 `:composite` 组合 AMR 在 `G311` 上验证；真 VEP 返回映射、Peierls 蠕变与晶粒尺寸演化/损伤在 `G312` 上验证；局部守恒不连续压力 `Q_p / P_{-(p-1)}`（`SemDGP`）与 `AxisymmetricShell` 在 `G313` 上验证；`FreeSurfaceAnnulus`、调和/加权 Laplace ALE 光滑、非线性/河流地表过程、水/GIA 载荷与全 Newton–FSSA 在 `G314` 上验证；Katz (2003) 橄榄岩部分熔融、无锁 McKenzie (1984)/Dannberg–Heister (2016) 两相 Darcy–Stokes 压实、一维地核冷却（`CoreCoolingModel`）、确定性多线程加速与稳态/瞬态离散 Stokes–能量伴随求解在 `G315` 上验证。
 
 **只做过验证、没有独立对照的特性。** 这里没有针对以下内容的已发表对照：带潜热的相变、Tosi 5a 极限环之外的屈服或应变弱化（5a 含屈服，但不含应变弱化）、弯曲壁的 `:rigid` 与 `:open` 条件（圆环基准只用自由滑移）、内部加热 $H \neq 0$ ，以及 AMR 对基准答案的影响（基准阶梯用固定的非自适应树）；可压缩滞弹性 TALA/ALA 参考态已由上文 King 等（2010）基准对照（G303）覆盖。这些特性由解析解与自洽恒等式覆盖——即上面的各节与自动化测试——而不是由已发表参考值覆盖。黏弹性一节同理，它是代码验证，不是独立数据对照。
 

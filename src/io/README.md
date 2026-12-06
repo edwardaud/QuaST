@@ -12,12 +12,12 @@ swarms directly for ParaView/VisIt/PyVista. `parse_toml_card`/`load_toml_card`/
 
 | File | Lines | Responsibility |
 |---|---:|---|
-| `checkpoint.jl` | 549 | `CHECKPOINT_FORMAT_VERSION`, `save_semquad_state`/`load_semquad_state`: the schema-versioned HDF5 state and its validating reader. |
+| `checkpoint.jl` | 813 | `CHECKPOINT_FORMAT_VERSION`, `save_semquad_state`/`load_semquad_state`: schema-versioned HDF5 state (including tracers, free surfaces, DG/CG-EV, grain size, `T_cmb`, `q_cmb_prev`, `melt_extracted`) and its validating reader. |
 | `checkpoint_config.jl` | 24 | Canonical `key=value` spelling of run settings and the parser of the stored `config` string. |
 | `checkpoint_cooldown.jl` | 63 | Deterministic (sorted `4 x n` Int64 matrix) datasets for the balanced-cycle cooldown, and their validating reader. |
 | `checkpoint_tree.jl` | 58 | Validates the stored leaf table and rebuilds the `Quadtree` a checkpoint describes. |
-| `export_vtk.jl` | 773 | Standard VTK XML (`.vtu` `VTK_BIQUADRATIC_QUAD`/`VTK_QUAD`/`VTK_VERTEX`, `.pvd`) and paired HDF5+XDMF v2.0 (`Quadrilateral_9`/`Quadrilateral`, temporal series) exporters. |
-| `toml_card.jl` | 654 | Strictly validated declarative stdlib `TOML` parameter card parser, round-trip writer, and mesh builder (`TOML_CARD_SCHEMA_VERSION = 1`). |
+| `export_vtk.jl` | 1333 | Standard VTK XML (`.vtu` `VTK_BIQUADRATIC_QUAD`/`VTK_QUAD`/`VTK_VERTEX`, `.vtp` `export_vtp`, `export_vtu_dg`, `SemDGP` support, `.pvd`) and paired HDF5+XDMF v2.0 exporters. |
+| `toml_card.jl` | 1119 | Strictly validated declarative stdlib `TOML` parameter card parser, round-trip writer, and mesh builder (`TOML_CARD_SCHEMA_VERSION = 1`, full V2–V5 + W1–W5 coverage). |
 
 ## Schema versioning and migration policy
 

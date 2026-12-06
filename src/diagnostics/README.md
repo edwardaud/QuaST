@@ -10,12 +10,13 @@ physical height. None of these changes the state; the driver assembles the
 
 | File | Lines | Responsibility |
 |---|---:|---|
-| `budget.jl` | 524 | Work/dissipation and the heat budget including latent and adiabatic terms, box and mapped. |
-| `exact_residual.jl` | 123 | The exact constrained residual of the energy solve and the mapped base-curvature integral it subtracts. |
-| `flow.jl` | 367 | Base-state advection, theta^2 div u, max divergence, surface velocity, Vrms and mean temperature, box and mapped. |
-| `flux.jl` | 231 | Consistent boundary flux (CBF) of the temperature equation and the CBF Nusselt number. |
+| `budget.jl` | 548 | Work/dissipation and the heat budget including latent and adiabatic terms, box, mapped, and axisymmetric. |
+| `exact_residual.jl` | 140 | The exact constrained residual of the energy solve and the mapped base-curvature integral it subtracts. |
+| `flow.jl` | 383 | Base-state advection, theta^2 div u, max divergence, surface velocity, Vrms and mean temperature, box, mapped, and axisymmetric. |
+| `flux.jl` | 264 | Consistent boundary flux (CBF) of the temperature equation and the CBF Nusselt number. |
+| `geodynamics.jl` | 1304 | Geodynamic observables: Zhong (1993) CBF normal stress & dynamic topography, 2-D Cartesian/cylindrical gravity/geoid anomalies & admittance, Tackley (2000) plate kinematics, and `ThermoTable` seismic velocities (`Vp`/`Vs`). |
 | `level_stats.jl` | 81 | Per-level leaf/DOF and wall-strip statistics of the adaptive tree. |
-| `nusselt.jl` | 272 | Wall Nusselt pair from the pointwise wall gradient and the energy Nusselt number, box and mapped. |
+| `nusselt.jl` | 348 | Wall Nusselt pair from the pointwise wall gradient and the energy Nusselt number, box, mapped, and axisymmetric. |
 
 ## Notes
 

@@ -186,13 +186,15 @@ end
     d_cpx = max(Tlherz - Tsol, 1.0e-12)
     T_eff = T_C - Tsol
     if m.smooth_eps > 0.0
-        # C^1 smooth positive part of (T - Tsol) with half-width smooth_eps
+        # Exact C^1 convex ramp for max(T - Tsol, 0) on [-eps, +eps]:
+        #   r(x) = (x + eps)^2 / (4 eps) = eps * u^2, u = (x + eps)/(2 eps)
+        # Matches r(-eps)=0, r'(-eps)=0, r(+eps)=eps, r'(+eps)=1 with no slope jump!
         eps = m.smooth_eps
         if T_eff <= -eps
             return 0.0
         elseif T_eff < eps
             u = (T_eff + eps) / (2.0 * eps)
-            T_eff = eps * u * u * (2.0 - u)   # C^1 ramp matching value & slope
+            T_eff = eps * u * u
         end
     else
         T_eff <= 0.0 && return 0.0
@@ -206,7 +208,8 @@ end
     Tcpx = Tsol + (Fcpx^(1.0 / m.beta1)) * d_cpx
     T_C >= Tliq && return 1.0
     d_opx = max(Tliq - Tcpx, 1.0e-12)
-    u_opx = clamp((T_C - Tcpx) / d_opx, 0.0, 1.0)
+    T_above_cpx = T_eff - (Tcpx - Tsol)
+    u_opx = clamp(T_above_cpx / d_opx, 0.0, 1.0)
     return clamp(Fcpx + (1.0 - Fcpx) * (u_opx^m.beta2), 0.0, 1.0)
 end
 
@@ -310,7 +313,8 @@ function nondim_melt_state(m::KatzMeltingModel, sc::MantleScales, pr::Params,
                            T_nd::Real, h::Real;
                            P_GPa::Union{Nothing,Real}=nothing,
                            X_H2O::Real=0.0)
-    T_K = sc.T_surf + sc.dT * Float64(T_nd)
+    T_K = (pr.refstate !== nothing && pr.refstate.Tsurf > 0.0) ?
+          (sc.dT * Float64(T_nd)) : (sc.T_surf + sc.dT * Float64(T_nd))
     T_C = T_K - 273.15
     hf = clamp(Float64(h), 0.0, 1.0)
     P = if P_GPa !== nothing
@@ -370,19 +374,22 @@ function update_melt_depletion!(F_dep::AbstractVector{Float64},
         throw(ArgumentError("update_melt_depletion!: vector lengths must match"))
     pm = Float64(phi_max)
     pm >= 0.0 || throw(ArgumentError("phi_max must be >= 0 or Inf, got $pm"))
+    pm_eff = isfinite(pm) ? min(pm, 1.0) : Inf
     dF_gen = Vector{Float64}(undef, n)
     dF_ext = Vector{Float64}(undef, n)
     @inbounds for i in 1:n
-        df = max(F_eq[i] - F_dep[i], 0.0)
+        f_dep = clamp(F_dep[i], 0.0, 1.0)
+        f_eq = clamp(F_eq[i], 0.0, 1.0)
+        df = max(f_eq - f_dep, 0.0)
         dF_gen[i] = df
-        F_dep[i] = clamp(F_dep[i] + df, 0.0, 1.0)
-        pt = max(phi[i] + df, 0.0)
-        if isfinite(pm) && pt > pm
-            dF_ext[i] = pt - pm
-            phi[i] = pm
+        F_dep[i] = f_dep + df
+        pt = clamp(phi[i] + df, 0.0, 1.0)
+        if isfinite(pm_eff) && pt > pm_eff
+            dF_ext[i] = pt - pm_eff
+            phi[i] = pm_eff
         else
             dF_ext[i] = 0.0
-            phi[i] = min(pt, 1.0)
+            phi[i] = pt
         end
     end
     return (dF_gen, dF_ext)

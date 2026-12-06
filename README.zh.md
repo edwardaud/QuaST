@@ -7,13 +7,17 @@
 
 <p align="right"><a href="README.md">English</a></p>
 
-QuaST 用于求解二维笛卡尔盒子或闭合二维圆环上的不可压 Boussinesq/滞弹性
-Stokes–能量方程。速度与压力采用 Gauss–Legendre–Lobatto 节点上的
-Taylor–Hood 单元（阶数 `p` 与 `p - 1`）；网格是 2:1 平衡四叉树；温度采用
-BDF2 推进。每个时间步先用当前流变求解 Stokes 鞍点，再推进能量方程。鞍点可用
-稀疏直接分解或矩阵无关几何多重网格求解，`linear = :auto` 会根据鞍点规模和
-黏度对比自动选择。盒子与圆环共用同一套离散，几何/映射层把映射度量带入
-assembly、诊断量和 checkpoint 身份。
+QuaST 用于求解二维笛卡尔盒子、二维极坐标圆环（楔形或闭合周期环）、二维轴对称
+球壳（`AxisymmetricShell`）或变形任意拉格朗日–欧拉（ALE）自由表面
+（`FreeSurfaceBox` / `FreeSurfaceAnnulus`，支持 Kaus 2010 / Rose et al. 2017
+隐式 FSSA 稳定化、调和/加权 Laplace 网格光滑、地表过程与水/冰载荷）上的不可压
+Boussinesq 或滞弹性（TALA/ALA）Stokes–能量方程。速度与压力采用
+Gauss–Legendre–Lobatto 节点上的 Taylor–Hood `Q_p / Q_{p-1}` 或局部守恒不连续压力
+`Q_p / P_{-(p-1)}`（`SemDGP`）单元；网格是 2:1 平衡四叉树；温度采用 BDF2 推进。
+非线性步支持 Picard 迭代或全正交无矩阵 Newton–Krylov + GMG（`pic_mode = :newton`，
+含 Newton–FSSA）；鞍点可用稀疏直接分解或矩阵无关几何多重网格求解，`linear = :auto`
+会根据鞍点规模和黏度对比自动选择。全部几何共用同一套离散，几何/映射层把映射度量
+带入装配、诊断、离散伴随求解与带容器版本控制的 HDF5 checkpoint。
 
 ![QuaST 与 ASPECT 运行同一个真实算例](docs/assets/quast_vs_aspect_realistic.gif)
 
@@ -29,14 +33,28 @@ assembly、诊断量和 checkpoint 身份。
 
 ## 概览
 
-- **物理**：复合扩散–位错蠕变、随深度变化的 Drucker–Prager 屈服、应变弱化、
-  含潜热的相变、内部生热、Maxwell 黏弹性。
-- **边界**：逐壁自由滑移、无滑移（可给壁面速度）或开口边界；压力规范由配置
-  导出，不适定配置会被拒绝而不是勉强求解。
-- **自适应**：温度、速度或两者的梯度跳变指示子；平衡四叉树细化/粗化；
-  熵黏性稳定化；从 HDF5 checkpoint 逐位重启。
-- **算例**：真实 2.5 × 1 生产卡、Blankenbach 与二维圆环基准、blob 回归，
-  以及两个区域算例（平面通道与俯冲式盒子）。
+- **物理**：Boussinesq 与可压缩滞弹性（TALA/ALA）方程、复合扩散–位错–Peierls 蠕变、
+  随深度变化的 Drucker–Prager 屈服、应变弱化、真黏弹塑（VEP）试应力返回映射、
+  古瓦特计晶粒尺寸演化与损伤、多岩性 `MaterialModel` 混合、空间/热变物性
+  `k`/`H`/`G`、含潜热相变、共转 Maxwell 黏弹性、Katz (2003) 橄榄岩部分熔融、
+  无锁 McKenzie (1984)/Dannberg–Heister (2016) 两相 Darcy–Stokes 压实、
+  一维地核冷却（`CoreCoolingModel`）、拉格朗日 PIC 示踪粒子（含粒子携带塑性应变
+  与应力历史）或高分辨率欧拉 DG-SEM / CG-EV 组分场，以及二维积分点多岩性
+  Perple_X / HeFESTo / BurnMan `ThermoTable` 状态方程。
+- **几何与边界**：二维笛卡尔盒、二维极坐标圆环（楔形或闭合周期环）、二维轴对称球壳
+  （`AxisymmetricShell`）及变形 ALE 自由表面（`FreeSurfaceBox` /
+  `FreeSurfaceAnnulus` + 隐式 FSSA、调和光滑、地表过程与水/GIA 载荷）；连续
+  `Q_{p-1}` 或局部守恒不连续 `P_{-(p-1)}`（`SemDGP`）压力；逐壁自由滑移、无滑移
+  或开口边界，支持时变 `(x, y, t)` 闭包与 Neumann/Robin 热边界。
+- **求解器与自适应**：矩阵无关几何多重网格（`linear = :auto` / `:mg`）、全正交
+  无矩阵 Newton–Krylov + GMG（`pic_mode = :newton`，含 Newton–FSSA）、稳态与
+  瞬态离散 Stokes–能量伴随求解、梯度跳变与加权 `:composite` 组合 AMR 指示子、
+  确定性单机多线程加速、可重入并发 `SolverContext`、VTU/VTP/PVD/HDF5+XDMF 导出、
+  TOML 参数卡以及带容器版本控制的 HDF5 checkpoint 逐位重启。
+- **地球动力学诊断与算例**：Zhong (1993) CBF 动态地形、二维笛卡尔/柱面重力与大地水准面
+  异常、Tackley (2000) 板块性诊断、地震波速（`Vp`/`Vs`）异常、`MantleScales` SI
+  物理单位换算，以及真实 2.5 × 1 生产卡、Blankenbach、King (2010)、Davies (2022)、
+  van Keken (1997)、Crameri (2012) 与区域通道/俯冲算例。
 
 QuaST 有意不覆盖的内容见[验证页](docs/zh/validation.md#适用范围与限制)的 Scope 一节。
 

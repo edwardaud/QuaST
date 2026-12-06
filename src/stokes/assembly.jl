@@ -18,7 +18,7 @@ function make_semstokes(qt::Quadtree, p::Int;
     p >= 2 ||
         throw(ArgumentError("make_semstokes requires p >= 2 (got p=$p): the " *
             "velocity space is Q_p and the pressure space is Q_{p-1} or P_{-(p-1)}, " *
-            "so p = 1 would build an unstable pair.  Use p = 2 or higher."))
+            "so p = 1 would build an unstable Q_1/Q_0 (or Q_1/P_0) pair.  Use p = 2 or higher."))
     pressure in (:continuous, :discontinuous) ||
         throw(ArgumentError("make_semstokes: pressure must be :continuous or " *
                             ":discontinuous (got :$pressure)"))

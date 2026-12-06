@@ -25,10 +25,10 @@
                        T_ic_start=-Inf, C_ic_scale=0.0, ic_power=0.0,
                        geom_factor=1.0)
     CoreCoolingModel(sc::MantleScales; R_c=3.48e6, rho_c=10900.0,
-                     c_pc=840.0, T_cmb0_K=nothing, T_cmb_min_K=300.0,
+                     c_pc=840.0, T_cmb0_K=nothing, T_cmb_min_K=sc.T_surf,
                      Q_rad_W=0.0, half_life_Gyr=1.25,
                      T_ic_start_K=0.0, L_ic_Jkg=7.5e5, E_grav_Jkg=2.5e5,
-                     rho_ic=12800.0, dric_dT_mK=0.0, r_ic0_m=0.0)
+                     rho_ic=12800.0, dric_dT_mK=0.0, refstate=nothing)
 
 1-D parameterized planetary core cooling model coupling the bottom CMB
 Dirichlet temperature `T_cmb(t)` to the mantle CMB heat flux `q_cmb(t)`:
@@ -93,7 +93,8 @@ function CoreCoolingModel(sc::MantleScales;
                           Q_rad_W::Real=0.0, half_life_Gyr::Real=1.25,
                           T_ic_start_K::Real=0.0,
                           L_ic_Jkg::Real=7.5e5, E_grav_Jkg::Real=2.5e5,
-                          rho_ic::Real=12800.0, dric_dT_mK::Real=0.0)
+                          rho_ic::Real=12800.0, dric_dT_mK::Real=0.0,
+                          refstate::Union{Nothing,SemRefState}=nothing)
     Rc = Float64(R_c); rhoc = Float64(rho_c); cpc = Float64(c_pc)
     (Rc > 0.0 && rhoc > 0.0 && cpc > 0.0) ||
         throw(ArgumentError("CoreCoolingModel(MantleScales): R_c, rho_c, c_pc must be > 0"))
@@ -109,8 +110,12 @@ function CoreCoolingModel(sc::MantleScales;
     V_c_nd = (4.0 / 3.0) * pi * r_nd^3
     A_c_nd = 4.0 * pi * r_nd^2
     C_core_nd = V_c_nd * (rhoc * cpc) / (sc.rho0 * sc.cp)
-    T0_nd = T_cmb0_K === nothing ? 1.0 : (Float64(T_cmb0_K) - sc.T_surf) / sc.dT
-    Tmin_nd = (Float64(T_cmb_min_K) - sc.T_surf) / sc.dT
+    abs_T = (refstate !== nothing && refstate.Tsurf > 0.0)
+    T_off = abs_T ? 0.0 : sc.T_surf
+    T0_nd = T_cmb0_K === nothing ?
+            (abs_T ? (sc.T_surf + sc.dT) / sc.dT : 1.0) :
+            (Float64(T_cmb0_K) - T_off) / sc.dT
+    Tmin_nd = (Float64(T_cmb_min_K) - T_off) / sc.dT
     Q_scale_W = sc.k * sc.dT * sc.D
     Q_rad0_nd = Float64(Q_rad_W) / Q_scale_W
     t0_s = sc.D^2 / sc.kappa
@@ -122,7 +127,7 @@ function CoreCoolingModel(sc::MantleScales;
     Tic_K = Float64(T_ic_start_K)
     dric = abs(Float64(dric_dT_mK))
     if Tic_K > 0.0 && dric > 0.0
-        Tic_nd = (Tic_K - sc.T_surf) / sc.dT
+        Tic_nd = (Tic_K - T_off) / sc.dT
         # Convert (T_ic_start - T)^2 = dT^2 * (T_ic_nd - T_nd)^2 and divide by (rho0 * cp * D^3)
         C_ic_scale_nd = (4.0 * pi * Float64(rho_ic) * (Float64(L_ic_Jkg) + Float64(E_grav_Jkg)) *
                          (dric^3) * (sc.dT^2)) / (sc.rho0 * sc.cp * sc.D^3)
