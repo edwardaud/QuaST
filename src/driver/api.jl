@@ -310,6 +310,8 @@ function run_semquad_simulation(qt::Quadtree, pr::Params,
                                 # Phi = 2*pi); `:periodic` is the closed ring and
                                 # needs annulus_Phi = 2*pi and a periodic tree.
                                 annulus_seam::Symbol=:wall,
+                                axisym_phi_min::Real=-0.5 * pi,
+                                axisym_phi_max::Real=0.5 * pi,
                                 context::Union{Nothing,SolverContext}=nothing,
                                 kwargs...)
     # The knob is resolved before the implementation body, which is dispatched
@@ -319,7 +321,7 @@ function run_semquad_simulation(qt::Quadtree, pr::Params,
     # the mapped closures are specialised), which is the stage-0 recipe the
     # design uses for the mapped kernels.
     g = _resolve_run_geometry(geom, annulus_R0, annulus_R1, annulus_Phi,
-                              annulus_seam)
+                              annulus_seam, axisym_phi_min, axisym_phi_max)
     if context !== nothing
         return with_solver_context(context) do
             _run_semquad_simulation(qt, pr, theta0, g; kwargs...)
@@ -328,20 +330,25 @@ function run_semquad_simulation(qt::Quadtree, pr::Params,
     return _run_semquad_simulation(qt, pr, theta0, g; kwargs...)
 end
 
-# Resolve the `geom` card knob: an `AbstractGeometry` passes through; the
-# `:annulus` symbol builds the 2-D polar annulus from the shape keywords and the
-# seam topology.
+# Resolve the `geom` card knob: an `AbstractGeometry` passes through; `:annulus`
+# builds `PolarAnnulus` and `:axisymmetric_shell` builds `AxisymmetricShell`.
 function _resolve_run_geometry(geom::AbstractGeometry, ::Real, ::Real, ::Real,
-                               ::Symbol)
+                               ::Symbol, ::Real=-0.5 * pi, ::Real=0.5 * pi)
     return geom
 end
 function _resolve_run_geometry(geom::Symbol, R0::Real, R1::Real, Phi::Real,
-                               seam::Symbol)
-    geom === :annulus ||
-        throw(ArgumentError("geom must be :annulus or an AbstractGeometry " *
-                            "(got :$geom).  Use geom=:annulus with " *
-                            "annulus_R0/annulus_R1/annulus_Phi/annulus_seam for " *
-                            "the 2-D polar annulus, or pass a geometry object " *
-                            "(geom=CartesianBox(qt), geom=PolarAnnulus(...), ...)."))
-    return PolarAnnulus(R0, R1, Phi; seam=seam)
+                               seam::Symbol, phi_min::Real=-0.5 * pi,
+                               phi_max::Real=0.5 * pi)
+    if geom === :annulus
+        return PolarAnnulus(R0, R1, Phi; seam=seam)
+    elseif geom === :axisymmetric_shell
+        return AxisymmetricShell(R0, R1; phi_min=phi_min, phi_max=phi_max)
+    end
+    throw(ArgumentError("geom must be :annulus, :axisymmetric_shell, or an AbstractGeometry " *
+                        "(got :$geom).  Use geom=:annulus with " *
+                        "annulus_R0/annulus_R1/annulus_Phi/annulus_seam, " *
+                        "geom=:axisymmetric_shell with annulus_R0/annulus_R1/" *
+                        "axisym_phi_min/axisym_phi_max, or pass a geometry object " *
+                        "(geom=CartesianBox(qt), geom=PolarAnnulus(...), " *
+                        "geom=AxisymmetricShell(...), ...)."))
 end

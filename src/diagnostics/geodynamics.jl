@@ -248,6 +248,7 @@ function _assemble_stokes_volume_load(ss::SemStokes, fx::Function, fz::Function;
                         sxy += esz[gid] * b
                     end
                 end
+                is_axisym_el = g isa AxisymmetricShell
                 @inbounds for j in 1:n, i in 1:n
                     gid = ids[(j - 1) * n + i]
                     b = fd.phi_v[i, qx] * fd.phi_v[j, qy]
@@ -255,7 +256,11 @@ function _assemble_stokes_volume_load(ss::SemStokes, fx::Function, fz::Function;
                     fv[nu + gid] += w * fzq * b
                     if has_el
                         gx, gz = basis_grad(lm, fd, qx, qy, i, j)
-                        fv[gid] -= w * (sxx * gx + sxy * gz)
+                        if is_axisym_el
+                            fv[gid] -= w * (sxx * gx + sxy * gz - (sxx + syy) * (b / x))
+                        else
+                            fv[gid] -= w * (sxx * gx + sxy * gz)
+                        end
                         fv[nu + gid] -= w * (sxy * gx + syy * gz)
                     end
                 end
@@ -909,7 +914,9 @@ function semquad_plate_diagnostics(sq::SemQuad, qt::Quadtree,
                     utq += ut_gll[ii] * b
                     dut_dxi += ut_gll[ii] * db
                 end
-                div_t = dut_dxi / jf
+                mw = measure_weight(g, xq, yq)
+                jf_arc = mw > 0.0 ? (jf / mw) : jf
+                div_t = dut_dxi / jf_arc
                 vmag = hypot(uxq, uzq)
                 umag2_int += wq * (uxq * uxq + uzq * uzq)
                 umax = max(umax, vmag)
@@ -918,6 +925,9 @@ function semquad_plate_diagnostics(sq::SemQuad, qt::Quadtree,
                     phi = atan(yq, xq)
                     phi < 0.0 && (phi += 2.0 * pi)
                     (wall === :top ? g.R1 : g.R0) * phi
+                elseif g isa AxisymmetricShell
+                    phi = atan(yq, max(xq, 0.0))
+                    (wall === :top ? g.R1 : g.R0) * (phi - g.phi_min)
                 else
                     xq
                 end
@@ -1028,7 +1038,7 @@ function semquad_seismic_velocities(sq::SemQuad, pr::Params,
                                     theta::Vector{Float64},
                                     tbl::ThermoTable, sc::MantleScales;
                                     pv::Union{Nothing,Vector{Float64}}=nothing,
-                                    sp::Union{Nothing,SemQuad}=nothing,
+                                    sp::Union{Nothing,SemQuad,SemDGP}=nothing,
                                     Tsurf_K::Union{Nothing,Real}=nothing,
                                     Psurf_Pa::Real=0.0,
                                     interp::Symbol=:bilinear,
@@ -1162,7 +1172,7 @@ function semquad_seismic_velocities(sq::SemQuad, pr::Params,
                                     model::MaterialModel,
                                     comp_fields::Union{Nothing,AbstractVector{<:AbstractVector{Float64}}}=nothing;
                                     pv::Union{Nothing,Vector{Float64}}=nothing,
-                                    sp::Union{Nothing,SemQuad}=nothing,
+                                    sp::Union{Nothing,SemQuad,SemDGP}=nothing,
                                     nbins::Int=32)
     _model_has_table(model) ||
         throw(ArgumentError("semquad_seismic_velocities(::MaterialModel) requires ThermoTable(s) on MaterialModel"))

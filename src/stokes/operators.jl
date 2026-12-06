@@ -30,7 +30,7 @@ default `mass_form=:boussinesq` (`div u = 0`, no density) or a smooth interface
 profile.  `rho_mult === nothing` (the default) never evaluates the multiplier
 and reproduces the historical assembly bit for bit.
 """
-function semquad_stokes_B(ss, qt::Quadtree; rho_fun::Union{Nothing,Function}=nothing,
+@noinline function semquad_stokes_B(ss, qt::Quadtree; rho_fun::Union{Nothing,Function}=nothing,
                           drho_fun::Union{Nothing,Function}=nothing,
                           rho_mult::Union{Nothing,Function}=nothing)
     return _semquad_stokes_B(ss.su.geom, ss, qt; rho_fun=rho_fun,
@@ -46,6 +46,10 @@ function _semquad_stokes_B(::CartesianBox, ss, qt::Quadtree;
                            rho_mult::Union{Nothing,Function}=nothing)
     su = ss.su
     sp = ss.sp
+    if sp isa SemDGP
+        return _semquad_stokes_B_box_dgp(su, sp; rho_fun=rho_fun,
+                                         drho_fun=drho_fun, rho_mult=rho_mult)
+    end
     p = su.p
     n = p + 1
     q = sp.p
@@ -127,6 +131,73 @@ function _semquad_stokes_B(::CartesianBox, ss, qt::Quadtree;
     return sparse(I, J, V, np, 2 * nu)
 end
 
+function _semquad_stokes_B_box_dgp(su::SemQuad, sp::SemDGP;
+                                   rho_fun::Union{Nothing,Function}=nothing,
+                                   drho_fun::Union{Nothing,Function}=nothing,
+                                   rho_mult::Union{Nothing,Function}=nothing)
+    p = su.p; n = p + 1; q = sp.p; npq = sp.nloc
+    fd = make_fedata(p, q)
+    nu = su.N; np = sp.N
+    I = Int[]; J = Int[]; V = Float64[]
+    sizehint!(I, np * 4 * n * n); sizehint!(J, np * 4 * n * n); sizehint!(V, np * 4 * n * n)
+    hd = 1.0e-6
+    drho0 = drho_fun
+    if rho_mult !== nothing && drho0 === nothing && rho_fun !== nothing
+        drho0 = y -> begin
+            yp = min(y + hd, 1.0); ym = max(y - hd, 0.0)
+            (rho_fun(yp) - rho_fun(ym)) / (yp - ym)
+        end
+    end
+    pvals = Vector{Float64}(undef, npq)
+    for lf in su.leaves
+        hx = leaf_hx(su, lf[1]); hy = leaf_hy(su, lf[1])
+        x0 = lf[2] * hx; y0 = lf[3] * hy
+        uids = su.elem[lf]; pids = sp.elem[lf]
+        li_p = sp.leaf_index[lf]
+        xc, yc = sp.centers[li_p]; sx, sy = sp.scales[li_p]
+        inv_sx = 1.0 / sx; inv_sy = 1.0 / sy
+        for qy in 1:fd.nq, qx in 1:fd.nq
+            w = 0.25 * hx * hy * fd.gl_w[qx] * fd.gl_w[qy]
+            x = x0 + 0.5 * (fd.gl_x[qx] + 1.0) * hx
+            y = y0 + 0.5 * (fd.gl_x[qy] + 1.0) * hy
+            rho = rho_fun === nothing ? 1.0 : rho_fun(y)
+            drho_dx = 0.0
+            drho_dy = drho0 === nothing ? 0.0 : drho0(y)
+            if rho_mult !== nothing
+                rho0 = rho
+                xp = min(x + hd, 1.0); xm = max(x - hd, 0.0)
+                yp = min(y + hd, 1.0); ym = max(y - hd, 0.0)
+                dmx = (rho_mult(xp, y) - rho_mult(xm, y)) / (xp - xm)
+                dmy = (rho_mult(x, yp) - rho_mult(x, ym)) / (yp - ym)
+                rho = rho0 * rho_mult(x, y)
+                drho_dx = rho0 * dmx
+                drho_dy = drho_dy * rho_mult(x, y) + rho0 * dmy
+            end
+            _dgp_basis!(pvals, q, (x - xc) * inv_sx, (y - yc) * inv_sy)
+            for l in 1:npq
+                pq = pvals[l]; pq == 0.0 && continue
+                piq = pids[l]
+                for j in 1:n, i in 1:n
+                    uj = uids[(j - 1) * n + i]
+                    dpx = fd.dphi_v[i, qx] * fd.phi_v[j, qy] * (2.0 / hx)
+                    dpy = fd.phi_v[i, qx] * fd.dphi_v[j, qy] * (2.0 / hy)
+                    ph = fd.phi_v[i, qx] * fd.phi_v[j, qy]
+                    c = w * rho * pq
+                    push!(I, piq); push!(J, uj); push!(V, c * dpx)
+                    push!(I, piq); push!(J, nu + uj); push!(V, c * dpy)
+                    if drho0 !== nothing || rho_mult !== nothing
+                        push!(I, piq); push!(J, nu + uj); push!(V, w * pq * drho_dy * ph)
+                    end
+                    if drho_dx != 0.0
+                        push!(I, piq); push!(J, uj); push!(V, w * pq * drho_dx * ph)
+                    end
+                end
+            end
+        end
+    end
+    return sparse(I, J, V, np, 2 * nu)
+end
+
 # Mapped body: the same `int q (rho div u + u.grad rho)` Galerkin form, with the
 # physical gradients of the mapped basis (J^{-T} chain rule) and the density
 # evaluated as a function of the physical **height** `h = height(g,x,y)` (the
@@ -147,6 +218,9 @@ function _semquad_stokes_B(g::AbstractGeometry, ss, qt::Quadtree;
     n = p + 1
     q = sp.p
     nq1 = q + 1
+    is_dgp = sp isa SemDGP
+    is_axisym = g isa AxisymmetricShell
+    npq = _pressure_nloc(sp)
     fd = make_fedata(p, q)
     nu = su.N
     np = sp.N
@@ -156,10 +230,18 @@ function _semquad_stokes_B(g::AbstractGeometry, ss, qt::Quadtree;
     sizehint!(V, np * 4 * n * n)
     has_drho = drho_fun !== nothing || rho_mult !== nothing
     hd = 1.0e-6
+    pvals = is_dgp ? Vector{Float64}(undef, npq) : Float64[]
     for lf in su.leaves
         lm = leaf_metric(g, su, lf, fd)
         uids = su.elem[lf]
         pids = sp.elem[lf]
+        xc = 0.0; yc = 0.0; inv_sx = 1.0; inv_sy = 1.0
+        if is_dgp
+            li_p = (sp::SemDGP).leaf_index[lf]
+            xc, yc = (sp::SemDGP).centers[li_p]
+            sx, sy = (sp::SemDGP).scales[li_p]
+            inv_sx = 1.0 / sx; inv_sy = 1.0 / sy
+        end
         for qy in 1:fd.nq, qx in 1:fd.nq
             w = quad_measure(lm, fd, qx, qy)
             x, y = quad_point(lm, su, lf, fd, qx, qy)
@@ -195,23 +277,41 @@ function _semquad_stokes_B(g::AbstractGeometry, ss, qt::Quadtree;
                 drho_dy = drho_dy * m + rho * dmy
                 rho *= m
             end
-            for b in 1:nq1, a in 1:nq1
-                pq = fd.phi_p[a, qx] * fd.phi_p[b, qy]
-                pq == 0.0 && continue
-                piq = pids[(b - 1) * nq1 + a]
-                for j in 1:n, i in 1:n
-                    uj = uids[(j - 1) * n + i]
-                    dpx, dpy = basis_grad(lm, fd, qx, qy, i, j)
-                    ph = fd.phi_v[i, qx] * fd.phi_v[j, qy]
-                    c = w * rho * pq
-                    push!(I, piq); push!(J, uj); push!(V, c * dpx)
-                    push!(I, piq); push!(J, nu + uj); push!(V, c * dpy)
-                    if has_drho
-                        # div(rho u) = rho div u + u.grad rho
-                        push!(I, piq); push!(J, uj)
-                        push!(V, w * pq * drho_dx * ph)
-                        push!(I, piq); push!(J, nu + uj)
-                        push!(V, w * pq * drho_dy * ph)
+            invR = is_axisym ? (1.0 / x) : 0.0
+            if is_dgp
+                _dgp_basis!(pvals, q, (x - xc) * inv_sx, (y - yc) * inv_sy)
+                for l in 1:npq
+                    pq = pvals[l]; pq == 0.0 && continue
+                    piq = pids[l]
+                    for j in 1:n, i in 1:n
+                        uj = uids[(j - 1) * n + i]
+                        dpx, dpy = basis_grad(lm, fd, qx, qy, i, j)
+                        ph = fd.phi_v[i, qx] * fd.phi_v[j, qy]
+                        c = w * rho * pq
+                        push!(I, piq); push!(J, uj); push!(V, c * (is_axisym ? (dpx + ph * invR) : dpx))
+                        push!(I, piq); push!(J, nu + uj); push!(V, c * dpy)
+                        if has_drho
+                            push!(I, piq); push!(J, uj); push!(V, w * pq * drho_dx * ph)
+                            push!(I, piq); push!(J, nu + uj); push!(V, w * pq * drho_dy * ph)
+                        end
+                    end
+                end
+            else
+                for b in 1:nq1, a in 1:nq1
+                    pq = fd.phi_p[a, qx] * fd.phi_p[b, qy]
+                    pq == 0.0 && continue
+                    piq = pids[(b - 1) * nq1 + a]
+                    for j in 1:n, i in 1:n
+                        uj = uids[(j - 1) * n + i]
+                        dpx, dpy = basis_grad(lm, fd, qx, qy, i, j)
+                        ph = fd.phi_v[i, qx] * fd.phi_v[j, qy]
+                        c = w * rho * pq
+                        push!(I, piq); push!(J, uj); push!(V, c * (is_axisym ? (dpx + ph * invR) : dpx))
+                        push!(I, piq); push!(J, nu + uj); push!(V, c * dpy)
+                        if has_drho
+                            push!(I, piq); push!(J, uj); push!(V, w * pq * drho_dx * ph)
+                            push!(I, piq); push!(J, nu + uj); push!(V, w * pq * drho_dy * ph)
+                        end
                     end
                 end
             end
@@ -275,6 +375,44 @@ function _semquad_stokes_Pcm(::CartesianBox, ss, qt::Quadtree;
         throw(ArgumentError("components must be :z or :both"))
     su = ss.su
     sp = ss.sp
+    if sp isa SemDGP
+        p = su.p; n = p + 1; q = sp.p; npq = sp.nloc
+        fd = make_fedata(p, q); nu = su.N; np = sp.N
+        I = Int[]; J = Int[]; V = Float64[]
+        pvals = Vector{Float64}(undef, npq)
+        for lf in su.leaves
+            hx = leaf_hx(su, lf[1]); hy = leaf_hy(su, lf[1])
+            x0 = lf[2] * hx; y0 = lf[3] * hy
+            uids = su.elem[lf]; pids = sp.elem[lf]
+            li_p = sp.leaf_index[lf]
+            xc, yc = sp.centers[li_p]; sx, sy = sp.scales[li_p]
+            inv_sx = 1.0 / sx; inv_sy = 1.0 / sy
+            for qy in 1:fd.nq, qx in 1:fd.nq
+                w = 0.25 * hx * hy * fd.gl_w[qx] * fd.gl_w[qy]
+                x = x0 + 0.5 * (fd.gl_x[qx] + 1.0) * hx
+                y = y0 + 0.5 * (fd.gl_x[qy] + 1.0) * hy
+                c = w * Di * gamma * (rho_fun === nothing ? 1.0 : rho_fun(y))
+                rho_mult === nothing || (c *= rho_mult(x, y))
+                _dgp_basis!(pvals, q, (x - xc) * inv_sx, (y - yc) * inv_sy)
+                for l in 1:npq
+                    pq = pvals[l]; pq == 0.0 && continue
+                    piq = pids[l]
+                    for j in 1:n, i in 1:n
+                        uj = uids[(j - 1) * n + i]
+                        ph = fd.phi_v[i, qx] * fd.phi_v[j, qy]
+                        ph == 0.0 && continue
+                        if components === :z
+                            push!(I, nu + uj); push!(J, piq); push!(V, c * ph * pq)
+                        else
+                            push!(I, uj); push!(J, piq); push!(V, c * ph * pq)
+                            push!(I, nu + uj); push!(J, piq); push!(V, c * ph * pq)
+                        end
+                    end
+                end
+            end
+        end
+        return sparse(I, J, V, 2 * nu, np)
+    end
     p = su.p
     n = p + 1
     q = sp.p
@@ -348,14 +486,24 @@ function _semquad_stokes_Pcm(g::AbstractGeometry, ss, qt::Quadtree;
     n = p + 1
     q = sp.p
     nq1 = q + 1
+    is_dgp = sp isa SemDGP
+    npq = _pressure_nloc(sp)
     fd = make_fedata(p, q)
     nu = su.N
     np = sp.N
     I = Int[]; J = Int[]; V = Float64[]
+    pvals = is_dgp ? Vector{Float64}(undef, npq) : Float64[]
     for lf in su.leaves
         lm = leaf_metric(g, su, lf, fd)
         uids = su.elem[lf]
         pids = sp.elem[lf]
+        xc = 0.0; yc = 0.0; inv_sx = 1.0; inv_sy = 1.0
+        if is_dgp
+            li_p = (sp::SemDGP).leaf_index[lf]
+            xc, yc = (sp::SemDGP).centers[li_p]
+            sx, sy = (sp::SemDGP).scales[li_p]
+            inv_sx = 1.0 / sx; inv_sy = 1.0 / sy
+        end
         for qy in 1:fd.nq, qx in 1:fd.nq
             w = quad_measure(lm, fd, qx, qy)
             x, y = quad_point(lm, su, lf, fd, qx, qy)
@@ -363,17 +511,33 @@ function _semquad_stokes_Pcm(g::AbstractGeometry, ss, qt::Quadtree;
             c = w * Di * gamma * (rho_fun === nothing ? 1.0 : rho_fun(h))
             rho_mult === nothing || (c *= rho_mult(x, y))
             gvx, gvy = gravity(g, x, y)
-            for b in 1:nq1, a in 1:nq1
-                pq = fd.phi_p[a, qx] * fd.phi_p[b, qy]
-                pq == 0.0 && continue
-                piq = pids[(b - 1) * nq1 + a]
-                for j in 1:n, i in 1:n
-                    uj = uids[(j - 1) * n + i]
-                    ph = fd.phi_v[i, qx] * fd.phi_v[j, qy]
-                    ph == 0.0 && continue
-                    cph = c * ph * pq
-                    push!(I, uj); push!(J, piq); push!(V, -(cph * gvx))
-                    push!(I, nu + uj); push!(J, piq); push!(V, -(cph * gvy))
+            if is_dgp
+                _dgp_basis!(pvals, q, (x - xc) * inv_sx, (y - yc) * inv_sy)
+                for l in 1:npq
+                    pq = pvals[l]; pq == 0.0 && continue
+                    piq = pids[l]
+                    for j in 1:n, i in 1:n
+                        uj = uids[(j - 1) * n + i]
+                        ph = fd.phi_v[i, qx] * fd.phi_v[j, qy]
+                        ph == 0.0 && continue
+                        cph = c * ph * pq
+                        push!(I, uj); push!(J, piq); push!(V, -(cph * gvx))
+                        push!(I, nu + uj); push!(J, piq); push!(V, -(cph * gvy))
+                    end
+                end
+            else
+                for b in 1:nq1, a in 1:nq1
+                    pq = fd.phi_p[a, qx] * fd.phi_p[b, qy]
+                    pq == 0.0 && continue
+                    piq = pids[(b - 1) * nq1 + a]
+                    for j in 1:n, i in 1:n
+                        uj = uids[(j - 1) * n + i]
+                        ph = fd.phi_v[i, qx] * fd.phi_v[j, qy]
+                        ph == 0.0 && continue
+                        cph = c * ph * pq
+                        push!(I, uj); push!(J, piq); push!(V, -(cph * gvx))
+                        push!(I, nu + uj); push!(J, piq); push!(V, -(cph * gvy))
+                    end
                 end
             end
         end

@@ -58,7 +58,10 @@ function _semquad_diag_full!(d::Vector{Float64}, op::SemQuadKOpMapped,
     phi = op.phi; dphi = op.dphi; gl_w = op.gl_w; ids = op.ids
     detJ = op.detJ
     j11v = op.j11; j12v = op.j12; j21v = op.j21; j22v = op.j22
+    xqv = op.xq
+    axisym = op.axisym
     a2 = op.deviatoric ? 4.0 / 3.0 : 2.0
+    c2 = op.deviatoric ? 2.0 / 3.0 : 0.0
     dlocx = zeros(Float64, n * n)
     dlocz = zeros(Float64, n * n)
     fill!(d, 0.0)
@@ -70,13 +73,20 @@ function _semquad_diag_full!(d::Vector{Float64}, op::SemQuadKOpMapped,
             k += 1
             cw = detJ[k] * gl_w[qx] * gl_w[qy] * etav[k]
             j11 = j11v[k]; j12 = j12v[k]; j21 = j21v[k]; j22 = j22v[k]
+            invR = axisym ? (1.0 / xqv[k]) : 0.0
             for j in 1:n, i in 1:n
                 dxi = dphi[i, qx] * phi[j, qy]
                 deta = phi[i, qx] * dphi[j, qy]
                 gx = dxi * j11 + deta * j12
                 gz = dxi * j21 + deta * j22
                 idx = (j - 1) * n + i
-                dlocx[idx] += cw * (a2 * gx * gx + gz * gz)
+                if axisym
+                    prk = phi[i, qx] * phi[j, qy] * invR
+                    dlocx[idx] += cw * (a2 * gx * gx + gz * gz +
+                                        a2 * prk * prk - 2.0 * c2 * gx * prk)
+                else
+                    dlocx[idx] += cw * (a2 * gx * gx + gz * gz)
+                end
                 dlocz[idx] += cw * (a2 * gz * gz + gx * gx)
             end
         end
@@ -238,7 +248,10 @@ function _semquad_leaf_stiffness!(Kloc::Matrix{Float64},
     phi = op.phi; dphi = op.dphi; gl_w = op.gl_w
     detJ = op.detJ
     j11v = op.j11; j12v = op.j12; j21v = op.j21; j22v = op.j22
+    xqv = op.xq
+    axisym = op.axisym
     a2 = op.deviatoric ? 4.0 / 3.0 : 2.0
+    phir = axisym ? Vector{Float64}(undef, nv) : Float64[]
     fill!(Kloc, 0.0)
     k = (li - 1) * nq * nq
     @inbounds for qy in 1:nq, qx in 1:nq
@@ -246,14 +259,43 @@ function _semquad_leaf_stiffness!(Kloc::Matrix{Float64},
         w = detJ[k] * gl_w[qx] * gl_w[qy]
         etaq = etav[k]
         j11 = j11v[k]; j12 = j12v[k]; j21 = j21v[k]; j22 = j22v[k]
+        invR = axisym ? (1.0 / xqv[k]) : 0.0
         for j in 1:n, i in 1:n
             kk = (j - 1) * n + i
             dxi = dphi[i, qx] * phi[j, qy]
             deta = phi[i, qx] * dphi[j, qy]
             gx[kk] = dxi * j11 + deta * j12
             gz[kk] = dxi * j21 + deta * j22
+            axisym && (phir[kk] = phi[i, qx] * phi[j, qy] * invR)
         end
-        if op.deviatoric
+        if axisym
+            if op.deviatoric
+                c2 = 2.0 / 3.0
+                for l in 1:nv
+                    xl = gx[l]; zl = gz[l]; pl = phir[l]
+                    @simd for kk in 1:nv
+                        xk = gx[kk]; zk = gz[kk]; pk = phir[kk]
+                        Kloc[kk, l] += etaq * (a2 * xk * xl + zk * zl +
+                                               a2 * pk * pl - c2 * (xk * pl + pk * xl)) * w
+                        Kloc[kk, nv + l] += etaq * (zk * xl - c2 * (xk + pk) * zl) * w
+                        Kloc[nv + kk, l] += etaq * (xk * zl - c2 * zk * (xl + pl)) * w
+                        Kloc[nv + kk, nv + l] += etaq * (a2 * zk * zl + xk * xl) * w
+                    end
+                end
+            else
+                for l in 1:nv
+                    xl = gx[l]; zl = gz[l]; pl = phir[l]
+                    @simd for kk in 1:nv
+                        Kloc[kk, l] += etaq * (a2 * gx[kk] * xl + gz[kk] * zl +
+                                               2.0 * phir[kk] * pl) * w
+                        Kloc[kk, nv + l] += etaq * (gz[kk] * xl) * w
+                        Kloc[nv + kk, l] += etaq * (gx[kk] * zl) * w
+                        Kloc[nv + kk, nv + l] += etaq * (a2 * gz[kk] * zl +
+                                                         gx[kk] * xl) * w
+                    end
+                end
+            end
+        elseif op.deviatoric
             for l in 1:nv
                 xl = gx[l]; zl = gz[l]
                 @simd for kk in 1:nv

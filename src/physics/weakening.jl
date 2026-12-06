@@ -39,7 +39,7 @@ Return the closure `g(x,y) = eps_pl(x,y)/weak_eps_ref` of the state
 `chi`, so the caller passes the same field the momentum solve used).
 `weak_active(pr)` must be true.
 """
-function semquad_weakening_source_g(sq::SemQuad, sp::SemQuad, qt::Quadtree,
+function semquad_weakening_source_g(sq::SemQuad, sp::Union{SemQuad,SemDGP}, qt::Quadtree,
                                     pr::Params, theta::Vector{Float64},
                                     ux::Vector{Float64}, uz::Vector{Float64},
                                     pv::Vector{Float64}, chi::Vector{Float64})
@@ -88,7 +88,7 @@ tuple `(M, C, Mg, A, rhs, one, Cfree, u0, Ar, ca, cb, cc, firststep, g)`.
   Picard/Newton iterate), while the *time levels* are always the start-of-step
   `chi_n` and `chi_nm1` — the same rule as the energy step.
 """
-function semquad_weakening_parts(sq::SemQuad, sp::SemQuad, qt::Quadtree,
+function semquad_weakening_parts(sq::SemQuad, sp::Union{SemQuad,SemDGP}, qt::Quadtree,
                                  pr::Params, chi_n::Vector{Float64},
                                  chi_nm1::Vector{Float64},
                                  theta::Vector{Float64},
@@ -150,7 +150,7 @@ returns the clamped `chi` of the new time level, or the assembled parts when
 `return_parts=true` (the per-step Newton needs them for its residual and its
 `d r_W/d chi` block).
 """
-function solve_semquad_weakening(sq::SemQuad, sp::SemQuad, qt::Quadtree,
+function solve_semquad_weakening(sq::SemQuad, sp::Union{SemQuad,SemDGP}, qt::Quadtree,
                                  pr::Params, chi_n::Vector{Float64},
                                  chi_nm1::Vector{Float64},
                                  theta::Vector{Float64},

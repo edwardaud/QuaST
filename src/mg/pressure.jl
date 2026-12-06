@@ -318,6 +318,11 @@ function _semquad_build_pressure_precond(ss::SemStokes, Cu, Cp, Bs, Bt, Kred,
                                          applyK::Union{Nothing,Function}=nothing)
     su = ss.su
     sp = ss.sp
+    if sp isa SemDGP && (pmode === :stiffness || pmode === :pcd)
+        throw(ArgumentError("SemDGP discontinuous pressure (P_{-(p-1)}) has no H^1 " *
+                            "pressure stiffness matrix; use :mass, :scaled_mass, :bfbt, " *
+                            ":lsc, or :auto instead of :$pmode."))
+    end
     # The Schur complement S = B K^{-1} B' scales like 1/eta, so the pressure
     # block of the block-triangular preconditioner uses the *weighted* mass
     # matrix int q_i q_j / eta, not the unweighted mass (which is only

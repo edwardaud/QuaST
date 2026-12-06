@@ -376,12 +376,35 @@ function _semquad_mapped_wall_data(g::AbstractGeometry, su::SemQuad,
         end
     end
 
-    gauge, gauge_dof = _semquad_wall_nullspace(rows, cand)
+    gauge, gauge_dof = _semquad_wall_nullspace(g, rows, cand)
     if gauge === :rotation
         fixed[gauge_dof] = 0.0
     end
     return SemQuadWallData(fixed, cons, offs, un, umax, rows, gauge, gauge_dof)
 end
+
+# Axisymmetric 3-D shell: the ONLY rigid-body motion with u_phi = 0 is pure
+# axial z-translation (u_R, u_z) = (0, 1); radial translation (1, 0) and
+# meridian rotation (-z, R) have nonzero hoop strain rate eps_phiphi = u_R/R
+# and are strictly penalized by the axisymmetric viscous stiffness K.
+function _semquad_wall_nullspace(::AxisymmetricShell,
+                                 rows::Vector{NTuple{3,Float64}},
+                                 cand::Vector{Tuple{Int,Float64}})
+    az = 0.0
+    for r in rows
+        az += r[2] * r[2]
+    end
+    az > 1.0e-20 || throw(ArgumentError(
+        "the axisymmetric shell wall data leave axial z-translation (0, 1) " *
+        "unconstrained, so the velocity is not unique.  Keep a Dirichlet " *
+        "normal component (`:free` or `:rigid`) on the inner or outer spherical wall."))
+    return (:none, 0)
+end
+
+_semquad_wall_nullspace(::AbstractGeometry,
+                        rows::Vector{NTuple{3,Float64}},
+                        cand::Vector{Tuple{Int,Float64}}) =
+    _semquad_wall_nullspace(rows, cand)
 
 """
     _semquad_wall_nullspace(rows, cand) -> (gauge, gauge_dof)

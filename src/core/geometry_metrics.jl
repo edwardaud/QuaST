@@ -103,7 +103,7 @@ function _build_mapped_leaf_metric(g::AbstractGeometry, lay,
         inv = _jacobian_inverse_from_jac(J, dj)
         xq[k] = x
         yq[k] = y
-        detJ[k] = dj
+        detJ[k] = dj * measure_weight(g, x, y)
         j11[k] = inv[1]
         j12[k] = inv[2]
         j21[k] = inv[3]
@@ -361,6 +361,7 @@ function _build_mapped_map_curvature(g::AbstractGeometry, lay,
     m22 = Vector{Float64}(undef, n2)
     c1 = Vector{Float64}(undef, n2)
     c2 = Vector{Float64}(undef, n2)
+    is_axisym = g isa AxisymmetricShell
     @inbounds for qy in 1:nq, qx in 1:nq
         k = (qy - 1) * nq + qx
         xi = fd.gl_x[qx]
@@ -376,8 +377,17 @@ function _build_mapped_map_curvature(g::AbstractGeometry, lay,
         m11[k] = m11k
         m12[k] = m12k
         m22[k] = m22k
-        c1[k] = -(xi_x * tHx + xi_y * tHy)
-        c2[k] = -(eta_x * tHx + eta_y * tHy)
+        c1k = -(xi_x * tHx + xi_y * tHy)
+        c2k = -(eta_x * tHx + eta_y * tHy)
+        if is_axisym
+            # 3-D cylindrical Laplacian: div(grad f) = f_RR + f_zz + (1/R) f_R,
+            # with f_R = xi_x * f_xi + eta_x * f_eta (R = x > 0 at interior GL points).
+            x, _ = element_map(g, lay, lf, xi, eta)
+            c1k += xi_x / x
+            c2k += eta_x / x
+        end
+        c1[k] = c1k
+        c2[k] = c2k
     end
     return MappedMapCurvature(m11, m12, m22, c1, c2, nq)
 end
@@ -534,12 +544,13 @@ function _build_mapped_face_metric(g::AbstractGeometry, lay,
         xi, eta = is_x ? (sgn, qr) : (qr, sgn)
         J, _ = element_jacobian(g, lay, lf, xi, eta)
         xq[q], yq[q] = element_map(g, lay, lf, xi, eta)
+        mw = measure_weight(g, xq[q], yq[q])
         if is_x
             # face parameter eta; tangent (x_eta, y_eta), outward +-(y_eta,-x_eta)
             a = J[2]
             b = J[4]
             j = hypot(a, b)
-            jac[q] = j
+            jac[q] = j * mw
             tx[q] = a / j
             ty[q] = b / j
             nx[q] = sgn * b / j
@@ -549,7 +560,7 @@ function _build_mapped_face_metric(g::AbstractGeometry, lay,
             a = J[1]
             b = J[3]
             j = hypot(a, b)
-            jac[q] = j
+            jac[q] = j * mw
             tx[q] = a / j
             ty[q] = b / j
             nx[q] = -sgn * b / j

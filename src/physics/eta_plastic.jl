@@ -112,6 +112,10 @@ function semquad_strain_rate_at(sq::SemQuad, ux::Vector{Float64},
     uxx, uxy = _semquad_grad_at(sq, ux, x, y, leaves)
     uzx, uzz = _semquad_grad_at(sq, uz, x, y, leaves)
     exz = 0.5 * (uxy + uzx)
+    if sq.geom isa AxisymmetricShell
+        ephi = x > 1.0e-12 ? (_semquad_eval_at(sq, ux, x, y, leaves) / x) : uxx
+        return sqrt(0.5 * (uxx^2 + uzz^2 + ephi^2 + 2.0 * exz^2))
+    end
     return sqrt(0.5 * (uxx^2 + uzz^2 + 2.0 * exz^2))
 end
 
@@ -191,7 +195,7 @@ every node; `sp` is the pressure space of `pv`.  Deprecated in 0.2.x; prefer
 evaluating [`semquad_plastic_strain_rate`](@ref) directly at quadrature or query
 points as the driver does.
 """
-function semquad_plastic_strain_rate_field(sq::SemQuad, sp::SemQuad,
+function semquad_plastic_strain_rate_field(sq::SemQuad, sp::Union{SemQuad,SemDGP},
                                            qt::Quadtree, pr::Params,
                                            theta::Vector{Float64},
                                            ux::Vector{Float64},

@@ -1,30 +1,32 @@
 # Reference Stokes element matrices, make_semstokes and the sparse pressure mass/stiffness.
 """
-    make_semstokes(qt, p; geom=CartesianBox(qt))
+    make_semstokes(qt, p; geom=CartesianBox(qt), pressure=:continuous)
 
-Velocity Q_p and pressure Q_{p-1} spaces on the same tree and geometry.  The
-box default keeps every historical call site bitwise unchanged; a mapped
-geometry (validation geometry or, later, the annulus) is passed explicitly and
-stored on both `SemQuad`s (GEOM_DESIGN §2.5).
+Velocity `Q_p` and pressure spaces on the same tree and geometry:
 
-`p` is the **velocity** degree and must be `>= 2` (Taylor-Hood `Q_p`/`Q_{p-1}`;
-`Q_1`/`Q_0` is not stable).  Before the batch-P0 F7 guard, `p = 1` reached the
-internal pressure-space builder at `p - 1 = 0` and failed there with the
-self-contradictory message "p must be >= 1"; the guard below refuses it first
-with the requirement that actually applies.
+* `pressure = :continuous` (default): Taylor–Hood `Q_p / Q_{p-1}` (`sp::SemQuad`),
+  bit-identical to all historical call sites;
+* `pressure = :discontinuous`: locally conservative `Q_p / P_{-(p-1)}`
+  (`sp::SemDGP`, physical centered/scaled Legendre basis, Arnold–Boffi–Falk 2002),
+  enforcing `int_K div(u_h) dV = 0` to machine precision on every leaf `K`.
+
+`p` is the **velocity** degree and must be `>= 2`.
 """
 function make_semstokes(qt::Quadtree, p::Int;
-                        geom::AbstractGeometry=CartesianBox(qt))
+                        geom::AbstractGeometry=CartesianBox(qt),
+                        pressure::Symbol=:continuous)
     p >= 2 ||
         throw(ArgumentError("make_semstokes requires p >= 2 (got p=$p): the " *
-            "velocity space is Q_p and the pressure space is Q_{p-1} " *
-            "(Taylor-Hood), so p = 1 would build the unstable Q_1/Q_0 pair.  " *
-            "Use p = 2 (Q_2/Q_1) or higher."))
-    # The pressure space is Q_{p-1}; at the production p = 2 that is Q_1, which
-    # only the internal builder constructs (the public `make_semquad` requires
-    # the p >= 2 velocity/temperature degree, AUDIT_VV F7).
-    return SemStokes(p, p - 1, make_semquad(qt, p; geom=geom),
-                     _make_semquad_space(qt, p - 1; geom=geom))
+            "velocity space is Q_p and the pressure space is Q_{p-1} or P_{-(p-1)}, " *
+            "so p = 1 would build an unstable pair.  Use p = 2 or higher."))
+    pressure in (:continuous, :discontinuous) ||
+        throw(ArgumentError("make_semstokes: pressure must be :continuous or " *
+                            ":discontinuous (got :$pressure)"))
+    su = make_semquad(qt, p; geom=geom)
+    sp = pressure === :continuous ?
+         _make_semquad_space(qt, p - 1; geom=geom) :
+         make_semdgp(qt, p - 1; geom=geom)
+    return SemStokes(p, p - 1, su, sp)
 end
 
 """Reference element matrices for Q_p velocity / Q_q pressure (constant eta)."""

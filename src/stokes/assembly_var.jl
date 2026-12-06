@@ -130,7 +130,7 @@ end
 
 # Assemble leaves `lo:hi` into `buf` (the buffers are per block, so this is
 # safe to run concurrently on disjoint leaf ranges).
-function _semquad_assemble_block!(buf::SemQuadAsmBuf, cfg::SemQuadAsmCfg,
+@noinline function _semquad_assemble_block!(buf::SemQuadAsmBuf, cfg::SemQuadAsmCfg,
                                   su::SemQuad, sp::SemQuad,
                                   leaves::Vector{NTuple{3,Int}}, lo::Int, hi::Int,
                                   eta_fun::Function, fx::Function, fz::Function,
@@ -417,6 +417,228 @@ function _semquad_assemble_block!(buf::SemQuadAsmBuf, cfg::SemQuadAsmCfg,
     return buf
 end
 
+# Box + SemDGP (`Q_p / P_{-(p-1)}`) leaf assembly block: keeps the historical
+# `sp::SemQuad` method above character-for-character verbatim while using the
+# physical-space centered/scaled Legendre basis `P_a(X) P_b(Y)` for `Bloc`/`Kp`.
+@noinline function _semquad_assemble_block!(buf::SemQuadAsmBuf, cfg::SemQuadAsmCfg,
+                                  su::SemQuad, sp::SemDGP,
+                                  leaves::Vector{NTuple{3,Int}}, lo::Int, hi::Int,
+                                  eta_fun::Function, fx::Function, fz::Function,
+                                  fd::FEData, pleaves::Set{NTuple{3,Int}})
+    hi < lo && return buf
+    n = su.p + 1
+    q = sp.p
+    nv = n * n
+    npq = sp.nloc
+    nu = su.N
+    a2 = cfg.a2
+    deviatoric = cfg.deviatoric
+    mf_path = cfg.mf_path
+    geo_u = cfg.geo_u
+    geo_coef = cfg.geo_coef
+    geo_spd_safety = cfg.geo_spd_safety
+    dp_u = cfg.dp_u
+    dp_pfield = cfg.dp_pfield
+    dp_coef = cfg.dp_coef
+    elastic = cfg.elastic
+    IK = buf.IK; JK = buf.JK; VK = buf.VK
+    IB = buf.IB; JB = buf.JB; VB = buf.VB
+    IG = buf.IG; JG = buf.JG; VG = buf.VG
+    IP = buf.IP; JP = buf.JP; VP = buf.VP
+    fv = buf.fv
+    scr = buf.scr
+    phi = scr.phi; gx = scr.gx; gz = scr.gz
+    Kloc = scr.Kloc; Kgloc = scr.Kgloc; Bloc = scr.Bloc; floc = scr.floc
+    Kploc = scr.Kploc
+    pvals = Vector{Float64}(undef, npq)
+    for it in lo:hi
+        lf = leaves[it]
+        hx = leaf_hx(su, lf[1]); hy = leaf_hy(su, lf[1])
+        x0 = lf[2] * hx; y0 = lf[3] * hy
+        uids = su.elem[lf]
+        pids = sp.elem[lf]
+        li_p = sp.leaf_index[lf]
+        xc, yc = sp.centers[li_p]
+        sx, sy = sp.scales[li_p]
+        inv_sx = 1.0 / sx; inv_sy = 1.0 / sy
+        fill!(Kloc, 0.0); fill!(Kgloc, 0.0); fill!(Bloc, 0.0); fill!(floc, 0.0)
+        dp_u === nothing || fill!(Kploc, 0.0)
+        for qy in 1:fd.nq, qx in 1:fd.nq
+            x = x0 + 0.5 * (fd.gl_x[qx] + 1.0) * hx
+            y = y0 + 0.5 * (fd.gl_x[qy] + 1.0) * hy
+            w = 0.25 * hx * hy * fd.gl_w[qx] * fd.gl_w[qy]
+            etaq = 0.0
+            if !mf_path
+                etaq = eta_fun(x, y)
+                _require_eta!(etaq, x, y)
+            end
+            for j in 1:n, i in 1:n
+                k = (j - 1) * n + i
+                phi[k] = fd.phi_v[i, qx] * fd.phi_v[j, qy]
+                gx[k] = fd.dphi_v[i, qx] * fd.phi_v[j, qy] * (2.0 / hx)
+                gz[k] = fd.phi_v[i, qx] * fd.dphi_v[j, qy] * (2.0 / hy)
+            end
+            fxv = fx(x, y)
+            fzv = fz(x, y)
+            _require_load!(fxv, "the Stokes body force fx(x, y)", x, y)
+            _require_load!(fzv, "the Stokes body force fz(x, y)", x, y)
+            for k in 1:nv
+                floc[k] += w * fxv * phi[k]
+                floc[nv + k] += w * fzv * phi[k]
+            end
+            if elastic !== nothing
+                txx_q = 0.0; tyy_q = 0.0; txy_q = 0.0
+                @inbounds for k in 1:nv
+                    p_k = phi[k]
+                    txx_q += elastic[1][uids[k]] * p_k
+                    tyy_q += elastic[2][uids[k]] * p_k
+                    txy_q += elastic[3][uids[k]] * p_k
+                end
+                @inbounds for k in 1:nv
+                    floc[k] -= w * (txx_q * gx[k] + txy_q * gz[k])
+                    floc[nv + k] -= w * (tyy_q * gz[k] + txy_q * gx[k])
+                end
+            end
+            if !mf_path
+                if deviatoric
+                    for l in 1:nv
+                        xl = gx[l]; zl = gz[l]
+                        @simd for k in 1:nv
+                            Kloc[k, l] += etaq * (a2 * gx[k] * xl + gz[k] * zl) * w
+                            Kloc[k, nv + l] += etaq * (gz[k] * xl - (2.0 / 3.0) * gx[k] * zl) * w
+                            Kloc[nv + k, l] += etaq * (gx[k] * zl - (2.0 / 3.0) * gz[k] * xl) * w
+                            Kloc[nv + k, nv + l] += etaq * (a2 * gz[k] * zl + gx[k] * xl) * w
+                        end
+                    end
+                else
+                    for l in 1:nv
+                        xl = gx[l]; zl = gz[l]
+                        @simd for k in 1:nv
+                            Kloc[k, l] += etaq * (a2 * gx[k] * xl + gz[k] * zl) * w
+                            Kloc[k, nv + l] += etaq * (gz[k] * xl) * w
+                            Kloc[nv + k, l] += etaq * (gx[k] * zl) * w
+                            Kloc[nv + k, nv + l] += etaq * (a2 * gz[k] * zl + gx[k] * xl) * w
+                        end
+                    end
+                end
+            end
+            if geo_u !== nothing
+                duxdx = 0.0; duxdy = 0.0; duzdx = 0.0; duzdy = 0.0
+                for k in 1:nv
+                    duxdx += geo_u[uids[k]] * gx[k]
+                    duxdy += geo_u[uids[k]] * gz[k]
+                    duzdx += geo_u[nu + uids[k]] * gx[k]
+                    duzdy += geo_u[nu + uids[k]] * gz[k]
+                end
+                exd = duxdx; ezd = duzdy
+                exz = 0.5 * (duxdy + duzdx)
+                edot = sqrt(max(0.5 * (exd * exd + ezd * ezd + 2.0 * exz * exz), 0.0))
+                deta_q = edot > 0.0 ? geo_coef(x, y, edot) : 0.0
+                if deviatoric
+                    tr3 = (exd + ezd) * (1.0 / 3.0)
+                    dxd = exd - tr3; dzd = ezd - tr3
+                else
+                    dxd = exd; dzd = ezd
+                end
+                d_a = (geo_spd_safety > 0.0 && deta_q != 0.0) ?
+                      spd_factor(etaq, deta_q, edot, exd, ezd, exz, dxd, dzd, exz;
+                                 safety=geo_spd_safety) : 1.0
+                gc = edot > 0.0 ? d_a * deta_q / edot : 0.0
+                if gc != 0.0
+                    for k in 1:nv
+                        Tux_k = dxd * gx[k] + exz * gz[k]
+                        Tuz_k = dzd * gz[k] + exz * gx[k]
+                        for l in 1:nv
+                            Dux_l = exd * gx[l] + exz * gz[l]
+                            Duz_l = ezd * gz[l] + exz * gx[l]
+                            Kgloc[k, l] += gc * Tux_k * Dux_l * w
+                            Kgloc[k, nv + l] += gc * Tux_k * Duz_l * w
+                            Kgloc[nv + k, l] += gc * Tuz_k * Dux_l * w
+                            Kgloc[nv + k, nv + l] += gc * Tuz_k * Duz_l * w
+                        end
+                    end
+                end
+            end
+            _dgp_basis!(pvals, q, (x - xc) * inv_sx, (y - yc) * inv_sy)
+            if dp_u !== nothing
+                duxdx = 0.0; duxdy = 0.0; duzdx = 0.0; duzdy = 0.0
+                for k in 1:nv
+                    duxdx += dp_u[uids[k]] * gx[k]
+                    duxdy += dp_u[uids[k]] * gz[k]
+                    duzdx += dp_u[nu + uids[k]] * gx[k]
+                    duzdy += dp_u[nu + uids[k]] * gz[k]
+                end
+                dp_exd = duxdx; dp_ezd = duzdy
+                dp_exz = 0.5 * (duxdy + duzdx)
+                dp_edot = sqrt(max(0.5 * (dp_exd * dp_exd + dp_ezd * dp_ezd + 2.0 * dp_exz * dp_exz), 0.0))
+                dp_p = 0.0
+                @inbounds for lp in 1:npq
+                    dp_p += dp_pfield[pids[lp]] * pvals[lp]
+                end
+                dp_c = dp_coef(x, y, dp_edot, dp_p)
+                if dp_c != 0.0
+                    if deviatoric
+                        tr3 = (dp_exd + dp_ezd) * (1.0 / 3.0)
+                        dp_dxd = dp_exd - tr3; dp_dzd = dp_ezd - tr3
+                    else
+                        dp_dxd = dp_exd; dp_dzd = dp_ezd
+                    end
+                    for lp in 1:npq
+                        psp = pvals[lp]
+                        for k in 1:nv
+                            Kploc[k, lp] += 2.0 * dp_c * psp * (dp_dxd * gx[k] + dp_exz * gz[k]) * w
+                            Kploc[nv + k, lp] += 2.0 * dp_c * psp * (dp_dzd * gz[k] + dp_exz * gx[k]) * w
+                        end
+                    end
+                end
+            end
+            @inbounds for l in 1:npq
+                ps = pvals[l]
+                for k in 1:nv
+                    Bloc[l, k] += ps * gx[k] * w
+                    Bloc[l, nv + k] += ps * gz[k] * w
+                end
+            end
+        end
+        for k in 1:nv
+            g = uids[k]
+            fv[g] += floc[k]
+            fv[nu + g] += floc[nv + k]
+            mf_path && continue
+            for l in 1:nv
+                gl = uids[l]
+                push!(IK, g); push!(JK, gl); push!(VK, Kloc[k, l])
+                push!(IK, nu + g); push!(JK, nu + gl); push!(VK, Kloc[nv + k, nv + l])
+                push!(IK, g); push!(JK, nu + gl); push!(VK, Kloc[k, nv + l])
+                push!(IK, nu + g); push!(JK, gl); push!(VK, Kloc[nv + k, l])
+                if geo_u !== nothing
+                    push!(IG, g); push!(JG, gl); push!(VG, Kgloc[k, l])
+                    push!(IG, nu + g); push!(JG, nu + gl); push!(VG, Kgloc[nv + k, nv + l])
+                    push!(IG, g); push!(JG, nu + gl); push!(VG, Kgloc[k, nv + l])
+                    push!(IG, nu + g); push!(JG, gl); push!(VG, Kgloc[nv + k, l])
+                end
+            end
+        end
+        for l in 1:npq
+            pg = pids[l]
+            for k in 1:nv
+                push!(IB, pg); push!(JB, uids[k]); push!(VB, Bloc[l, k])
+                push!(IB, pg); push!(JB, nu + uids[k]); push!(VB, Bloc[l, nv + k])
+            end
+        end
+        if dp_u !== nothing
+            for l in 1:npq
+                pg = pids[l]
+                for k in 1:nv
+                    push!(IP, uids[k]); push!(JP, pg); push!(VP, Kploc[k, l])
+                    push!(IP, nu + uids[k]); push!(JP, pg); push!(VP, Kploc[nv + k, l])
+                end
+            end
+        end
+    end
+    return buf
+end
+
 # ---------------------------------------------------------------------------
 # Cut 2: the **mapped** leaf kernel.
 #
@@ -446,20 +668,23 @@ end
 # density-multiplier finite differences) are **refused** for a mapped geometry in
 # `_solve_semquad_stokes_var_core`; they stay box-only until a cut gates them.
 # ---------------------------------------------------------------------------
-function _semquad_assemble_block_mapped!(buf::SemQuadAsmBuf, cfg::SemQuadAsmCfg,
+@noinline function _semquad_assemble_block_mapped!(buf::SemQuadAsmBuf, cfg::SemQuadAsmCfg,
                                          metrics::Vector{MappedLeafMetric},
-                                         su::SemQuad, sp::SemQuad,
+                                         su::SemQuad, sp::Union{SemQuad,SemDGP},
                                          leaves::Vector{NTuple{3,Int}},
                                          lo::Int, hi::Int,
                                          eta_fun::Function, fx::Function,
-                                         fz::Function, fd::FEData)
+                                         fz::Function, fd::FEData;
+                                         is_axisym::Bool=false)
     hi < lo && return buf
     n = su.p + 1
     q = sp.p
     nv = n * n
-    npq = (q + 1)^2
+    is_dgp = sp isa SemDGP
+    npq = _pressure_nloc(sp)
     nu = su.N
     a2 = cfg.a2
+    c2 = 2.0 / 3.0
     deviatoric = cfg.deviatoric
     mf_path = cfg.mf_path
     elastic = cfg.elastic
@@ -478,11 +703,20 @@ function _semquad_assemble_block_mapped!(buf::SemQuadAsmBuf, cfg::SemQuadAsmCfg,
     phi = scr.phi; gx = scr.gx; gz = scr.gz
     Kloc = scr.Kloc; Bloc = scr.Bloc; floc = scr.floc
     Kgloc = scr.Kgloc; Kploc = scr.Kploc
+    phir = is_axisym ? Vector{Float64}(undef, nv) : Float64[]
+    pvals = is_dgp ? Vector{Float64}(undef, npq) : Float64[]
     for it in lo:hi
         lf = leaves[it]
         lm = metrics[it]
         uids = su.elem[lf]
         pids = sp.elem[lf]
+        xc = 0.0; yc = 0.0; inv_sx = 1.0; inv_sy = 1.0
+        if is_dgp
+            li_p = (sp::SemDGP).leaf_index[lf]
+            xc, yc = (sp::SemDGP).centers[li_p]
+            sx, sy = (sp::SemDGP).scales[li_p]
+            inv_sx = 1.0 / sx; inv_sy = 1.0 / sy
+        end
         fill!(Kloc, 0.0); fill!(Bloc, 0.0); fill!(floc, 0.0)
         geo_u === nothing || fill!(Kgloc, 0.0)
         dp_u === nothing || fill!(Kploc, 0.0)
@@ -492,31 +726,23 @@ function _semquad_assemble_block_mapped!(buf::SemQuadAsmBuf, cfg::SemQuadAsmCfg,
             etaq = 0.0
             if !mf_path
                 etaq = eta_fun(x, y)
-                # F5/F6 guard: a NaN/Inf or non-positive viscosity is refused
-                # here (cold throw path, one branch per quadrature point) instead
-                # of silently producing NaN stiffness entries or a wrong field.
                 _require_eta!(etaq, x, y)
             end
+            invR = is_axisym ? (1.0 / x) : 0.0
             for j in 1:n, i in 1:n
                 k = (j - 1) * n + i
                 phi[k] = fd.phi_v[i, qx] * fd.phi_v[j, qy]
                 gx[k], gz[k] = basis_grad(lm, fd, qx, qy, i, j)
+                is_axisym && (phir[k] = phi[k] * invR)
             end
             fxv = fx(x, y)
             fzv = fz(x, y)
-            # F5 guard: the assembled body-force load must be finite; name the
-            # closure and the point instead of letting NaN reach `fv`.  The
-            # coordinates are passed as numbers: an interpolated message string
-            # would allocate per quadrature point (measured +3 MB per solve).
             _require_load!(fxv, "the Stokes body force fx(x, y)", x, y)
             _require_load!(fzv, "the Stokes body force fz(x, y)", x, y)
             for k in 1:nv
                 floc[k] += w * fxv * phi[k]
                 floc[nv + k] += w * fzv * phi[k]
             end
-            # Mapped 2b elastic force load `-int (a tau^n) : eps(v) dV` in
-            # physical Cartesian coordinates (identical weak form to the box
-            # kernel; works identically on direct and matrix-free MG paths).
             if elastic !== nothing
                 txx_q = 0.0; tyy_q = 0.0; txy_q = 0.0
                 @inbounds for k in 1:nv
@@ -526,13 +752,47 @@ function _semquad_assemble_block_mapped!(buf::SemQuadAsmBuf, cfg::SemQuadAsmCfg,
                     tyy_q += elastic[2][gk] * p_k
                     txy_q += elastic[3][gk] * p_k
                 end
-                @inbounds for k in 1:nv
-                    floc[k] -= w * (txx_q * gx[k] + txy_q * gz[k])
-                    floc[nv + k] -= w * (tyy_q * gz[k] + txy_q * gx[k])
+                if is_axisym
+                    # Deviatoric hoop stress tau_phiphi = -(tau_RR + tau_zz)
+                    tpp_q = -(txx_q + tyy_q)
+                    @inbounds for k in 1:nv
+                        floc[k] -= w * (txx_q * gx[k] + txy_q * gz[k] + tpp_q * phir[k])
+                        floc[nv + k] -= w * (tyy_q * gz[k] + txy_q * gx[k])
+                    end
+                else
+                    @inbounds for k in 1:nv
+                        floc[k] -= w * (txx_q * gx[k] + txy_q * gz[k])
+                        floc[nv + k] -= w * (tyy_q * gz[k] + txy_q * gx[k])
+                    end
                 end
             end
             if !mf_path
-                if deviatoric
+                if is_axisym
+                    if deviatoric
+                        for l in 1:nv
+                            xl = gx[l]; zl = gz[l]; pl = phir[l]
+                            @simd for k in 1:nv
+                                xk = gx[k]; zk = gz[k]; pk = phir[k]
+                                Kloc[k, l] += etaq * (a2 * xk * xl + zk * zl +
+                                                      a2 * pk * pl - c2 * (xk * pl + pk * xl)) * w
+                                Kloc[k, nv + l] += etaq * (zk * xl - c2 * (xk + pk) * zl) * w
+                                Kloc[nv + k, l] += etaq * (xk * zl - c2 * zk * (xl + pl)) * w
+                                Kloc[nv + k, nv + l] += etaq * (a2 * zk * zl + xk * xl) * w
+                            end
+                        end
+                    else
+                        for l in 1:nv
+                            xl = gx[l]; zl = gz[l]; pl = phir[l]
+                            @simd for k in 1:nv
+                                Kloc[k, l] += etaq * (a2 * gx[k] * xl + gz[k] * zl +
+                                                      2.0 * phir[k] * pl) * w
+                                Kloc[k, nv + l] += etaq * (gz[k] * xl) * w
+                                Kloc[nv + k, l] += etaq * (gx[k] * zl) * w
+                                Kloc[nv + k, nv + l] += etaq * (a2 * gz[k] * zl + gx[k] * xl) * w
+                            end
+                        end
+                    end
+                elseif deviatoric
                     for l in 1:nv
                         xl = gx[l]; zl = gz[l]
                         @simd for k in 1:nv
@@ -557,28 +817,37 @@ function _semquad_assemble_block_mapped!(buf::SemQuadAsmBuf, cfg::SemQuadAsmCfg,
                 end
             end
             if geo_u !== nothing
-                duxdx = 0.0; duxdy = 0.0; duzdx = 0.0; duzdy = 0.0
+                duxdx = 0.0; duxdy = 0.0; duzdx = 0.0; duzdy = 0.0; ux_q = 0.0
                 for k in 1:nv
-                    duxdx += geo_u[uids[k]] * gx[k]
-                    duxdy += geo_u[uids[k]] * gz[k]
-                    duzdx += geo_u[nu + uids[k]] * gx[k]
-                    duzdy += geo_u[nu + uids[k]] * gz[k]
+                    uxk = geo_u[uids[k]]
+                    uzk = geo_u[nu + uids[k]]
+                    duxdx += uxk * gx[k]
+                    duxdy += uxk * gz[k]
+                    duzdx += uzk * gx[k]
+                    duzdy += uzk * gz[k]
+                    is_axisym && (ux_q += uxk * phi[k])
                 end
                 exd = duxdx; ezd = duzdy
                 exz = 0.5 * (duxdy + duzdx)
-                edot = sqrt(max(0.5 * (exd * exd + ezd * ezd +
+                ephi = is_axisym ? (ux_q * invR) : 0.0
+                edot = sqrt(max(0.5 * (exd * exd + ezd * ezd + ephi * ephi +
                                        2.0 * exz * exz), 0.0))
                 deta_q = edot > 0.0 ? geo_coef(x, y, edot) : 0.0
                 if deviatoric
-                    tr3 = (exd + ezd) * (1.0 / 3.0)
+                    tr3 = (exd + ezd + ephi) * (1.0 / 3.0)
                     dxd = exd - tr3
                     dzd = ezd - tr3
+                    dphi_d = is_axisym ? (ephi - tr3) : 0.0
                 else
                     dxd = exd
                     dzd = ezd
+                    dphi_d = ephi
                 end
                 if geo_spd_safety > 0.0 && deta_q != 0.0
-                    d_a = spd_factor(etaq, deta_q, edot, exd, ezd, exz,
+                    d_a = is_axisym ?
+                          _spd_factor_3d(etaq, deta_q, edot, exd, ezd, ephi, exz,
+                                         dxd, dzd, dphi_d, exz; safety=geo_spd_safety) :
+                          spd_factor(etaq, deta_q, edot, exd, ezd, exz,
                                      dxd, dzd, exz; safety=geo_spd_safety)
                 else
                     d_a = 1.0
@@ -586,10 +855,10 @@ function _semquad_assemble_block_mapped!(buf::SemQuadAsmBuf, cfg::SemQuadAsmCfg,
                 gc = edot > 0.0 ? d_a * deta_q / edot : 0.0
                 if gc != 0.0
                     for k in 1:nv
-                        Tux_k = dxd * gx[k] + exz * gz[k]
+                        Tux_k = dxd * gx[k] + exz * gz[k] + (is_axisym ? dphi_d * phir[k] : 0.0)
                         Tuz_k = dzd * gz[k] + exz * gx[k]
                         for l in 1:nv
-                            Dux_l = exd * gx[l] + exz * gz[l]
+                            Dux_l = exd * gx[l] + exz * gz[l] + (is_axisym ? ephi * phir[l] : 0.0)
                             Duz_l = ezd * gz[l] + exz * gx[l]
                             Kgloc[k, l] += gc * Tux_k * Dux_l * w
                             Kgloc[k, nv + l] += gc * Tux_k * Duz_l * w
@@ -599,51 +868,109 @@ function _semquad_assemble_block_mapped!(buf::SemQuadAsmBuf, cfg::SemQuadAsmCfg,
                     end
                 end
             end
+            is_dgp && _dgp_basis!(pvals, q, (x - xc) * inv_sx, (y - yc) * inv_sy)
             if dp_u !== nothing
-                duxdx = 0.0; duxdy = 0.0; duzdx = 0.0; duzdy = 0.0
+                duxdx = 0.0; duxdy = 0.0; duzdx = 0.0; duzdy = 0.0; ux_q = 0.0
                 for k in 1:nv
-                    duxdx += dp_u[uids[k]] * gx[k]
-                    duxdy += dp_u[uids[k]] * gz[k]
-                    duzdx += dp_u[nu + uids[k]] * gx[k]
-                    duzdy += dp_u[nu + uids[k]] * gz[k]
+                    uxk = dp_u[uids[k]]
+                    uzk = dp_u[nu + uids[k]]
+                    duxdx += uxk * gx[k]
+                    duxdy += uxk * gz[k]
+                    duzdx += uzk * gx[k]
+                    duzdy += uzk * gz[k]
+                    is_axisym && (ux_q += uxk * phi[k])
                 end
                 dp_exd = duxdx; dp_ezd = duzdy
                 dp_exz = 0.5 * (duxdy + duzdx)
+                dp_ephi = is_axisym ? (ux_q * invR) : 0.0
                 dp_edot = sqrt(max(0.5 * (dp_exd * dp_exd + dp_ezd * dp_ezd +
-                                          2.0 * dp_exz * dp_exz), 0.0))
+                                          dp_ephi * dp_ephi + 2.0 * dp_exz * dp_exz), 0.0))
                 dp_p = 0.0
-                for b in 1:(q + 1), a in 1:(q + 1)
-                    dp_p += dp_pfield[pids[(b - 1) * (q + 1) + a]] *
-                            fd.phi_p[a, qx] * fd.phi_p[b, qy]
+                if is_dgp
+                    @inbounds for lp in 1:npq
+                        dp_p += dp_pfield[pids[lp]] * pvals[lp]
+                    end
+                else
+                    for b in 1:(q + 1), a in 1:(q + 1)
+                        dp_p += dp_pfield[pids[(b - 1) * (q + 1) + a]] *
+                                fd.phi_p[a, qx] * fd.phi_p[b, qy]
+                    end
                 end
                 dp_c = dp_coef(x, y, dp_edot, dp_p)
                 if dp_c != 0.0
                     if deviatoric
-                        tr3 = (dp_exd + dp_ezd) * (1.0 / 3.0)
+                        tr3 = (dp_exd + dp_ezd + dp_ephi) * (1.0 / 3.0)
                         dp_dxd = dp_exd - tr3
                         dp_dzd = dp_ezd - tr3
+                        dp_dphi = is_axisym ? (dp_ephi - tr3) : 0.0
                     else
                         dp_dxd = dp_exd
                         dp_dzd = dp_ezd
+                        dp_dphi = dp_ephi
                     end
-                    for b in 1:(q + 1), a in 1:(q + 1)
-                        lp = (b - 1) * (q + 1) + a
-                        psp = fd.phi_p[a, qx] * fd.phi_p[b, qy]
-                        for k in 1:nv
-                            Kploc[k, lp] += 2.0 * dp_c * psp *
-                                            (dp_dxd * gx[k] + dp_exz * gz[k]) * w
-                            Kploc[nv + k, lp] += 2.0 * dp_c * psp *
-                                                 (dp_dzd * gz[k] + dp_exz * gx[k]) * w
+                    if is_dgp
+                        for lp in 1:npq
+                            psp = pvals[lp]
+                            for k in 1:nv
+                                Kploc[k, lp] += 2.0 * dp_c * psp *
+                                                (dp_dxd * gx[k] + dp_exz * gz[k] +
+                                                 (is_axisym ? dp_dphi * phir[k] : 0.0)) * w
+                                Kploc[nv + k, lp] += 2.0 * dp_c * psp *
+                                                     (dp_dzd * gz[k] + dp_exz * gx[k]) * w
+                            end
+                        end
+                    else
+                        for b in 1:(q + 1), a in 1:(q + 1)
+                            lp = (b - 1) * (q + 1) + a
+                            psp = fd.phi_p[a, qx] * fd.phi_p[b, qy]
+                            for k in 1:nv
+                                Kploc[k, lp] += 2.0 * dp_c * psp *
+                                                (dp_dxd * gx[k] + dp_exz * gz[k] +
+                                                 (is_axisym ? dp_dphi * phir[k] : 0.0)) * w
+                                Kploc[nv + k, lp] += 2.0 * dp_c * psp *
+                                                     (dp_dzd * gz[k] + dp_exz * gx[k]) * w
+                            end
                         end
                     end
                 end
             end
-            for b in 1:(q + 1), a in 1:(q + 1)
-                l = (b - 1) * (q + 1) + a
-                ps = fd.phi_p[a, qx] * fd.phi_p[b, qy]
-                for k in 1:nv
-                    Bloc[l, k] += ps * gx[k] * w
-                    Bloc[l, nv + k] += ps * gz[k] * w
+            if is_dgp
+                if is_axisym
+                    @inbounds for l in 1:npq
+                        ps = pvals[l]
+                        for k in 1:nv
+                            Bloc[l, k] += ps * (gx[k] + phir[k]) * w
+                            Bloc[l, nv + k] += ps * gz[k] * w
+                        end
+                    end
+                else
+                    @inbounds for l in 1:npq
+                        ps = pvals[l]
+                        for k in 1:nv
+                            Bloc[l, k] += ps * gx[k] * w
+                            Bloc[l, nv + k] += ps * gz[k] * w
+                        end
+                    end
+                end
+            else
+                if is_axisym
+                    for b in 1:(q + 1), a in 1:(q + 1)
+                        l = (b - 1) * (q + 1) + a
+                        ps = fd.phi_p[a, qx] * fd.phi_p[b, qy]
+                        for k in 1:nv
+                            Bloc[l, k] += ps * (gx[k] + phir[k]) * w
+                            Bloc[l, nv + k] += ps * gz[k] * w
+                        end
+                    end
+                else
+                    for b in 1:(q + 1), a in 1:(q + 1)
+                        l = (b - 1) * (q + 1) + a
+                        ps = fd.phi_p[a, qx] * fd.phi_p[b, qy]
+                        for k in 1:nv
+                            Bloc[l, k] += ps * gx[k] * w
+                            Bloc[l, nv + k] += ps * gz[k] * w
+                        end
+                    end
                 end
             end
         end
@@ -712,8 +1039,8 @@ entry, no `sq.geom` read inside a kernel loop).  The box method is the
 historical body, character for character; the mapped method precomputes the
 leaf metrics and runs `_semquad_assemble_block_mapped!`.
 """
-function _semquad_assemble_blocks(nt::Int, cfg::SemQuadAsmCfg,
-                                  su::SemQuad, sp::SemQuad,
+@noinline function _semquad_assemble_blocks(nt::Int, cfg::SemQuadAsmCfg,
+                                  su::SemQuad, sp::Union{SemQuad,SemDGP},
                                   eta_fun::Function, fx::Function, fz::Function,
                                   fd::FEData, pleaves::Set{NTuple{3,Int}})
     return _semquad_assemble_blocks(su.geom, nt, cfg, su, sp, eta_fun, fx, fz,
@@ -722,14 +1049,14 @@ end
 
 # Historical box body, verbatim (`su.geom` is a CartesianBox; the geometry
 # argument is not read by any arithmetic in this method).
-function _semquad_assemble_blocks(::CartesianBox, nt::Int, cfg::SemQuadAsmCfg,
-                                  su::SemQuad, sp::SemQuad,
+@noinline function _semquad_assemble_blocks(::CartesianBox, nt::Int, cfg::SemQuadAsmCfg,
+                                  su::SemQuad, sp::Union{SemQuad,SemDGP},
                                   eta_fun::Function, fx::Function, fz::Function,
                                   fd::FEData, pleaves::Set{NTuple{3,Int}})
     nleaf = length(su.leaves)
     n = su.p + 1
     nv = n * n
-    npq = (sp.p + 1)^2
+    npq = _pressure_nloc(sp)
     Nu2 = 2 * su.N
     has_K = !cfg.mf_path
     has_geo = cfg.geo_u !== nothing
@@ -790,24 +1117,20 @@ end
 # in the quadrature loops.  `Kgeo`/`Kp`/`elastic` are box-only in cut 2 and are
 # refused before the assembly (see `_solve_semquad_stokes_var_core`), so the
 # buffers for them are not created here.
-function _semquad_assemble_blocks(g::AbstractGeometry, nt::Int,
+@noinline function _semquad_assemble_blocks(g::AbstractGeometry, nt::Int,
                                   cfg::SemQuadAsmCfg,
-                                  su::SemQuad, sp::SemQuad,
+                                  su::SemQuad, sp::Union{SemQuad,SemDGP},
                                   eta_fun::Function, fx::Function, fz::Function,
                                   fd::FEData, pleaves::Set{NTuple{3,Int}})
     nleaf = length(su.leaves)
     n = su.p + 1
     nv = n * n
-    npq = (sp.p + 1)^2
+    npq = _pressure_nloc(sp)
     Nu2 = 2 * su.N
     has_K = !cfg.mf_path
     has_geo = cfg.geo_u !== nothing
     has_dp = cfg.dp_u !== nothing
-    # Cut 5: the cached metric table is already in the space's canonical sorted
-    # leaf order, so the assembly reads it directly instead of building one
-    # `MappedLeafMetric` per leaf per call (cut 2/cut 3 allocated +1.9 MB per
-    # assembly at 1024 leaves).  The fallback keeps a non-canonical leaf order
-    # correct.
+    is_axisym = g isa AxisymmetricShell
     table = _geom_cache(g, su, fd)
     lmvec = table.lm
     lmvec === nothing && (lmvec = _ensure_leaf_metrics!(table))
@@ -820,7 +1143,8 @@ function _semquad_assemble_blocks(g::AbstractGeometry, nt::Int,
         buf = _semquad_asm_buf(nleaf, nv, npq, Nu2; has_K=has_K,
                                has_geo=has_geo, has_dp=has_dp)
         _semquad_assemble_block_mapped!(buf, cfg, metrics, su, sp, su.leaves,
-                                        1, nleaf, eta_fun, fx, fz, fd)
+                                        1, nleaf, eta_fun, fx, fz, fd;
+                                        is_axisym=is_axisym)
         return (IK=buf.IK, JK=buf.JK, VK=buf.VK,
                 IB=buf.IB, JB=buf.JB, VB=buf.VB,
                 IG=buf.IG, JG=buf.JG, VG=buf.VG,
@@ -844,7 +1168,8 @@ function _semquad_assemble_blocks(g::AbstractGeometry, nt::Int,
     Threads.@threads for t in 1:nt
         _with_ctx_if_custom(ctx) do
             _semquad_assemble_block_mapped!(bufs[t], cfg, metrics, su, sp, su.leaves,
-                                            los[t], his[t], eta_fun, fx, fz, fd)
+                                            los[t], his[t], eta_fun, fx, fz, fd;
+                                            is_axisym=is_axisym)
         end
     end
     fv = zeros(Float64, Nu2)

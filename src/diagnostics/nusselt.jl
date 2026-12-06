@@ -288,7 +288,7 @@ end
 # single-gradient convention (it is the mapped twin of the box body and is used
 # only by the box-in-height validation geometries), so the annulus dispatches to
 # this method.
-function _semquad_nu_walls_mapped(g::PolarAnnulus, sq::SemQuad,
+function _semquad_nu_walls_mapped(g::Union{PolarAnnulus,AxisymmetricShell}, sq::SemQuad,
                                   qt::Quadtree, theta::Vector{Float64},
                                   pr::Params)
     sideb, sidet = nu_wall_sides(g)

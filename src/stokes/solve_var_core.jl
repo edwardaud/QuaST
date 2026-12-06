@@ -255,6 +255,12 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
     mg_pressure_precond in (:auto, :bfbt, :mass, :scaled_mass, :pcd, :lsc) ||
         throw(ArgumentError("mg_pressure_precond must be :auto, :bfbt, :mass, " *
                             ":scaled_mass, :pcd or :lsc"))
+    if ss.sp isa SemDGP && (mg_pressure_mode === :stiffness || mg_pressure_precond === :pcd)
+        throw(ArgumentError("SemDGP discontinuous pressure (P_{-(p-1)}) does not support " *
+                            "mg_pressure_mode=:stiffness or mg_pressure_precond=:pcd " *
+                            "(no conforming H^1 pressure stiffness matrix); use " *
+                            ":auto, :mass, :scaled_mass, :bfbt, or :lsc."))
+    end
     mg_pressure_eta_tol > 0.0 ||
         throw(ArgumentError("mg_pressure_eta_tol must be > 0 (Inf = never " *
                             "rebuild on eta drift; a tree change still rebuilds)"))
@@ -432,7 +438,7 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
     fd = make_fedata(p, q)
     n = p + 1
     nv = n * n
-    npq = (q + 1)^2
+    npq = _pressure_nloc(sp)
     # S3 stage C: `linear=:mg, mg_operator=:matrixfree` never needs the sparse
     # velocity operator.  The right-hand side and the outer FGMRES operator are
     # built from the leaf-local apply (`semquad_apply_K!` / `_apply_Kred!`), so
@@ -753,8 +759,8 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
         # sampled viscosity moves by at most `mg_pressure_eta_tol` (the outer
         # FGMRES is flexible, so a stale Shat^{-1} is a valid preconditioner).
         nonsym_tag = (Bc !== Bm || compress_block !== nothing ||
-                      (K_extra !== nothing && !mf_path)) ?
-                     hash((Bc !== Bm, compress_block !== nothing,
+                      (K_extra !== nothing && !mf_path) || sp isa SemDGP) ?
+                     hash((Bc !== Bm, compress_block !== nothing, sp isa SemDGP,
                            K_extra === nothing ? UInt64(0) : hash(K_extra.nzval))) :
                      UInt64(0)
         Fp, pscale = semquad_mg_pressure_precond(ss, Cu, Cp, Bs, Bt, Kred,
@@ -892,7 +898,8 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
         # refinement; refactor only on a cache miss / stall.  The saddle depends
         # on the viscosity field and the tree, not on dt, so between two AMR
         # cycles the stale factor is a good preconditioner.
-        key = _saddle_key(qt, geom, ss.su.p, bc, nf, nfp)
+        key = _saddle_key(qt, geom, ss.su.p, bc, nf, nfp;
+                          nonsym_tag=(sp isa SemDGP ? UInt64(0x9e3779b97f4a7c15) : UInt64(0)))
         sol, rn = _lagged_solve!(S, rhs, key; tol=1.0e-8, maxit=25)
         ctx.last_regularized[] = false
         if rn > 1.0e-8

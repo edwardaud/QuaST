@@ -242,22 +242,31 @@ function _semquad_theta2_divu_integral_mapped(g::AbstractGeometry,
     n = p + 1
     fd = make_fedata(p, p - 1)
     s = 0.0
+    is_axisym = g isa AxisymmetricShell
     for lf in sq.leaves
         m = leaf_metric(g, sq, lf, fd)
         ids = sq.elem[lf]
         for qy in 1:fd.nq, qx in 1:fd.nq
             w = quad_measure(m, fd, qx, qy)
             thq = 0.0
+            uxq = 0.0
             dux = 0.0
             duz = 0.0
             for j in 1:n, i in 1:n
                 k = (j - 1) * n + i
-                thq += theta[ids[k]] * fd.phi_v[i, qx] * fd.phi_v[j, qy]
+                b = fd.phi_v[i, qx] * fd.phi_v[j, qy]
+                thq += theta[ids[k]] * b
+                is_axisym && (uxq += ux[ids[k]] * b)
                 gx, gz = basis_grad(m, fd, qx, qy, i, j)
                 dux += ux[ids[k]] * gx
                 duz += uz[ids[k]] * gz
             end
-            s += w * thq * thq * (dux + duz)
+            divu = dux + duz
+            if is_axisym
+                xq, _ = quad_point(m, sq, lf, fd, qx, qy)
+                divu += uxq / xq
+            end
+            s += w * thq * thq * divu
         end
     end
     return s
@@ -268,6 +277,7 @@ function _semquad_max_divergence_mapped(g::AbstractGeometry, sq::SemQuad,
                                         uz::Vector{Float64})
     n = sq.p + 1
     worst = 0.0
+    is_axisym = g isa AxisymmetricShell
     for lf in sq.leaves
         ids = sq.elem[lf]
         for j in 1:n, i in 1:n
@@ -284,7 +294,13 @@ function _semquad_max_divergence_mapped(g::AbstractGeometry, sq::SemQuad,
             end
             dux_dx = dux_dxi * inv[1] + dux_deta * inv[2]
             duz_dy = duz_dxi * inv[3] + duz_deta * inv[4]
-            worst = max(worst, abs(dux_dx + duz_dy))
+            divu = dux_dx + duz_dy
+            if is_axisym
+                gid = ids[(j - 1) * n + i]
+                R = sq.coords[gid][1]
+                divu += R > 1.0e-12 ? (ux[gid] / R) : dux_dx
+            end
+            worst = max(worst, abs(divu))
         end
     end
     return worst

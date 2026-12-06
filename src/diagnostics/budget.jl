@@ -261,9 +261,17 @@ function semquad_heat_budget(sq::SemQuad, qt::Quadtree, pr::Params,
                 end
                 if pr.heating_dissipation
                     exz = 0.5 * (dux_dy + duz_dx)
-                    eed = dux_dx^2 + duz_dy^2 + 2.0 * exz^2
-                    if pr.deviatoric
-                        eed -= (1.0 / 3.0) * (dux_dx + duz_dy)^2
+                    if g isa AxisymmetricShell
+                        ephi = uxq / x
+                        eed = dux_dx^2 + duz_dy^2 + ephi^2 + 2.0 * exz^2
+                        if pr.deviatoric
+                            eed -= (1.0 / 3.0) * (dux_dx + duz_dy + ephi)^2
+                        end
+                    else
+                        eed = dux_dx^2 + duz_dy^2 + 2.0 * exz^2
+                        if pr.deviatoric
+                            eed -= (1.0 / 3.0) * (dux_dx + duz_dy)^2
+                        end
                     end
                     heating += w * (pr.Di / pr.Ra) * 2.0 * eta_fun(x, y) * eed
                 end
@@ -362,9 +370,17 @@ function _semquad_work_dissipation_mapped(g::AbstractGeometry, sq::SemQuad,
             exx = dux_dx
             ezz = duz_dy
             exz = 0.5 * (dux_dy + duz_dx)
-            eed = exx^2 + ezz^2 + 2.0 * exz^2
-            if pr.deviatoric
-                eed -= (1.0 / 3.0) * (exx + ezz)^2
+            if g isa AxisymmetricShell
+                ephi = uxq / x
+                eed = exx^2 + ezz^2 + ephi^2 + 2.0 * exz^2
+                if pr.deviatoric
+                    eed -= (1.0 / 3.0) * (exx + ezz + ephi)^2
+                end
+            else
+                eed = exx^2 + ezz^2 + 2.0 * exz^2
+                if pr.deviatoric
+                    eed -= (1.0 / 3.0) * (exx + ezz)^2
+                end
             end
             eta = eta_fun(x, y)
             U += w * 2.0 * eta * eed
@@ -492,9 +508,17 @@ function _semquad_heat_budget_mapped(g::AbstractGeometry, sq::SemQuad,
                 end
                 if pr.heating_dissipation
                     exz = 0.5 * (dux_dy + duz_dx)
-                    eed = dux_dx^2 + duz_dy^2 + 2.0 * exz^2
-                    if pr.deviatoric
-                        eed -= (1.0 / 3.0) * (dux_dx + duz_dy)^2
+                    if g isa AxisymmetricShell
+                        ephi = uxq / x
+                        eed = dux_dx^2 + duz_dy^2 + ephi^2 + 2.0 * exz^2
+                        if pr.deviatoric
+                            eed -= (1.0 / 3.0) * (dux_dx + duz_dy + ephi)^2
+                        end
+                    else
+                        eed = dux_dx^2 + duz_dy^2 + 2.0 * exz^2
+                        if pr.deviatoric
+                            eed -= (1.0 / 3.0) * (dux_dx + duz_dy)^2
+                        end
                     end
                     heating += w * (pr.Di / pr.Ra) * 2.0 * eta_fun(x, y) * eed
                 end

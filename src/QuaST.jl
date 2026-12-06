@@ -89,6 +89,7 @@ include("core/geometry_measures.jl")
 include("core/geometry_topology.jl")
 include("core/geometry_polar_annulus.jl")
 include("core/geometry_free_surface.jl")
+include("core/geometry_axisymmetric_shell.jl")
 include("core/wall_strip.jl")
 # Stage 0.5b1: the geometry-dependent conductive base state.  It adds methods to
 # `semquad_base_T`/`semquad_base_gradient`/`_mapped_base_curvature` (defined in
@@ -102,6 +103,10 @@ include("core/constraints.jl")
 include("core/poisson.jl")
 include("core/eval.jl")
 include("core/transfer.jl")
+# Stage W3: Discontinuous pressure space `P_{-(p-1)}` (`SemDGP`). Included
+# right after `core/transfer.jl` because `physics/` routines (`eta_plastic.jl`,
+# `eta_laws.jl`, `weakening.jl`, `tracers.jl`) dispatch on `Union{SemQuad,SemDGP}`.
+include("stokes/pressure_dgp.jl")
 
 # -- AMR leaf primitives, then the physics laws over the SEM field -----------
 include("amr/leaf_ops.jl")
@@ -243,7 +248,7 @@ include("diagnostics/geodynamics.jl")
 export run_semquad_simulation, Params, PhaseTransition, TosiLaw,
        SemRefState, SemRefProfile,
        Quadtree, refine!, coarsen!, balance!, wall_graded_tree,
-       SemQuad, make_semquad, SemStokes, make_semstokes,
+       SemQuad, make_semquad, SemDGP, make_semdgp, SemStokes, make_semstokes,
        save_semquad_state, load_semquad_state, CHECKPOINT_FORMAT_VERSION,
        export_vtu, export_vtu_tracers, export_vtp_tracers, export_vtu_dg,
        geodynamic_export_fields, export_vtu_geodynamics, export_vtp_surface,
@@ -258,7 +263,8 @@ export run_semquad_simulation, Params, PhaseTransition, TosiLaw,
        semquad_nu_walls, semquad_nu_cbf, semquad_nu_energy, semquad_vrms,
        semquad_mean_T, semquad_surface_velocity, semquad_heat_budget,
        semquad_work_dissipation, semquad_exact_residual,
-       semquad_max_divergence, semquad_level_stats, semquad_cbf_theta_flux,
+       semquad_max_divergence, semquad_local_mass_conservation,
+       semquad_level_stats, semquad_cbf_theta_flux,
        semquad_cbf_normal_stress, semquad_dynamic_topography,
        semquad_gravity_geoid, semquad_plate_diagnostics,
        semquad_seismic_velocities,
@@ -269,7 +275,7 @@ export run_semquad_simulation, Params, PhaseTransition, TosiLaw,
 # Tier 2 (:geometry_physics) — geometry abstraction, metrics/measures, base
 # states, EOS, rheology, phases, plasticity, weakening, and Maxwell closures.
 export AbstractGeometry, CartesianBox, AffineBox, CurvedBox, PolarAnnulus,
-       FreeSurfaceBox, fs_top_elevation, fs_bot_elevation, fs_mean_elevation,
+       AxisymmetricShell, FreeSurfaceBox, fs_top_elevation, fs_bot_elevation, fs_mean_elevation,
        advance_free_surface, ale_mesh_velocity_z,
        LogicalBoundary, BoxLeafMetric, MappedLeafMetric, BoxFaceMetric,
        MappedFaceMetric, boundaries, geometry_name, geometry_identity,
@@ -398,7 +404,7 @@ const API_TIERS = (
         :run_semquad_simulation, :Params, :PhaseTransition, :TosiLaw,
         :SemRefState, :SemRefProfile,
         :Quadtree, :refine!, :coarsen!, :balance!, :wall_graded_tree,
-        :SemQuad, :make_semquad, :SemStokes, :make_semstokes,
+        :SemQuad, :make_semquad, :SemDGP, :make_semdgp, :SemStokes, :make_semstokes,
         :save_semquad_state, :load_semquad_state, :CHECKPOINT_FORMAT_VERSION,
         :export_vtu, :export_vtu_tracers, :export_vtp_tracers, :export_vtu_dg,
         :geodynamic_export_fields, :export_vtu_geodynamics, :export_vtp_surface,
@@ -413,7 +419,8 @@ const API_TIERS = (
         :semquad_nu_walls, :semquad_nu_cbf, :semquad_nu_energy, :semquad_vrms,
         :semquad_mean_T, :semquad_surface_velocity, :semquad_heat_budget,
         :semquad_work_dissipation, :semquad_exact_residual,
-        :semquad_max_divergence, :semquad_level_stats, :semquad_cbf_theta_flux,
+        :semquad_max_divergence, :semquad_local_mass_conservation,
+        :semquad_level_stats, :semquad_cbf_theta_flux,
         :semquad_cbf_normal_stress, :semquad_dynamic_topography,
         :semquad_gravity_geoid, :semquad_plate_diagnostics,
         :semquad_seismic_velocities,
@@ -423,7 +430,7 @@ const API_TIERS = (
     ),
     geometry_physics = (
         :AbstractGeometry, :CartesianBox, :AffineBox, :CurvedBox,
-        :PolarAnnulus, :FreeSurfaceBox, :fs_top_elevation, :fs_bot_elevation,
+        :PolarAnnulus, :AxisymmetricShell, :FreeSurfaceBox, :fs_top_elevation, :fs_bot_elevation,
         :fs_mean_elevation, :advance_free_surface, :ale_mesh_velocity_z,
         :LogicalBoundary, :BoxLeafMetric, :MappedLeafMetric,
         :BoxFaceMetric, :MappedFaceMetric, :boundaries, :geometry_name,

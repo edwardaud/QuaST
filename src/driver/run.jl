@@ -222,7 +222,7 @@ function _vep_yield_at(pr::Params, mm::Union{Nothing,MaterialModel},
     return (isfinite(ty) ? ty * inv_ref : Inf, pr.yield_damper * inv_ref)
 end
 
-function _vep_yield_nodes(sq::SemQuad, sp::SemQuad, pr::Params,
+function _vep_yield_nodes(sq::SemQuad, sp::Union{SemQuad,SemDGP}, pr::Params,
                           cur_geom::AbstractGeometry,
                           pv::Vector{Float64},
                           chi_v::Union{Nothing,Vector{Float64}},
@@ -289,7 +289,7 @@ function _vep_pure_viscous_fn(sq::SemQuad, pr::Params,
     end
 end
 
-function _vep_flow_closures(sq::SemQuad, sp::SemQuad, pr::Params,
+function _vep_flow_closures(sq::SemQuad, sp::Union{SemQuad,SemDGP}, pr::Params,
                             cur_geom::AbstractGeometry,
                             ux::Vector{Float64}, uz::Vector{Float64},
                             pv::Vector{Float64},
@@ -335,7 +335,7 @@ function _vep_flow_closures(sq::SemQuad, sp::SemQuad, pr::Params,
     return eta_vep_fn, (st.el_xx, st.el_yy, st.el_xy)
 end
 
-function _vep_newton_factories(sq::SemQuad, sp::SemQuad, pr::Params,
+function _vep_newton_factories(sq::SemQuad, sp::Union{SemQuad,SemDGP}, pr::Params,
                                cur_geom::AbstractGeometry,
                                txx::Vector{Float64}, tyy::Vector{Float64},
                                txy::Vector{Float64}, dt::Float64, G_val,
@@ -419,7 +419,7 @@ function _vep_newton_factories(sq::SemQuad, sp::SemQuad, pr::Params,
     return make_eta, make_elastic
 end
 
-function _vep_tracer_yield_fn(sq::SemQuad, sp::SemQuad, pr::Params,
+function _vep_tracer_yield_fn(sq::SemQuad, sp::Union{SemQuad,SemDGP}, pr::Params,
                               cur_geom::AbstractGeometry,
                               pv::Vector{Float64},
                               chi_v::Union{Nothing,Vector{Float64}},
@@ -435,12 +435,116 @@ function _vep_tracer_yield_fn(sq::SemQuad, sp::SemQuad, pr::Params,
     end
 end
 
+@noinline _ss_pN(ss::SemStokes)::Int = ss.sp.N
+
+@noinline function _ss_eval_p(ss::SemStokes, pv::Vector{Float64},
+                              x::Float64, y::Float64,
+                              leaves::Set{NTuple{3,Int}})::Float64
+    return _semquad_eval_at(ss.sp, pv, x, y, leaves)
+end
+
+@noinline function _ss_eta_at_vel(sq::SemQuad, th::Vector{Float64},
+                                  ux::Vector{Float64}, uz::Vector{Float64},
+                                  pv::Vector{Float64}, ss::SemStokes,
+                                  chi::Union{Nothing,Vector{Float64}},
+                                  x::Float64, y::Float64, pr::Params,
+                                  leaves::Set{NTuple{3,Int}})::Float64
+    return semquad_eta_at(sq, th, ux, uz, pv, ss.sp, chi, x, y, pr, leaves)
+end
+
+@noinline function _ss_eta_at_edot(sq::SemQuad, th::Vector{Float64},
+                                   edot::Vector{Float64}, pv::Vector{Float64},
+                                   ss::SemStokes,
+                                   chi::Union{Nothing,Vector{Float64}},
+                                   x::Float64, y::Float64, pr::Params,
+                                   leaves::Set{NTuple{3,Int}})::Float64
+    return semquad_eta_at(sq, th, edot, pv, ss.sp, chi, x, y, pr, leaves)
+end
+
+@noinline function _ss_solve_weakening(sq::SemQuad, ss::SemStokes, qt::Quadtree,
+                                       pr::Params, chi::Vector{Float64},
+                                       chi_prev::Vector{Float64},
+                                       theta_new::Vector{Float64},
+                                       ux::Vector{Float64}, uz::Vector{Float64},
+                                       pv::Vector{Float64},
+                                       dt::Float64, dt_prev::Float64,
+                                       firststep::Bool;
+                                       advection::Symbol=:galerkin,
+                                       chi_src::Union{Nothing,Vector{Float64}}=nothing)
+    return solve_semquad_weakening(sq, ss.sp, qt, pr, chi, chi_prev, theta_new,
+                                   ux, uz, pv, dt, dt_prev, firststep;
+                                   advection=advection, chi_src=chi_src)
+end
+
+@noinline function _ss_advance_tracer_plastic!(swarm::TracerSwarm, sq::SemQuad,
+                                               ss::SemStokes,
+                                               ux::Vector{Float64},
+                                               uz::Vector{Float64},
+                                               pv::Vector{Float64},
+                                               theta::Vector{Float64},
+                                               pr::Params, dt::Float64;
+                                               material_model=nothing)
+    return advance_tracer_plastic_strain!(swarm, sq, ss.sp, ux, uz, pv,
+                                          theta, pr, dt;
+                                          material_model=material_model)
+end
+
+@noinline function _ss_vep_yield_nodes(sq::SemQuad, ss::SemStokes, pr::Params,
+                                       cur_geom::AbstractGeometry,
+                                       pv::Vector{Float64},
+                                       chi_v::Union{Nothing,Vector{Float64}},
+                                       mm::Union{Nothing,MaterialModel},
+                                       cf::Union{Nothing,Vector{Vector{Float64}}},
+                                       nm::Int, lvs::Set{NTuple{3,Int}})
+    return _vep_yield_nodes(sq, ss.sp, pr, cur_geom, pv, chi_v, mm, cf, nm, lvs)
+end
+
+@noinline function _ss_vep_flow_closures(sq::SemQuad, ss::SemStokes, pr::Params,
+                                         cur_geom::AbstractGeometry,
+                                         ux::Vector{Float64}, uz::Vector{Float64},
+                                         pv::Vector{Float64},
+                                         chi_v::Union{Nothing,Vector{Float64}},
+                                         txx::Vector{Float64}, tyy::Vector{Float64},
+                                         txy::Vector{Float64}, dt::Float64,
+                                         eta_visc_fn::Function, G_val,
+                                         mm::Union{Nothing,MaterialModel},
+                                         cf::Union{Nothing,Vector{Vector{Float64}}},
+                                         nm::Int, lvs::Set{NTuple{3,Int}})
+    return _vep_flow_closures(sq, ss.sp, pr, cur_geom, ux, uz, pv, chi_v,
+                              txx, tyy, txy, dt, eta_visc_fn, G_val, mm, cf, nm, lvs)
+end
+
+@noinline function _ss_vep_newton_factories(sq::SemQuad, ss::SemStokes, pr::Params,
+                                            cur_geom::AbstractGeometry,
+                                            txx::Vector{Float64}, tyy::Vector{Float64},
+                                            txy::Vector{Float64}, dt::Float64, G_val,
+                                            mm::Union{Nothing,MaterialModel},
+                                            cf::Union{Nothing,Vector{Vector{Float64}}},
+                                            nm::Int, grain_d::Union{Nothing,Vector{Float64}},
+                                            comp_eta_active::Bool,
+                                            log_deta_C_vec::Vector{Float64},
+                                            lvs::Set{NTuple{3,Int}})
+    return _vep_newton_factories(sq, ss.sp, pr, cur_geom, txx, tyy, txy, dt, G_val,
+                                 mm, cf, nm, grain_d, comp_eta_active, log_deta_C_vec, lvs)
+end
+
+@noinline function _ss_vep_tracer_yield_fn(sq::SemQuad, ss::SemStokes, pr::Params,
+                                           cur_geom::AbstractGeometry,
+                                           pv::Vector{Float64},
+                                           chi_v::Union{Nothing,Vector{Float64}},
+                                           mm::Union{Nothing,MaterialModel},
+                                           cf::Union{Nothing,Vector{Vector{Float64}}},
+                                           nm::Int, lvs::Set{NTuple{3,Int}})
+    return _vep_tracer_yield_fn(sq, ss.sp, pr, cur_geom, pv, chi_v, mm, cf, nm, lvs)
+end
+
 # The implementation body (everything from here to the end of the function was
 # the body of `run_semquad_simulation` before stage 0.5b1; the only change is
 # that `geom` is now a positional, concretely typed argument).
 function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                  theta0::Vector{Float64}, geom::G;
-                                 p::Int=2, tstop::Float64=1.0e-3,
+                                 p::Int=2, pressure::Symbol=:continuous,
+                                 tstop::Float64=1.0e-3,
                                 dt0::Float64=1.0e-4, amr_every::Int=0,
                                 refine_frac::Float64=0.2,
                                 amr_passes::Int=1,
@@ -916,7 +1020,15 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                 "Keep side_thermal=:insulating on a ring (or " *
                                 "use a bounded wedge with seam=:wall)."))
         end
+    elseif geom isa AxisymmetricShell
+        abs((geom.R1 - geom.R0) - 1.0) <= 1.0e-12 ||
+            throw(ArgumentError("the axisymmetric spherical shell physics requires " *
+                                "R1 - R0 = 1: the nondimensional height is " *
+                                "h = r - R0 in [0, 1].  Got R1 - R0 = $(geom.R1 - geom.R0) " *
+                                "for R0 = $(geom.R0), R1 = $(geom.R1)."))
     end
+    pressure in (:continuous, :discontinuous) ||
+        throw(ArgumentError("pressure must be :continuous or :discontinuous (got :$pressure)"))
     # One warning per run, before any setup work, when the opt-in `:nan` mode is
     # actually needed.  This is a property of (geometry, H), not of a step: the
     # warning therefore appears exactly once per run and no state is kept.
@@ -1037,7 +1149,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                              mass_form=mass_form,
                              stokes_scaling=stokes_scaling,
                              latent_scheme=latent_scheme, phases=phases,
-                             weak_chi0=weak_chi0, geom=geom)
+                             weak_chi0=weak_chi0, geom=geom, pressure=pressure)
     # The restart guard: load the checkpoint, refuse another physics revision,
     # warn for a key-less file, compare the configuration and check theta; it
     # returns the resumed state (the arguments unchanged when there is none).
@@ -1056,7 +1168,8 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
        hasproperty(restart, :free_surface) && restart.free_surface !== nothing
         fs_geom_ref[] = restart.free_surface
     end
-    ss = make_semstokes(qt, p; geom=(fs_geom_ref === nothing ? geom : fs_geom_ref[]))
+    ss = make_semstokes(qt, p; geom=(fs_geom_ref === nothing ? geom : fs_geom_ref[]),
+                        pressure=pressure)
     sq = ss.su
     length(theta0) == sq.N ||
         throw(ArgumentError("theta0 has $(length(theta0)) entries, mesh needs $(sq.N)"))
@@ -1235,7 +1348,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
             @printf("    AMR budget: merged %d quartets -> %d leaves\n", merged,
                     length(qt.leaves))
         budget_ok || @warn "leaf budget not reachable: $(length(qt.leaves)) leaves > max_leaves=$max_leaves (all remaining quartets are protected or unbalanced)"
-        ss2 = make_semstokes(qt, p; geom=geom)
+        ss2 = make_semstokes(qt, p; geom=geom, pressure=pressure)
         if theta_ic === nothing
             theta = transfer_semquad(sq, theta, ss2.su; mode=transfer_mode,
                                      zero_walls=zero_walls_theta, qt_new=qt)
@@ -1286,7 +1399,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         step = 0
         ux = zeros(Float64, sq.N)
         uz = zeros(Float64, sq.N)
-        pv = zeros(Float64, ss.sp.N)
+        pv = zeros(Float64, _ss_pN(ss))
     else
         theta = copy(restart.theta)
         theta_prev = copy(restart.theta_prev)
@@ -1728,8 +1841,8 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                             leaves)
             eta_base_probe[] = eta_visc
             G_use = G_fun_loc !== nothing ? G_fun_loc : pr_loc.shear_modulus
-            eta_fun, elastic_stress = _vep_flow_closures(
-                sq, ss.sp, pr_loc, cur_geom, ux, uz, pv, chi_iter,
+            eta_fun, elastic_stress = _ss_vep_flow_closures(
+                sq, ss, pr_loc, cur_geom, ux, uz, pv, chi_iter,
                 txx, tyy, txy, dt, eta_visc, G_use,
                 material_model, comp_fields, mm_nmat, leaves)
         else
@@ -1759,7 +1872,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                 ed = ed_fld_mm === nothing ?
                      semquad_strain_rate_at(sq, ux, uz, x, y, leaves) :
                      _semquad_eval_at(sq, ed_fld_mm, x, y, leaves)
-                pq = _semquad_eval_at(ss.sp, pv, x, y, leaves)
+                pq = _ss_eval_p(ss, pv, x, y, leaves)
                 chiv = chi_mm === nothing ? 0.0 :
                        _semquad_eval_at(sq, chi_mm, x, y, leaves)
                 dr = gd_mm === nothing ? 1.0 :
@@ -1810,15 +1923,15 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
             end
         elseif yielding
             if pic_eta_relax >= 1.0
-                eta_fun = (x, y) -> semquad_eta_at(sq, th, ux, uz, pv, ss.sp,
+                eta_fun = (x, y) -> _ss_eta_at_vel(sq, th, ux, uz, pv, ss,
                                                    chi_iter, x, y, pr, leaves)
             else
                 ed_new = semquad_strain_rate_field(sq, ux, uz)
                 edot_field = edot_field === nothing ? ed_new :
                              blend_field(edot_field, ed_new, pic_eta_relax)
-                eta_fun = (x, y) -> semquad_eta_at(sq, th, edot_field, pv,
-                                                   ss.sp, chi_iter, x, y, pr,
-                                                   leaves)
+                eta_fun = (x, y) -> _ss_eta_at_edot(sq, th, edot_field, pv,
+                                                    ss, chi_iter, x, y, pr,
+                                                    leaves)
             end
         elseif composite
             # Diffusion + dislocation (+ optional Peierls + grain-size) creep:
@@ -2074,7 +2187,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                 uz[g] = (1.0 - pic_u_relax) * uz[g] + pic_u_relax * u[sq.N + g]
             end
         end
-        for g in 1:ss.sp.N
+        for g in 1:_ss_pN(ss)
             pv[g] = pp[g]
         end
         velocity_stale = false
@@ -2168,7 +2281,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
             dr_mm_at = gd_mm_n === nothing ? ((x, y) -> 1.0) :
                        ((x, y) -> clamp(_semquad_eval_at(sq, gd_mm_n, x, y, lvs), dmin_mm_n, dmax_mm_n) * inv_d0_mm_n)
             p_at = (x, y) -> pfull === nothing ? 0.0 :
-                             _semquad_eval_at(ss.sp, pfull, x, y, lvs)
+                             _ss_eval_p(ss, pfull, x, y, lvs)
             chi_use = chi_v === nothing ? chi : chi_v
             c_at = chi_use === nothing ? ((x, y) -> 0.0) :
                    ((x, y) -> _semquad_eval_at(sq, chi_use, x, y, lvs))
@@ -2243,7 +2356,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
             (eta_f, dT_f, de_f)
         elseif yield_active(pr)
             p_at = (x, y) -> pfull === nothing ? 0.0 :
-                             _semquad_eval_at(ss.sp, pfull, x, y, lvs)
+                             _ss_eval_p(ss, pfull, x, y, lvs)
             chi_use = chi_v === nothing ? chi : chi_v
             c_at = chi_use === nothing ? ((x, y) -> 0.0) :
                     ((x, y) -> _semquad_eval_at(sq, chi_use, x, y, lvs))
@@ -2402,7 +2515,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                         step, diag.residual, sp.vel, sp.div,
                         stokes_tol, diag.shift,
                         diag.refine_iters, length(qt.leaves), sq.N,
-                        2 * sq.N + ss.sp.N,
+                        2 * sq.N + _ss_pN(ss),
                         er === nothing ? NaN : er.min,
                         er === nothing ? NaN : er.max,
                         er === nothing ? NaN : 100.0 * er.nclip / er.n)
@@ -2485,8 +2598,8 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                 if vep_rm_active
                     cur_g_vep = fs_geom_ref === nothing ? geom : fs_geom_ref[]
                     G_vep_n = G_fun_n !== nothing ? G_fun_n : pr_step.shear_modulus
-                    newton_eta_cb, newton_make_el = _vep_newton_factories(
-                        sq, ss.sp, pr_step, cur_g_vep, txx, tyy, txy, dt,
+                    newton_eta_cb, newton_make_el = _ss_vep_newton_factories(
+                        sq, ss, pr_step, cur_g_vep, txx, tyy, txy, dt,
                         G_vep_n, material_model, comp_fields, mm_nmat,
                         grain_d, comp_eta_active, log_deta_C_vec, lvs_n)
                 elseif G_fun_n !== nothing
@@ -2704,8 +2817,8 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
             # iterate chi_iter (the field the flow was solved with).  The update
             # is under-relaxed like theta so the Picard fixed point is the same.
             if weak
-                chi_target = solve_semquad_weakening(
-                    sq, ss.sp, qt, pr, chi, chi_prev, theta_new, ux, uz, pv,
+                chi_target = _ss_solve_weakening(
+                    sq, ss, qt, pr, chi, chi_prev, theta_new, ux, uz, pv,
                     dt, dt_prev, step == 0; advection=advection,
                     chi_src=chi_iter)
                 chi_change = norm(chi_target - chi_iter) /
@@ -2821,8 +2934,8 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                 if vep_rm_active
                     lvs_ts = Set(sq.leaves)
                     cur_g_ts = fs_geom_ref === nothing ? geom : fs_geom_ref[]
-                    ty_eval_ts = _vep_tracer_yield_fn(
-                        sq, ss.sp, pr_step, cur_g_ts, pv, chi_iter,
+                    ty_eval_ts = _ss_vep_tracer_yield_fn(
+                        sq, ss, pr_step, cur_g_ts, pv, chi_iter,
                         material_model, comp_fields, mm_nmat, lvs_ts)
                     advance_tracer_stress!(swarm, sq, ux, uz, dt,
                                            eta_base_probe[], G_part_eval;
@@ -2837,9 +2950,9 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
             elseif vep_rm_active
                 cur_g_vep = fs_geom_ref === nothing ? geom : fs_geom_ref[]
                 lvs_vep = Set(sq.leaves)
-                ty_nodes, dm_nodes = _vep_yield_nodes(sq, ss.sp, pr_step, cur_g_vep,
-                                                      pv, chi_iter, material_model,
-                                                      comp_fields, mm_nmat, lvs_vep)
+                ty_nodes, dm_nodes = _ss_vep_yield_nodes(sq, ss, pr_step, cur_g_vep,
+                                                         pv, chi_iter, material_model,
+                                                         comp_fields, mm_nmat, lvs_vep)
                 emin_vep, emax_vep = _vep_eta_bounds(pr_step, material_model)
                 G_arg_vep = G_nodes_step !== nothing ? G_nodes_step : pr.shear_modulus
                 band = _advance_maxwell_stress_vep!(
@@ -2917,9 +3030,9 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         # advecting particles so each particle samples the velocity/stress state
         # of the step it just deformed through.
         if tracer_history_weak && swarm !== nothing
-            advance_tracer_plastic_strain!(swarm, sq, ss.sp, ux, uz, pv,
-                                           theta, pr, dt;
-                                           material_model=material_model)
+            _ss_advance_tracer_plastic!(swarm, sq, ss, ux, uz, pv,
+                                        theta, pr, dt;
+                                        material_model=material_model)
         end
         # Stage U2: advect Lagrangian PIC tracers with this step's converged
         # velocity and finalized `dt` BEFORE `_amr_step!` zeroes `ux`/`uz`.
@@ -3018,7 +3131,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
             if old_stamp != g_next_fs.stamp
                 evict_geometry_cache!(old_stamp; ctx=run_ctx)
             end
-            ss = make_semstokes(qt, p; geom=g_next_fs)
+            ss = make_semstokes(qt, p; geom=g_next_fs, pressure=pressure)
             sq = ss.su
             if swarm !== nothing
                 @inbounds for k in eachindex(swarm.x)

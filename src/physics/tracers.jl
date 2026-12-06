@@ -1011,7 +1011,7 @@ at each particle's position:
   the weakening production and healing rates.
 """
 function advance_tracer_plastic_strain!(swarm::TracerSwarm, sq::SemQuad,
-                                        sp::SemQuad, ux::Vector{Float64},
+                                        sp::Union{SemQuad,SemDGP}, ux::Vector{Float64},
                                         uz::Vector{Float64}, pv::Vector{Float64},
                                         theta::Vector{Float64}, pr::Params,
                                         dt::Float64;
@@ -1039,12 +1039,12 @@ function advance_tracer_plastic_strain!(swarm::TracerSwarm, sq::SemQuad,
 end
 
 function _advance_tracer_chi_typed!(swarm::TracerSwarm, g::G, sq::SemQuad,
-                                    sp::SemQuad, ux::Vector{Float64},
+                                    sp::SP, ux::Vector{Float64},
                                     uz::Vector{Float64}, pv::Vector{Float64},
                                     theta::Vector{Float64}, pr::Params,
                                     dt::Float64,
                                     material_model::Union{Nothing,MaterialModel},
-                                    leaves::Set{NTuple{3,Int}}) where {G<:AbstractGeometry}
+                                    leaves::Set{NTuple{3,Int}}) where {G<:AbstractGeometry,SP<:Union{SemQuad,SemDGP}}
     np = length(swarm.x)
     n = sq.p + 1
     rule = gll_rule_cached(sq.p)
@@ -1053,7 +1053,9 @@ function _advance_tracer_chi_typed!(swarm::TracerSwarm, g::G, sq::SemQuad,
     Lc = Vector{Float64}(undef, n)
     dLc = Vector{Float64}(undef, n)
     w_u = SemQuadEvalWork(n)
-    w_p = SemQuadEvalWork(sp.p + 1)
+    is_dgp = sp isa SemDGP
+    w_p = is_dgp ? nothing : SemQuadEvalWork(sp.p + 1)
+    dgp_vals = is_dgp ? Vector{Float64}(undef, (sp::SemDGP).nloc) : Float64[]
     px = swarm.x; py = swarm.y; pleaf = swarm.leaf
     pchi = swarm.chi::Vector{Float64}
     w_mat = material_model === nothing ? Float64[] :
@@ -1067,9 +1069,17 @@ function _advance_tracer_chi_typed!(swarm::TracerSwarm, g::G, sq::SemQuad,
         exx = dux_dx
         ezz = duz_dy
         exz = 0.5 * (dux_dy + duz_dx)
-        edot = sqrt(0.5 * (exx * exx + ezz * ezz + 2.0 * exz * exz))
+        if g isa AxisymmetricShell
+            uxk = _semquad_eval_ref!(w_u, sq, ux, xi, eta, lf)
+            ephi = xk > 1.0e-12 ? (uxk / xk) : dux_dx
+            edot = sqrt(0.5 * (exx * exx + ezz * ezz + ephi * ephi + 2.0 * exz * exz))
+        else
+            edot = sqrt(0.5 * (exx * exx + ezz * ezz + 2.0 * exz * exz))
+        end
         thk = _semquad_eval_ref!(w_u, sq, theta, xi, eta, lf)
-        pk = _semquad_eval_ref!(w_p, sp, pv, xi, eta, lf)
+        pk = is_dgp ?
+             _dgp_eval_leaf(sp::SemDGP, pv, (sp::SemDGP).leaf_index[lf], xk, yk, dgp_vals) :
+             _semquad_eval_ref!(w_p::SemQuadEvalWork, sp::SemQuad, pv, xi, eta, lf)
         Tk = (g isa CartesianBox ? Tbar(yk, pr.H) : semquad_base_T(pr, g, xk, yk)) + thk
         hk = g isa CartesianBox ? yk : height(g, xk, yk)
         chik = pchi[k]

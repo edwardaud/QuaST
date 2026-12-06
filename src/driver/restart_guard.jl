@@ -150,7 +150,8 @@ function _run_config(pr::Params;
                      latent_scheme::Symbol,
                      phases::Vector{PhaseTransition},
                      weak_chi0::Float64,
-                     geom::AbstractGeometry)
+                     geom::AbstractGeometry,
+                     pressure::Symbol=:continuous)
     run_config = Dict{String,Any}(
         "amr_every" => amr_every,
         "refine_frac" => refine_frac, "coarsen_frac" => coarsen_frac,
@@ -406,6 +407,7 @@ function _run_config(pr::Params;
     # production geometry); the guard reads them as the box and refuses a
     # mapped run's attempt to continue one.
     run_config["geometry"] = geometry_identity(geom)
+    run_config["pressure"] = pressure
     return run_config
 end
 

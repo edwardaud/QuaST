@@ -205,9 +205,17 @@ function _semquad_assemble_energy_block_mapped!(buf::SemQuadEnergyBuf,
                 end
                 if heating_dissipation
                     exz = 0.5 * (duxdz + duzdx)
-                    eed = duxdx^2 + duzdz^2 + 2.0 * exz^2
-                    if pr.deviatoric
-                        eed -= (1.0 / 3.0) * (duxdx + duzdz)^2
+                    if g isa AxisymmetricShell
+                        ephi = uxq / x
+                        eed = duxdx^2 + duzdz^2 + ephi^2 + 2.0 * exz^2
+                        if pr.deviatoric
+                            eed -= (1.0 / 3.0) * (duxdx + duzdz + ephi)^2
+                        end
+                    else
+                        eed = duxdx^2 + duzdz^2 + 2.0 * exz^2
+                        if pr.deviatoric
+                            eed -= (1.0 / 3.0) * (duxdx + duzdz)^2
+                        end
                     end
                     eta_q = (eta_fun === nothing ? 1.0 : eta_fun(x, y))::Float64
                     src += (pr.Di / pr.Ra) * 2.0 * eta_q * eed

@@ -220,6 +220,10 @@ function _semquad_kn_blk_store_any!(op::AbstractSemQuadKOp,
                                     elx::Matrix{Float64}, elz::Matrix{Float64})
     n = op.n
     if op isa SemQuadKOpMapped
+        if op.axisym
+            n == 3 && return _semquad_kn_blk_axisym_store!(op, etav, v, scr, lo, hi, elx, elz, Val(3))
+            return _semquad_kn_blk_axisym_store!(op, etav, v, scr, lo, hi, elx, elz, Val(n))
+        end
         n == 2 && return _semquad_kn_blk_mapped_store!(op, etav, v, scr, lo, hi, elx, elz, Val(2))
         n == 3 && return _semquad_kn_blk_mapped_store!(op, etav, v, scr, lo, hi, elx, elz, Val(3))
         n == 4 && return _semquad_kn_blk_mapped_store!(op, etav, v, scr, lo, hi, elx, elz, Val(4))
@@ -519,7 +523,7 @@ function _semquad_apply_K_raw!(out::Vector{Float64}, op::SemQuadKOp,
     return _semquad_kn!(out, op, etav, v, work, Val(n))   # rare: dynamic dispatch
 end
 
-function _semquad_kn!(out::Vector{Float64}, op::SemQuadKOp,
+@noinline function _semquad_kn!(out::Vector{Float64}, op::SemQuadKOp,
                       etav::AbstractVector{Float64},
                       v::AbstractVector{Float64}, work::SemQuadKWork,
                       ::Val{N}) where {N}
@@ -604,7 +608,7 @@ contractions, the per-quadrature-point chain rule with the cached `J^{-T}`, the
 design's four weighted reference-space pieces and the four accumulations, leaf by
 leaf.  The box operator is never dispatched here (GEOM_DESIGN §4.3 F5).
 """
-function _semquad_kn_mapped!(out::Vector{Float64}, op::SemQuadKOpMapped,
+@noinline function _semquad_kn_mapped!(out::Vector{Float64}, op::SemQuadKOpMapped,
                              etav::AbstractVector{Float64},
                              v::AbstractVector{Float64}, work::SemQuadKWork,
                              ::Val{N}) where {N}
@@ -679,6 +683,82 @@ end
 Mapped counterpart of the raw apply: `out = K * v` with the cut-5 mapped kernel
 family.  The blocked variant is the default (`blk > 0`), exactly as on the box.
 """
+@noinline function _semquad_kn_axisym!(out::Vector{Float64}, op::SemQuadKOpMapped,
+                             etav::AbstractVector{Float64},
+                             v::AbstractVector{Float64}, work::SemQuadKWork,
+                             ::Val{N}) where {N}
+    nq = N + 1
+    N_ = op.N
+    nq2 = nq * nq
+    phi = op.phi; dphi = op.dphi; phiT = op.phiT; dphiT = op.dphiT
+    gl_w = op.gl_w
+    ids = op.ids
+    a2 = op.deviatoric ? 4.0 / 3.0 : 2.0
+    c2 = op.deviatoric ? 2.0 / 3.0 : 0.0
+    xv = work.xv; zv = work.zv
+    uxi_x = work.uxx; ueta_x = work.uxy
+    uxi_z = work.uzx; ueta_z = work.uzy
+    t1 = work.t1
+    Fx1 = work.F
+    Fx2 = work.F2::Matrix{Float64}
+    Fz1 = work.F3::Matrix{Float64}
+    Fz2 = work.F4::Matrix{Float64}
+    ox = work.ox; oz = work.oz
+    detJ = op.detJ
+    j11v = op.j11; j12v = op.j12; j21v = op.j21; j22v = op.j22
+    xqv = op.xq
+    fill!(out, 0.0)
+    @inbounds for li in 1:op.nleaf
+        for j in 1:N, i in 1:N
+            g = ids[(j - 1) * N + i, li]
+            xv[i, j] = v[g]
+            zv[i, j] = v[N_ + g]
+        end
+        _semquad_contract!(uxi_x, xv, dphi, phi, 1.0, 1.0, t1, Val(N))
+        _semquad_contract!(ueta_x, xv, phi, dphi, 1.0, 1.0, t1, Val(N))
+        _semquad_contract!(uxi_z, zv, dphi, phi, 1.0, 1.0, t1, Val(N))
+        _semquad_contract!(ueta_z, zv, phi, dphi, 1.0, 1.0, t1, Val(N))
+        _semquad_contract!(Fx1, xv, phi, phi, 1.0, 1.0, t1, Val(N))
+        k0 = (li - 1) * nq2
+        k = k0
+        for qy in 1:nq, qx in 1:nq
+            k += 1
+            W = detJ[k] * gl_w[qx] * gl_w[qy] * etav[k]
+            j11 = j11v[k]; j12 = j12v[k]
+            j21 = j21v[k]; j22 = j22v[k]
+            ax = uxi_x[qx, qy]; bx = ueta_x[qx, qy]
+            az = uxi_z[qx, qy]; bz = ueta_z[qx, qy]
+            invR = 1.0 / xqv[k]
+            ephi = Fx1[qx, qy] * invR
+            uxx = j11 * ax + j12 * bx
+            uxy = j21 * ax + j22 * bx
+            uzx = j11 * az + j12 * bz
+            uzy = j21 * az + j22 * bz
+            A = W * (a2 * uxx - c2 * (uzy + ephi))
+            Bq = W * (uxy + uzx)
+            Az = W * (a2 * uzy - c2 * (uxx + ephi))
+            Aphi = W * (a2 * ephi - c2 * (uxx + uzy)) * invR
+            Fx1[qx, qy] = A * j11 + Bq * j21
+            Fx2[qx, qy] = A * j12 + Bq * j22
+            Fz1[qx, qy] = Bq * j11 + Az * j21
+            Fz2[qx, qy] = Bq * j12 + Az * j22
+            uxi_x[qx, qy] = Aphi
+        end
+        fill!(ox, 0.0); fill!(oz, 0.0)
+        _semquad_accum!(ox, dphi, Fx1, phiT, t1, Val(N))
+        _semquad_accum!(ox, phi, Fx2, dphiT, t1, Val(N))
+        _semquad_accum!(ox, phi, uxi_x, phiT, t1, Val(N))
+        _semquad_accum!(oz, dphi, Fz1, phiT, t1, Val(N))
+        _semquad_accum!(oz, phi, Fz2, dphiT, t1, Val(N))
+        for j in 1:N, i in 1:N
+            g = ids[(j - 1) * N + i, li]
+            out[g] += ox[i, j]
+            out[N_ + g] += oz[i, j]
+        end
+    end
+    return out
+end
+
 function _semquad_apply_K_raw!(out::Vector{Float64}, op::SemQuadKOpMapped,
                               etav::AbstractVector{Float64},
                               v::AbstractVector{Float64}, work::SemQuadKWork;
@@ -686,6 +766,10 @@ function _semquad_apply_K_raw!(out::Vector{Float64}, op::SemQuadKOpMapped,
     nb = (blk > 0 && op.nleaf >= 2) ? blk : 0
     n = op.n
     nb > 0 && return _semquad_apply_K_blk_mapped!(out, op, etav, v, work, nb)
+    if op.axisym
+        n == 3 && return _semquad_kn_axisym!(out, op, etav, v, work, Val(3))
+        return _semquad_kn_axisym!(out, op, etav, v, work, Val(n))
+    end
     n == 2 && return _semquad_kn_mapped!(out, op, etav, v, work, Val(2))
     n == 3 && return _semquad_kn_mapped!(out, op, etav, v, work, Val(3))
     n == 4 && return _semquad_kn_mapped!(out, op, etav, v, work, Val(4))
@@ -703,6 +787,10 @@ function _semquad_apply_K_blk_mapped!(out::Vector{Float64},
                                      v::AbstractVector{Float64},
                                      work::SemQuadKWork, nb::Int)
     n = op.n
+    if op.axisym
+        n == 3 && return _semquad_kn_blk_axisym!(out, op, etav, v, work, nb, Val(3))
+        return _semquad_kn_blk_axisym!(out, op, etav, v, work, nb, Val(n))
+    end
     n == 2 && return _semquad_kn_blk_mapped!(out, op, etav, v, work, nb, Val(2))
     n == 3 && return _semquad_kn_blk_mapped!(out, op, etav, v, work, nb, Val(3))
     n == 4 && return _semquad_kn_blk_mapped!(out, op, etav, v, work, nb, Val(4))

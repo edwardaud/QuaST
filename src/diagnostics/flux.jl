@@ -235,7 +235,7 @@ end
 # `_semquad_nu_walls_mapped(g::PolarAnnulus, ...)` implements), so the CBF pair
 # is `(top_off - st/wt)/top_ref` and `(bot_off - sb/wb)/bot_ref` with
 # `sb = -flux_bottom` (the upward-positive CBF convention).
-function _semquad_nu_cbf_mapped(g::PolarAnnulus, sq::SemQuad, qt::Quadtree,
+function _semquad_nu_cbf_mapped(g::Union{PolarAnnulus,AxisymmetricShell}, sq::SemQuad, qt::Quadtree,
                                 pr::Params, theta::Vector{Float64},
                                 ux::Vector{Float64}, uz::Vector{Float64};
                                 ev_field::Union{Nothing,Vector{Float64}}=nothing,

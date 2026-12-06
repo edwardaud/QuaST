@@ -39,8 +39,14 @@ struct SemQuadKGeoData
     exx::Vector{Float64}
     ezz::Vector{Float64}
     exz::Vector{Float64}
+    ephi::Vector{Float64}
     has_geo::Bool
 end
+
+SemQuadKGeoData(gc::Vector{Float64}, exx::Vector{Float64},
+                ezz::Vector{Float64}, exz::Vector{Float64},
+                has_geo::Bool) =
+    SemQuadKGeoData(gc, exx, ezz, exz, Float64[], has_geo)
 
 """
     semquad_kgeo_data(op::AnySemQuadKOp, u::AbstractVector{Float64},
@@ -78,7 +84,9 @@ function semquad_kgeo_data(op::AnySemQuadKOp, u::AbstractVector{Float64},
     ids = op.ids
     eta_flat = etav isa SemQuadEtaLane ? etav.scalar : etav
     is_box = op isa SemQuadKOp
+    is_axisym = !is_box && (op::SemQuadKOpMapped).axisym
     is_dev = op.deviatoric
+    ephi_v = is_axisym ? zeros(Float64, tot) : Float64[]
     ux_loc = zeros(Float64, n * n)
     uz_loc = zeros(Float64, n * n)
     @inbounds for li in 1:nleaf
@@ -94,6 +102,7 @@ function semquad_kgeo_data(op::AnySemQuadKOp, u::AbstractVector{Float64},
             idx = base + (qy - 1) * nq + qx
             ux_xi = 0.0; ux_et = 0.0
             uz_xi = 0.0; uz_et = 0.0
+            ux_q = 0.0
             for j in 1:n
                 py = phi[j, qy]
                 dy = dphi[j, qy]
@@ -108,6 +117,7 @@ function semquad_kgeo_data(op::AnySemQuadKOp, u::AbstractVector{Float64},
                     ux_et += uxk * px * dy
                     uz_xi += uzk * dx * py
                     uz_et += uzk * px * dy
+                    is_axisym && (ux_q += uxk * px * py)
                 end
             end
             if is_box
@@ -126,11 +136,13 @@ function semquad_kgeo_data(op::AnySemQuadKOp, u::AbstractVector{Float64},
             exd = duxdx
             ezd = duzdy
             exz_q = 0.5 * (duxdy + duzdx)
-            edot = sqrt(max(0.5 * (exd * exd + ezd * ezd + 2.0 * exz_q * exz_q),
-                            0.0))
+            ephi_q = is_axisym ? (ux_q / op.xq[idx]) : 0.0
+            edot = sqrt(max(0.5 * (exd * exd + ezd * ezd + ephi_q * ephi_q +
+                                   2.0 * exz_q * exz_q), 0.0))
             exx[idx] = exd
             ezz[idx] = ezd
             exz[idx] = exz_q
+            is_axisym && (ephi_v[idx] = ephi_q)
             if edot > 0.0
                 xq = op.xq[idx]
                 yq = op.yq[idx]
@@ -142,12 +154,16 @@ function semquad_kgeo_data(op::AnySemQuadKOp, u::AbstractVector{Float64},
                                (eta_fun !== nothing ? eta_fun(xq, yq) :
                                 throw(ArgumentError("geo_spd_safety > 0 requires etav or eta_fun")))
                         if is_dev
-                            tr3 = (exd + ezd) * (1.0 / 3.0)
+                            tr3 = (exd + ezd + ephi_q) * (1.0 / 3.0)
                             dxd = exd - tr3; dzd = ezd - tr3
+                            dphi_d = is_axisym ? (ephi_q - tr3) : 0.0
                         else
-                            dxd = exd; dzd = ezd
+                            dxd = exd; dzd = ezd; dphi_d = ephi_q
                         end
-                        d_a = spd_factor(etaq, deta_q, edot, exd, ezd, exz_q,
+                        d_a = is_axisym ?
+                              _spd_factor_3d(etaq, deta_q, edot, exd, ezd, ephi_q, exz_q,
+                                             dxd, dzd, dphi_d, exz_q; safety=geo_spd_safety) :
+                              spd_factor(etaq, deta_q, edot, exd, ezd, exz_q,
                                          dxd, dzd, exz_q; safety=geo_spd_safety)
                     end
                     g_val = d_a * deta_q / edot
@@ -159,7 +175,7 @@ function semquad_kgeo_data(op::AnySemQuadKOp, u::AbstractVector{Float64},
             end
         end
     end
-    return SemQuadKGeoData(gc, exx, ezz, exz, any_nz)
+    return SemQuadKGeoData(gc, exx, ezz, exz, ephi_v, any_nz)
 end
 
 """
@@ -196,7 +212,9 @@ function semquad_apply_Kgeo!(out::AbstractVector{Float64},
     exx = geo.exx
     ezz = geo.ezz
     exz = geo.exz
+    ephi_v = geo.ephi
     is_box = op isa SemQuadKOp
+    is_axisym = !is_box && (op::SemQuadKOpMapped).axisym && !isempty(ephi_v)
     nv = n * n
     vx_loc = zeros(Float64, nv)
     vz_loc = zeros(Float64, nv)
@@ -220,6 +238,7 @@ function semquad_apply_Kgeo!(out::AbstractVector{Float64},
             g_q == 0.0 && continue
             vx_xi = 0.0; vx_et = 0.0
             vz_xi = 0.0; vz_et = 0.0
+            vx_q = 0.0
             for j in 1:n
                 py = phi[j, qy]
                 dy = dphi[j, qy]
@@ -234,6 +253,7 @@ function semquad_apply_Kgeo!(out::AbstractVector{Float64},
                     vx_et += vxk * px * dy
                     vz_xi += vzk * dx * py
                     vz_et += vzk * px * dy
+                    is_axisym && (vx_q += vxk * px * py)
                 end
             end
             if is_box
@@ -252,15 +272,20 @@ function semquad_apply_Kgeo!(out::AbstractVector{Float64},
                 w = op.detJ[idx] * gl_w[qx] * gl_w[qy]
             end
             ex = exx[idx]; ez = ezz[idx]; exz_q = exz[idx]
-            t = ex * vxx + ez * vzy + exz_q * (vxy + vzx)
+            invR = is_axisym ? (1.0 / op.xq[idx]) : 0.0
+            ephi_q = is_axisym ? ephi_v[idx] : 0.0
+            t = ex * vxx + ez * vzy + exz_q * (vxy + vzx) +
+                (is_axisym ? ephi_q * (vx_q * invR) : 0.0)
             gam = (scale * g_q * w) * t
             if op.deviatoric
-                tr3 = (ex + ez) * (1.0 / 3.0)
+                tr3 = (ex + ez + ephi_q) * (1.0 / 3.0)
                 fxx = gam * (ex - tr3)
                 fzy = gam * (ez - tr3)
+                fphi = is_axisym ? (gam * (ephi_q - tr3) * invR) : 0.0
             else
                 fxx = gam * ex
                 fzy = gam * ez
+                fphi = is_axisym ? (gam * ephi_q * invR) : 0.0
             end
             fxy = gam * exz_q
             fzx = gam * exz_q
@@ -287,7 +312,8 @@ function semquad_apply_Kgeo!(out::AbstractVector{Float64},
                     dx = dphi[i, qx]
                     gxi = dx * py
                     geta = px * dy
-                    ox_loc[k] += s_x_xi * gxi + s_x_et * geta
+                    ox_loc[k] += s_x_xi * gxi + s_x_et * geta +
+                                 (is_axisym ? fphi * px * py : 0.0)
                     oz_loc[k] += s_z_xi * gxi + s_z_et * geta
                 end
             end
@@ -341,12 +367,14 @@ struct SemQuadKpData
     exx::Vector{Float64}
     ezz::Vector{Float64}
     exz::Vector{Float64}
-    pids::Matrix{Int}         # (q+1)^2 x nleaf
-    phi_p::Matrix{Float64}    # (q+1) x nq
+    ephi::Vector{Float64}
+    pids::Matrix{Int}         # npq x nleaf
+    phi_p::Matrix{Float64}    # (q+1) x nq for SemQuad; empty for SemDGP
+    sp_dgp::Union{Nothing,SemDGP}
     has_kp::Bool
 end
 
-function _semquad_kp_data(op::AnySemQuadKOp, sp::SemQuad,
+function _semquad_kp_data(op::AnySemQuadKOp, sp::Union{SemQuad,SemDGP},
                           u::AbstractVector{Float64},
                           pfield::AbstractVector{Float64},
                           dp_coef::Function)
@@ -355,14 +383,18 @@ function _semquad_kp_data(op::AnySemQuadKOp, sp::SemQuad,
     nq = op.nq
     nq2 = nq * nq
     nleaf = op.nleaf
+    is_dgp = sp isa SemDGP
     q1 = sp.p + 1
-    npq = q1 * q1
+    npq = _pressure_nloc(sp)
     fd = make_fedata(op.p, sp.p)
     tot = nleaf * nq2
     dp_c = zeros(Float64, tot)
     exx = zeros(Float64, tot)
     ezz = zeros(Float64, tot)
     exz = zeros(Float64, tot)
+    is_box = op isa SemQuadKOp
+    is_axisym = !is_box && (op::SemQuadKOpMapped).axisym
+    ephi_v = is_axisym ? zeros(Float64, tot) : Float64[]
     pids = Matrix{Int}(undef, npq, nleaf)
     for (li, lf) in enumerate(sp.leaves)
         p_ids = sp.elem[lf]
@@ -373,9 +405,9 @@ function _semquad_kp_data(op::AnySemQuadKOp, sp::SemQuad,
     any_nz = false
     phi = op.phi
     dphi = op.dphi
-    phi_p = fd.phi_p
+    phi_p = is_dgp ? zeros(Float64, 0, 0) : fd.phi_p
+    pvals = is_dgp ? Vector{Float64}(undef, npq) : Float64[]
     ids = op.ids
-    is_box = op isa SemQuadKOp
     ux_loc = zeros(Float64, n * n)
     uz_loc = zeros(Float64, n * n)
     p_loc = zeros(Float64, npq)
@@ -390,11 +422,18 @@ function _semquad_kp_data(op::AnySemQuadKOp, sp::SemQuad,
         end
         ihx = is_box ? op.ihx[li] : 0.0
         ihy = is_box ? op.ihy[li] : 0.0
+        xc = 0.0; yc = 0.0; inv_sx = 1.0; inv_sy = 1.0
+        if is_dgp
+            xc, yc = (sp::SemDGP).centers[li]
+            sx, sy = (sp::SemDGP).scales[li]
+            inv_sx = 1.0 / sx; inv_sy = 1.0 / sy
+        end
         base = (li - 1) * nq2
         for qy in 1:nq, qx in 1:nq
             idx = base + (qy - 1) * nq + qx
             ux_xi = 0.0; ux_et = 0.0
             uz_xi = 0.0; uz_et = 0.0
+            ux_q = 0.0
             for j in 1:n
                 py = phi[j, qy]
                 dy = dphi[j, qy]
@@ -408,6 +447,7 @@ function _semquad_kp_data(op::AnySemQuadKOp, sp::SemQuad,
                     ux_et += uxk * px * dy
                     uz_xi += uzk * dx * py
                     uz_et += uzk * px * dy
+                    is_axisym && (ux_q += uxk * px * py)
                 end
             end
             if is_box
@@ -422,27 +462,38 @@ function _semquad_kp_data(op::AnySemQuadKOp, sp::SemQuad,
                 duzdy = j21 * uz_xi + j22 * uz_et
             end
             exd = duxdx; ezd = duzdy; exz_q = 0.5 * (duxdy + duzdx)
-            edot = sqrt(max(0.5 * (exd * exd + ezd * ezd + 2.0 * exz_q * exz_q),
-                            0.0))
+            ephi_q = is_axisym ? (ux_q / op.xq[idx]) : 0.0
+            edot = sqrt(max(0.5 * (exd * exd + ezd * ezd + ephi_q * ephi_q +
+                                   2.0 * exz_q * exz_q), 0.0))
             pq = 0.0
-            for b in 1:q1
-                pb = phi_p[b, qy]
-                rowp = (b - 1) * q1
-                for a in 1:q1
-                    pq += p_loc[rowp + a] * phi_p[a, qx] * pb
+            if is_dgp
+                _dgp_basis!(pvals, sp.p, (op.xq[idx] - xc) * inv_sx,
+                            (op.yq[idx] - yc) * inv_sy)
+                for l in 1:npq
+                    pq += p_loc[l] * pvals[l]
+                end
+            else
+                for b in 1:q1
+                    pb = phi_p[b, qy]
+                    rowp = (b - 1) * q1
+                    for a in 1:q1
+                        pq += p_loc[rowp + a] * phi_p[a, qx] * pb
+                    end
                 end
             end
             cval = dp_coef(op.xq[idx], op.yq[idx], edot, pq)
             exx[idx] = exd
             ezz[idx] = ezd
             exz[idx] = exz_q
+            is_axisym && (ephi_v[idx] = ephi_q)
             if cval != 0.0
                 dp_c[idx] = 2.0 * cval
                 any_nz = true
             end
         end
     end
-    return SemQuadKpData(dp_c, exx, ezz, exz, pids, phi_p, any_nz)
+    return SemQuadKpData(dp_c, exx, ezz, exz, ephi_v, pids, phi_p,
+                         is_dgp ? sp : nothing, any_nz)
 end
 
 function _semquad_apply_Kp_red!(out_u::AbstractVector{Float64},
@@ -460,8 +511,10 @@ function _semquad_apply_Kp_red!(out_u::AbstractVector{Float64},
     nq = op.nq
     nq2 = nq * nq
     nleaf = op.nleaf
-    q1 = size(kp.phi_p, 1)
-    npq = q1 * q1
+    sp_dgp = kp.sp_dgp
+    is_dgp = sp_dgp !== nothing
+    q1 = is_dgp ? 0 : size(kp.phi_p, 1)
+    npq = size(kp.pids, 1)
     phi = op.phi
     dphi = op.dphi
     phi_p = kp.phi_p
@@ -472,10 +525,13 @@ function _semquad_apply_Kp_red!(out_u::AbstractVector{Float64},
     exx = kp.exx
     ezz = kp.ezz
     exz = kp.exz
+    ephi_v = kp.ephi
     is_box = op isa SemQuadKOp
+    is_axisym = !is_box && (op::SemQuadKOpMapped).axisym && !isempty(ephi_v)
     nv = n * n
     full_u = zeros(Float64, 2 * N)
     p_loc = zeros(Float64, npq)
+    pvals = is_dgp ? Vector{Float64}(undef, npq) : Float64[]
     ox_loc = zeros(Float64, nv)
     oz_loc = zeros(Float64, nv)
     @inbounds for li in 1:nleaf
@@ -487,29 +543,49 @@ function _semquad_apply_Kp_red!(out_u::AbstractVector{Float64},
         ihx = is_box ? op.ihx[li] : 0.0
         ihy = is_box ? op.ihy[li] : 0.0
         wfac = is_box ? op.wfac[li] : 0.0
+        xc = 0.0; yc = 0.0; inv_sx = 1.0; inv_sy = 1.0
+        if is_dgp
+            dgp = sp_dgp::SemDGP
+            xc, yc = dgp.centers[li]
+            sx, sy = dgp.scales[li]
+            inv_sx = 1.0 / sx; inv_sy = 1.0 / sy
+        end
         base = (li - 1) * nq2
         for qy in 1:nq, qx in 1:nq
             idx = base + (qy - 1) * nq + qx
             c2 = dp_c[idx]
             c2 == 0.0 && continue
             pq = 0.0
-            for b in 1:q1
-                pb = phi_p[b, qy]
-                rowp = (b - 1) * q1
-                for a in 1:q1
-                    pq += p_loc[rowp + a] * phi_p[a, qx] * pb
+            if is_dgp
+                _dgp_basis!(pvals, (sp_dgp::SemDGP).p,
+                            (op.xq[idx] - xc) * inv_sx,
+                            (op.yq[idx] - yc) * inv_sy)
+                for l in 1:npq
+                    pq += p_loc[l] * pvals[l]
+                end
+            else
+                for b in 1:q1
+                    pb = phi_p[b, qy]
+                    rowp = (b - 1) * q1
+                    for a in 1:q1
+                        pq += p_loc[rowp + a] * phi_p[a, qx] * pb
+                    end
                 end
             end
             w = (is_box ? wfac : op.detJ[idx]) * gl_w[qx] * gl_w[qy]
             fac = c2 * pq * w
             ex = exx[idx]; ez = ezz[idx]; exz_q = exz[idx]
+            invR = is_axisym ? (1.0 / op.xq[idx]) : 0.0
+            ephi_q = is_axisym ? ephi_v[idx] : 0.0
             if op.deviatoric
-                tr3 = (ex + ez) * (1.0 / 3.0)
+                tr3 = (ex + ez + ephi_q) * (1.0 / 3.0)
                 fxx = fac * (ex - tr3)
                 fzy = fac * (ez - tr3)
+                fphi = is_axisym ? (fac * (ephi_q - tr3) * invR) : 0.0
             else
                 fxx = fac * ex
                 fzy = fac * ez
+                fphi = is_axisym ? (fac * ephi_q * invR) : 0.0
             end
             fxy = fac * exz_q
             fzx = fac * exz_q
@@ -534,7 +610,8 @@ function _semquad_apply_Kp_red!(out_u::AbstractVector{Float64},
                     dx = dphi[i, qx]
                     gxi = dx * py
                     geta = px * dy
-                    ox_loc[k] += s_x_xi * gxi + s_x_et * geta
+                    ox_loc[k] += s_x_xi * gxi + s_x_et * geta +
+                                 (is_axisym ? fphi * px * py : 0.0)
                     oz_loc[k] += s_z_xi * gxi + s_z_et * geta
                 end
             end

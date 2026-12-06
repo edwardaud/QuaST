@@ -123,7 +123,20 @@ struct SemQuadKOpMapped <: AbstractSemQuadKOp
     xq::Vector{Float64}
     yq::Vector{Float64}
     blk::Int
+    axisym::Bool
 end
+
+SemQuadKOpMapped(p::Int, n::Int, q::Int, nq::Int, deviatoric::Bool,
+                 nleaf::Int, N::Int, gl_w::Vector{Float64},
+                 phi::Matrix{Float64}, dphi::Matrix{Float64},
+                 phiT::Matrix{Float64}, dphiT::Matrix{Float64},
+                 ids::Matrix{Int}, detJ::Vector{Float64},
+                 j11::Vector{Float64}, j12::Vector{Float64},
+                 j21::Vector{Float64}, j22::Vector{Float64},
+                 xq::Vector{Float64}, yq::Vector{Float64}, blk::Int) =
+    SemQuadKOpMapped(p, n, q, nq, deviatoric, nleaf, N, gl_w, phi, dphi,
+                     phiT, dphiT, ids, detJ, j11, j12, j21, j22, xq, yq,
+                     blk, false)
 
 # The two concrete operator types as a small union: the caches and the MG
 # hierarchy store operators in heterogeneous containers, and a `Union` of two
@@ -391,7 +404,8 @@ function _semquad_kop_mapped(ss::SemStokes, qt::Quadtree, deviatoric::Bool)
                             copy(fd.phi_v), copy(fd.dphi_v),
                             Matrix(transpose(fd.phi_v)),
                             Matrix(transpose(fd.dphi_v)), ids,
-                            detJ, j11, j12, j21, j22, xq, yq, SEMQUAD_KBLK)
+                            detJ, j11, j12, j21, j22, xq, yq, SEMQUAD_KBLK,
+                            g isa AxisymmetricShell)
 end
 
 """Viscosity sampled once at every leaf/quadrature point of `op`."""
@@ -692,7 +706,7 @@ block and unroll the `(p+1)^2` / `nq^2` loops.
 The per-leaf arithmetic (contraction order, accumulation order) is unchanged, so
 the result is **bitwise** identical to the scalar kernel -- G180 checks it.
 """
-function _semquad_kn_blk!(out::Vector{Float64}, op::SemQuadKOp,
+@noinline function _semquad_kn_blk!(out::Vector{Float64}, op::SemQuadKOp,
                           etav::AbstractVector{Float64},
                           v::AbstractVector{Float64}, work::SemQuadKWork,
                           nbmax::Int, ::Val{N}) where {N}
@@ -711,7 +725,7 @@ scattering into the node vector.  The arithmetic is the same code
 the ones the serial kernel would have added.  The caller scatters them serially
 in leaf order (`_semquad_scatter_elts!`); see `SemQuadKPar`.
 """
-function _semquad_kn_blk_store!(op::SemQuadKOp, etav::AbstractVector{Float64},
+@noinline function _semquad_kn_blk_store!(op::SemQuadKOp, etav::AbstractVector{Float64},
                                 v::AbstractVector{Float64},
                                 scr::SemQuadKScratch, lo::Int, hi::Int,
                                 elx::Matrix{Float64}, elz::Matrix{Float64},
@@ -752,7 +766,7 @@ end
 # `LANE=true`: eta of lane `b` of block `bi` comes from the block-major lane
 # table `etab[(bi-1)*nq2*BLK + (kq-1)*BLK + b]` (unit stride in `b`);
 # `LANE=false`: from the leaf-major field `etab[kofs[b] + kq]` (per-lane gather).
-function _semquad_kn_blk_body!(out::Union{Vector{Float64},Nothing},
+@noinline function _semquad_kn_blk_body!(out::Union{Vector{Float64},Nothing},
                                elx::Union{Matrix{Float64},Nothing},
                                elz::Union{Matrix{Float64},Nothing},
                                op::SemQuadKOp, etab::AbstractVector{Float64},
@@ -916,7 +930,7 @@ The kernel is bitwise-identical to its scalar twin
 sparse `K` to round-off (G271 (a)).  The box operator is never routed through
 this body (GEOM_DESIGN §4.3 F5).
 """
-function _semquad_kn_blk_mapped!(out::Vector{Float64}, op::SemQuadKOpMapped,
+@noinline function _semquad_kn_blk_mapped!(out::Vector{Float64}, op::SemQuadKOpMapped,
                                  etav::AbstractVector{Float64},
                                  v::AbstractVector{Float64},
                                  work::SemQuadKWork, nbmax::Int,
@@ -935,7 +949,7 @@ the mapped kernel and their element vectors stored in the columns of
 `elx`/`elz`; the caller scatters them serially in leaf order, which is exactly
 the serial accumulation order.
 """
-function _semquad_kn_blk_mapped_store!(op::SemQuadKOpMapped,
+@noinline function _semquad_kn_blk_mapped_store!(op::SemQuadKOpMapped,
                                        etav::AbstractVector{Float64},
                                        v::AbstractVector{Float64},
                                        scr::SemQuadKScratch, lo::Int, hi::Int,
@@ -944,6 +958,38 @@ function _semquad_kn_blk_mapped_store!(op::SemQuadKOpMapped,
                                        ::Val{N}) where {N}
     return _semquad_kn_blk_mapped_core!(nothing, elx, elz, op, etav, v, scr,
                                         lo, hi, SEMQUAD_KBLK, Val(N), Val(true))
+end
+
+@noinline function _semquad_kn_blk_axisym!(out::Vector{Float64}, op::SemQuadKOpMapped,
+                                           etav::AbstractVector{Float64},
+                                           v::AbstractVector{Float64},
+                                           work::SemQuadKWork, nbmax::Int,
+                                           ::Val{N}) where {N}
+    if etav isa SemQuadEtaLane && current_context().mg_eta_lanes[]
+        return _semquad_kn_blk_axisym_body!(out, nothing, nothing, op, etav.lane, v,
+                                            work.bs, 1, op.nleaf, nbmax, Val(N),
+                                            Val(false), Val(true))
+    end
+    return _semquad_kn_blk_axisym_body!(out, nothing, nothing, op, etav, v,
+                                        work.bs, 1, op.nleaf, nbmax, Val(N),
+                                        Val(false), Val(false))
+end
+
+@noinline function _semquad_kn_blk_axisym_store!(op::SemQuadKOpMapped,
+                                                 etav::AbstractVector{Float64},
+                                                 v::AbstractVector{Float64},
+                                                 scr::SemQuadKScratch, lo::Int, hi::Int,
+                                                 elx::Matrix{Float64},
+                                                 elz::Matrix{Float64},
+                                                 ::Val{N}) where {N}
+    if etav isa SemQuadEtaLane && current_context().mg_eta_lanes[]
+        return _semquad_kn_blk_axisym_body!(nothing, elx, elz, op, etav.lane, v,
+                                            scr, lo, hi, SEMQUAD_KBLK, Val(N),
+                                            Val(true), Val(true))
+    end
+    return _semquad_kn_blk_axisym_body!(nothing, elx, elz, op, etav, v,
+                                        scr, lo, hi, SEMQUAD_KBLK, Val(N),
+                                        Val(true), Val(false))
 end
 
 function _semquad_kn_blk_mapped_core!(out::Union{Vector{Float64},Nothing},
@@ -964,7 +1010,130 @@ function _semquad_kn_blk_mapped_core!(out::Union{Vector{Float64},Nothing},
                                         nbmax, Val(N), Val(STORE), Val(false))
 end
 
-function _semquad_kn_blk_mapped_body!(out::Union{Vector{Float64},Nothing},
+# Axisymmetric 3-D spherical shell blocked matrix-free kernel: adds the hoop
+# strain-rate component `eps_phiphi = u_R / R` (`R = op.xq[k] > 0` at interior
+# Gauss-Legendre points) with zero extra scratch buffers (reuses `Fx1` for `u_R`
+# before overwriting and `uxi_x` for the weighted `Aphi` accumulation).
+@noinline function _semquad_kn_blk_axisym_body!(out::Union{Vector{Float64},Nothing},
+                                      elx::Union{Matrix{Float64},Nothing},
+                                      elz::Union{Matrix{Float64},Nothing},
+                                      op::SemQuadKOpMapped,
+                                      etab::AbstractVector{Float64},
+                                      v::AbstractVector{Float64},
+                                      scr::SemQuadKScratch, lo::Int, hi::Int,
+                                      nbmax::Int, ::Val{N}, ::Val{STORE},
+                                      ::Val{LANE}) where {N,STORE,LANE}
+    BLK = SEMQUAD_KBLK
+    nq = N + 1
+    N_ = op.N
+    n2 = N * N
+    nq2 = nq * nq
+    phi = op.phi; dphi = op.dphi; phiT = op.phiT; dphiT = op.dphiT
+    gl_w = op.gl_w
+    ids = op.ids
+    a2 = op.deviatoric ? 4.0 / 3.0 : 2.0
+    c2 = op.deviatoric ? 2.0 / 3.0 : 0.0
+    xv = scr.bxv; zv = scr.bzv
+    uxi_x = scr.buxx; ueta_x = scr.buxy
+    uxi_z = scr.buzx; ueta_z = scr.buzy
+    t1 = scr.bt1
+    Fx1 = scr.bF
+    Fx2 = scr.bF2::Array{Float64,3}
+    Fz1 = scr.bF3::Array{Float64,3}
+    Fz2 = scr.bF4::Array{Float64,3}
+    ox = scr.box; oz = scr.boz
+    one = scr.bone
+    kofs = scr.bkofs
+    detJ = op.detJ
+    j11v = op.j11; j12v = op.j12; j21v = op.j21; j22v = op.j22
+    xqv = op.xq
+    STORE || fill!(out, 0.0)
+    @inbounds for lb in lo:BLK:hi
+        nb = min(BLK, hi - lb + 1)
+        lplast = lb + nb - 1
+        tbase = LANE ? (((lb - 1) ÷ BLK) * (nq2 * BLK)) : 0
+        for b in 1:BLK
+            li = b <= nb ? (lb + b - 1) : lplast
+            kofs[b] = (li - 1) * nq2
+            for idx in 1:n2
+                g = ids[idx, li]
+                xv[b, idx] = v[g]
+                zv[b, idx] = v[N_ + g]
+            end
+        end
+        _semquad_contract_blk!(uxi_x, xv, dphi, phi, one, one, t1, Val(N))
+        _semquad_contract_blk!(ueta_x, xv, phi, dphi, one, one, t1, Val(N))
+        _semquad_contract_blk!(uxi_z, zv, dphi, phi, one, one, t1, Val(N))
+        _semquad_contract_blk!(ueta_z, zv, phi, dphi, one, one, t1, Val(N))
+        _semquad_contract_blk!(Fx1, xv, phi, phi, one, one, t1, Val(N))
+        for idx in 1:n2
+            @simd ivdep for b in 1:BLK
+                ox[b, idx] = 0.0
+                oz[b, idx] = 0.0
+            end
+        end
+        for qy in 1:nq, qx in 1:nq
+            gw = gl_w[qx] * gl_w[qy]
+            kq = (qy - 1) * nq + qx
+            kb = LANE ? (tbase + (kq - 1) * BLK) : 0
+            @simd ivdep for b in 1:BLK
+                etaq = LANE ? etab[kb + b] : etab[kofs[b] + kq]
+                k = kofs[b] + kq
+                W = detJ[k] * gw * etaq
+                j11 = j11v[k]; j12 = j12v[k]
+                j21 = j21v[k]; j22 = j22v[k]
+                ax = uxi_x[b, qx, qy]; bx = ueta_x[b, qx, qy]
+                az = uxi_z[b, qx, qy]; bz = ueta_z[b, qx, qy]
+                invR = 1.0 / xqv[k]
+                ephi = Fx1[b, qx, qy] * invR
+                uxx = j11 * ax + j12 * bx
+                uxy = j21 * ax + j22 * bx
+                uzx = j11 * az + j12 * bz
+                uzy = j21 * az + j22 * bz
+                A = W * (a2 * uxx - c2 * (uzy + ephi))
+                Bq = W * (uxy + uzx)
+                Az = W * (a2 * uzy - c2 * (uxx + ephi))
+                Aphi = W * (a2 * ephi - c2 * (uxx + uzy)) * invR
+                Fx1[b, qx, qy] = A * j11 + Bq * j21
+                Fx2[b, qx, qy] = A * j12 + Bq * j22
+                Fz1[b, qx, qy] = Bq * j11 + Az * j21
+                Fz2[b, qx, qy] = Bq * j12 + Az * j22
+                uxi_x[b, qx, qy] = Aphi
+            end
+        end
+        _semquad_accum_blk!(ox, dphi, Fx1, phiT, t1, Val(N))
+        _semquad_accum_blk!(ox, phi, Fx2, dphiT, t1, Val(N))
+        _semquad_accum_blk!(ox, phi, uxi_x, phiT, t1, Val(N))
+        _semquad_accum_blk!(oz, dphi, Fz1, phiT, t1, Val(N))
+        _semquad_accum_blk!(oz, phi, Fz2, dphiT, t1, Val(N))
+        if STORE
+            for b in 1:BLK
+                b <= nb || continue
+                li = lb + b - 1
+                for idx in 1:n2
+                    elx[idx, li] = ox[b, idx]
+                    elz[idx, li] = oz[b, idx]
+                end
+            end
+        else
+            for b in 1:BLK
+                b <= nb || continue
+                li = lb + b - 1
+                for idx in 1:n2
+                    g = ids[idx, li]
+                    out[g] += ox[b, idx]
+                    out[N_ + g] += oz[b, idx]
+                end
+            end
+        end
+    end
+    if STORE
+        return nothing
+    end
+    return out
+end
+
+@noinline function _semquad_kn_blk_mapped_body!(out::Union{Vector{Float64},Nothing},
                                       elx::Union{Matrix{Float64},Nothing},
                                       elz::Union{Matrix{Float64},Nothing},
                                       op::SemQuadKOpMapped,

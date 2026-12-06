@@ -50,7 +50,7 @@ below is the default and is bit-identical to the pre-averaging behaviour.
 """
 function semquad_eta_at(sq::SemQuad, theta::Vector{Float64},
                         edot_field::Vector{Float64},
-                        pv::Vector{Float64}, sp::SemQuad,
+                        pv::Vector{Float64}, sp::Union{SemQuad,SemDGP},
                         x::Float64, y::Float64, pr::Params,
                         leaves::Set{NTuple{3,Int}})
     g = sq.geom
@@ -77,7 +77,7 @@ When yielding is inactive this is identical to the 5-argument method.
 """
 function semquad_eta_at(sq::SemQuad, theta::Vector{Float64},
                         ux::Vector{Float64}, uz::Vector{Float64},
-                        pv::Vector{Float64}, sp::SemQuad,
+                        pv::Vector{Float64}, sp::Union{SemQuad,SemDGP},
                         x::Float64, y::Float64, pr::Params,
                         leaves::Set{NTuple{3,Int}})
     g = sq.geom
@@ -107,7 +107,7 @@ weakening-off method (bit for bit), so the driver can pass `nothing` when
 """
 function semquad_eta_at(sq::SemQuad, theta::Vector{Float64},
                         ux::Vector{Float64}, uz::Vector{Float64},
-                        pv::Vector{Float64}, sp::SemQuad,
+                        pv::Vector{Float64}, sp::Union{SemQuad,SemDGP},
                         chi::Union{Nothing,Vector{Float64}},
                         x::Float64, y::Float64, pr::Params,
                         leaves::Set{NTuple{3,Int}})
@@ -132,7 +132,7 @@ end
 
 function semquad_eta_at(sq::SemQuad, theta::Vector{Float64},
                         edot_field::Vector{Float64},
-                        pv::Vector{Float64}, sp::SemQuad,
+                        pv::Vector{Float64}, sp::Union{SemQuad,SemDGP},
                         chi::Union{Nothing,Vector{Float64}},
                         x::Float64, y::Float64, pr::Params,
                         leaves::Set{NTuple{3,Int}})
@@ -310,6 +310,25 @@ function spd_factor(eta::Float64, deta::Float64, edot::Float64,
     (ee <= 1e-30 || dd <= 1e-30) && return 1.0
     bnorm = abs(deta) / edot * sqrt(dd)
     bdot = deta / edot * (dxd * exx + dzd * ezz + 2.0 * dexz * exz)
+    norm_ab = sqrt(ee) * bnorm
+    norm_ab <= 1e-30 && return 1.0
+    one_minus = 1.0 - bdot / norm_ab
+    denom = one_minus^2 * norm_ab
+    denom <= safety * 2.0 * eta && return 1.0
+    return max(0.0, safety * (2.0 * eta) / denom)
+end
+
+# 3-D axisymmetric counterpart of `spd_factor` including the hoop component `ephi`.
+function _spd_factor_3d(eta::Float64, deta::Float64, edot::Float64,
+                        exx::Float64, ezz::Float64, ephi::Float64, exz::Float64,
+                        dxd::Float64, dzd::Float64, dphi_d::Float64, dexz::Float64;
+                        safety::Float64=0.9)
+    (edot <= 1e-30 || abs(deta) <= 1e-30) && return 1.0
+    ee = exx^2 + ezz^2 + ephi^2 + 2.0 * exz^2
+    dd = dxd^2 + dzd^2 + dphi_d^2 + 2.0 * dexz^2
+    (ee <= 1e-30 || dd <= 1e-30) && return 1.0
+    bnorm = abs(deta) / edot * sqrt(dd)
+    bdot = deta / edot * (dxd * exx + dzd * ezz + dphi_d * ephi + 2.0 * dexz * exz)
     norm_ab = sqrt(ee) * bnorm
     norm_ab <= 1e-30 && return 1.0
     one_minus = 1.0 - bdot / norm_ab

@@ -357,7 +357,7 @@ function semquad_amr_passes!(ss::SemStokes, qt::Quadtree,
         budget_ok || @warn "leaf budget not reachable: $(length(qt.leaves)) leaves > max_leaves=$max_leaves (all remaining quartets are protected or unbalanced)"
         nr += n
         nc += nc0
-        ss2 = make_semstokes(qt, ss.p; geom=ss.su.geom)
+        ss2 = make_semstokes(qt, ss.p; geom=ss.su.geom, pressure=_pressure_kind(ss))
         theta = transfer_semquad(sq, theta, ss2.su; mode=transfer_mode,
                                  zero_walls=zero_walls, qt_new=qt)
         theta_prev = transfer_semquad(sq, theta_prev, ss2.su;

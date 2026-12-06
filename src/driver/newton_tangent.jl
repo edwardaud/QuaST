@@ -126,6 +126,8 @@ function _semquad_jvp_ku_mapped(g::AbstractGeometry, sq::SemQuad, q::Int,
     out = zeros(Float64, 2 * N)
     a2 = pr.deviatoric ? (4.0 / 3.0) : 2.0
     c2 = 2.0 / 3.0
+    is_axisym = g isa AxisymmetricShell
+    phir = is_axisym ? zeros(Float64, nv) : Float64[]
     for lf in sq.leaves
         ids = sq.elem[lf]
         lm = leaf_metric(g, sq, lf, fd)
@@ -135,10 +137,12 @@ function _semquad_jvp_ku_mapped(g::AbstractGeometry, sq::SemQuad, q::Int,
             w = quad_measure(lm, fd, qx, qy)
             h = height(g, x, y)
             Tq = 0.0; dTq = 0.0
+            invR = is_axisym ? (1.0 / x) : 0.0
             for j in 1:n, i in 1:n
                 k = (j - 1) * n + i
                 phi[k] = fd.phi_v[i, qx] * fd.phi_v[j, qy]
                 gx[k], gz[k] = basis_grad(lm, fd, qx, qy, i, j)
+                is_axisym && (phir[k] = phi[k] * invR)
                 Tq += theta[ids[k]] * phi[k]
                 dTq += v[ids[k]] * phi[k]
             end
@@ -151,7 +155,30 @@ function _semquad_jvp_ku_mapped(g::AbstractGeometry, sq::SemQuad, q::Int,
             deta = deta_T_fun === nothing ? deta_dT_at(T, h, pr) :
                    deta_T_fun(x, y)
             etaq = deta * dTq
-            if pr.deviatoric
+            if is_axisym
+                if pr.deviatoric
+                    for k in 1:nv, l in 1:nv
+                        Kloc[k, l] += etaq * (a2 * gx[k] * gx[l] + gz[k] * gz[l] +
+                                              a2 * phir[k] * phir[l] -
+                                              c2 * (gx[k] * phir[l] + phir[k] * gx[l])) * w
+                        Kloc[nv + k, nv + l] += etaq * (a2 * gz[k] * gz[l] +
+                                                        gx[k] * gx[l]) * w
+                        Kloc[k, nv + l] += etaq * (gz[k] * gx[l] -
+                                                   c2 * (gx[k] + phir[k]) * gz[l]) * w
+                        Kloc[nv + k, l] += etaq * (gx[k] * gz[l] -
+                                                   c2 * gz[k] * (gx[l] + phir[l])) * w
+                    end
+                else
+                    for k in 1:nv, l in 1:nv
+                        Kloc[k, l] += etaq * (a2 * gx[k] * gx[l] + gz[k] * gz[l] +
+                                              2.0 * phir[k] * phir[l]) * w
+                        Kloc[nv + k, nv + l] += etaq * (a2 * gz[k] * gz[l] +
+                                                        gx[k] * gx[l]) * w
+                        Kloc[k, nv + l] += etaq * (gz[k] * gx[l]) * w
+                        Kloc[nv + k, l] += etaq * (gx[k] * gz[l]) * w
+                    end
+                end
+            elseif pr.deviatoric
                 for k in 1:nv, l in 1:nv
                     Kloc[k, l] += etaq * (a2 * gx[k] * gx[l] + gz[k] * gz[l]) * w
                     Kloc[nv + k, nv + l] += etaq * (a2 * gz[k] * gz[l] +

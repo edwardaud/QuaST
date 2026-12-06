@@ -502,7 +502,7 @@ function _semquad_energy_dissipation_jvp(sq::SemQuad, pr::Params,
                                          dp_fun::Union{Nothing,Function}=nothing,
                                          dchi_fun::Union{Nothing,Function}=nothing,
                                          pfull::Union{Nothing,Vector{Float64}}=nothing,
-                                         sp::Union{Nothing,SemQuad}=nothing)
+                                         sp::Union{Nothing,SemQuad,SemDGP}=nothing)
     N = sq.N
     dF = zeros(Float64, N)
     (pr.Di > 0.0 && pr.heating_dissipation) || return dF
@@ -516,12 +516,22 @@ function _semquad_energy_dissipation_jvp(sq::SemQuad, pr::Params,
     gz = zeros(Float64, nv)
     g = sq.geom
     is_box = g isa CartesianBox
+    is_axisym = g isa AxisymmetricShell
     c_di = pr.Di / pr.Ra
     need_p = (dp_fun !== nothing && dp !== nothing && pfull !== nothing &&
               sp !== nothing)
+    is_dgp = need_p && (sp isa SemDGP)
+    pvals = is_dgp ? Vector{Float64}(undef, (sp::SemDGP).nloc) : Float64[]
     for lf in sq.leaves
         ids = sq.elem[lf]
         pids = need_p ? sp.elem[lf] : nothing
+        xc = 0.0; yc = 0.0; inv_sx = 1.0; inv_sy = 1.0
+        if is_dgp
+            li_p = (sp::SemDGP).leaf_index[lf]
+            xc, yc = (sp::SemDGP).centers[li_p]
+            sx, sy = (sp::SemDGP).scales[li_p]
+            inv_sx = 1.0 / sx; inv_sy = 1.0 / sy
+        end
         if is_box
             hx = leaf_hx(sq, lf[1]); hy = leaf_hy(sq, lf[1])
             x0 = lf[2] * hx; y0 = lf[3] * hy
@@ -541,6 +551,7 @@ function _semquad_energy_dissipation_jvp(sq::SemQuad, pr::Params,
             end
             duxdx = 0.0; duxdz = 0.0; duzdx = 0.0; duzdz = 0.0
             ddxdx = 0.0; ddxdz = 0.0; ddzdx = 0.0; ddzdz = 0.0
+            uxq = 0.0; duxq = 0.0
             dthq = 0.0; dchiq = 0.0
             for j in 1:n, i in 1:n
                 k = (j - 1) * n + i
@@ -560,17 +571,23 @@ function _semquad_energy_dissipation_jvp(sq::SemQuad, pr::Params,
                 duxk = du[gid]; duzk = du[N + gid]
                 ddxdx += duxk * gxk; ddxdz += duxk * gzk
                 ddzdx += duzk * gxk; ddzdz += duzk * gzk
+                if is_axisym
+                    uxq += uxk * phk
+                    duxq += duxk * phk
+                end
                 dth === nothing || (dthq += dth[gid] * phk)
                 dchi === nothing || (dchiq += dchi[gid] * phk)
             end
             exz = 0.5 * (duxdz + duzdx)
             dexz = 0.5 * (ddxdz + ddzdx)
-            eed = duxdx * duxdx + duzdz * duzdz + 2.0 * exz * exz
-            inner_e = duxdx * ddxdx + duzdz * ddzdz + 2.0 * exz * dexz
+            ephi = is_axisym ? (uxq / x) : 0.0
+            dephi = is_axisym ? (duxq / x) : 0.0
+            eed = duxdx * duxdx + duzdz * duzdz + ephi * ephi + 2.0 * exz * exz
+            inner_e = duxdx * ddxdx + duzdz * ddzdz + ephi * dephi + 2.0 * exz * dexz
             deed = 2.0 * inner_e
             if pr.deviatoric
-                tr_u = duxdx + duzdz
-                tr_du = ddxdx + ddzdz
+                tr_u = duxdx + duzdz + ephi
+                tr_du = ddxdx + ddzdz + dephi
                 eed -= (1.0 / 3.0) * tr_u * tr_u
                 deed -= (2.0 / 3.0) * tr_u * tr_du
             end
@@ -579,7 +596,7 @@ function _semquad_energy_dissipation_jvp(sq::SemQuad, pr::Params,
             if deta_T_fun !== nothing && dth !== nothing
                 deta += deta_T_fun(x, y)::Float64 * dthq
             end
-            edot = sqrt(max(0.5 * (duxdx * duxdx + duzdz * duzdz +
+            edot = sqrt(max(0.5 * (duxdx * duxdx + duzdz * duzdz + ephi * ephi +
                                    2.0 * exz * exz), 0.0))
             if deta_eps_fun !== nothing && edot > 0.0
                 dedot = (0.5 * inner_e) / edot
@@ -587,12 +604,22 @@ function _semquad_energy_dissipation_jvp(sq::SemQuad, pr::Params,
             end
             if need_p
                 pq = 0.0; dpq = 0.0
-                for b in 1:q1, a in 1:q1
-                    lp = (b - 1) * q1 + a
-                    psp = fd.phi_p[a, qx] * fd.phi_p[b, qy]
-                    pgid = pids[lp]
-                    pq += pfull[pgid] * psp
-                    dpq += dp[pgid] * psp
+                if is_dgp
+                    _dgp_basis!(pvals, (sp::SemDGP).p, (x - xc) * inv_sx, (y - yc) * inv_sy)
+                    @inbounds for lp in 1:length(pvals)
+                        pgid = pids[lp]
+                        psp = pvals[lp]
+                        pq += pfull[pgid] * psp
+                        dpq += dp[pgid] * psp
+                    end
+                else
+                    for b in 1:q1, a in 1:q1
+                        lp = (b - 1) * q1 + a
+                        psp = fd.phi_p[a, qx] * fd.phi_p[b, qy]
+                        pgid = pids[lp]
+                        pq += pfull[pgid] * psp
+                        dpq += dp[pgid] * psp
+                    end
                 end
                 deta += dp_fun(x, y, edot, pq)::Float64 * dpq
             end
@@ -1092,8 +1119,8 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
                                       fine_free=c.sys.free,
                                       fine_mfop=c.sys.mfop,
                                       fine_mfeta=c.sys.mfetav)
-            nonsym_tag = (c.sys.Bc !== c.sys.Bm || Pcm !== nothing) ?
-                         hash((c.sys.Bc !== c.sys.Bm, Pcm !== nothing)) :
+            nonsym_tag = (c.sys.Bc !== c.sys.Bm || Pcm !== nothing || ss.sp isa SemDGP) ?
+                         hash((c.sys.Bc !== c.sys.Bm, Pcm !== nothing, ss.sp isa SemDGP)) :
                          UInt64(0)
             Fp_mg, pscale_mg = semquad_mg_pressure_precond(
                 ss, Cu, Cp, Bs, Bt, nothing, c.eta_fun;

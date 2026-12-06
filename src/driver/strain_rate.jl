@@ -87,7 +87,14 @@ function _semquad_strain_rate_field(g::AbstractGeometry, sq::SemQuad,
             exx = dux_dx
             ezz = duz_dy
             exz = 0.5 * (dux_dy + duz_dx)
-            out[ids[(j - 1) * n + i]] = sqrt(0.5 * (exx^2 + ezz^2 + 2.0 * exz^2))
+            gid = ids[(j - 1) * n + i]
+            if g isa AxisymmetricShell
+                R = sq.coords[gid][1]
+                ephi = R > 1.0e-12 ? (ux[gid] / R) : dux_dx
+                out[gid] = sqrt(0.5 * (exx^2 + ezz^2 + ephi^2 + 2.0 * exz^2))
+            else
+                out[gid] = sqrt(0.5 * (exx^2 + ezz^2 + 2.0 * exz^2))
+            end
         end
     end
     return out

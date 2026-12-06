@@ -125,6 +125,35 @@ function _interp_pressure_to_su(pv::AbstractVector{<:Real}, sp::SemQuad, sq::Sem
     return out
 end
 
+function _interp_pressure_to_su(pv::AbstractVector{<:Real}, sp::SemDGP, sq::SemQuad)
+    length(pv) == sp.N || throw(ArgumentError(
+        "pressure vector length ($(length(pv))) must equal sp.N ($(sp.N))"))
+    length(sp.leaves) == length(sq.leaves) || throw(ArgumentError(
+        "pressure space sp and scalar space sq have different leaf counts " *
+        "($(length(sp.leaves)) vs $(length(sq.leaves)))"))
+    nu = sq.p + 1
+    acc = zeros(Float64, sq.N)
+    cnt = zeros(Int, sq.N)
+    vals = Vector{Float64}(undef, sp.nloc)
+    for lf in sq.leaves
+        li = get(sp.leaf_index, lf, 0)
+        li == 0 && throw(ArgumentError(
+            "leaf $lf present in sq is missing from pressure space sp"))
+        uids = sq.elem[lf]
+        for k in 1:(nu * nu)
+            gid = uids[k]
+            xg, yg = sq.coords[gid]
+            acc[gid] += _dgp_eval_leaf(sp, pv, li, xg, yg, vals)
+            cnt[gid] += 1
+        end
+    end
+    out = Vector{Float64}(undef, sq.N)
+    @inbounds for g in 1:sq.N
+        out[g] = cnt[g] > 0 ? acc[g] / cnt[g] : 0.0
+    end
+    return out
+end
+
 # Build 0-based cell connectivity matrix (npc x ncells, Int32), per-cell leaf
 # index map (length ncells), and per-cell VTK type code.
 function _vtk_build_connectivity(sq::SemQuad, resolved_mode::Symbol)
@@ -198,7 +227,7 @@ function _collect_export_fields(sq::SemQuad, leaf_of_cell::Vector{Int},
                                 leaf_level::Vector{Int32};
                                 fields=nothing, vectors=nothing,
                                 cell_fields=nothing, p_field=nothing,
-                                sp::Union{Nothing,SemQuad}=nothing,
+                                sp::Union{Nothing,SemQuad,SemDGP}=nothing,
                                 include_leaf_level::Bool=true)
     N = sq.N
     nleaves = length(sq.leaves)
@@ -221,7 +250,7 @@ function _collect_export_fields(sq::SemQuad, leaf_of_cell::Vector{Int},
     end
     if p_field !== nothing
         sp === nothing && throw(ArgumentError(
-            "p_field requires pressure space `sp::SemQuad` to interpolate onto `sq` nodes"))
+            "p_field requires pressure space `sp` (SemQuad or SemDGP) to interpolate onto `sq` nodes"))
         has_p && throw(ArgumentError(
             "pressure field \"p\" was provided in both `fields` and `p_field`"))
         p_su = _interp_pressure_to_su(p_field, sp, sq)
@@ -376,7 +405,7 @@ Returns `String(path)`.
 """
 function export_vtu(path::AbstractString, sq::SemQuad;
                     fields=nothing, vectors=nothing, cell_fields=nothing,
-                    p_field=nothing, sp::Union{Nothing,SemQuad}=nothing,
+                    p_field=nothing, sp::Union{Nothing,SemQuad,SemDGP}=nothing,
                     mode::Symbol=:auto, encoding::Symbol=:binary,
                     include_leaf_level::Bool=true)
     resolved_mode = _vtk_resolve_mode(sq.p, mode)
@@ -622,7 +651,7 @@ Returns `String(path)`.
 function export_vtu_dg(path::AbstractString, sq::SemQuad,
                        dg::Union{DGField,AbstractVector{DGField}};
                        fields=nothing, vectors=nothing, cell_fields=nothing,
-                       p_field=nothing, sp::Union{Nothing,SemQuad}=nothing,
+                       p_field=nothing, sp::Union{Nothing,SemQuad,SemDGP}=nothing,
                        mode::Symbol=:auto, encoding::Symbol=:binary,
                        include_leaf_level::Bool=true)
     dg_list = dg isa DGField ? DGField[dg] : collect(DGField, dg)
@@ -837,7 +866,7 @@ Returns `String(path)`.
 function export_vtu_geodynamics(path::AbstractString, sq::SemQuad;
                                 seismic=nothing, fields=nothing,
                                 vectors=nothing, cell_fields=nothing,
-                                p_field=nothing, sp::Union{Nothing,SemQuad}=nothing,
+                                p_field=nothing, sp::Union{Nothing,SemQuad,SemDGP}=nothing,
                                 mode::Symbol=:auto, encoding::Symbol=:binary,
                                 include_leaf_level::Bool=true)
     merged = Dict{String,Vector{Float64}}()
@@ -989,6 +1018,8 @@ function export_vtp_surface(path::AbstractString, sq::SemQuad,
                 phi = atan(yw, xw)
                 phi < 0.0 && (phi += 2.0 * pi)
                 phi
+            elseif g isa AxisymmetricShell
+                atan(yw, max(xw, 0.0))
             else
                 xw
             end
@@ -1136,7 +1167,7 @@ Write paired HDF5 heavy data (`h5_path`) and XDMF v2.0 XML light metadata
 function export_xdmf(h5_path::AbstractString, xdmf_path::AbstractString,
                      sq::SemQuad; fields=nothing, vectors=nothing,
                      cell_fields=nothing, p_field=nothing,
-                     sp::Union{Nothing,SemQuad}=nothing,
+                     sp::Union{Nothing,SemQuad,SemDGP}=nothing,
                      mode::Symbol=:auto, t::Real=0.0,
                      name::AbstractString="QuaST",
                      include_leaf_level::Bool=true)

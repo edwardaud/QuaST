@@ -17,17 +17,20 @@
 """
     SemStokes
 
-Paired Taylor–Hood `Q_p` / `Q_{p-1}` spectral-element spaces on a
-[`Quadtree`](@ref): velocity/temperature polynomial degree `p`, pressure degree
-`q = p - 1`, velocity scalar space `su::SemQuad`, and pressure scalar space
-`sp::SemQuad`.  Construct via [`make_semstokes`](@ref).
+Paired spectral-element Stokes spaces on a [`Quadtree`](@ref): velocity/
+temperature polynomial degree `p`, pressure degree `q = p - 1`, velocity
+scalar space `su::SemQuad`, and pressure space `sp` (either continuous
+`Q_{p-1}` [`SemQuad`](@ref) or locally conservative discontinuous `P_{-(p-1)}`
+[`SemDGP`](@ref)).  Construct via [`make_semstokes`](@ref).
 """
 struct SemStokes
     p::Int
     q::Int
     su::SemQuad
-    sp::SemQuad
+    sp::Union{SemQuad,SemDGP}
 end
+
+@inline _pressure_kind(ss::SemStokes) = ss.sp isa SemDGP ? :discontinuous : :continuous
 
 """
     LAST_SEMSTOKES_RESIDUAL

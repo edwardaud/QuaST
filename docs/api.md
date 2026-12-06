@@ -6,7 +6,7 @@ docstrings by `julia --project=. scripts/check_api.jl --write` and verified by
 
 ## Stability tiers and compatibility
 
-All 374 historical exports remain exported across the `0.2.x` line
+All 378 historical exports remain exported across the `0.2.x` line
 so no existing caller breaks. Exports are partitioned into five explicit
 stability tiers in `QuaST.API_TIERS`, and 7 non-exported
 qualified-access bindings are listed in `QuaST.PUBLIC_QUALIFIED_SYMBOLS` and
@@ -21,8 +21,8 @@ semantic-versioning and 1-minor-release deprecation rules, and
 
 | Surface | Access | Count | Stability contract |
 |---|---|---:|---|
-| `:core` (Tier 1: Core) | `export` | 67 | Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` entry. |
-| `:geometry_physics` (Tier 2: Geometry and physics) | `export` | 191 | Stable in 0.2.x; geometry dispatch interface and physical constitutive closures. |
+| `:core` (Tier 1: Core) | `export` | 70 | Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` entry. |
+| `:geometry_physics` (Tier 2: Geometry and physics) | `export` | 192 | Stable in 0.2.x; geometry dispatch interface and physical constitutive closures. |
 | `:advanced` (Tier 3: Advanced) | `export` | 71 | Supported for library extensions and verification; lower-level assembly, KOp, AMR and cache helpers. |
 | `:diagnostics_state` (Tier 4: Diagnostics and state) | `export` | 38 | Constants, caches and process-global diagnostic `Ref`s (read-only after calls; not thread-safe across concurrent solves). |
 | `:legacy_deprecated` (Tier 5: Legacy and deprecated) | `export` | 7 | Kept exported across 0.2.x for backward compatibility; deprecated names follow a 1-minor-release removal window. |
@@ -52,7 +52,7 @@ after at least one minor release:
 | `QuaST.check_seam_compat` | function | Refuse a tree/geometry pair whose seam topologies disagree. |
 | `QuaST.quad_measure` | function | The fully weighted quadrature volume measure `\|det J\| * gl_w[qx] * gl_w[qy]` — the single quantity a volume quadrature loop sums. |
 
-## Tier 1: Core (`:core`, 67 exports)
+## Tier 1: Core (`:core`, 70 exports)
 
 Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` entry.
 
@@ -63,10 +63,11 @@ Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` ent
 | `Params` | type | Viscosity laws and their parameter semantics (the two families do not share a meaning; mixing them up silently changes the viscosity by orders of magnitude): |
 | `PhaseTransition` | type | Depth-based phase transition following ASPECT's `PhaseFunction`: |
 | `Quadtree` | type | `cells_x × cells_y` base cells over `[0,Lx]×[0,1]`, `Lx` defaulting to `cells_x/cells_y`. |
+| `SemDGP` | type | Locally conservative discontinuous pressure space `P_{-(p-1)}` on a `Quadtree` (Arnold–Boffi–Falk 2002 / ASPECT `FE_DGP`). |
 | `SemQuad` | type | Continuous `Q_p` spectral-element scalar space defined on the leaves of a `Quadtree`. |
 | `SemRefProfile` | type | Integrated 1-D self-consistent adiabatic equation-of-state (EOS) reference profile on `z in [0, 1]` (`eos = :adams_williamson` or `:murnaghan`), storing cubic-Hermite nodal… |
 | `SemRefState` | type | Adiabatic reference state for the quadtree SEM path: |
-| `SemStokes` | type | Paired Taylor–Hood `Q_p` / `Q_{p-1}` spectral-element spaces on a `Quadtree`: velocity/temperature polynomial degree `p`, pressure degree `q = p - 1`, velocity scalar space… |
+| `SemStokes` | type | Paired spectral-element Stokes spaces on a `Quadtree`: velocity/ temperature polynomial degree `p`, pressure degree `q = p - 1`, velocity scalar space `su::SemQuad`, and pressure… |
 | `SolverContext` | type | Isolated, reentrant execution context owning private copies of all QuaST mutable caches, scratch workspaces, tuning switches, one-shot warning flags, and diagnostic out-parameter… |
 | `TOML_CARD_SCHEMA_VERSION` | constant | Current schema version integer (`1`) for QuaST declarative TOML parameter cards read and written by `parse_toml_card`, `load_toml_card`, and `save_toml_card`. |
 | `TosiLaw` | type | Tosi et al. (2015) viscoplastic law (their equations 6-8), in absolute units, together with the reference viscosity used to make it nondimensional: |
@@ -87,8 +88,9 @@ Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` ent
 | `load_semquad_state` | function | Read a checkpoint written by `save_semquad_state` and rebuild the quadtree from its leaf list. |
 | `load_toml_card` | function | Read a TOML parameter card file from `path` and parse it via `parse_toml_card`, resolving any relative `table_path` entries against `dirname(abspath(path))`. |
 | `make_card_mesh` | function | Construct the initial `Quadtree` (uniformly refined to `card.mesh.uniform_level` and checked for seam compatibility with `card.geom`) and `SemQuad` space described by a parsed… |
+| `make_semdgp` | function | Construct the locally conservative discontinuous pressure space `P_{-q}` on the leaves of `qt` and geometry `geom` (`q >= 0`; typically `q = p - 1` for the `Q_p / P_{-(p-1)}`… |
 | `make_semquad` | function | Build the continuous Q_p space on the quadtree leaves. The node coordinates are the geometry map applied to the reference nodes: |
-| `make_semstokes` | function | Velocity Q_p and pressure Q_{p-1} spaces on the same tree and geometry. |
+| `make_semstokes` | function | Velocity `Q_p` and pressure spaces on the same tree and geometry: |
 | `parse_toml_card` | function | Parse and strictly validate a QuaST TOML parameter card string (using Julia's standard-library `TOML` parser). |
 | `refine!` | function | Split one leaf into four children. Returns false at `maxlevel`. |
 | `refine_wall_to_min!` | function | Refine leaves whose centers lie within `strip` of the bottom/top walls until they reach at least `min_level`, then balance. |
@@ -107,6 +109,7 @@ Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` ent
 | `semquad_gravity_geoid` | function | Compute spectral and spatial 2-D gravity (`Delta g`) and geoid (`N = U / g`) anomalies at the top surface, decomposed into internal buoyancy, top dynamic topography, and bottom… |
 | `semquad_heat_budget` | function | Volume integrals of the terms of the latent-heat energy budget, on the same quadrature the energy assembly uses (Gauss for the volumes, the wall GLL rule of `semquad_nu_walls`… |
 | `semquad_level_stats` | function | Leaf-level histogram plus the finest level in the wall strips (`y <= strip` or `y >= 1-strip`) and in the interior. |
+| `semquad_local_mass_conservation` | function | Compute the element-local divergence integral `d_K = int_K div(u_h) dV` on every leaf `K` of `ss.su` (in `ss.su.leaves` order), using the geometry's exact volume measure and… |
 | `semquad_max_divergence` | function | Maximum pointwise `\|div u\|` at the GLL nodes of the quadtree. |
 | `semquad_mean_T` | function | Volume mean of the full temperature T = Tbar + theta (Gauss quadrature). |
 | `semquad_nu_cbf` | function | Wall Nusselt numbers from the consistent boundary flux, in the same normalisation as `semquad_nu_walls` (which is `base_ref - pointwise gradient`). |
@@ -126,7 +129,7 @@ Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` ent
 | `wall_graded_tree` | function | Uniform tree at `base`, then geometric wall refinement: a leaf at distance `d` from the nearest wall is refined while its level is below `min(wall_level, base +`… |
 | `with_solver_context` | function | Execute `f()` with `ctx` bound as the active `SolverContext` for the current task (restoring any outer context on return or exception). |
 
-## Tier 2: Geometry and physics (`:geometry_physics`, 191 exports)
+## Tier 2: Geometry and physics (`:geometry_physics`, 192 exports)
 
 Stable in 0.2.x; geometry dispatch interface and physical constitutive closures.
 
@@ -134,6 +137,7 @@ Stable in 0.2.x; geometry dispatch interface and physical constitutive closures.
 |---|---|---|
 | `AbstractGeometry` | type | A global map from the logical rectangle `[0,Lx] x [0,1]` to the physical domain, plus its derived metrics and boundary classification. |
 | `AffineBox` | type | Stage-0 validation geometry: the box under a general affine map |
+| `AxisymmetricShell` | type | 2-D axisymmetric spherical shell geometry in meridian coordinates `(x, y) = (R, z) = (r cos phi, r sin phi)` with radius `r in [R0, R1]` and latitude `phi in [phi_min, phi_max]`… |
 | `BoxFaceMetric` | type | The box face metric: `half` is the historical face factor `0.5*hy` on an x-face / `0.5*hx` on a y-face (GEOM_DESIGN E8), and `(nx,ny)`/`(tx,ty)` are the outward unit normal and… |
 | `BoxLeafMetric` | type | The box metric: the seven scalars every box kernel reads, built once per leaf and constant across the leaf. `ihx = 2.0/hx`, `ihy = 2.0/hy` (the literal reciprocals the code forms… |
 | `CartesianBox` | type | Production geometry: the axis-aligned box `[0,Lx] x [0,1]` under the identity map `(x,y) = (Lx*S, T)`. |

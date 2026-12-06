@@ -20,8 +20,9 @@ function _semquad_mg_geometry(ss::SemStokes, qt::Quadtree, p::Int,
     # `seam`: a ring hierarchy and a bounded hierarchy on the same leaf set are
     # different topologies (cross-seam constraints/prolongation).
     gstamp = geometry_stamp(ss.su.geom)
+    pkind = _pressure_kind(ss)
     key = (p, qt.nx0, qt.ny0, qt.Lx, bc, deviatoric, wall_bc,
-           length(qt.leaves), hash(qt.leaves), gstamp, qt.seam,
+           length(qt.leaves), hash(qt.leaves), gstamp, qt.seam, pkind,
            coarsen_layers, coarsen_factor, coarse_direct_max, geom_assembly)
     ctx = current_context()
     mg_cache = ctx.mg_cache
@@ -67,7 +68,7 @@ function _semquad_mg_geometry(ss::SemStokes, qt::Quadtree, p::Int,
         if lv === nothing
             fine = idx == nlev && fine_Cu !== nothing
             s = fine && fine_ss !== nothing ? fine_ss :
-                make_semstokes(q, p; geom=ss.su.geom)
+                make_semstokes(q, p; geom=ss.su.geom, pressure=pkind)
             # The free-row list is taken from the assembly that produced Cu when
             # the caller supplies it (stage 0.5c1: a ring free-slip row can have
             # the same sparse signature as a free row, so recovering the list

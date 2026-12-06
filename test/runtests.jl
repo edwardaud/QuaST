@@ -291,4 +291,9 @@ using QuaST
     # creep (Mei 2010 / Kameyama 1999), and paleowattmeter grain-size evolution
     # & damage (Austin & Evans 2007 / Rozel 2011 / Dannberg 2017) (G312)
     include("t_g312_vep_peierls_grainsize.jl")
+    # Stage W3: Locally conservative discontinuous pressure elements Q_p/P_{-(p-1)}
+    # (`SemDGP`, Arnold-Boffi-Falk 2002 / ASPECT FE_DGP) and 2-D axisymmetric
+    # spherical shell geometry (`AxisymmetricShell`, 2*pi*R measure, hoop strain
+    # rate u_R/R, exact 3-D 1/r conduction base state) (G313)
+    include("t_g313_dgp_axisymmetric_shell.jl")
 end

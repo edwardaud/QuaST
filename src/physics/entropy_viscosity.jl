@@ -384,7 +384,9 @@ function semquad_ev_nu(g::AbstractGeometry, sq::SemQuad, pr::Params,
     # order of the operator cannot be degraded by this scalar.
     area = 0.0
     for qy in 1:fd_used.nq, qx in 1:fd_used.nq
-        area += quad_measure(lm, fd_used, qx, qy)
+        x, y = quad_point(lm, sq, lf, fd_used, qx, qy)
+        mw = measure_weight(g, x, y)
+        area += quad_measure(lm, fd_used, qx, qy) / (mw > 0.0 ? mw : 1.0)
     end
     he = sqrt(2.0 * area)
     Rmax, umax = semquad_ev_cell_stats(g, sq, pr, theta, theta_prev, ux, uz,

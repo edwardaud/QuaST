@@ -110,9 +110,30 @@ end
 @inline function semquad_base_T(pr, g::FreeSurfaceBox, x::Float64, y::Float64)
     return semquad_base_T(pr, height(g, x, y))
 end
+@inline function _axisym_Tbar(pr::Params, g::AxisymmetricShell, r::Float64)
+    H = pr.H
+    R0 = g.R0; R1 = g.R1
+    d = R1 - R0
+    drop = 1.0 - (H / 6.0) * (R1 * R1 - R0 * R0)
+    return drop * (R0 * R1 / d) * (1.0 / r - 1.0 / R1) +
+           (H / 6.0) * (R1 * R1 - r * r)
+end
+
+@inline function _axisym_dTbar_dr(pr::Params, g::AxisymmetricShell, r::Float64)
+    H = pr.H
+    R0 = g.R0; R1 = g.R1
+    d = R1 - R0
+    drop = 1.0 - (H / 6.0) * (R1 * R1 - R0 * R0)
+    return -drop * (R0 * R1 / d) / (r * r) - (H / 3.0) * r
+end
+
 @inline function semquad_base_T(pr, g::PolarAnnulus, x::Float64, y::Float64)
     pr.refstate === nothing || return semquad_Tad(pr.refstate, height(g, x, y))
     return _annulus_Tbar(pr, g, hypot(x, y))
+end
+@inline function semquad_base_T(pr, g::AxisymmetricShell, x::Float64, y::Float64)
+    pr.refstate === nothing || return semquad_Tad(pr.refstate, height(g, x, y))
+    return _axisym_Tbar(pr, g, hypot(x, y))
 end
 
 @inline function semquad_base_gradient(pr, ::CartesianBox, x::Float64,
@@ -136,6 +157,11 @@ end
     pr.refstate === nothing || return semquad_dTad_dz(pr.refstate, height(g, x, y))
     return _annulus_dTbar_dr(pr, g, hypot(x, y))
 end
+@inline function semquad_base_gradient(pr, g::AxisymmetricShell, x::Float64,
+                                       y::Float64)
+    pr.refstate === nothing || return semquad_dTad_dz(pr.refstate, height(g, x, y))
+    return _axisym_dTbar_dr(pr, g, hypot(x, y))
+end
 
 """
     semquad_base_wall_refs(pr, g) -> (bottom_ref, top_ref)
@@ -157,6 +183,10 @@ end
 @inline function semquad_base_wall_refs(pr, g::PolarAnnulus)
     return (-_annulus_dTbar_dr(pr, g, g.R0),
             -_annulus_dTbar_dr(pr, g, g.R1))
+end
+@inline function semquad_base_wall_refs(pr, g::AxisymmetricShell)
+    return (-_axisym_dTbar_dr(pr, g, g.R0),
+            -_axisym_dTbar_dr(pr, g, g.R1))
 end
 
 """
@@ -182,6 +212,15 @@ end
 # `|grad h| = 1`, `lap(h) = 1/r`), the exact 2-D polar Laplacian is
 # `Tad''(h) + Tad'(h)/r`.
 @inline function _mapped_base_curvature(pr, g::PolarAnnulus, x, y)
+    pr.refstate === nothing && return 0.0
+    h = height(g, x, y)
+    return semquad_base_laplacian(pr, h) +
+           semquad_base_gradient(pr, h) * height_laplacian(g, x, y)
+end
+# 3-D spherical shell conductive profile satisfies Tbar'' + (2/r) Tbar' = -H
+# identically (zero round-off); with an adiabatic refstate, lap_{3D}(Tad) =
+# Tad''(h) + (2/r) Tad'(h).
+@inline function _mapped_base_curvature(pr, g::AxisymmetricShell, x, y)
     pr.refstate === nothing && return 0.0
     h = height(g, x, y)
     return semquad_base_laplacian(pr, h) +
@@ -264,5 +303,5 @@ end
 # are inference settings, not code paths (no body, dispatch result or
 # allocation on a concrete call changes); a fifth production geometry raises
 # them to 5.
-Base.Experimental.@max_methods 5 function semquad_base_T end
-Base.Experimental.@max_methods 5 function semquad_base_gradient end
+Base.Experimental.@max_methods 6 function semquad_base_T end
+Base.Experimental.@max_methods 6 function semquad_base_gradient end

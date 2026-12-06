@@ -744,7 +744,7 @@ function semquad_plastic_indicator(sq::SemQuad, qt::Quadtree;
                                    pr=nothing,
                                    theta::Union{Nothing,Vector{Float64}}=nothing,
                                    pv::Union{Nothing,Vector{Float64}}=nothing,
-                                   sp::Union{Nothing,SemQuad}=nothing,
+                                   sp::Union{Nothing,SemQuad,SemDGP}=nothing,
                                    material_model=nothing,
                                    comp_fields=nothing)
     eta = Dict{NTuple{3,Int},Float64}()
@@ -1005,7 +1005,7 @@ function semquad_composite_indicator(sq::SemQuad, qt::Quadtree;
                                      edot::Union{Nothing,Vector{Float64}}=nothing,
                                      pr=nothing,
                                      pv::Union{Nothing,Vector{Float64}}=nothing,
-                                     sp::Union{Nothing,SemQuad}=nothing,
+                                     sp::Union{Nothing,SemQuad,SemDGP}=nothing,
                                      phases::AbstractVector{PhaseTransition}=PhaseTransition[],
                                      material_model=nothing,
                                      fs_top::Bool=false,
