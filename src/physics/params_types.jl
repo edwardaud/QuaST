@@ -302,5 +302,43 @@ struct Params
     k_fun::Union{Nothing,Function}
     H_fun::Union{Nothing,Function}
     G_fun::Union{Nothing,Function}
+    # Stage W2: Peierls low-temperature exponential creep (Mei et al. 2010 /
+    # Kameyama et al. 1999 / ASPECT `peierls_creep`).  Active inside
+    # `eta_law = :composite` when `peierls_A > 0` (`0.0` leaves `:composite`
+    # bit-identical):
+    #   edot_P = peierls_A * (tau/peierls_sigma)^peierls_n
+    #            * exp(-(peierls_E + peierls_V*(1-z))/T_nd
+    #                  * (1 - min(tau/peierls_sigma, 1)^peierls_p)^peierls_q).
+    peierls_A::Float64
+    peierls_E::Float64
+    peierls_V::Float64
+    peierls_sigma::Float64
+    peierls_p::Float64
+    peierls_q::Float64
+    peierls_n::Float64
+    # Stage W2: True Visco-Elasto-Plastic (VEP) trial-stress return mapping
+    # (Moresi et al. 2003; Gerya & Yuen 2007) and co-rotated elastic load.
+    # - `maxwell_vep`: `:split` (default, historical Revision-2 path bit for
+    #   bit) or `:return_mapping` (radial return of `tau_tr = 2 eta_ve ehat +
+    #   a_ve R(tau^n)` onto the Drucker-Prager yield surface).
+    # - `maxwell_corot_load`: `false` (default, historical un-corotated load
+    #   `a tau^n`) or `true` (co-rotate `tau^n` in the elastic momentum load).
+    maxwell_vep::Symbol
+    maxwell_corot_load::Bool
+    # Stage W2: Microphysical grain-size evolution & damage (Austin & Evans
+    # 2007; Rozel et al. 2011; Dannberg et al. 2017 paleowattmeter).  Inert
+    # when `grain_m == 0`, `grain_k == 0`, and `grain_recryst == 0`:
+    #   Dd/Dt = G_g(T, z) / (grain_p * d^(grain_p - 1)) - grain_recryst * Psi_disl * d^2,
+    #   G_g(T, z) = grain_k * exp(-(grain_E + grain_V*(1-z))/T_nd),
+    #   eta_diff ~ (d / grain_d0)^grain_m.
+    grain_m::Float64
+    grain_p::Float64
+    grain_k::Float64
+    grain_E::Float64
+    grain_V::Float64
+    grain_recryst::Float64
+    grain_min::Float64
+    grain_max::Float64
+    grain_d0::Float64
 end
 

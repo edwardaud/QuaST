@@ -6,7 +6,7 @@ docstrings by `julia --project=. scripts/check_api.jl --write` and verified by
 
 ## Stability tiers and compatibility
 
-All 361 historical exports remain exported across the `0.2.x` line
+All 374 historical exports remain exported across the `0.2.x` line
 so no existing caller breaks. Exports are partitioned into five explicit
 stability tiers in `QuaST.API_TIERS`, and 7 non-exported
 qualified-access bindings are listed in `QuaST.PUBLIC_QUALIFIED_SYMBOLS` and
@@ -22,7 +22,7 @@ semantic-versioning and 1-minor-release deprecation rules, and
 | Surface | Access | Count | Stability contract |
 |---|---|---:|---|
 | `:core` (Tier 1: Core) | `export` | 67 | Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` entry. |
-| `:geometry_physics` (Tier 2: Geometry and physics) | `export` | 178 | Stable in 0.2.x; geometry dispatch interface and physical constitutive closures. |
+| `:geometry_physics` (Tier 2: Geometry and physics) | `export` | 191 | Stable in 0.2.x; geometry dispatch interface and physical constitutive closures. |
 | `:advanced` (Tier 3: Advanced) | `export` | 71 | Supported for library extensions and verification; lower-level assembly, KOp, AMR and cache helpers. |
 | `:diagnostics_state` (Tier 4: Diagnostics and state) | `export` | 38 | Constants, caches and process-global diagnostic `Ref`s (read-only after calls; not thread-safe across concurrent solves). |
 | `:legacy_deprecated` (Tier 5: Legacy and deprecated) | `export` | 7 | Kept exported across 0.2.x for backward compatibility; deprecated names follow a 1-minor-release removal window. |
@@ -126,7 +126,7 @@ Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` ent
 | `wall_graded_tree` | function | Uniform tree at `base`, then geometric wall refinement: a leaf at distance `d` from the nearest wall is refined while its level is below `min(wall_level, base +`… |
 | `with_solver_context` | function | Execute `f()` with `ctx` bound as the active `SolverContext` for the current task (restoring any outer context on return or exception). |
 
-## Tier 2: Geometry and physics (`:geometry_physics`, 178 exports)
+## Tier 2: Geometry and physics (`:geometry_physics`, 191 exports)
 
 Stable in 0.2.x; geometry dispatch interface and physical constitutive closures.
 
@@ -167,7 +167,7 @@ Stable in 0.2.x; geometry dispatch interface and physical constitutive closures.
 | `cm_yr_to_nd` | function | Convert velocity in `[cm/yr]` to nondimensional velocity. |
 | `composite_Tnd` | function | Nondimensional absolute temperature used by the `:composite` Arrhenius exponents: `T + eta_T0`, optionally floored at `comp_Tcut` (`0` = no floor). `T` is the code's… |
 | `composite_inv_eta` | function | The two inverse viscosities of the `:composite` law evaluated at the total strain rate, i.e. the `comp_rule = :isostrain` combination: |
-| `composite_isostress_state` | function | Solve the isostress partition of the two creep mechanisms at one quadrature point -- ASPECT's `diffusion_dislocation` law and the `comp_rule = :isostress` default: |
+| `composite_isostress_state` | function | Solve the isostress partition of the creep mechanisms at one quadrature point -- ASPECT's `diffusion_dislocation` law (plus optional Peierls low-T exponential creep when… |
 | `control_tracer_population!` | function | Enforce per-leaf particle count bounds `[min_per_leaf, max_per_leaf]` on `sq` (typically called after AMR refinement or coarsening). |
 | `dTbar` | function | Vertical derivative `dTbar/dz = -1 + (H / 2) * (1 - 2z)` of `Tbar`. |
 | `depth` | function | Physical nondimensional depth `1 - height(g, x, y)` measured downward from the top/outer boundary. |
@@ -198,6 +198,11 @@ Stable in 0.2.x; geometry dispatch interface and physical constitutive closures.
 | `geometry_stamp` | function | Deterministic 64-bit stamp of the geometry's canonical identity: a type tag and the raw bit pattern of every shape parameter. |
 | `global_logical` | function | Global logical position in `[0,1]^2` of the leaf reference point `(xi,eta)` of leaf `lf = (level, ix, iy)`. `lay` is the `Quadtree` (or a `SemQuad`, which carries the same layout… |
 | `grad_height` | function | Physical spatial gradient `(dh/dx, dh/dy)` of `height` at `(x, y)`. |
+| `grain_active` | function | Return `true` when microphysical grain-size evolution or grain-size-dependent diffusion creep is enabled on `pr` (`grain_m > 0 \|\| grain_k > 0 \|\| grain_recryst > 0`). |
+| `grain_dislocation_work` | function | Compute the nodal dislocation-creep mechanical work rate `Psi_disl = 2 * tau_II * edot_disl` (paleowattmeter driving term) on `sq`. |
+| `grain_equilibrium_size` | function | Steady-state paleowattmeter equilibrium (piezometer) grain size (Austin & Evans 2007; Rozel et al. 2011): |
+| `grain_growth_rate` | function | Arrhenius normal grain-growth rate constant `G_g(T, z) = grain_k * exp(-(grain_E + grain_V * (1 - z)) / T_nd)` with `T_nd = max(composite_Tnd(T, pr), 1e-12)`. |
+| `grain_size_react_step` | function | Advance the local grain-size reaction ODE |
 | `gravity` | function | Unit inward gravitational direction vector at `(x, y)` (`(0, -1)` on a box, `-e_r` on `PolarAnnulus`). |
 | `gravity_magnitude` | function | Nondimensional gravitational acceleration magnitude `\|g\|` at `(x, y)`. |
 | `height` | function | Physical vertical/radial height coordinate `h(x, y)` in `[0, 1]` used by depth-dependent physics closures (`y` on `CartesianBox`, `r - R0` on `PolarAnnulus`). |
@@ -250,6 +255,9 @@ Stable in 0.2.x; geometry dispatch interface and physical constitutive closures.
 | `nd_to_mW_m2` | function | Convert nondimensional heat flux `q_nd` (e.g. Nusselt number) to `[mW/m^2]`. |
 | `nu_wall_sides` | function | The two logical sides whose wall heat flux defines the Nusselt pair, ordered `(bottom/hot, top/cold)`. |
 | `params_from_si` | function | Construct a validated nondimensional `Params` from SI physical inputs using `sc::MantleScales`: |
+| `peierls_active` | function | Return `true` when Peierls low-temperature exponential creep is enabled on `pr` (`pr.eta_law === :composite && pr.peierls_A > 0.0`). |
+| `peierls_eta_at` | function | Unclipped Peierls effective viscosity `eta_P = tau / (2 * ed)` obtained by inverting `peierls_strain_rate(tau, T, z, pr) == max(edot, comp_eps_min)` in log-stress space with… |
+| `peierls_strain_rate` | function | Peierls low-temperature exponential creep strain rate (Mei et al. 2010; Kameyama et al. 1999; ASPECT `peierls_creep` exact formulation): |
 | `per_phase_latent` | function | A copy of `phases` in which every `latent` coefficient is filled in from `phase_latent_coefficient`, evaluated at each transition's own reference temperature `semquad_base_T(pr,`… |
 | `perimeter` | function | Analytic perimeter `2*(Lx + 1)` of the box (GEOM_DESIGN E12). The box path must return the historical expression. |
 | `phase_d2gamma_dT2` | function | `d^2 Gamma / dT^2` (analytic), the second derivative the apparent-heat-capacity Newton tangent needs (`Gamma_T` is `phase_dgamma_dT`): |
@@ -300,6 +308,7 @@ Stable in 0.2.x; geometry dispatch interface and physical constitutive closures.
 | `semquad_yield_stress` | function | Drucker-Prager yield stress |
 | `si_to_mGal` | function | Convert SI gravity anomaly `[m/s^2]` to milligals `[mGal]` (`1 mGal = 1e-5 m/s^2`). |
 | `solve_semquad_composition_ev` | function | Advance a continuous `SemQuad` compositional field `C` over one implicit BDF2 (or backward-Euler when `firststep = true`) step solving |
+| `solve_semquad_grain_size` | function | Advance the nodal microphysical grain-size field `d` over one time step `dt` using positivity-preserving Strang splitting: |
 | `solve_semquad_weakening` | function | One implicit BDF2 step of the strain-weakening field: returns the clamped `chi` of the new time level, or the assembled parts when `return_parts=true` (the per-step Newton needs… |
 | `spd_factor` | function | Port of ASPECT `Utilities::compute_spd_factor`: returns alpha in (0,1] that scales the geometric Jacobian term so the effective viscous modulus stays SPD. `deta` is d eta / d… |
 | `thermo_eval` | function | Evaluate thermodynamic properties and density partial derivatives at SI temperature `T` (K) and pressure `P` (Pa) from `tbl`. |
@@ -307,6 +316,10 @@ Stable in 0.2.x; geometry dispatch interface and physical constitutive closures.
 | `total_measure` | function | Physical measure of the whole domain (area in 2-D). |
 | `transfer_dg_field` | function | Transfer a `DGField` from `(sq_old)` to an adapted mesh `(sq_new, qt_new)` with exact local and global mass conservation and exact `Q_p` polynomial reproduction: |
 | `upward_velocity` | function | The velocity component along the physical height gradient `u . grad h` — the generalisation of the Cartesian `u_z` used by every directional physics term (base-state advection,… |
+| `vep_nodal_state` | function | Evaluate `vep_return_map` at every node of `sq` from the velocity `(ux, uz)`, previous deviatoric stress `(txx, tyy, txy)`, purely viscous nodal viscosity `eta_v`, shear modulus… |
+| `vep_return_map` | function | True Visco-Elasto-Plastic (VEP) radial return mapping (Moresi et al. 2003; Gerya & Yuen 2007) onto the yield surface `\|\|tau\|\|_II <= tau_y` with optional Perzyna viscoplastic… |
+| `vep_stress_invariant` | function | Exact 3-D plane-strain second invariant of a traceless deviatoric stress tensor with in-plane components `(txx, tyy, txy)` and implied out-of-plane component `tzz = -(txx + tyy)`: |
+| `vep_trial_stress` | function | Compute the viscoelastic trial deviatoric stress `tau_tr = 2 * eta_ve * ehat + a_ve * tau` for a single material point with purely viscous viscosity `eta_v > 0`, shear modulus `G`… |
 | `weak_active` | function | True when the strain-weakening field is switched on: a positive reference plastic strain, a residual weakening factor below one, and an active Drucker-Prager yield surface… |
 | `weak_zone_factor` | function | Multiplier on the viscosity for a straight weak zone between the points `a` and `b`, the cheap stand-in for a plate boundary: material within `halfwidth` of the segment keeps… |
 | `yield_active` | function | True when any Drucker-Prager parameter is set (all defaults are inert). |

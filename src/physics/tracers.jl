@@ -921,6 +921,8 @@ function advance_tracer_stress!(swarm::TracerSwarm, sq::SemQuad,
                                 ux::Vector{Float64}, uz::Vector{Float64},
                                 dt::Float64, eta_eval, G_eval;
                                 corotation::Symbol=:exact,
+                                tau_y_eval=nothing,
+                                eta_damper::Float64=0.0,
                                 leaves::Union{Nothing,Set{NTuple{3,Int}}}=nothing)
     swarm.txx !== nothing ||
         throw(ArgumentError("advance_tracer_stress!: swarm has no stress history " *
@@ -935,13 +937,14 @@ function advance_tracer_stress!(swarm::TracerSwarm, sq::SemQuad,
     lset = leaves === nothing ? Set(sq.leaves) : leaves
     return _advance_tracer_stress_typed!(swarm, sq.geom, sq, ux, uz, dt,
                                          eta_eval, G_eval, corotation === :exact,
-                                         lset)
+                                         tau_y_eval, eta_damper, lset)
 end
 
 function _advance_tracer_stress_typed!(swarm::TracerSwarm, g::G, sq::SemQuad,
                                        ux::Vector{Float64}, uz::Vector{Float64},
                                        dt::Float64, eta_eval, G_eval,
                                        use_exact::Bool,
+                                       tau_y_eval, eta_damper::Float64,
                                        leaves::Set{NTuple{3,Int}}) where {G<:AbstractGeometry}
     np = length(swarm.x)
     n = sq.p + 1
@@ -974,9 +977,19 @@ function _advance_tracer_stress_typed!(swarm::TracerSwarm, g::G, sq::SemQuad,
         rxx, ryy, rxy = use_exact ?
             maxwell_stress_corotate_exact(txx[k], tyy[k], txy[k], wxy, dt) :
             maxwell_stress_corotate(txx[k], tyy[k], txy[k], wxy, dt)
-        txx[k] = maxwell_stress_step(rxx, exx - tr / 3.0, dt, etak, Gk)
-        tyy[k] = maxwell_stress_step(ryy, ezz - tr / 3.0, dt, etak, Gk)
-        txy[k] = maxwell_stress_step(rxy, exz, dt, etak, Gk)
+        if tau_y_eval === nothing
+            txx[k] = maxwell_stress_step(rxx, exx - tr / 3.0, dt, etak, Gk)
+            tyy[k] = maxwell_stress_step(ryy, ezz - tr / 3.0, dt, etak, Gk)
+            txy[k] = maxwell_stress_step(rxy, exz, dt, etak, Gk)
+        else
+            tyk = _eval_particle_scalar(tau_y_eval, xk, yk, k)
+            rm = vep_return_map(exx - tr / 3.0, ezz - tr / 3.0, exz,
+                                rxx, ryy, rxy, etak, Gk, dt, tyk;
+                                eta_damper=eta_damper)
+            txx[k] = rm.tau_xx
+            tyy[k] = rm.tau_yy
+            txy[k] = rm.tau_xy
+        end
     end
     return swarm
 end

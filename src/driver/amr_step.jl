@@ -77,6 +77,8 @@ function _amr_step!(ss::SemStokes, qt::Quadtree, theta::Vector{Float64},
                     diag::RunDiagnostics, sq::SemQuad,
                     chi, chi_prev, chi_iter, txx, tyy, txy,
                     weak::Bool, stress::Bool, linear::Symbol,
+                    grain_size=nothing, grain_size_prev=nothing,
+                    grain_min::Float64=1.0e-3, grain_max::Float64=1.0e2,
                     tprof::Union{Nothing,Vector{Float64}},
                     profile_steps::Bool, verbose::Bool,
                     zero_walls::Bool=true)
@@ -135,6 +137,21 @@ function _amr_step!(ss::SemStokes, qt::Quadtree, theta::Vector{Float64},
         txy = transfer_semquad(old_sq, txy, sq; mode=transfer_mode,
                                zero_walls=false, qt_new=qt)
     end
+    # Stage W2: positivity-preserving log-space grain-size transfer across AMR.
+    if grain_size !== nothing
+        log_d = log.(clamp.(grain_size, grain_min, grain_max))
+        grain_size = clamp.(exp.(transfer_semquad(old_sq, log_d, sq;
+                                                  mode=transfer_mode,
+                                                  zero_walls=false, qt_new=qt)),
+                            grain_min, grain_max)
+        if grain_size_prev !== nothing
+            log_dp = log.(clamp.(grain_size_prev, grain_min, grain_max))
+            grain_size_prev = clamp.(exp.(transfer_semquad(old_sq, log_dp, sq;
+                                                           mode=transfer_mode,
+                                                           zero_walls=false, qt_new=qt)),
+                                     grain_min, grain_max)
+        end
+    end
     ux = zeros(Float64, sq.N)
     uz = zeros(Float64, sq.N)
     pv = zeros(Float64, ss.sp.N)
@@ -165,6 +182,7 @@ function _amr_step!(ss::SemStokes, qt::Quadtree, theta::Vector{Float64},
     return (ss=ss, theta=theta, theta_prev=theta_prev, sq=sq,
             chi=chi, chi_prev=chi_prev, chi_iter=chi_iter,
             txx=txx, tyy=tyy, txy=txy,
+            grain_size=grain_size, grain_size_prev=grain_size_prev,
             ux=ux, uz=uz, pv=pv,
             edot_field=edot_field, ev_field=ev_field,
             velocity_stale=velocity_stale)

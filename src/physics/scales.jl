@@ -246,6 +246,11 @@ using `sc::MantleScales`:
   - `comp_Ed = comp_Ed_SI / (R_gas * dT)`, `comp_Vd = (rho0 * g * D * comp_Vd_SI) / (R_gas * dT)`
   - `comp_As = 2 * eta0 * (comp_As_SI^(1/n)) * (kappa / D^2)^((n-1)/n)`
   - `comp_Es = comp_Es_SI / (R_gas * dT)`, `comp_Vs = (rho0 * g * D * comp_Vs_SI) / (R_gas * dT)`
+  - Optional Peierls low-temperature creep (`peierls_A_SI > 0`, Mei et al. 2010 /
+    Kameyama et al. 1999 normalized form `edot_P = A_P_SI * (tau / sigma_P_SI)^n_P * exp(...)`,
+    with `peierls_A_SI` in `[1/s]` and `peierls_sigma_SI` in `[Pa]`):
+    `peierls_A = peierls_A_SI * D^2 / kappa`, `peierls_sigma = peierls_sigma_SI / sigma0`,
+    `peierls_E = peierls_E_SI / (R_gas * dT)`, `peierls_V = (rho0 * g * D * peierls_V_SI) / (R_gas * dT)`.
   - `eta_T0 = T_surf / dT`.
 
 Any remaining keyword arguments are forwarded directly to [`Params`](@ref).
@@ -266,6 +271,13 @@ function params_from_si(sc::MantleScales;
                         comp_Es_SI::Real=0.0,
                         comp_Vs_SI::Real=0.0,
                         comp_n::Real=3.0,
+                        peierls_A_SI::Real=0.0,
+                        peierls_E_SI::Real=0.0,
+                        peierls_V_SI::Real=0.0,
+                        peierls_sigma_SI::Real=5.9e9,
+                        peierls_p::Real=0.5,
+                        peierls_q::Real=1.0,
+                        peierls_n::Real=2.0,
                         grain_size_SI::Real=1.0e-3,
                         grain_exp::Real=3.0,
                         include_Di::Bool=false,
@@ -293,6 +305,10 @@ function params_from_si(sc::MantleScales;
            2.0 * sc.eta0 * (Float64(comp_As_SI)^(1.0 / n_f)) * (ed0^((n_f - 1.0) / n_f)) : 0.0
     c_Es = Float64(comp_Es_SI) / RT
     c_Vs = (P_scale * Float64(comp_Vs_SI)) / RT
+    p_A = Float64(peierls_A_SI) > 0.0 ? Float64(peierls_A_SI) / ed0 : 0.0
+    p_E = Float64(peierls_E_SI) / RT
+    p_V = (P_scale * Float64(peierls_V_SI)) / RT
+    p_sig = Float64(peierls_sigma_SI) / sig0
     base_kw = Dict{Symbol,Any}(
         :Ra => Ra_v, :H => H_nd, :Di => Di_v, :eta_law => eta_law,
         :shear_modulus => G_nd,
@@ -301,7 +317,10 @@ function params_from_si(sc::MantleScales;
         :eta_T0 => T0_nd,
         :comp_Ad => c_Ad, :comp_Ed => c_Ed, :comp_Vd => c_Vd,
         :comp_As => c_As, :comp_Es => c_Es, :comp_Vs => c_Vs,
-        :comp_n => n_f)
+        :comp_n => n_f,
+        :peierls_A => p_A, :peierls_E => p_E, :peierls_V => p_V,
+        :peierls_sigma => p_sig, :peierls_p => Float64(peierls_p),
+        :peierls_q => Float64(peierls_q), :peierls_n => Float64(peierls_n))
     for (k, v) in kwargs
         base_kw[k] = v
     end

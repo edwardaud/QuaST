@@ -54,7 +54,16 @@ function Params(; Ra::Real=1.0e4, H::Real=0.0, H_half_life::Real=Inf,
                 robin_alpha_bot::Real=0.0,
                 k_fun=nothing,
                 H_fun=nothing,
-                G_fun=nothing)
+                G_fun=nothing,
+                peierls_A::Real=0.0, peierls_E::Real=0.0, peierls_V::Real=0.0,
+                peierls_sigma::Real=1.0, peierls_p::Real=0.5,
+                peierls_q::Real=1.0, peierls_n::Real=2.0,
+                maxwell_vep::Symbol=:split,
+                maxwell_corot_load::Bool=false,
+                grain_m::Real=0.0, grain_p::Real=3.0, grain_k::Real=0.0,
+                grain_E::Real=0.0, grain_V::Real=0.0, grain_recryst::Real=0.0,
+                grain_min::Real=1.0e-3, grain_max::Real=1.0e2,
+                grain_d0::Real=1.0)
     eta_law in (:const, :expT, :expTz, :arrhenius, :tosi, :composite) ||
         throw(ArgumentError("eta_law must be :const, :expT, :expTz, " *
                             ":arrhenius, :tosi or :composite"))
@@ -74,6 +83,9 @@ function Params(; Ra::Real=1.0e4, H::Real=0.0, H_half_life::Real=Inf,
     maxwell_corotation in (:linear, :exact) ||
         throw(ArgumentError("maxwell_corotation must be :linear or :exact, " *
                             "got :$maxwell_corotation"))
+    maxwell_vep in (:split, :return_mapping) ||
+        throw(ArgumentError("maxwell_vep must be :split or :return_mapping, " *
+                            "got :$maxwell_vep"))
     # The reference viscosity of the Rayleigh number must be a positive finite
     # number in the law's units: it divides every law viscosity in the flow
     # solve, so a zero or negative value has no physical meaning.
@@ -234,9 +246,9 @@ function Params(; Ra::Real=1.0e4, H::Real=0.0, H_half_life::Real=Inf,
         # and the same surface-temperature offset as :arrhenius.
         comp_Ad >= 0 || throw(ArgumentError("comp_Ad must be >= 0 for :composite"))
         comp_As >= 0 || throw(ArgumentError("comp_As must be >= 0 for :composite"))
-        comp_Ad + comp_As > 0 ||
+        comp_Ad + comp_As + peierls_A > 0 ||
             throw(ArgumentError(":composite needs at least one of comp_Ad, " *
-                                "comp_As to be > 0"))
+                                "comp_As, peierls_A to be > 0"))
         comp_Ed >= 0 || throw(ArgumentError("comp_Ed must be >= 0 for :composite"))
         comp_Vd >= 0 || throw(ArgumentError("comp_Vd must be >= 0 for :composite"))
         comp_Es >= 0 || throw(ArgumentError("comp_Es must be >= 0 for :composite"))
@@ -362,6 +374,41 @@ function Params(; Ra::Real=1.0e4, H::Real=0.0, H_half_life::Real=Inf,
         throw(ArgumentError("H_fun must be a Function or nothing"))
     (G_fun === nothing || G_fun isa Function) ||
         throw(ArgumentError("G_fun must be a Function or nothing"))
+    (isfinite(peierls_A) && peierls_A >= 0.0) ||
+        throw(ArgumentError("peierls_A must be finite and >= 0, got $peierls_A"))
+    (isfinite(peierls_E) && peierls_E >= 0.0) ||
+        throw(ArgumentError("peierls_E must be finite and >= 0, got $peierls_E"))
+    (isfinite(peierls_V) && peierls_V >= 0.0) ||
+        throw(ArgumentError("peierls_V must be finite and >= 0, got $peierls_V"))
+    (isfinite(peierls_sigma) && peierls_sigma > 0.0) ||
+        throw(ArgumentError("peierls_sigma must be finite and > 0, got $peierls_sigma"))
+    (isfinite(peierls_p) && 0.0 < peierls_p <= 2.0) ||
+        throw(ArgumentError("peierls_p must be finite and in (0, 2], got $peierls_p"))
+    (isfinite(peierls_q) && 1.0 <= peierls_q <= 2.0) ||
+        throw(ArgumentError("peierls_q must be finite and in [1, 2], got $peierls_q"))
+    (isfinite(peierls_n) && peierls_n >= 0.0) ||
+        throw(ArgumentError("peierls_n must be finite and >= 0, got $peierls_n"))
+    if peierls_A > 0.0 && eta_law !== :composite
+        throw(ArgumentError("peierls_A > 0 requires eta_law=:composite (got eta_law=:$eta_law)"))
+    end
+    (isfinite(grain_m) && grain_m >= 0.0) ||
+        throw(ArgumentError("grain_m must be finite and >= 0, got $grain_m"))
+    (isfinite(grain_p) && grain_p >= 1.0) ||
+        throw(ArgumentError("grain_p must be finite and >= 1, got $grain_p"))
+    (isfinite(grain_k) && grain_k >= 0.0) ||
+        throw(ArgumentError("grain_k must be finite and >= 0, got $grain_k"))
+    (isfinite(grain_E) && grain_E >= 0.0) ||
+        throw(ArgumentError("grain_E must be finite and >= 0, got $grain_E"))
+    (isfinite(grain_V) && grain_V >= 0.0) ||
+        throw(ArgumentError("grain_V must be finite and >= 0, got $grain_V"))
+    (isfinite(grain_recryst) && grain_recryst >= 0.0) ||
+        throw(ArgumentError("grain_recryst must be finite and >= 0, got $grain_recryst"))
+    (isfinite(grain_min) && grain_min > 0.0) ||
+        throw(ArgumentError("grain_min must be finite and > 0, got $grain_min"))
+    (isfinite(grain_max) && grain_max > grain_min) ||
+        throw(ArgumentError("grain_max must be finite and > grain_min ($grain_min), got $grain_max"))
+    (isfinite(grain_d0) && grain_min <= grain_d0 <= grain_max) ||
+        throw(ArgumentError("grain_d0 must be in [grain_min, grain_max] = [$grain_min, $grain_max], got $grain_d0"))
     Params(Float64(Ra), Float64(H), Float64(H_half_life), eta_law,
            Float64(deta_T),
            Float64(eta_b), Float64(eta_c), Float64(eta_E), Float64(eta_T0),
@@ -391,6 +438,13 @@ function Params(; Ra::Real=1.0e4, H::Real=0.0, H_half_life::Real=Inf,
            maxwell_corotation, Float64(comp_B), Float64(deta_C),
            top_thermal, bot_thermal, Float64(qwall_top), Float64(qwall_bot),
            Float64(robin_alpha_top), Float64(robin_alpha_bot),
-           k_fun, H_fun, G_fun)
+           k_fun, H_fun, G_fun,
+           Float64(peierls_A), Float64(peierls_E), Float64(peierls_V),
+           Float64(peierls_sigma), Float64(peierls_p), Float64(peierls_q),
+           Float64(peierls_n),
+           maxwell_vep, maxwell_corot_load,
+           Float64(grain_m), Float64(grain_p), Float64(grain_k),
+           Float64(grain_E), Float64(grain_V), Float64(grain_recryst),
+           Float64(grain_min), Float64(grain_max), Float64(grain_d0))
 end
 

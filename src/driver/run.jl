@@ -13,7 +13,18 @@ function _has_time_dep_closures(pr::Params)
            any(_is_time_fn, pr.wall_t) || any(_is_time_fn, pr.wall_tn)
 end
 
-function _bind_params_time(pr::Params, t::Float64)
+# Unified Params clone helper (fixes V3-BUG-012 so every Params field is
+# preserved identically by `_bind_params_time` and `_with_kH_params`).
+function _copy_params(pr::Params;
+                      eta_multiplier=pr.eta_multiplier,
+                      rho_multiplier=pr.rho_multiplier,
+                      wall_u=pr.wall_u,
+                      wall_un=pr.wall_un,
+                      wall_t=pr.wall_t,
+                      wall_tn=pr.wall_tn,
+                      k_fun=pr.k_fun,
+                      H_fun=pr.H_fun,
+                      G_fun=pr.G_fun)
     return Params(
         pr.Ra, pr.H, pr.H_half_life, pr.eta_law,
         pr.deta_T, pr.eta_b, pr.eta_c, pr.eta_E, pr.eta_T0,
@@ -21,13 +32,9 @@ function _bind_params_time(pr::Params, t::Float64)
         pr.yield_eps_min, pr.yield_damper, pr.eta_const,
         pr.eta_min, pr.eta_max, pr.bc, pr.supg,
         pr.eta_soft, pr.div_penalty, pr.eta_custom,
-        _bind_time_fn(pr.eta_multiplier, t),
-        _bind_time_fn(pr.rho_multiplier, t),
+        eta_multiplier, rho_multiplier,
         pr.shear_modulus,
-        _bind_time_tuple(pr.wall_u, t),
-        _bind_time_tuple(pr.wall_un, t),
-        _bind_time_tuple(pr.wall_t, t),
-        _bind_time_tuple(pr.wall_tn, t),
+        wall_u, wall_un, wall_t, wall_tn,
         pr.rho_heating, pr.rho_cp, pr.tosi, pr.Di,
         pr.heating_adiabatic, pr.heating_dissipation,
         pr.refstate, pr.rho_ref_weight,
@@ -44,7 +51,23 @@ function _bind_params_time(pr::Params, t::Float64)
         pr.comp_B, pr.deta_C,
         pr.top_thermal, pr.bot_thermal, pr.qwall_top, pr.qwall_bot,
         pr.robin_alpha_top, pr.robin_alpha_bot,
-        pr.k_fun, _bind_time_fn(pr.H_fun, t), pr.G_fun)
+        k_fun, H_fun, G_fun,
+        pr.peierls_A, pr.peierls_E, pr.peierls_V,
+        pr.peierls_sigma, pr.peierls_p, pr.peierls_q, pr.peierls_n,
+        pr.maxwell_vep, pr.maxwell_corot_load,
+        pr.grain_m, pr.grain_p, pr.grain_k, pr.grain_E, pr.grain_V,
+        pr.grain_recryst, pr.grain_min, pr.grain_max, pr.grain_d0)
+end
+
+function _bind_params_time(pr::Params, t::Float64)
+    return _copy_params(pr;
+                        eta_multiplier=_bind_time_fn(pr.eta_multiplier, t),
+                        rho_multiplier=_bind_time_fn(pr.rho_multiplier, t),
+                        wall_u=_bind_time_tuple(pr.wall_u, t),
+                        wall_un=_bind_time_tuple(pr.wall_un, t),
+                        wall_t=_bind_time_tuple(pr.wall_t, t),
+                        wall_tn=_bind_time_tuple(pr.wall_tn, t),
+                        H_fun=_bind_time_fn(pr.H_fun, t))
 end
 
 # Stage V2: build a `Params` clone carrying material-derived `k_fun`/`H_fun`
@@ -52,33 +75,7 @@ end
 function _with_kH_params(pr::Params,
                          k_fn::Union{Nothing,Function},
                          H_fn::Union{Nothing,Function})
-    return Params(
-        pr.Ra, pr.H, pr.H_half_life, pr.eta_law,
-        pr.deta_T, pr.eta_b, pr.eta_c, pr.eta_E, pr.eta_T0,
-        pr.yield_c, pr.yield_phi, pr.yield_taumax,
-        pr.yield_eps_min, pr.yield_damper, pr.eta_const,
-        pr.eta_min, pr.eta_max, pr.bc, pr.supg,
-        pr.eta_soft, pr.div_penalty, pr.eta_custom,
-        pr.eta_multiplier, pr.rho_multiplier,
-        pr.shear_modulus,
-        pr.wall_u, pr.wall_un, pr.wall_t, pr.wall_tn,
-        pr.rho_heating, pr.rho_cp, pr.tosi, pr.Di,
-        pr.heating_adiabatic, pr.heating_dissipation,
-        pr.refstate, pr.rho_ref_weight,
-        pr.compress_p, pr.compress_gamma,
-        pr.Twall_top, pr.Twall_bot, pr.side_thermal,
-        pr.Twall_left, pr.Twall_right, pr.deviatoric,
-        pr.latent_L, pr.latent_mode,
-        pr.comp_Ad, pr.comp_Ed, pr.comp_Vd,
-        pr.comp_As, pr.comp_Es, pr.comp_Vs,
-        pr.comp_n, pr.comp_Tcut, pr.comp_eps_min, pr.comp_rule,
-        pr.yield_c_grad, pr.yield_mu_grad,
-        pr.weak_f, pr.weak_eps_ref, pr.weak_heal_time, pr.weak_mode,
-        pr.wall_bc, pr.eta_ref, pr.maxwell_corotation,
-        pr.comp_B, pr.deta_C,
-        pr.top_thermal, pr.bot_thermal, pr.qwall_top, pr.qwall_bot,
-        pr.robin_alpha_top, pr.robin_alpha_bot,
-        k_fn, H_fn, pr.G_fun)
+    return _copy_params(pr; k_fun=k_fn, H_fun=H_fn)
 end
 
 # Thread-safe lithology volume-fraction evaluation at physical point `(x, y)`.
@@ -194,6 +191,248 @@ function _initial_refine_composite_eta(sq::SemQuad, qt::Quadtree, pr::Params,
         theta=theta, ux=ux0, uz=ux0, comp=comp_ir,
         pr=pr, phases=phases, material_model=material_model,
         fs_top=fs_top, fs_bot=fs_bot)
+end
+
+# Stage W2: top-level VEP trial-stress return-mapping helpers (kept top-level
+# to avoid nested closure compile blowup inside `_run_semquad_simulation`).
+function _vep_eta_bounds(pr::Params, mm::Union{Nothing,MaterialModel})
+    inv_ref = 1.0 / pr.eta_ref
+    if mm !== nothing
+        emin = minimum(s.eta_min for s in mm.materials)
+        emax = maximum(s.eta_max for s in mm.materials)
+        return (isfinite(emin) ? emin * inv_ref : -Inf,
+                isfinite(emax) ? emax * inv_ref : Inf)
+    end
+    return (isfinite(pr.eta_min) ? pr.eta_min * inv_ref : -Inf,
+            isfinite(pr.eta_max) ? pr.eta_max * inv_ref : Inf)
+end
+
+function _vep_yield_at(pr::Params, mm::Union{Nothing,MaterialModel},
+                       sq::SemQuad, cf::Union{Nothing,Vector{Vector{Float64}}},
+                       nm::Int, lvs::Set{NTuple{3,Int}},
+                       x::Float64, y::Float64, h::Float64,
+                       pq::Float64, chiv::Float64)
+    inv_ref = 1.0 / pr.eta_ref
+    if mm !== nothing
+        w = _eval_mm_weights(sq, cf, x, y, lvs, nm)
+        ty, ed = _material_mix_yield_stress(mm, w, pq, h, chiv)
+        return (isfinite(ty) ? ty * inv_ref : Inf, ed * inv_ref)
+    end
+    ty = semquad_yield_stress(pq, h, chiv, pr)
+    return (isfinite(ty) ? ty * inv_ref : Inf, pr.yield_damper * inv_ref)
+end
+
+function _vep_yield_nodes(sq::SemQuad, sp::SemQuad, pr::Params,
+                          cur_geom::AbstractGeometry,
+                          pv::Vector{Float64},
+                          chi_v::Union{Nothing,Vector{Float64}},
+                          mm::Union{Nothing,MaterialModel},
+                          cf::Union{Nothing,Vector{Vector{Float64}}},
+                          nm::Int, lvs::Set{NTuple{3,Int}})
+    N = sq.N
+    is_box = cur_geom isa CartesianBox
+    ty_nodes = Vector{Float64}(undef, N)
+    dm_nodes = Vector{Float64}(undef, N)
+    @inbounds for g in 1:N
+        x, y = sq.coords[g]
+        h = is_box ? y : height(cur_geom, x, y)
+        pq = _semquad_eval_at(sp, pv, x, y, lvs)
+        cv = chi_v === nothing ? 0.0 : chi_v[g]
+        ty, dm = _vep_yield_at(pr, mm, sq, cf, nm, lvs, x, y, h, pq, cv)
+        ty_nodes[g] = ty
+        dm_nodes[g] = dm
+    end
+    return ty_nodes, dm_nodes
+end
+
+function _vep_pure_viscous_fn(sq::SemQuad, pr::Params,
+                              cur_geom::AbstractGeometry,
+                              th::Vector{Float64},
+                              ux::Vector{Float64}, uz::Vector{Float64},
+                              mm::Union{Nothing,MaterialModel},
+                              cf::Union{Nothing,Vector{Vector{Float64}}},
+                              nm::Int, grain_d::Union{Nothing,Vector{Float64}},
+                              comp_eta_active::Bool,
+                              log_deta_C_vec::Vector{Float64},
+                              lvs::Set{NTuple{3,Int}})
+    is_box = cur_geom isa CartesianBox
+    mulf = pr.eta_multiplier
+    inv_ref = 1.0 / pr.eta_ref
+    inv_d0 = 1.0 / pr.grain_d0
+    dmin = pr.grain_min; dmax = pr.grain_max
+    return (x, y) -> begin
+        h = is_box ? y : height(cur_geom, x, y)
+        T = (is_box ? Tbar(y, pr.H) : semquad_base_T(pr, cur_geom, x, y)) +
+            _semquad_eval_at(sq, th, x, y, lvs)
+        dr = grain_d === nothing ? 1.0 :
+             clamp(_semquad_eval_at(sq, grain_d, x, y, lvs), dmin, dmax) * inv_d0
+        e = if mm !== nothing
+            ed = semquad_strain_rate_at(sq, ux, uz, x, y, lvs)
+            w = _eval_mm_weights(sq, cf, x, y, lvs, nm)
+            _material_mix_viscous_eta(mm, w, T, h, ed; d_ratio=dr)
+        elseif pr.eta_law === :composite
+            ed = semquad_strain_rate_at(sq, ux, uz, x, y, lvs)
+            eta_composite_at(T, ed, h, pr; d_ratio=dr)[1]
+        else
+            eta_at(T, h, pr)[1]
+        end
+        mulf === nothing || (e *= mulf(x, y))
+        if comp_eta_active && cf !== nothing
+            ex = 0.0
+            @inbounds for m in eachindex(log_deta_C_vec)
+                log_deta_C_vec[m] == 0.0 && continue
+                ex += log_deta_C_vec[m] * _semquad_eval_at(sq, cf[m], x, y, lvs)
+            end
+            e *= exp(ex)
+        end
+        e * inv_ref
+    end
+end
+
+function _vep_flow_closures(sq::SemQuad, sp::SemQuad, pr::Params,
+                            cur_geom::AbstractGeometry,
+                            ux::Vector{Float64}, uz::Vector{Float64},
+                            pv::Vector{Float64},
+                            chi_v::Union{Nothing,Vector{Float64}},
+                            txx::Vector{Float64}, tyy::Vector{Float64},
+                            txy::Vector{Float64}, dt::Float64,
+                            eta_visc_fn::Function, G_val,
+                            mm::Union{Nothing,MaterialModel},
+                            cf::Union{Nothing,Vector{Vector{Float64}}},
+                            nm::Int, lvs::Set{NTuple{3,Int}})
+    is_box = cur_geom isa CartesianBox
+    emin, emax = _vep_eta_bounds(pr, mm)
+    corot = pr.maxwell_corot_load
+    use_exact = pr.maxwell_corotation === :exact
+    eta_v_nodes = _nodal_eta(eta_visc_fn, sq)
+    G_nodes = G_val isa Function ? Float64[G_val(x, y) for (x, y) in sq.coords] : G_val
+    ty_nodes, dm_nodes = _vep_yield_nodes(sq, sp, pr, cur_geom, pv, chi_v,
+                                          mm, cf, nm, lvs)
+    st = vep_nodal_state(sq, ux, uz, txx, tyy, txy, eta_v_nodes, G_nodes, dt,
+                         ty_nodes; eta_damper=dm_nodes, eta_min=emin,
+                         eta_max=emax, corotate=corot,
+                         corotation=pr.maxwell_corotation)
+    eta_vep_fn = (x, y) -> begin
+        h = is_box ? y : height(cur_geom, x, y)
+        ev = eta_visc_fn(x, y)::Float64
+        Gq = G_val isa Function ? Float64(G_val(x, y)) : Float64(G_val)
+        eh_xx, eh_yy, eh_xy, wxy, _ = _semquad_ehat_spin_at(sq, ux, uz, x, y, lvs)
+        t_xx = _semquad_eval_at(sq, txx, x, y, lvs)
+        t_yy = _semquad_eval_at(sq, tyy, x, y, lvs)
+        t_xy = _semquad_eval_at(sq, txy, x, y, lvs)
+        if corot
+            t_xx, t_yy, t_xy = use_exact ?
+                maxwell_stress_corotate_exact(t_xx, t_yy, t_xy, wxy, dt) :
+                maxwell_stress_corotate(t_xx, t_yy, t_xy, wxy, dt)
+        end
+        pq = _semquad_eval_at(sp, pv, x, y, lvs)
+        cv = chi_v === nothing ? 0.0 : _semquad_eval_at(sq, chi_v, x, y, lvs)
+        ty, dm = _vep_yield_at(pr, mm, sq, cf, nm, lvs, x, y, h, pq, cv)
+        vep_return_map(eh_xx, eh_yy, eh_xy, t_xx, t_yy, t_xy,
+                       ev, Gq, dt, ty; eta_damper=dm,
+                       eta_min=emin, eta_max=emax).eta_vep
+    end
+    return eta_vep_fn, (st.el_xx, st.el_yy, st.el_xy)
+end
+
+function _vep_newton_factories(sq::SemQuad, sp::SemQuad, pr::Params,
+                               cur_geom::AbstractGeometry,
+                               txx::Vector{Float64}, tyy::Vector{Float64},
+                               txy::Vector{Float64}, dt::Float64, G_val,
+                               mm::Union{Nothing,MaterialModel},
+                               cf::Union{Nothing,Vector{Vector{Float64}}},
+                               nm::Int, grain_d::Union{Nothing,Vector{Float64}},
+                               comp_eta_active::Bool,
+                               log_deta_C_vec::Vector{Float64},
+                               lvs::Set{NTuple{3,Int}})
+    is_box = cur_geom isa CartesianBox
+    emin, emax = _vep_eta_bounds(pr, mm)
+    corot = pr.maxwell_corot_load
+    use_exact = pr.maxwell_corotation === :exact
+    N = sq.N
+    make_eta = (th, uf, pf, cv) -> begin
+        uxv = uf[1:N]; uzv = uf[(N + 1):(2N)]
+        pv_use = pf === nothing ? zeros(Float64, sp.N) : pf
+        eta_v = _vep_pure_viscous_fn(sq, pr, cur_geom, th, uxv, uzv,
+                                     mm, cf, nm, grain_d,
+                                     comp_eta_active, log_deta_C_vec, lvs)
+        eta_vep, _ = _vep_flow_closures(sq, sp, pr, cur_geom, uxv, uzv,
+                                        pv_use, cv, txx, tyy, txy, dt,
+                                        eta_v, G_val, mm, cf, nm, lvs)
+        # Temperature derivative via chain rule through vep_return_map (zero
+        # when unyielding is purely elastic or when yielded without damper).
+        dT_f = (x, y) -> begin
+            h = is_box ? y : height(cur_geom, x, y)
+            Tq = (is_box ? Tbar(y, pr.H) : semquad_base_T(pr, cur_geom, x, y)) +
+                 _semquad_eval_at(sq, th, x, y, lvs)
+            hT = 1.0e-6
+            ev_p = if mm === nothing && pr.eta_law !== :composite
+                eta_at(Tq + hT, h, pr)[1] / pr.eta_ref
+            else
+                eta_v(x, y)::Float64
+            end
+            ev_m = if mm === nothing && pr.eta_law !== :composite
+                eta_at(Tq - hT, h, pr)[1] / pr.eta_ref
+            else
+                eta_v(x, y)::Float64
+            end
+            ev_p == ev_m && return 0.0
+            Gq = G_val isa Function ? Float64(G_val(x, y)) : Float64(G_val)
+            eh_xx, eh_yy, eh_xy, wxy, _ = _semquad_ehat_spin_at(sq, uxv, uzv, x, y, lvs)
+            t_xx = _semquad_eval_at(sq, txx, x, y, lvs)
+            t_yy = _semquad_eval_at(sq, tyy, x, y, lvs)
+            t_xy = _semquad_eval_at(sq, txy, x, y, lvs)
+            if corot
+                t_xx, t_yy, t_xy = use_exact ?
+                    maxwell_stress_corotate_exact(t_xx, t_yy, t_xy, wxy, dt) :
+                    maxwell_stress_corotate(t_xx, t_yy, t_xy, wxy, dt)
+            end
+            pq = _semquad_eval_at(sp, pv_use, x, y, lvs)
+            chiv = cv === nothing ? 0.0 : _semquad_eval_at(sq, cv, x, y, lvs)
+            ty, dm = _vep_yield_at(pr, mm, sq, cf, nm, lvs, x, y, h, pq, chiv)
+            ep = vep_return_map(eh_xx, eh_yy, eh_xy, t_xx, t_yy, t_xy,
+                                ev_p, Gq, dt, ty; eta_damper=dm,
+                                eta_min=emin, eta_max=emax).eta_vep
+            em = vep_return_map(eh_xx, eh_yy, eh_xy, t_xx, t_yy, t_xy,
+                                ev_m, Gq, dt, ty; eta_damper=dm,
+                                eta_min=emin, eta_max=emax).eta_vep
+            (ep - em) / (2.0 * hT)
+        end
+        return (eta_vep, dT_f, nothing)
+    end
+    make_elastic = (th, uf, pf, cv) -> begin
+        uxv = uf[1:N]; uzv = uf[(N + 1):(2N)]
+        pv_use = pf === nothing ? zeros(Float64, sp.N) : pf
+        eta_v = _vep_pure_viscous_fn(sq, pr, cur_geom, th, uxv, uzv,
+                                     mm, cf, nm, grain_d,
+                                     comp_eta_active, log_deta_C_vec, lvs)
+        eta_v_nodes = _nodal_eta(eta_v, sq)
+        G_nodes = G_val isa Function ? Float64[G_val(x, y) for (x, y) in sq.coords] : G_val
+        ty_nodes, dm_nodes = _vep_yield_nodes(sq, sp, pr, cur_geom, pv_use, cv,
+                                              mm, cf, nm, lvs)
+        st = vep_nodal_state(sq, uxv, uzv, txx, tyy, txy, eta_v_nodes, G_nodes, dt,
+                             ty_nodes; eta_damper=dm_nodes, eta_min=emin,
+                             eta_max=emax, corotate=corot,
+                             corotation=pr.maxwell_corotation)
+        return (st.el_xx, st.el_yy, st.el_xy)
+    end
+    return make_eta, make_elastic
+end
+
+function _vep_tracer_yield_fn(sq::SemQuad, sp::SemQuad, pr::Params,
+                              cur_geom::AbstractGeometry,
+                              pv::Vector{Float64},
+                              chi_v::Union{Nothing,Vector{Float64}},
+                              mm::Union{Nothing,MaterialModel},
+                              cf::Union{Nothing,Vector{Vector{Float64}}},
+                              nm::Int, lvs::Set{NTuple{3,Int}})
+    is_box = cur_geom isa CartesianBox
+    return (x, y) -> begin
+        h = is_box ? y : height(cur_geom, x, y)
+        pq = _semquad_eval_at(sp, pv, x, y, lvs)
+        cv = chi_v === nothing ? 0.0 : _semquad_eval_at(sq, chi_v, x, y, lvs)
+        _vep_yield_at(pr, mm, sq, cf, nm, lvs, x, y, h, pq, cv)[1]
+    end
 end
 
 # The implementation body (everything from here to the end of the function was
@@ -388,6 +627,13 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                 comp_ev_cmax::Float64=0.052,
                                 comp_kappa::Float64=0.0,
                                 comp_ev_clamp::Union{Nothing,Tuple{Float64,Float64}}=(0.0, 1.0),
+                                # Stage W2: microphysical grain-size evolution
+                                # controls (inert unless `grain_active(pr)` or
+                                # `grain_d0_field !== nothing`).
+                                grain_d0_field::Union{Nothing,Vector{Float64}}=nothing,
+                                grain_adv_scheme::Symbol=:cn,
+                                grain_ev::Float64=0.5,
+                                grain_kappa::Float64=0.0,
                                 # Stage 0 cut 1: the geometry/mapping layer.
                                 # The box default keeps every historical card
                                 # bitwise unchanged; a mapped geometry (a
@@ -555,6 +801,14 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
     weak = weak_active(pr) && !tracer_history_weak
     has_G_fun = pr.G_fun !== nothing || (has_mm && _model_has_G(material_model))
     stress = pr.shear_modulus > 0.0 || has_G_fun
+    vep_rm_active = (pr.maxwell_vep === :return_mapping) && stress && yielding
+    grain_on = grain_active(pr) || grain_d0_field !== nothing
+    grain_adv_scheme in (:cn, :be, :bdf2) ||
+        throw(ArgumentError("grain_adv_scheme must be :cn, :be or :bdf2, got :$grain_adv_scheme"))
+    (isfinite(grain_ev) && grain_ev >= 0.0) ||
+        throw(ArgumentError("grain_ev must be finite and >= 0, got $grain_ev"))
+    (isfinite(grain_kappa) && grain_kappa >= 0.0) ||
+        throw(ArgumentError("grain_kappa must be finite and >= 0, got $grain_kappa"))
     if tracer_history_stress && !stress
         throw(ArgumentError("tracer_history_stress=true requires shear_modulus > 0, " *
                             "G_fun, or a MaterialModel with shear_modulus > 0"))
@@ -1175,6 +1429,32 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
             txy = zeros(Float64, sq.N)
         end
     end
+    # Stage W2: microphysical grain-size field (`nothing` when inactive so every
+    # historical run stays bit-for-bit unchanged).
+    grain_d = nothing
+    grain_d_prev = nothing
+    if grain_on
+        if restart !== nothing && hasproperty(restart, :grain_size) &&
+           restart.grain_size !== nothing
+            length(restart.grain_size) == sq.N ||
+                throw(ArgumentError("checkpoint grain_size has $(length(restart.grain_size)) " *
+                                    "entries, mesh needs $(sq.N)"))
+            grain_d = clamp.(copy(restart.grain_size), pr.grain_min, pr.grain_max)
+            grain_d_prev = (hasproperty(restart, :grain_size_prev) &&
+                            restart.grain_size_prev !== nothing) ?
+                           clamp.(copy(restart.grain_size_prev), pr.grain_min, pr.grain_max) :
+                           copy(grain_d)
+        elseif grain_d0_field !== nothing
+            length(grain_d0_field) == sq.N ||
+                throw(ArgumentError("grain_d0_field has $(length(grain_d0_field)) entries, " *
+                                    "mesh needs $(sq.N)"))
+            grain_d = clamp.(copy(grain_d0_field), pr.grain_min, pr.grain_max)
+            grain_d_prev = copy(grain_d)
+        else
+            grain_d = fill(pr.grain_d0, sq.N)
+            grain_d_prev = copy(grain_d)
+        end
+    end
     # Stage U2: thermochemical PIC tracer swarm & projected nodal fields.
     # `swarm === nothing` skips every tracer code path bit for bit.
     swarm = nothing
@@ -1439,11 +1719,27 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         # iterations (ASPECT-style damping); the default 1.0 keeps the pointwise
         # evaluation and is bit-identical to the pre-averaging behaviour.
         local eta_fun
+        elastic_stress = nothing
+        G_fun_loc = has_G_fun ? _step_G_fun(leaves) : nothing
+        if vep_rm_active
+            eta_visc = _vep_pure_viscous_fn(sq, pr_loc, cur_geom, th, ux, uz,
+                                            material_model, comp_fields, mm_nmat,
+                                            grain_d, comp_eta_active, log_deta_C_vec,
+                                            leaves)
+            eta_base_probe[] = eta_visc
+            G_use = G_fun_loc !== nothing ? G_fun_loc : pr_loc.shear_modulus
+            eta_fun, elastic_stress = _vep_flow_closures(
+                sq, ss.sp, pr_loc, cur_geom, ux, uz, pv, chi_iter,
+                txx, tyy, txy, dt, eta_visc, G_use,
+                material_model, comp_fields, mm_nmat, leaves)
+        else
         if has_mm
             mm_loc = material_model
             cf_mm = comp_fields
             nm_mm = mm_nmat
             chi_mm = chi_iter
+            gd_mm = grain_d
+            inv_d0_mm = 1.0 / pr.grain_d0
             if pic_eta_relax < 1.0
                 ed_new = semquad_strain_rate_field(sq, ux, uz)
                 edot_field = edot_field === nothing ? ed_new :
@@ -1466,8 +1762,10 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                 pq = _semquad_eval_at(ss.sp, pv, x, y, leaves)
                 chiv = chi_mm === nothing ? 0.0 :
                        _semquad_eval_at(sq, chi_mm, x, y, leaves)
+                dr = gd_mm === nothing ? 1.0 :
+                     clamp(_semquad_eval_at(sq, gd_mm, x, y, leaves), pr.grain_min, pr.grain_max) * inv_d0_mm
                 w = _eval_mm_weights(sq, cf_mm, x, y, leaves, nm_mm)
-                material_mix_eta(mm_loc, w, T, h, ed, pq, chiv)
+                material_mix_eta(mm_loc, w, T, h, ed, pq, chiv; d_ratio=dr)
             end
         elseif tosi
             # Tosi et al. (2015) law: needs T, the strain rate and the height.
@@ -1523,10 +1821,12 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                                    leaves)
             end
         elseif composite
-            # Diffusion + dislocation creep: the law needs the strain rate, so
-            # it is evaluated from the current (lagged) velocity exactly like the
-            # :tosi branch; `pic_eta_relax < 1` averages the nodal strain-rate
+            # Diffusion + dislocation (+ optional Peierls + grain-size) creep:
+            # the law needs the strain rate, so it is evaluated from the current
+            # (lagged) velocity; `pic_eta_relax < 1` averages the nodal strain-rate
             # field over the Picard iterations (ASPECT-style damping).
+            gd_c = (grain_d !== nothing && pr.grain_m > 0.0) ? grain_d : nothing
+            inv_d0_c = 1.0 / pr.grain_d0
             if pic_eta_relax >= 1.0
                 eta_fun = (x, y) -> begin
                     local T, h
@@ -1541,7 +1841,10 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                         h = height(cur_geom, x, y)
                     end
                     ed = semquad_strain_rate_at(sq, ux, uz, x, y, leaves)
-                    e, cl = eta_composite_at(T, ed, h, pr)
+                    e, cl = gd_c === nothing ? eta_composite_at(T, ed, h, pr) :
+                            eta_composite_at(T, ed, h, pr;
+                                             d_ratio=clamp(_semquad_eval_at(sq, gd_c, x, y, leaves),
+                                                           pr.grain_min, pr.grain_max) * inv_d0_c)
                     pic_diag && _count_eta_clamp(cl, run_ctx)
                     e
                 end
@@ -1561,7 +1864,10 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                         h = height(cur_geom, x, y)
                     end
                     ed = _semquad_eval_at(sq, edot_field, x, y, leaves)
-                    e, cl = eta_composite_at(T, ed, h, pr)
+                    e, cl = gd_c === nothing ? eta_composite_at(T, ed, h, pr) :
+                            eta_composite_at(T, ed, h, pr;
+                                             d_ratio=clamp(_semquad_eval_at(sq, gd_c, x, y, leaves),
+                                                           pr.grain_min, pr.grain_max) * inv_d0_c)
                     pic_diag && _count_eta_clamp(cl, run_ctx)
                     e
                 end
@@ -1607,8 +1913,6 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         # Maxwell relaxation in the effective-viscosity form.  The step enters, so
         # the closure is rebuilt every step; `shear_modulus <= 0` (the default)
         # skips it and leaves the law bit-identical.
-        elastic_stress = nothing
-        G_fun_loc = has_G_fun ? _step_G_fun(leaves) : nothing
         if G_fun_loc !== nothing
             eta_base_probe[] = eta_fun
             base_ve = eta_fun
@@ -1619,8 +1923,15 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                 Gv <= 0.0 ? e : 1.0 / (1.0 / e + 1.0 / (Gv * dt))
             end
             G_nodes = Float64[G_cl(x, y) for (x, y) in sq.coords]
-            elastic_stress = maxwell_force_stress(
-                txx, tyy, txy, _nodal_eta(base_ve, sq), dt, G_nodes)
+            if pr_loc.maxwell_corot_load
+                wxy_l = semquad_spin_component(sq, ux, uz)
+                elastic_stress = maxwell_force_stress(
+                    txx, tyy, txy, _nodal_eta(base_ve, sq), dt, G_nodes;
+                    wxy=wxy_l, corotation=pr_loc.maxwell_corotation)
+            else
+                elastic_stress = maxwell_force_stress(
+                    txx, tyy, txy, _nodal_eta(base_ve, sq), dt, G_nodes)
+            end
         elseif pr.shear_modulus > 0.0
             # The stress history (2b step 1) relaxes on the *material* Maxwell
             # time eta/G, so keep the law before the softening below.
@@ -1631,24 +1942,17 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                 e = base_ve(x, y)
                 1.0 / (1.0 / e + 1.0 / (Gv * dt))
             end
-            # 2b step 2: the elastic force term of *this* solve.  The updated
-            # Maxwell stress is
-            #
-            #     tau^{n+1} = 2 eta_eff ehat^{n+1} + a R(tau^n),
-            #         R(tau) = tau + dt (W tau - tau W),  a = eta/(eta + G dt),
-            #
-            # with `ehat` the deviatoric strain rate (G249) and `R` the
-            # co-rotational (Jaumann) rotation (G250); the first term is already
-            # in the operator, and the explicit load assembled here is
-            # `a tau^n`, i.e. without the rotation increment -- the deliberate
-            # one-step lag documented on `maxwell_force_stress`.  `txx` still
-            # holds `tau^n` here: the advance happens after this step's
-            # momentum, so a same-step update can never feed back (G247 (d)).
-            # The material viscosity is sampled from the same closure the stress
-            # advance uses at the end of the step (`eta_base_probe[]`).
-            elastic_stress = maxwell_force_stress(
-                txx, tyy, txy, _nodal_eta(base_ve, sq), dt, Gv)
+            if pr_loc.maxwell_corot_load
+                wxy_l = semquad_spin_component(sq, ux, uz)
+                elastic_stress = maxwell_force_stress(
+                    txx, tyy, txy, _nodal_eta(base_ve, sq), dt, Gv;
+                    wxy=wxy_l, corotation=pr_loc.maxwell_corotation)
+            else
+                elastic_stress = maxwell_force_stress(
+                    txx, tyy, txy, _nodal_eta(base_ve, sq), dt, Gv)
+            end
         end
+        end # if vep_rm_active ... else ...
         eta_for_energy = eta_fun
         # Buoyancy (stage 0.5b1): `+Ra rho alpha theta grad h`, with `grad h` the
         # direction opposite gravity.  On the box this is the historical vertical
@@ -1858,6 +2162,11 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
             mm_loc = material_model
             cf_mm = comp_fields
             nm_mm = mm_nmat
+            gd_mm_n = grain_d
+            inv_d0_mm_n = 1.0 / pr.grain_d0
+            dmin_mm_n = pr.grain_min; dmax_mm_n = pr.grain_max
+            dr_mm_at = gd_mm_n === nothing ? ((x, y) -> 1.0) :
+                       ((x, y) -> clamp(_semquad_eval_at(sq, gd_mm_n, x, y, lvs), dmin_mm_n, dmax_mm_n) * inv_d0_mm_n)
             p_at = (x, y) -> pfull === nothing ? 0.0 :
                              _semquad_eval_at(ss.sp, pfull, x, y, lvs)
             chi_use = chi_v === nothing ? chi : chi_v
@@ -1866,53 +2175,64 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
             eta_f = (x, y) -> begin
                 w = _eval_mm_weights(sq, cf_mm, x, y, lvs, nm_mm)
                 material_mix_eta(mm_loc, w, T_at(x, y), h_at(x, y),
-                                 ed_at(x, y), p_at(x, y), c_at(x, y))
+                                 ed_at(x, y), p_at(x, y), c_at(x, y);
+                                 d_ratio=dr_mm_at(x, y))
             end
             dT_f = (x, y) -> begin
                 w = _eval_mm_weights(sq, cf_mm, x, y, lvs, nm_mm)
                 Tv = T_at(x, y); hv = h_at(x, y); edv = ed_at(x, y)
-                pvq = p_at(x, y); cv = c_at(x, y)
+                pvq = p_at(x, y); cv = c_at(x, y); dr = dr_mm_at(x, y)
                 hT = 1.0e-6
-                (material_mix_eta(mm_loc, w, Tv + hT, hv, edv, pvq, cv) -
-                 material_mix_eta(mm_loc, w, Tv - hT, hv, edv, pvq, cv)) / (2.0 * hT)
+                (material_mix_eta(mm_loc, w, Tv + hT, hv, edv, pvq, cv; d_ratio=dr) -
+                 material_mix_eta(mm_loc, w, Tv - hT, hv, edv, pvq, cv; d_ratio=dr)) / (2.0 * hT)
             end
             de_f = (x, y, ed) -> begin
                 w = _eval_mm_weights(sq, cf_mm, x, y, lvs, nm_mm)
                 Tv = T_at(x, y); hv = h_at(x, y)
-                pvq = p_at(x, y); cv = c_at(x, y)
+                pvq = p_at(x, y); cv = c_at(x, y); dr = dr_mm_at(x, y)
                 he = max(1.0e-7 * max(ed, 1.0e-6), 1.0e-12)
                 e_lo = max(ed - he, 0.0)
                 e_hi = ed + he
-                (material_mix_eta(mm_loc, w, Tv, hv, e_hi, pvq, cv) -
-                 material_mix_eta(mm_loc, w, Tv, hv, e_lo, pvq, cv)) / (e_hi - e_lo)
+                (material_mix_eta(mm_loc, w, Tv, hv, e_hi, pvq, cv; d_ratio=dr) -
+                 material_mix_eta(mm_loc, w, Tv, hv, e_lo, pvq, cv; d_ratio=dr)) / (e_hi - e_lo)
             end
             if _model_has_yield(mm_loc)
                 dp_f = (x, y, ed, pq) -> begin
                     w = _eval_mm_weights(sq, cf_mm, x, y, lvs, nm_mm)
-                    Tv = T_at(x, y); hv = h_at(x, y); cv = c_at(x, y)
+                    Tv = T_at(x, y); hv = h_at(x, y); cv = c_at(x, y); dr = dr_mm_at(x, y)
                     hp = max(1.0e-6 * max(abs(pq), 1.0), 1.0e-8)
-                    (material_mix_eta(mm_loc, w, Tv, hv, ed, pq + hp, cv) -
-                     material_mix_eta(mm_loc, w, Tv, hv, ed, pq - hp, cv)) / (2.0 * hp)
+                    (material_mix_eta(mm_loc, w, Tv, hv, ed, pq + hp, cv; d_ratio=dr) -
+                     material_mix_eta(mm_loc, w, Tv, hv, ed, pq - hp, cv; d_ratio=dr)) / (2.0 * hp)
                 end
                 dchi_f = _model_has_weak(mm_loc) ?
                     ((x, y, ed) -> begin
                         w = _eval_mm_weights(sq, cf_mm, x, y, lvs, nm_mm)
                         Tv = T_at(x, y); hv = h_at(x, y)
-                        pvq = p_at(x, y); cv = c_at(x, y)
+                        pvq = p_at(x, y); cv = c_at(x, y); dr = dr_mm_at(x, y)
                         hc = 1.0e-5
                         c_lo = max(cv - hc, 0.0)
                         c_hi = min(cv + hc, 1.0)
-                        (material_mix_eta(mm_loc, w, Tv, hv, ed, pvq, c_hi) -
-                         material_mix_eta(mm_loc, w, Tv, hv, ed, pvq, c_lo)) / (c_hi - c_lo)
+                        (material_mix_eta(mm_loc, w, Tv, hv, ed, pvq, c_hi; d_ratio=dr) -
+                         material_mix_eta(mm_loc, w, Tv, hv, ed, pvq, c_lo; d_ratio=dr)) / (c_hi - c_lo)
                     end) : nothing
                 (eta_f, dT_f, de_f, dp_f, dchi_f)
             else
                 (eta_f, dT_f, de_f)
             end
         elseif pr.eta_law === :composite
-            eta_f = (x, y) -> eta_composite_at(T_at(x, y), ed_at(x, y), h_at(x, y), pr)[1]
-            dT_f = (x, y) -> deta_composite_at(T_at(x, y), ed_at(x, y), h_at(x, y), pr)[1]
-            de_f = (x, y, ed) -> deta_composite_at(T_at(x, y), ed, h_at(x, y), pr)[2]
+            if grain_d !== nothing && pr.grain_m > 0.0
+                gd_n = grain_d
+                inv_d0_n = 1.0 / pr.grain_d0
+                dmin_n = pr.grain_min; dmax_n = pr.grain_max
+                dr_at = (x, y) -> clamp(_semquad_eval_at(sq, gd_n, x, y, lvs), dmin_n, dmax_n) * inv_d0_n
+                eta_f = (x, y) -> eta_composite_at(T_at(x, y), ed_at(x, y), h_at(x, y), pr; d_ratio=dr_at(x, y))[1]
+                dT_f = (x, y) -> deta_composite_at(T_at(x, y), ed_at(x, y), h_at(x, y), pr; d_ratio=dr_at(x, y))[1]
+                de_f = (x, y, ed) -> deta_composite_at(T_at(x, y), ed, h_at(x, y), pr; d_ratio=dr_at(x, y))[2]
+            else
+                eta_f = (x, y) -> eta_composite_at(T_at(x, y), ed_at(x, y), h_at(x, y), pr)[1]
+                dT_f = (x, y) -> deta_composite_at(T_at(x, y), ed_at(x, y), h_at(x, y), pr)[1]
+                de_f = (x, y, ed) -> deta_composite_at(T_at(x, y), ed, h_at(x, y), pr)[2]
+            end
             (eta_f, dT_f, de_f)
         elseif pr.eta_law === :tosi
             eta_f = (x, y) -> semquad_eta_tosi(T_at(x, y), ed_at(x, y), h_at(x, y),
@@ -2159,21 +2479,41 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                 # `newton_make_eta`, so this is the same backward-Euler split.
                 lvs_n = Set(sq.leaves)
                 G_fun_n = has_G_fun ? _step_G_fun(lvs_n) : nothing
-                ve_elastic = if G_fun_n !== nothing
+                newton_eta_cb = newton_make_eta
+                newton_make_el = nothing
+                ve_elastic = nothing
+                if vep_rm_active
+                    cur_g_vep = fs_geom_ref === nothing ? geom : fs_geom_ref[]
+                    G_vep_n = G_fun_n !== nothing ? G_fun_n : pr_step.shear_modulus
+                    newton_eta_cb, newton_make_el = _vep_newton_factories(
+                        sq, ss.sp, pr_step, cur_g_vep, txx, tyy, txy, dt,
+                        G_vep_n, material_model, comp_fields, mm_nmat,
+                        grain_d, comp_eta_active, log_deta_C_vec, lvs_n)
+                elseif G_fun_n !== nothing
                     eta_mat = newton_make_eta_law(theta_iter, vcat(ux, uz),
                                                   pv)[1]
                     G_nodes_n = Float64[G_fun_n(x, y) for (x, y) in sq.coords]
-                    maxwell_force_stress(txx, tyy, txy,
-                                         _nodal_eta(eta_mat, sq), dt,
-                                         G_nodes_n)
+                    ve_elastic = pr_step.maxwell_corot_load ?
+                        maxwell_force_stress(txx, tyy, txy,
+                                             _nodal_eta(eta_mat, sq), dt,
+                                             G_nodes_n;
+                                             wxy=semquad_spin_component(sq, ux, uz),
+                                             corotation=pr_step.maxwell_corotation) :
+                        maxwell_force_stress(txx, tyy, txy,
+                                             _nodal_eta(eta_mat, sq), dt,
+                                             G_nodes_n)
                 elseif pr_step.shear_modulus > 0.0
                     eta_mat = newton_make_eta_law(theta_iter, vcat(ux, uz),
                                                   pv)[1]
-                    maxwell_force_stress(txx, tyy, txy,
-                                         _nodal_eta(eta_mat, sq), dt,
-                                         pr_step.shear_modulus)
-                else
-                    nothing
+                    ve_elastic = pr_step.maxwell_corot_load ?
+                        maxwell_force_stress(txx, tyy, txy,
+                                             _nodal_eta(eta_mat, sq), dt,
+                                             pr_step.shear_modulus;
+                                             wxy=semquad_spin_component(sq, ux, uz),
+                                             corotation=pr_step.maxwell_corotation) :
+                        maxwell_force_stress(txx, tyy, txy,
+                                             _nodal_eta(eta_mat, sq), dt,
+                                             pr_step.shear_modulus)
                 end
                 newton_comp_buoy = nothing
                 mm_B_n = has_mm && _model_has_B(material_model)
@@ -2217,7 +2557,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                         mm_n, sq_n, cf_n, nm_n, pr_n, cur_g_n, lvs_n)
                 end
                 nrs = semquad_step_newton(ss, qt, pr_step, theta_prev, theta_iter,
-                                          ux, uz, pv, newton_make_eta;
+                                          ux, uz, pv, newton_eta_cb;
                                           dt=dt, dt_prev=dt_prev,
                                           firststep=(step == 0),
                                           advection=advection, ev=ev,
@@ -2231,6 +2571,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                           phases=phases,
                                           latent_scheme=latent_scheme,
                                           elastic_stress=ve_elastic,
+                                          make_elastic=newton_make_el,
                                           comp_buoy=newton_comp_buoy,
                                           make_buoy=newton_make_buoy,
                                           rho_cp_fun=rcp_n,
@@ -2269,9 +2610,16 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                     # stress advance uses tau_M = eta(theta^{n+1})/G rather than
                     # the stale sweep-1 start-of-step eta(theta^n).
                     if stress
-                        eta_base_probe[] = newton_make_eta_law(theta_iter,
-                                                               vcat(ux, uz),
-                                                               pv, chi_iter)[1]
+                        eta_base_probe[] = vep_rm_active ?
+                            _vep_pure_viscous_fn(sq, pr_step,
+                                                 fs_geom_ref === nothing ? geom : fs_geom_ref[],
+                                                 theta_iter, ux, uz,
+                                                 material_model, comp_fields, mm_nmat,
+                                                 grain_d, comp_eta_active, log_deta_C_vec,
+                                                 lvs_n) :
+                            newton_make_eta_law(theta_iter,
+                                                vcat(ux, uz),
+                                                pv, chi_iter)[1]
                     end
                     lat_theta_used = latent_scheme === :lagged ? nothing : theta_iter
                     # V2-BUG-011: refresh W_last / U_last / bal_last from the
@@ -2470,9 +2818,34 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                 else
                     pr.shear_modulus
                 end
-                advance_tracer_stress!(swarm, sq, ux, uz, dt,
-                                       eta_base_probe[], G_part_eval;
-                                       corotation=pr.maxwell_corotation)
+                if vep_rm_active
+                    lvs_ts = Set(sq.leaves)
+                    cur_g_ts = fs_geom_ref === nothing ? geom : fs_geom_ref[]
+                    ty_eval_ts = _vep_tracer_yield_fn(
+                        sq, ss.sp, pr_step, cur_g_ts, pv, chi_iter,
+                        material_model, comp_fields, mm_nmat, lvs_ts)
+                    advance_tracer_stress!(swarm, sq, ux, uz, dt,
+                                           eta_base_probe[], G_part_eval;
+                                           corotation=pr.maxwell_corotation,
+                                           tau_y_eval=ty_eval_ts,
+                                           eta_damper=pr.yield_damper / pr.eta_ref)
+                else
+                    advance_tracer_stress!(swarm, sq, ux, uz, dt,
+                                           eta_base_probe[], G_part_eval;
+                                           corotation=pr.maxwell_corotation)
+                end
+            elseif vep_rm_active
+                cur_g_vep = fs_geom_ref === nothing ? geom : fs_geom_ref[]
+                lvs_vep = Set(sq.leaves)
+                ty_nodes, dm_nodes = _vep_yield_nodes(sq, ss.sp, pr_step, cur_g_vep,
+                                                      pv, chi_iter, material_model,
+                                                      comp_fields, mm_nmat, lvs_vep)
+                emin_vep, emax_vep = _vep_eta_bounds(pr_step, material_model)
+                G_arg_vep = G_nodes_step !== nothing ? G_nodes_step : pr.shear_modulus
+                band = _advance_maxwell_stress_vep!(
+                    txx, tyy, txy, sq, ux, uz, dt, eta_nodes, G_arg_vep, ty_nodes;
+                    eta_damper=dm_nodes, eta_min=emin_vep, eta_max=emax_vep,
+                    corotation=pr.maxwell_corotation)
             elseif G_nodes_step !== nothing
                 band = _advance_maxwell_stress!(txx, tyy, txy, sq, ux, uz, dt,
                                                 eta_nodes, G_nodes_step;
@@ -2526,6 +2899,19 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                                    band.resolved_rotation)
                 end
             end
+        end
+        # Stage W2: advance microphysical grain-size field via positivity-
+        # preserving Strang-split paleowattmeter reaction + log-space transport
+        # BEFORE AMR zeroes `ux`/`uz`.
+        if grain_on
+            gd_old = grain_d
+            grain_d = solve_semquad_grain_size(
+                sq, qt, pr_step, gd_old, grain_d_prev, theta, ux, uz,
+                dt, dt_prev, step == 0;
+                ev=grain_ev, ev_cmax=ev_cmax, kappa=grain_kappa,
+                advection=advection, adv_scheme=grain_adv_scheme,
+                uz_mesh=uz_mesh_step, eta_fun=eta_for_energy)
+            grain_d_prev = gd_old
         end
         # Stage V2: advance particle-borne plastic strain weakening BEFORE
         # advecting particles so each particle samples the velocity/stress state
@@ -2682,6 +3068,8 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                              chi=chi, chi_prev=chi_prev, chi_iter=chi_iter,
                              txx=txx, tyy=tyy, txy=txy,
                              weak=weak, stress=(stress && !tracer_history_stress),
+                             grain_size=grain_d, grain_size_prev=grain_d_prev,
+                             grain_min=pr.grain_min, grain_max=pr.grain_max,
                              linear=linear,
                              zero_walls=zero_walls_theta,
                              tprof=tprof, profile_steps=profile_steps,
@@ -2714,6 +3102,8 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
             txx = amr.txx
             tyy = amr.tyy
             txy = amr.txy
+            grain_d = amr.grain_size
+            grain_d_prev = amr.grain_size_prev
             ux = amr.ux
             uz = amr.uz
             pv = amr.pv
@@ -2796,6 +3186,8 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                dg_fields=dg_vec,
                                comp_ev=(comp_ev_active ? comp_fields : nothing),
                                comp_ev_prev=comp_ev_prev,
+                               grain_size=grain_d,
+                               grain_size_prev=grain_d_prev,
                                cooldown=cooldown_state)
         end
 
@@ -2874,6 +3266,8 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                            dg_fields=dg_vec,
                            comp_ev=(comp_ev_active ? comp_fields : nothing),
                            comp_ev_prev=comp_ev_prev,
+                           grain_size=grain_d,
+                           grain_size_prev=grain_d_prev,
                            cooldown=cooldown_state,
                            velocity_stale=final_velocity_stale)
     end
@@ -2933,6 +3327,9 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
             geom=(fs_geom_ref === nothing ? geom : fs_geom_ref[]),
             # Stage V5: final Eulerian DG compositional fields (`nothing` unless
             # `dg_fields` was supplied).
-            dg_fields=dg_vec)
+            dg_fields=dg_vec,
+            # Stage W2: final microphysical grain-size field (`nothing` unless
+            # grain-size evolution is active).
+            grain_size=grain_d)
 end
 

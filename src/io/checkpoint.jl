@@ -212,6 +212,8 @@ function save_semquad_state(path::AbstractString, qt::Quadtree,
                             dg_fields::Union{Nothing,Vector{DGField}}=nothing,
                             comp_ev::Union{Nothing,Vector{Vector{Float64}}}=nothing,
                             comp_ev_prev::Union{Nothing,Vector{Vector{Float64}}}=nothing,
+                            grain_size::Union{Nothing,AbstractVector{<:Real}}=nothing,
+                            grain_size_prev::Union{Nothing,AbstractVector{<:Real}}=nothing,
                             cooldown::Union{Nothing,AmrCooldown}=nothing,
                             velocity_stale::Bool=false)
     leaves = sort(collect(qt.leaves))
@@ -246,6 +248,16 @@ function save_semquad_state(path::AbstractString, qt::Quadtree,
             throw(ArgumentError("previous weakening field has " *
                                 "$(length(weak_prev)) entries, the state has $ntheta"))
     end
+    if grain_size !== nothing
+        length(grain_size) == ntheta ||
+            throw(ArgumentError("grain_size field has $(length(grain_size)) entries, " *
+                                "the state has $ntheta"))
+    end
+    if grain_size_prev !== nothing
+        length(grain_size_prev) == ntheta ||
+            throw(ArgumentError("grain_size_prev field has $(length(grain_size_prev)) entries, " *
+                                "the state has $ntheta"))
+    end
     # The three Maxwell stress-history components (2b step 1) are optional and
     # live on the same scalar layout as `theta`; each is validated independently
     # (the driver passes all three or none).
@@ -273,6 +285,8 @@ function save_semquad_state(path::AbstractString, qt::Quadtree,
         ev !== nothing && (f["ev"] = collect(Float64, ev))
         weak !== nothing && (f["weak"] = collect(Float64, weak))
         weak_prev !== nothing && (f["weak_prev"] = collect(Float64, weak_prev))
+        grain_size !== nothing && (f["grain_size"] = collect(Float64, grain_size))
+        grain_size_prev !== nothing && (f["grain_size_prev"] = collect(Float64, grain_size_prev))
         # Maxwell stress history (2b step 1); absent when the state is off, so
         # an old checkpoint and a `shear_modulus = 0` run stay byte-identical.
         txx !== nothing && (f["txx"] = collect(Float64, txx))
@@ -526,6 +540,14 @@ function load_semquad_state(path::AbstractString)
         weak_prev === nothing || length(weak_prev) == ntheta ||
             throw(ArgumentError("checkpoint previous weakening field has " *
                                 "$(length(weak_prev)) entries, the state has $ntheta"))
+        grain_size = _optional_real_vector(f, "grain_size", path)
+        grain_size === nothing || length(grain_size) == ntheta ||
+            throw(ArgumentError("checkpoint grain_size field has " *
+                                "$(length(grain_size)) entries, the state has $ntheta"))
+        grain_size_prev = _optional_real_vector(f, "grain_size_prev", path)
+        grain_size_prev === nothing || length(grain_size_prev) == ntheta ||
+            throw(ArgumentError("checkpoint grain_size_prev field has " *
+                                "$(length(grain_size_prev)) entries, the state has $ntheta"))
         # Maxwell stress history (2b step 1): absent from every checkpoint that
         # predates it (and from every `shear_modulus = 0` run), which loads as
         # `nothing`; the driver then starts the history from zero stress.
@@ -692,6 +714,8 @@ function load_semquad_state(path::AbstractString)
          dg_fields = dg_fields,
          comp_ev = comp_ev,
          comp_ev_prev = comp_ev_prev,
+         grain_size = grain_size,
+         grain_size_prev = grain_size_prev,
          cooldown = cool,
          velocity_stale = vstale,
          format_version = fmt_ver)

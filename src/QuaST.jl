@@ -129,10 +129,12 @@ include("physics/maxwell_regime.jl")
 include("physics/maxwell_reference.jl")
 include("physics/maxwell_force.jl")
 include("physics/maxwell_softening.jl")
+include("physics/maxwell_vep.jl")
 include("physics/weakening.jl")
 include("physics/phase_buoyancy.jl")
 include("physics/tracers.jl")
 include("physics/composition_eulerian.jl")
+include("physics/grain_size.jl")
 
 # -- AMR policy (needs the quadtree only) ------------------------------------
 # `amr/balanced.jl` is split along its top-level boundaries into the cooldown
@@ -286,6 +288,7 @@ export AbstractGeometry, CartesianBox, AffineBox, CurvedBox, PolarAnnulus,
        ThermoTable, thermo_table_from_functions, load_perplex_table,
        load_thermo_table, thermo_eval,
        eta_at, deta_dT_at, eta_composite_at, deta_composite_at,
+       peierls_active, peierls_strain_rate, peierls_eta_at,
        composite_inv_eta, composite_Tnd, CompositeIsoState,
        composite_isostress_state, semquad_eta_tosi, semquad_deta_tosi,
        semquad_eta_at, semquad_dp_deta_T, semquad_deta_dp,
@@ -302,6 +305,9 @@ export AbstractGeometry, CartesianBox, AffineBox, CurvedBox, PolarAnnulus,
        maxwell_stress_step, maxwell_stress_exact, maxwell_force_stress,
        maxwell_stress_corotate, maxwell_stress_corotate_exact,
        maxwell_stress_exact_corotational,
+       vep_stress_invariant, vep_trial_stress, vep_return_map, vep_nodal_state,
+       grain_active, grain_growth_rate, grain_equilibrium_size,
+       grain_size_react_step, grain_dislocation_work, solve_semquad_grain_size,
        semquad_spin_component,
        TracerSwarm, init_tracers, advect_tracers!, relocate_tracers!,
        control_tracer_population!, project_tracers_to_leaves,
@@ -437,6 +443,7 @@ const API_TIERS = (
         :ThermoTable, :thermo_table_from_functions, :load_perplex_table,
         :load_thermo_table, :thermo_eval,
         :eta_at, :deta_dT_at, :eta_composite_at, :deta_composite_at,
+        :peierls_active, :peierls_strain_rate, :peierls_eta_at,
         :composite_inv_eta, :composite_Tnd, :CompositeIsoState,
         :composite_isostress_state, :semquad_eta_tosi, :semquad_deta_tosi,
         :semquad_eta_at, :semquad_dp_deta_T, :semquad_deta_dp,
@@ -453,6 +460,9 @@ const API_TIERS = (
         :maxwell_stress_step, :maxwell_stress_exact, :maxwell_force_stress,
         :maxwell_stress_corotate, :maxwell_stress_corotate_exact,
         :maxwell_stress_exact_corotational,
+        :vep_stress_invariant, :vep_trial_stress, :vep_return_map, :vep_nodal_state,
+        :grain_active, :grain_growth_rate, :grain_equilibrium_size,
+        :grain_size_react_step, :grain_dislocation_work, :solve_semquad_grain_size,
         :semquad_spin_component,
         :TracerSwarm, :init_tracers, :advect_tracers!, :relocate_tracers!,
         :control_tracer_population!, :project_tracers_to_leaves,

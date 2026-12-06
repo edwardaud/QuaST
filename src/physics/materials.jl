@@ -78,6 +78,10 @@ function MaterialSpec(; name::AbstractString="mantle",
                       comp_As::Real=0.0, comp_Es::Real=0.0, comp_Vs::Real=0.0,
                       comp_n::Real=3.0, comp_Tcut::Real=0.0,
                       comp_eps_min::Real=1.0e-12, comp_rule::Symbol=:isostress,
+                      peierls_A::Real=0.0, peierls_E::Real=0.0, peierls_V::Real=0.0,
+                      peierls_sigma::Real=1.0, peierls_p::Real=0.5,
+                      peierls_q::Real=1.0, peierls_n::Real=2.0,
+                      grain_m::Real=0.0,
                       eta_min::Real=-Inf, eta_max::Real=Inf, eta_soft::Real=0.0,
                       yield_c::Real=Inf, yield_phi::Real=0.0,
                       yield_taumax::Real=Inf, yield_eps_min::Real=1.0e-30,
@@ -130,6 +134,10 @@ function MaterialSpec(; name::AbstractString="mantle",
                  comp_As=comp_As, comp_Es=comp_Es, comp_Vs=comp_Vs,
                  comp_n=comp_n, comp_Tcut=comp_Tcut, comp_eps_min=comp_eps_min,
                  comp_rule=comp_rule,
+                 peierls_A=peierls_A, peierls_E=peierls_E, peierls_V=peierls_V,
+                 peierls_sigma=peierls_sigma, peierls_p=peierls_p,
+                 peierls_q=peierls_q, peierls_n=peierls_n,
+                 grain_m=grain_m,
                  eta_min=-Inf, eta_max=Inf, eta_soft=0.0)
     return MaterialSpec(String(name), vpr,
                         Float64(eta_min), Float64(eta_max), Float64(eta_soft),
@@ -259,30 +267,26 @@ end
 end
 
 @inline function _spec_viscous_eta(T::Float64, h::Float64, edot::Float64,
-                                   spec::MaterialSpec)
+                                   spec::MaterialSpec; d_ratio::Float64=1.0)
     vpr = spec.visc_pr
     if vpr.eta_law === :composite
-        if vpr.comp_rule === :isostress
-            return composite_isostress_state(T, edot, h, vpr).eta
-        else
-            inv_d, inv_s, _, _ = composite_inv_eta(T, edot, h, vpr)
-            return 1.0 / (inv_d + inv_s)
-        end
+        return eta_composite_at(T, edot, h, vpr; d_ratio=d_ratio)[1]
     end
     return eta_at(T, h, vpr)[1]
 end
 
 """
-    material_eta(spec::MaterialSpec, T, h, edot, p, chi=0.0) -> Float64
+    material_eta(spec::MaterialSpec, T, h, edot, p, chi=0.0; d_ratio=1.0) -> Float64
 
 Evaluate the full visco-plastic effective viscosity of a single
 [`MaterialSpec`](@ref) at temperature `T`, nondimensional height `h`
-(depth `1 - h`), strain-rate second invariant `edot`, pressure `p`, and
-weakening variable `chi in [0, 1]`.
+(depth `1 - h`), strain-rate second invariant `edot`, pressure `p`, weakening
+variable `chi in [0, 1]`, and optional grain-size ratio `d_ratio = d / d0`.
 """
 function material_eta(spec::MaterialSpec, T::Float64, h::Float64,
-                      edot::Float64, p::Float64, chi::Float64=0.0)
-    eta_v = _spec_viscous_eta(T, h, edot, spec)
+                      edot::Float64, p::Float64, chi::Float64=0.0;
+                      d_ratio::Float64=1.0)
+    eta_v = _spec_viscous_eta(T, h, edot, spec; d_ratio=d_ratio)
     if _spec_yield_active(spec)
         tau_y = _spec_yield_stress(p, h, chi, spec)
         eta_pl = tau_y / (2.0 * max(edot, spec.yield_eps_min))
@@ -296,16 +300,18 @@ function material_eta(spec::MaterialSpec, T::Float64, h::Float64,
 end
 
 """
-    material_plastic_strain_rate(spec::MaterialSpec, T, h, edot, p, chi=0.0) -> Float64
+    material_plastic_strain_rate(spec::MaterialSpec, T, h, edot, p, chi=0.0;
+                                 d_ratio=1.0) -> Float64
 
 Return the plastic strain rate (`edot` when on the yield surface, `0.0`
 otherwise) for a single [`MaterialSpec`](@ref).
 """
 function material_plastic_strain_rate(spec::MaterialSpec, T::Float64,
                                       h::Float64, edot::Float64,
-                                      p::Float64, chi::Float64=0.0)
+                                      p::Float64, chi::Float64=0.0;
+                                      d_ratio::Float64=1.0)
     _spec_yield_active(spec) || return 0.0
-    eta_v = _spec_viscous_eta(T, h, edot, spec)
+    eta_v = _spec_viscous_eta(T, h, edot, spec; d_ratio=d_ratio)
     tau_y = _spec_yield_stress(p, h, chi, spec)
     eta_pl = tau_y / (2.0 * max(edot, spec.yield_eps_min))
     return eta_pl < eta_v ? edot : 0.0
@@ -412,7 +418,8 @@ function material_average(vals::AbstractVector{Float64},
 end
 
 """
-    material_mix_eta(model::MaterialModel, weights, T, h, edot, p, chi=0.0) -> Float64
+    material_mix_eta(model::MaterialModel, weights, T, h, edot, p, chi=0.0;
+                     d_ratio=1.0) -> Float64
 
 Evaluate the averaged visco-plastic viscosity across all lithologies in
 `model` for volume fractions `weights`.
@@ -420,7 +427,8 @@ Evaluate the averaged visco-plastic viscosity across all lithologies in
 function material_mix_eta(model::MaterialModel,
                           weights::AbstractVector{Float64},
                           T::Float64, h::Float64, edot::Float64,
-                          p::Float64, chi::Float64=0.0)
+                          p::Float64, chi::Float64=0.0;
+                          d_ratio::Float64=1.0)
     mats = model.materials
     rule = model.eta_averaging
     if rule === :arithmetic
@@ -428,7 +436,7 @@ function material_mix_eta(model::MaterialModel,
         @inbounds for i in eachindex(mats)
             wi = weights[i]
             wi == 0.0 && continue
-            s += wi * material_eta(mats[i], T, h, edot, p, chi)
+            s += wi * material_eta(mats[i], T, h, edot, p, chi; d_ratio=d_ratio)
         end
         return s
     elseif rule === :harmonic
@@ -436,7 +444,7 @@ function material_mix_eta(model::MaterialModel,
         @inbounds for i in eachindex(mats)
             wi = weights[i]
             wi == 0.0 && continue
-            s += wi / material_eta(mats[i], T, h, edot, p, chi)
+            s += wi / material_eta(mats[i], T, h, edot, p, chi; d_ratio=d_ratio)
         end
         return 1.0 / s
     else
@@ -444,10 +452,68 @@ function material_mix_eta(model::MaterialModel,
         @inbounds for i in eachindex(mats)
             wi = weights[i]
             wi == 0.0 && continue
-            s += wi * log(material_eta(mats[i], T, h, edot, p, chi))
+            s += wi * log(material_eta(mats[i], T, h, edot, p, chi; d_ratio=d_ratio))
         end
         return exp(s)
     end
+end
+
+# Purely viscous averaged viscosity (without Drucker-Prager plasticity), used by
+# true VEP trial-stress return mapping (Stage W2).
+function _material_mix_viscous_eta(model::MaterialModel,
+                                   weights::AbstractVector{Float64},
+                                   T::Float64, h::Float64, edot::Float64;
+                                   d_ratio::Float64=1.0)
+    mats = model.materials
+    rule = model.eta_averaging
+    if rule === :arithmetic
+        s = 0.0
+        @inbounds for i in eachindex(mats)
+            wi = weights[i]
+            wi == 0.0 && continue
+            s += wi * _clip_spec_eta(_spec_viscous_eta(T, h, edot, mats[i]; d_ratio=d_ratio), mats[i])
+        end
+        return s
+    elseif rule === :harmonic
+        s = 0.0
+        @inbounds for i in eachindex(mats)
+            wi = weights[i]
+            wi == 0.0 && continue
+            s += wi / _clip_spec_eta(_spec_viscous_eta(T, h, edot, mats[i]; d_ratio=d_ratio), mats[i])
+        end
+        return 1.0 / s
+    else
+        s = 0.0
+        @inbounds for i in eachindex(mats)
+            wi = weights[i]
+            wi == 0.0 && continue
+            s += wi * log(_clip_spec_eta(_spec_viscous_eta(T, h, edot, mats[i]; d_ratio=d_ratio), mats[i]))
+        end
+        return exp(s)
+    end
+end
+
+# Averaged yield stress and plastic damper across active yielding lithologies
+# (for MaterialModel + VEP return mapping).
+function _material_mix_yield_stress(model::MaterialModel,
+                                    weights::AbstractVector{Float64},
+                                    p::Float64, h::Float64, chi::Float64)
+    mats = model.materials
+    s_y = 0.0
+    s_d = 0.0
+    w_y = 0.0
+    @inbounds for i in eachindex(mats)
+        wi = weights[i]
+        wi == 0.0 && continue
+        if _spec_yield_active(mats[i])
+            s_y += wi * _spec_yield_stress(p, h, chi, mats[i])
+            s_d += wi * mats[i].yield_damper
+            w_y += wi
+        end
+    end
+    w_y <= 0.0 && return (Inf, 0.0)
+    # If non-yielding materials are mixed in, scale by weight (or yield only when active)
+    return (s_y / w_y, s_d / w_y)
 end
 
 """

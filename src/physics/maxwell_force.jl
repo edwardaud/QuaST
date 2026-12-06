@@ -61,7 +61,9 @@ all (the caller's convention), and the formula above would silently return
 """
 function maxwell_force_stress(txx::Vector{Float64}, tyy::Vector{Float64},
                               txy::Vector{Float64}, eta::Vector{Float64},
-                              dt::Float64, G::Float64)
+                              dt::Float64, G::Float64;
+                              wxy::Union{Nothing,AbstractVector{Float64}}=nothing,
+                              corotation::Symbol=:linear)
     G > 0.0 || throw(ArgumentError("maxwell_force_stress requires G > 0; with " *
                                    "shear_modulus = 0 the elastic force term " *
                                    "must not be assembled"))
@@ -71,15 +73,34 @@ function maxwell_force_stress(txx::Vector{Float64}, tyy::Vector{Float64},
         throw(ArgumentError("the Maxwell stress fields and eta must have the " *
                             "same length; got ($(length(txx)), " *
                             "$(length(tyy)), $(length(txy))) against $n"))
+    if wxy !== nothing
+        length(wxy) == n ||
+            throw(ArgumentError("wxy has $(length(wxy)) entries, expected $n"))
+        corotation in (:linear, :exact) ||
+            throw(ArgumentError("corotation must be :linear or :exact, got :$corotation"))
+    end
     sx = Vector{Float64}(undef, n)
     sy = Vector{Float64}(undef, n)
     sz = Vector{Float64}(undef, n)
     Gdt = G * dt
-    @inbounds for i in 1:n
-        a = eta[i] / (eta[i] + Gdt)
-        sx[i] = a * txx[i]
-        sy[i] = a * tyy[i]
-        sz[i] = a * txy[i]
+    if wxy === nothing
+        @inbounds for i in 1:n
+            a = eta[i] / (eta[i] + Gdt)
+            sx[i] = a * txx[i]
+            sy[i] = a * tyy[i]
+            sz[i] = a * txy[i]
+        end
+    else
+        use_exact = corotation === :exact
+        @inbounds for i in 1:n
+            a = eta[i] / (eta[i] + Gdt)
+            rxx, ryy, rxy = use_exact ?
+                maxwell_stress_corotate_exact(txx[i], tyy[i], txy[i], wxy[i], dt) :
+                maxwell_stress_corotate(txx[i], tyy[i], txy[i], wxy[i], dt)
+            sx[i] = a * rxx
+            sy[i] = a * ryy
+            sz[i] = a * rxy
+        end
     end
     return (sx, sy, sz)
 end
@@ -88,23 +109,41 @@ end
 # are purely viscous (`a = 0`, zero elastic force).
 function maxwell_force_stress(txx::Vector{Float64}, tyy::Vector{Float64},
                               txy::Vector{Float64}, eta::Vector{Float64},
-                              dt::Float64, G::AbstractVector{Float64})
+                              dt::Float64, G::AbstractVector{Float64};
+                              wxy::Union{Nothing,AbstractVector{Float64}}=nothing,
+                              corotation::Symbol=:linear)
     dt > 0.0 || throw(ArgumentError("maxwell_force_stress requires dt > 0"))
     n = length(eta)
     (length(txx) == n && length(tyy) == n && length(txy) == n && length(G) == n) ||
         throw(ArgumentError("the Maxwell stress fields, eta and G must have the " *
                             "same length; got ($(length(txx)), $(length(tyy)), " *
                             "$(length(txy)), $(length(G))) against $n"))
+    if wxy !== nothing
+        length(wxy) == n ||
+            throw(ArgumentError("wxy has $(length(wxy)) entries, expected $n"))
+        corotation in (:linear, :exact) ||
+            throw(ArgumentError("corotation must be :linear or :exact, got :$corotation"))
+    end
     sx = Vector{Float64}(undef, n)
     sy = Vector{Float64}(undef, n)
     sz = Vector{Float64}(undef, n)
+    use_exact = corotation === :exact
     @inbounds for i in 1:n
         Gi = G[i]
         if Gi > 0.0
             a = eta[i] / (eta[i] + Gi * dt)
-            sx[i] = a * txx[i]
-            sy[i] = a * tyy[i]
-            sz[i] = a * txy[i]
+            if wxy === nothing
+                sx[i] = a * txx[i]
+                sy[i] = a * tyy[i]
+                sz[i] = a * txy[i]
+            else
+                rxx, ryy, rxy = use_exact ?
+                    maxwell_stress_corotate_exact(txx[i], tyy[i], txy[i], wxy[i], dt) :
+                    maxwell_stress_corotate(txx[i], tyy[i], txy[i], wxy[i], dt)
+                sx[i] = a * rxx
+                sy[i] = a * ryy
+                sz[i] = a * rxy
+            end
         else
             sx[i] = 0.0
             sy[i] = 0.0

@@ -1,0 +1,297 @@
+# True Visco-Elasto-Plastic (VEP) trial-stress return mapping (Stage W2).
+#
+# Reference formulations:
+#   - Moresi, Dufour & Mühlhaus (2003), J. Comput. Phys. 184:476-497
+#   - Gerya & Yuen (2007), Phys. Earth Planet. Inter. 163:83-105
+#   - Duretz et al. (2018), Geophys. J. Int. 212:1250-1267 (Perzyna damper)
+#
+# Given purely viscous viscosity `eta_v`, shear modulus `G > 0`, step `dt > 0`,
+# Drucker-Prager yield stress `tau_y`, plastic damper `eta_d >= 0`, deviatoric
+# strain rate `ehat = eps - (1/3) tr(eps) I`, and (optionally co-rotated)
+# previous deviatoric stress `tau_old`:
+#
+#   eta_ve = 1 / (1/eta_v + 1/(G * dt)),     a_ve = eta_v / (eta_v + G * dt),
+#   tau_tr = 2 * eta_ve * ehat + a_ve * tau_old,
+#   ||tau_tr||_II = sqrt(tau_xx^2 + tau_yy^2 + tau_xx*tau_yy + tau_xy^2)
+#                   (exact 3-D plane-strain deviatoric second invariant with
+#                    implied out-of-plane tau_zz = -(tau_xx + tau_yy)).
+#
+# Radial return mapping onto the yield surface `||tau||_II <= tau_y` (with
+# optional Perzyna viscoplastic damper `eta_d >= 0`):
+#
+#   if ||tau_tr||_II <= tau_y:
+#       beta = 1,  eta_vep = eta_ve,  tau_el = a_ve * tau_old,  tau_new = tau_tr
+#   else:
+#       beta = (eta_ve * tau_y + eta_d * ||tau_tr||_II) /
+#              ((eta_ve + eta_d) * ||tau_tr||_II)
+#       eta_vep = beta * eta_ve,  tau_el = beta * a_ve * tau_old,
+#       tau_new = beta * tau_tr = 2 * eta_vep * ehat + tau_el,
+#       edot_pl = (||tau_tr||_II - tau_y) / (2 * (eta_ve + eta_d)).
+#
+# Exact physical limits:
+#   - `eta_d = 0` & unclipped: `||tau_new||_II == tau_y` to machine precision.
+#   - `G -> Inf`: `a_ve -> 0`, `eta_ve -> eta_v`, `eta_vep -> (eta_d + eta_pl) /
+#     (1 + eta_d / eta_v)` (recovers ASPECT's visco-plastic damper identically).
+#   - `eta_v -> Inf`: `eta_ve -> G * dt`, `a_ve -> 1` (pure elasto-plastic return).
+
+"""
+    vep_stress_invariant(txx, tyy, txy) -> Float64
+
+Exact 3-D plane-strain second invariant of a traceless deviatoric stress tensor
+with in-plane components `(txx, tyy, txy)` and implied out-of-plane component
+`tzz = -(txx + tyy)`:
+
+    ||tau||_II = sqrt(0.5 * (txx^2 + tyy^2 + tzz^2 + 2 txy^2))
+               = sqrt(txx^2 + tyy^2 + txx * tyy + txy^2).
+"""
+@inline function vep_stress_invariant(txx::Float64, tyy::Float64, txy::Float64)
+    q = txx * txx + tyy * tyy + txx * tyy + txy * txy
+    return q > 0.0 ? sqrt(q) : 0.0
+end
+
+"""
+    vep_trial_stress(ehat_xx, ehat_yy, ehat_xy, tau_xx, tau_yy, tau_xy,
+                     eta_v, G, dt) -> NamedTuple
+
+Compute the viscoelastic trial deviatoric stress
+`tau_tr = 2 * eta_ve * ehat + a_ve * tau` for a single material point with
+purely viscous viscosity `eta_v > 0`, shear modulus `G >= 0`, and time step
+`dt > 0`.
+
+Returns `(tau_xx, tau_yy, tau_xy, tau_II, eta_ve, a_ve)`.  When `G <= 0`,
+returns the purely viscous limit (`eta_ve = eta_v`, `a_ve = 0.0`).
+"""
+@inline function vep_trial_stress(ehat_xx::Float64, ehat_yy::Float64,
+                                  ehat_xy::Float64,
+                                  tau_xx::Float64, tau_yy::Float64,
+                                  tau_xy::Float64,
+                                  eta_v::Float64, G::Float64, dt::Float64)
+    if G > 0.0
+        Gdt = G * dt
+        eta_ve = 1.0 / (1.0 / eta_v + 1.0 / Gdt)
+        a_ve = eta_v / (eta_v + Gdt)
+    else
+        eta_ve = eta_v
+        a_ve = 0.0
+    end
+    t2 = 2.0 * eta_ve
+    tr_xx = t2 * ehat_xx + a_ve * tau_xx
+    tr_yy = t2 * ehat_yy + a_ve * tau_yy
+    tr_xy = t2 * ehat_xy + a_ve * tau_xy
+    tII = vep_stress_invariant(tr_xx, tr_yy, tr_xy)
+    return (tau_xx=tr_xx, tau_yy=tr_yy, tau_xy=tr_xy,
+            tau_II=tII, eta_ve=eta_ve, a_ve=a_ve)
+end
+
+"""
+    vep_return_map(ehat_xx, ehat_yy, ehat_xy, tau_xx, tau_yy, tau_xy,
+                   eta_v, G, dt, tau_y;
+                   eta_damper=0.0, eta_min=-Inf, eta_max=Inf) -> NamedTuple
+
+True Visco-Elasto-Plastic (VEP) radial return mapping (Moresi et al. 2003;
+Gerya & Yuen 2007) onto the yield surface `||tau||_II <= tau_y` with optional
+Perzyna viscoplastic damper `eta_damper >= 0` and viscosity bounds
+`[eta_min, eta_max]`.
+
+Returns `(eta_vep, beta, tau_xx, tau_yy, tau_xy, el_xx, el_yy, el_xy,
+edot_pl, yielding, tau_II_tr)` satisfying `tau_new = 2 * (beta * eta_ve) * ehat + el`
+identically (matching `2 * eta_vep * ehat + el` whenever `beta * eta_ve` lies
+within `[eta_min, eta_max]`).  When `eta_damper == 0`, yielded points ALWAYS
+satisfy `vep_stress_invariant(tau_xx, tau_yy, tau_xy) == max(tau_y, 0.0)` to
+machine precision regardless of `[eta_min, eta_max]` conditioning bounds on the
+Stokes viscosity `eta_vep`.
+"""
+@inline function vep_return_map(ehat_xx::Float64, ehat_yy::Float64,
+                                ehat_xy::Float64,
+                                tau_xx::Float64, tau_yy::Float64,
+                                tau_xy::Float64,
+                                eta_v::Float64, G::Float64, dt::Float64,
+                                tau_y::Float64;
+                                eta_damper::Float64=0.0,
+                                eta_min::Float64=-Inf,
+                                eta_max::Float64=Inf)
+    tr = vep_trial_stress(ehat_xx, ehat_yy, ehat_xy,
+                          tau_xx, tau_yy, tau_xy, eta_v, G, dt)
+    eta_ve = tr.eta_ve
+    a_ve = tr.a_ve
+    tII = tr.tau_II
+    ty = max(tau_y, 0.0)
+    if !isfinite(tau_y) || tII <= ty || tII == 0.0
+        eta_out = clamp(eta_ve, eta_min, eta_max)
+        return (eta_vep=eta_out, beta=1.0,
+                tau_xx=tr.tau_xx, tau_yy=tr.tau_yy, tau_xy=tr.tau_xy,
+                el_xx=a_ve * tau_xx, el_yy=a_ve * tau_yy, el_xy=a_ve * tau_xy,
+                edot_pl=0.0, yielding=false, tau_II_tr=tII)
+    end
+    denom = (eta_ve + eta_damper) * tII
+    beta = (eta_ve * ty + eta_damper * tII) / denom
+    # Physical return-mapped stress and elastic load NEVER exceed the yield
+    # surface; `[eta_min, eta_max]` bounds only the Stokes operator viscosity
+    # `eta_vep` for linear-solver conditioning.
+    eta_out = clamp(beta * eta_ve, eta_min, eta_max)
+    edot_pl = (tII - ty) / (2.0 * (eta_ve + eta_damper))
+    el_fac = beta * a_ve
+    return (eta_vep=eta_out, beta=beta,
+            tau_xx=beta * tr.tau_xx,
+            tau_yy=beta * tr.tau_yy,
+            tau_xy=beta * tr.tau_xy,
+            el_xx=el_fac * tau_xx,
+            el_yy=el_fac * tau_yy,
+            el_xy=el_fac * tau_xy,
+            edot_pl=edot_pl, yielding=true, tau_II_tr=tII)
+end
+
+@inline _vep_val_at(x::Float64, ::Int) = x
+@inline _vep_val_at(v::AbstractVector{Float64}, i::Int) = @inbounds v[i]
+
+"""
+    vep_nodal_state(sq, ux, uz, txx, tyy, txy, eta_v, G, dt, tau_y;
+                    eta_damper=0.0, eta_min=-Inf, eta_max=Inf,
+                    corotate=false, corotation=:linear) -> NamedTuple
+
+Evaluate [`vep_return_map`](@ref) at every node of `sq` from the velocity
+`(ux, uz)`, previous deviatoric stress `(txx, tyy, txy)`, purely viscous nodal
+viscosity `eta_v`, shear modulus `G` (scalar or nodal vector), time step `dt`,
+and nodal yield stress `tau_y` (scalar or nodal vector).
+
+When `corotate = true`, `tau^n` is co-rotated using the velocity spin `wxy`
+before forming the trial stress (`corotation = :linear` or `:exact`).
+
+Returns `(eta_vep, el_xx, el_yy, el_xy, tau_xx, tau_yy, tau_xy, edot_pl,
+yielding, beta)`.
+"""
+function vep_nodal_state(sq::SemQuad, ux::Vector{Float64}, uz::Vector{Float64},
+                         txx::Vector{Float64}, tyy::Vector{Float64},
+                         txy::Vector{Float64},
+                         eta_v::Vector{Float64}, G, dt::Float64, tau_y;
+                         eta_damper=0.0,
+                         eta_min::Float64=-Inf,
+                         eta_max::Float64=Inf,
+                         corotate::Bool=false,
+                         corotation::Symbol=:linear)
+    N = sq.N
+    (length(ux) == N && length(uz) == N && length(eta_v) == N &&
+     length(txx) == N && length(tyy) == N && length(txy) == N) ||
+        throw(ArgumentError("vep_nodal_state: all nodal field lengths must match sq.N ($N)"))
+    dt > 0.0 || throw(ArgumentError("vep_nodal_state requires dt > 0, got $dt"))
+    corotation in (:linear, :exact) ||
+        throw(ArgumentError("corotation must be :linear or :exact, got :$corotation"))
+    eps = semquad_strain_rate_components(sq, ux, uz)
+    wxy = corotate ? semquad_spin_component(sq, ux, uz) : nothing
+    use_exact = corotation === :exact
+    eta_vep = Vector{Float64}(undef, N)
+    el_xx = Vector{Float64}(undef, N)
+    el_yy = Vector{Float64}(undef, N)
+    el_xy = Vector{Float64}(undef, N)
+    tau_xx = Vector{Float64}(undef, N)
+    tau_yy = Vector{Float64}(undef, N)
+    tau_xy = Vector{Float64}(undef, N)
+    edot_pl = Vector{Float64}(undef, N)
+    yielding = BitVector(undef, N)
+    beta = Vector{Float64}(undef, N)
+    @inbounds for g in 1:N
+        tr = eps.exx[g] + eps.ezz[g]
+        eh_xx = eps.exx[g] - tr / 3.0
+        eh_yy = eps.ezz[g] - tr / 3.0
+        eh_xy = eps.exz[g]
+        rxx, ryy, rxy = if corotate
+            wg = (wxy::Vector{Float64})[g]
+            use_exact ?
+                maxwell_stress_corotate_exact(txx[g], tyy[g], txy[g], wg, dt) :
+                maxwell_stress_corotate(txx[g], tyy[g], txy[g], wg, dt)
+        else
+            (txx[g], tyy[g], txy[g])
+        end
+        Gg = Float64(_vep_val_at(G, g))
+        ty_g = Float64(_vep_val_at(tau_y, g))
+        ed_g = Float64(_vep_val_at(eta_damper, g))
+        rm = vep_return_map(eh_xx, eh_yy, eh_xy, rxx, ryy, rxy,
+                            eta_v[g], Gg, dt, ty_g;
+                            eta_damper=ed_g, eta_min=eta_min, eta_max=eta_max)
+        eta_vep[g] = rm.eta_vep
+        el_xx[g] = rm.el_xx
+        el_yy[g] = rm.el_yy
+        el_xy[g] = rm.el_xy
+        tau_xx[g] = rm.tau_xx
+        tau_yy[g] = rm.tau_yy
+        tau_xy[g] = rm.tau_xy
+        edot_pl[g] = rm.edot_pl
+        yielding[g] = rm.yielding
+        beta[g] = rm.beta
+    end
+    return (eta_vep=eta_vep, el_xx=el_xx, el_yy=el_yy, el_xy=el_xy,
+            tau_xx=tau_xx, tau_yy=tau_yy, tau_xy=tau_xy,
+            edot_pl=edot_pl, yielding=yielding, beta=beta)
+end
+
+# Pointwise velocity gradient / deviatoric strain rate + spin at `(x, y)`.
+function _semquad_ehat_spin_at(sq::SemQuad, ux::Vector{Float64},
+                               uz::Vector{Float64}, x::Float64, y::Float64,
+                               leaves::Set{NTuple{3,Int}})
+    uxx, uxy = _semquad_grad_at(sq, ux, x, y, leaves)
+    uzx, uzz = _semquad_grad_at(sq, uz, x, y, leaves)
+    tr = uxx + uzz
+    eh_xx = uxx - tr / 3.0
+    eh_yy = uzz - tr / 3.0
+    eh_xy = 0.5 * (uxy + uzx)
+    wxy = 0.5 * (uxy - uzx)
+    edot = sqrt(max(0.5 * (uxx * uxx + uzz * uzz + 2.0 * eh_xy * eh_xy), 0.0))
+    return (eh_xx, eh_yy, eh_xy, wxy, edot)
+end
+
+# End-of-step VEP stress advance returning the same co-rotation band tuple as
+# `_advance_maxwell_stress!` so driver diagnostics stay uniform.
+function _advance_maxwell_stress_vep!(txx::Vector{Float64}, tyy::Vector{Float64},
+                                      txy::Vector{Float64}, sq::SemQuad,
+                                      ux::Vector{Float64}, uz::Vector{Float64},
+                                      dt::Float64, eta_v::Vector{Float64},
+                                      G, tau_y;
+                                      eta_damper=0.0,
+                                      eta_min::Float64=-Inf,
+                                      eta_max::Float64=Inf,
+                                      corotation::Symbol=:linear)
+    N = sq.N
+    (length(eta_v) == N && length(txx) == N && length(tyy) == N && length(txy) == N) ||
+        throw(ArgumentError("_advance_maxwell_stress_vep!: field lengths must match sq.N ($N)"))
+    corotation in (:linear, :exact) ||
+        throw(ArgumentError("corotation must be :linear or :exact, got :$corotation"))
+    if G isa Real && Float64(G) <= 0.0
+        return nothing
+    elseif G isa AbstractVector && !any(>(0.0), G)
+        return nothing
+    end
+    eps = semquad_strain_rate_components(sq, ux, uz)
+    wxy = semquad_spin_component(sq, ux, uz)
+    use_exact = corotation === :exact
+    two_w_dt_max = 0.0
+    two_taum_w_max = 0.0
+    resolved_max = 0.0
+    @inbounds for g in 1:N
+        Gg = Float64(_vep_val_at(G, g))
+        if Gg <= 0.0
+            txx[g] = 0.0; tyy[g] = 0.0; txy[g] = 0.0
+            continue
+        end
+        tr = eps.exx[g] + eps.ezz[g]
+        eh_xx = eps.exx[g] - tr / 3.0
+        eh_yy = eps.ezz[g] - tr / 3.0
+        eh_xy = eps.exz[g]
+        rxx, ryy, rxy = use_exact ?
+            maxwell_stress_corotate_exact(txx[g], tyy[g], txy[g], wxy[g], dt) :
+            maxwell_stress_corotate(txx[g], tyy[g], txy[g], wxy[g], dt)
+        ty_g = Float64(_vep_val_at(tau_y, g))
+        ed_g = Float64(_vep_val_at(eta_damper, g))
+        rm = vep_return_map(eh_xx, eh_yy, eh_xy, rxx, ryy, rxy,
+                            eta_v[g], Gg, dt, ty_g;
+                            eta_damper=ed_g, eta_min=eta_min, eta_max=eta_max)
+        txx[g] = rm.tau_xx
+        tyy[g] = rm.tau_yy
+        txy[g] = rm.tau_xy
+        band = maxwell_corotation_band(wxy[g], dt, eta_v[g] / Gg)
+        two_w_dt_max = max(two_w_dt_max, band.two_w_dt)
+        two_taum_w_max = max(two_taum_w_max, band.two_taum_w)
+        resolved_max = max(resolved_max, band.resolved_rotation)
+    end
+    return (two_w_dt=two_w_dt_max, two_taum_w=two_taum_w_max,
+            resolved_rotation=resolved_max)
+end

@@ -46,7 +46,7 @@ const _TOML_PHYSICS_KEYS = Set([
     "rho_heating", "rho_cp", "rho_ref_weight",
     "compress_p", "compress_gamma", "deviatoric",
     "latent_L", "latent_mode",
-    "shear_modulus", "maxwell_corotation",
+    "shear_modulus", "maxwell_corotation", "maxwell_vep", "maxwell_corot_load",
     "comp_B", "deta_C", "supg", "div_penalty",
 ])
 
@@ -55,9 +55,13 @@ const _TOML_RHEOLOGY_KEYS = Set([
     "eta_const", "eta_min", "eta_max", "eta_soft", "eta_ref",
     "comp_Ad", "comp_Ed", "comp_Vd", "comp_As", "comp_Es", "comp_Vs",
     "comp_n", "comp_Tcut", "comp_eps_min", "comp_rule",
+    "peierls_A", "peierls_E", "peierls_V", "peierls_sigma",
+    "peierls_p", "peierls_q", "peierls_n",
     "yield_c", "yield_phi", "yield_taumax", "yield_eps_min", "yield_damper",
     "yield_c_grad", "yield_mu_grad",
     "weak_f", "weak_eps_ref", "weak_heal_time", "weak_mode",
+    "grain_m", "grain_p", "grain_k", "grain_E", "grain_V",
+    "grain_recryst", "grain_min", "grain_max", "grain_d0",
 ])
 
 const _TOML_TOSI_KEYS = Set([
@@ -83,6 +87,8 @@ const _TOML_MATERIAL_SPEC_KEYS = Set([
     "name", "eta_law", "eta_const", "deta_T", "eta_b", "eta_c", "eta_E", "eta_T0",
     "comp_Ad", "comp_Ed", "comp_Vd", "comp_As", "comp_Es", "comp_Vs",
     "comp_n", "comp_Tcut", "comp_eps_min", "comp_rule",
+    "peierls_A", "peierls_E", "peierls_V", "peierls_sigma",
+    "peierls_p", "peierls_q", "peierls_n", "grain_m",
     "eta_min", "eta_max", "eta_soft",
     "yield_c", "yield_phi", "yield_taumax", "yield_eps_min", "yield_damper",
     "yield_c_grad", "yield_mu_grad",
@@ -110,6 +116,7 @@ const _TOML_DRIVER_KEYS = Set([
     "advection", "ev", "ev_cmax", "ev_alpha",
     "mass_form", "latent_scheme", "weak_chi0", "nu_cbf", "extdiag",
     "nu_undefined", "corotation_guard", "regime_report",
+    "grain_adv_scheme", "grain_ev", "grain_kappa",
     "tavg_start", "steady_tol", "steady_window", "steady_vrms", "tmin",
     "annulus_ic", "restart_physics", "checkpoint_every", "verbose",
 ])
@@ -144,11 +151,11 @@ const _TOML_COMP_EV_KEYS = Set([
 const _TOML_SYMBOL_KEYS = Set([
     "eta_law", "bc", "side_thermal", "top_thermal", "bot_thermal",
     "latent_mode", "comp_rule", "weak_mode",
-    "maxwell_corotation", "eos", "seam", "spline_bc",
+    "maxwell_corotation", "maxwell_vep", "eos", "seam", "spline_bc",
     "linear", "stokes_scaling", "schur_precond",
     "mg_operator", "mg_vel_solver", "mg_smoothing",
     "pic_mode", "advection", "mass_form", "latent_scheme",
-    "nu_undefined", "annulus_ic", "restart_physics",
+    "nu_undefined", "annulus_ic", "restart_physics", "grain_adv_scheme",
     "symmetry", "transfer_mode", "amr_indicator", "amr_policy", "hotspot_mode",
     "placement", "tracer_scheme", "tracer_projection",
     "fs_scheme",
@@ -915,6 +922,10 @@ function save_toml_card(path::AbstractString, pr::Params;
                 "comp_As" => vp.comp_As, "comp_Es" => vp.comp_Es, "comp_Vs" => vp.comp_Vs,
                 "comp_n" => vp.comp_n, "comp_Tcut" => vp.comp_Tcut,
                 "comp_eps_min" => vp.comp_eps_min, "comp_rule" => String(vp.comp_rule),
+                "peierls_A" => vp.peierls_A, "peierls_E" => vp.peierls_E,
+                "peierls_V" => vp.peierls_V, "peierls_sigma" => vp.peierls_sigma,
+                "peierls_p" => vp.peierls_p, "peierls_q" => vp.peierls_q,
+                "peierls_n" => vp.peierls_n, "grain_m" => vp.grain_m,
                 "eta_min" => spec.eta_min, "eta_max" => spec.eta_max,
                 "eta_soft" => spec.eta_soft,
                 "yield_c" => spec.yield_c, "yield_phi" => spec.yield_phi,

@@ -286,4 +286,9 @@ using QuaST
     # VTK/VTP/DG/geodynamic export (+ V3-BUG-010 NaN-safe seismic filter),
     # and composite weighted AMR indicators (G311)
     include("t_g311_thermo2d_toml_vtk_amr.jl")
+    # Stage W2: True VEP trial-stress return mapping (Moresi 2003 / Gerya &
+    # Yuen 2007) + co-rotational load, Peierls low-temperature exponential
+    # creep (Mei 2010 / Kameyama 1999), and paleowattmeter grain-size evolution
+    # & damage (Austin & Evans 2007 / Rozel 2011 / Dannberg 2017) (G312)
+    include("t_g312_vep_peierls_grainsize.jl")
 end

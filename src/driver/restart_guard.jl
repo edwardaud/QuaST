@@ -76,10 +76,15 @@ const _RESTART_PHYSICS_KEYS = (
     "tosi_eta0", "tosi_eta_min", "tosi_eta_max", "tosi_z_is_depth",
     "comp_Ad", "comp_Ed", "comp_Vd", "comp_As", "comp_Es", "comp_Vs", "comp_n",
     "comp_Tcut", "comp_eps_min", "comp_rule",
+    "peierls_A", "peierls_E", "peierls_V", "peierls_sigma",
+    "peierls_p", "peierls_q", "peierls_n",
     "yield_c", "yield_phi", "yield_taumax", "yield_eps_min", "yield_damper",
     "yield_c_grad", "yield_mu_grad",
     "weak_f", "weak_eps_ref", "weak_heal_time", "weak_mode", "weak_chi0",
-    "shear_modulus", "maxwell_corotation", "deviatoric",
+    "shear_modulus", "maxwell_corotation", "maxwell_vep", "maxwell_corot_load",
+    "deviatoric",
+    "grain_m", "grain_p", "grain_k", "grain_E", "grain_V",
+    "grain_recryst", "grain_min", "grain_max", "grain_d0",
     "comp_B", "deta_C",
     # phase transitions, latent heat and reference-state physics
     "phases", "latent_L", "latent_mode",
@@ -277,6 +282,13 @@ function _run_config(pr::Params;
         # checkpoints predate this key and skip the comparison, as with every
         # other key added after them.
         run_config["comp_rule"] = pr.comp_rule
+        run_config["peierls_A"] = pr.peierls_A
+        run_config["peierls_E"] = pr.peierls_E
+        run_config["peierls_V"] = pr.peierls_V
+        run_config["peierls_sigma"] = pr.peierls_sigma
+        run_config["peierls_p"] = pr.peierls_p
+        run_config["peierls_q"] = pr.peierls_q
+        run_config["peierls_n"] = pr.peierls_n
         # `eta_T0`, `eta_min` and `eta_max` are recorded unconditionally above
         # (they belong to the law fields the other laws use too), so the
         # composite branch does not repeat them.
@@ -327,6 +339,17 @@ function _run_config(pr::Params;
     run_config["physics_revision"] = PHYSICS_REVISION
     run_config["shear_modulus"] = pr.shear_modulus
     run_config["maxwell_corotation"] = pr.maxwell_corotation
+    run_config["maxwell_vep"] = pr.maxwell_vep
+    run_config["maxwell_corot_load"] = pr.maxwell_corot_load
+    run_config["grain_m"] = pr.grain_m
+    run_config["grain_p"] = pr.grain_p
+    run_config["grain_k"] = pr.grain_k
+    run_config["grain_E"] = pr.grain_E
+    run_config["grain_V"] = pr.grain_V
+    run_config["grain_recryst"] = pr.grain_recryst
+    run_config["grain_min"] = pr.grain_min
+    run_config["grain_max"] = pr.grain_max
+    run_config["grain_d0"] = pr.grain_d0
     run_config["comp_B"] = pr.comp_B
     run_config["deta_C"] = pr.deta_C
     # The Rayleigh-number reference viscosity divides every law viscosity in the
