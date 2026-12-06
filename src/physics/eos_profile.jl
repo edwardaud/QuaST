@@ -66,7 +66,16 @@ struct SemRefProfile
     g::Float64
     K0::Float64
     K0prime::Float64
+    table_meta::Union{Nothing,NamedTuple}
 end
+
+SemRefProfile(n::Int, z::Vector{Float64}, T::Vector{Float64}, dT::Vector{Float64},
+              rho::Vector{Float64}, drho::Vector{Float64},
+              p::Vector{Float64}, dp::Vector{Float64},
+              alpha_fun::Function, cp_fun::Function, eos::Symbol,
+              g::Float64, K0::Float64, K0prime::Float64) =
+    SemRefProfile(n, z, T, dT, rho, drho, p, dp, alpha_fun, cp_fun, eos, g,
+                  K0, K0prime, nothing)
 
 "Adiabatic lapse-rate coefficient `Lambda(y) = alpha(y) g / cp(y)`."
 # The `::Float64` on the field calls is load-bearing:
@@ -230,8 +239,13 @@ function _eos_profile_table(tbl::ThermoTable, scale;
 
     af = y -> _prof_lin(alpha_tab, n, Float64(y))
     cf = y -> _prof_lin(cp_tab, n, Float64(y))
+    tmeta = (table_path = tbl.source_path,
+             table_format = tbl.format,
+             Tsurf_K = Tsurf_K,
+             Psurf_Pa = Psurf_Pa,
+             table_interp = interp)
     return SemRefProfile(n, z, T, dT_vec, rho, drho_vec, p, dp_vec,
-                         af, cf, :table, Di, 0.0, 0.0)
+                         af, cf, :table, Di, 0.0, 0.0, tmeta)
 end
 
 """

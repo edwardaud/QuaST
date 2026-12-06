@@ -440,19 +440,22 @@ end
 
 """
     export_vtu_tracers(path, swarm::TracerSwarm; encoding=:binary,
-                       include_leaf_level=true) -> String
+                       include_leaf_level=true, include_history=true) -> String
 
 Write a VTK XML UnstructuredGrid (`.vtu`) point cloud (`VTK_VERTEX`, cell type
 `1`) containing all particles of `swarm`, their `(x, y, 0.0)` positions, every
-compositional field `swarm.names[k]`, and (optionally) their owner leaf
-refinement level `"leaf_level"`. Directly loadable alongside mesh `.vtu` files
-in ParaView.
+compositional field `swarm.names[k]`, optional owner leaf refinement level
+`"leaf_level"`, and (when `include_history = true` and allocated on `swarm`)
+particle-borne plastic weakening `"chi"` and Maxwell deviatoric stresses
+`"txx"`, `"tyy"`, `"txy"`, and 3-D plane-strain second invariant `"tau_II"`.
+Directly loadable alongside mesh `.vtu` files in ParaView.
 
 Returns `String(path)`.
 """
 function export_vtu_tracers(path::AbstractString, swarm::TracerSwarm;
                             encoding::Symbol=:binary,
-                            include_leaf_level::Bool=true)
+                            include_leaf_level::Bool=true,
+                            include_history::Bool=true)
     _vtk_check_encoding(encoding)
     np = length(swarm.x)
     nf = size(swarm.C, 1)
@@ -483,6 +486,25 @@ function export_vtu_tracers(path::AbstractString, swarm::TracerSwarm;
             lvls = Int32[Int32(lf[1]) for lf in swarm.leaf]
             _vtk_write_data_array(io, "leaf_level", lvls, encoding; ncomp=1)
         end
+        if include_history
+            if swarm.chi !== nothing
+                _vtk_write_data_array(io, "chi", Float64.(swarm.chi), encoding; ncomp=1)
+            end
+            if swarm.txx !== nothing
+                txx = Float64.(swarm.txx)
+                tyy = Float64.(swarm.tyy)
+                txy = Float64.(swarm.txy)
+                tau2 = Vector{Float64}(undef, np)
+                @inbounds for i in 1:np
+                    a = txx[i]; b = tyy[i]; c = txy[i]
+                    tau2[i] = sqrt(max(a * a + b * b + a * b + c * c, 0.0))
+                end
+                _vtk_write_data_array(io, "txx", txx, encoding; ncomp=1)
+                _vtk_write_data_array(io, "tyy", tyy, encoding; ncomp=1)
+                _vtk_write_data_array(io, "txy", txy, encoding; ncomp=1)
+                _vtk_write_data_array(io, "tau_II", tau2, encoding; ncomp=1)
+            end
+        end
         println(io, "      </PointData>")
         println(io, "      <CellData/>")
         println(io, "      <Points>")
@@ -498,6 +520,505 @@ function export_vtu_tracers(path::AbstractString, swarm::TracerSwarm;
         println(io, "</VTKFile>")
     end
     return String(path)
+end
+
+"""
+    export_vtp_tracers(path, swarm::TracerSwarm; encoding=:binary,
+                       include_leaf_level=true, include_history=true) -> String
+
+Write a native VTK XML PolyData (`.vtp`) point cloud (`<Verts>`) for `swarm`,
+including all compositional fields `swarm.names`, optional `"leaf_level"`, and
+(when `include_history = true` and allocated on `swarm`) particle-borne plastic
+weakening `"chi"` and deviatoric Maxwell stresses `"txx"`, `"tyy"`, `"txy"`,
+and `"tau_II"`.
+
+Returns `String(path)`.
+"""
+function export_vtp_tracers(path::AbstractString, swarm::TracerSwarm;
+                            encoding::Symbol=:binary,
+                            include_leaf_level::Bool=true,
+                            include_history::Bool=true)
+    _vtk_check_encoding(encoding)
+    np = length(swarm.x)
+    nf = size(swarm.C, 1)
+    pts = Matrix{Float64}(undef, 3, np)
+    conn = Vector{Int32}(undef, np)
+    offsets = Vector{Int32}(undef, np)
+    @inbounds for i in 1:np
+        pts[1, i] = swarm.x[i]
+        pts[2, i] = swarm.y[i]
+        pts[3, i] = 0.0
+        conn[i] = Int32(i - 1)
+        offsets[i] = Int32(i)
+    end
+    dir = dirname(abspath(path))
+    isdir(dir) || mkpath(dir)
+    open(path, "w") do io
+        println(io, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
+        println(io, "<VTKFile type=\"PolyData\" version=\"0.1\" byte_order=\"LittleEndian\" header_type=\"UInt32\">")
+        println(io, "  <PolyData>")
+        println(io, "    <Piece NumberOfPoints=\"$np\" NumberOfVerts=\"$np\" NumberOfLines=\"0\" NumberOfStrips=\"0\" NumberOfPolys=\"0\">")
+        println(io, "      <PointData>")
+        for k in 1:nf
+            _vtk_write_data_array(io, String(swarm.names[k]),
+                                  Float64.(vec(swarm.C[k, :])), encoding; ncomp=1)
+        end
+        if include_leaf_level
+            lvls = Int32[Int32(lf[1]) for lf in swarm.leaf]
+            _vtk_write_data_array(io, "leaf_level", lvls, encoding; ncomp=1)
+        end
+        if include_history
+            if swarm.chi !== nothing
+                _vtk_write_data_array(io, "chi", Float64.(swarm.chi), encoding; ncomp=1)
+            end
+            if swarm.txx !== nothing
+                txx = Float64.(swarm.txx)
+                tyy = Float64.(swarm.tyy)
+                txy = Float64.(swarm.txy)
+                tau2 = Vector{Float64}(undef, np)
+                @inbounds for i in 1:np
+                    a = txx[i]; b = tyy[i]; c = txy[i]
+                    tau2[i] = sqrt(max(a * a + b * b + a * b + c * c, 0.0))
+                end
+                _vtk_write_data_array(io, "txx", txx, encoding; ncomp=1)
+                _vtk_write_data_array(io, "tyy", tyy, encoding; ncomp=1)
+                _vtk_write_data_array(io, "txy", txy, encoding; ncomp=1)
+                _vtk_write_data_array(io, "tau_II", tau2, encoding; ncomp=1)
+            end
+        end
+        println(io, "      </PointData>")
+        println(io, "      <CellData/>")
+        println(io, "      <Points>")
+        _vtk_write_data_array(io, "Points", vec(pts), encoding; ncomp=3)
+        println(io, "      </Points>")
+        println(io, "      <Verts>")
+        _vtk_write_data_array(io, "connectivity", conn, encoding; ncomp=1)
+        _vtk_write_data_array(io, "offsets", offsets, encoding; ncomp=1)
+        println(io, "      </Verts>")
+        println(io, "    </Piece>")
+        println(io, "  </PolyData>")
+        println(io, "</VTKFile>")
+    end
+    return String(path)
+end
+
+"""
+    export_vtu_dg(path, sq::SemQuad, dg; fields=nothing, vectors=nothing,
+                  cell_fields=nothing, p_field=nothing, sp=nothing,
+                  mode=:auto, encoding=:binary,
+                  include_leaf_level=true) -> String
+
+Write a discontinuous per-leaf VTK XML UnstructuredGrid (`.vtu`) preserving
+exact inter-element jumps of one or more [`DGField`](@ref)s (`dg` may be a
+single `DGField` or a vector of `DGField`s).
+
+Each quadtree leaf receives its own duplicated `(p+1)^2` GLL nodes so sharp
+discontinuous interfaces render without nodal averaging in ParaView/VisIt.
+Optional continuous `fields`, `vectors`, `p_field`/`sp`, and `cell_fields`
+are expanded cleanly onto the same discontinuous leaf grid.
+
+Returns `String(path)`.
+"""
+function export_vtu_dg(path::AbstractString, sq::SemQuad,
+                       dg::Union{DGField,AbstractVector{DGField}};
+                       fields=nothing, vectors=nothing, cell_fields=nothing,
+                       p_field=nothing, sp::Union{Nothing,SemQuad}=nothing,
+                       mode::Symbol=:auto, encoding::Symbol=:binary,
+                       include_leaf_level::Bool=true)
+    dg_list = dg isa DGField ? DGField[dg] : collect(DGField, dg)
+    isempty(dg_list) && throw(ArgumentError("export_vtu_dg: dg must be non-empty"))
+    resolved_mode = _vtk_resolve_mode(sq.p, mode)
+    _vtk_check_encoding(encoding)
+
+    p = sq.p
+    n = p + 1
+    nv = n * n
+    nleaves = length(sq.leaves)
+    N_dg = nleaves * nv
+
+    # Validate DG fields & unique names
+    dg_names = Set{String}()
+    for f in dg_list
+        f.p == p || throw(ArgumentError(
+            "export_vtu_dg: DGField \"$(f.name)\" has p=$(f.p), expected sq.p=$p"))
+        length(f.leaves) == nleaves || throw(ArgumentError(
+            "export_vtu_dg: DGField \"$(f.name)\" has $(length(f.leaves)) leaves, expected $nleaves"))
+        isempty(f.name) && throw(ArgumentError("export_vtu_dg: DGField name must be non-empty"))
+        !(f.name in dg_names) || throw(ArgumentError(
+            "export_vtu_dg: duplicate DGField name \"$(f.name)\""))
+        all(isfinite, f.vals) || throw(ArgumentError(
+            "export_vtu_dg: DGField \"$(f.name)\" contains non-finite values"))
+        push!(dg_names, f.name)
+    end
+
+    # Build discontinuous node coordinates and connectivity
+    pts = Matrix{Float64}(undef, 3, N_dg)
+    if resolved_mode === :biquadratic
+        npc = 9
+        ncells = nleaves
+        conn = Matrix{Int32}(undef, npc, ncells)
+        leaf_of_cell = Vector{Int}(undef, ncells)
+        leaf_level = Vector{Int32}(undef, ncells)
+        cell_type_code = _VTK_BIQUADRATIC_QUAD_TYPE
+        @inbounds for (li, lf) in enumerate(sq.leaves)
+            ids = sq.elem[lf]
+            base = (li - 1) * nv
+            for k in 1:nv
+                x, y = sq.coords[ids[k]]
+                pts[1, base + k] = x
+                pts[2, base + k] = y
+                pts[3, base + k] = 0.0
+            end
+            for k in 1:9
+                conn[k, li] = Int32(base + _BIQUAD_PERM[k] - 1)
+            end
+            leaf_of_cell[li] = li
+            leaf_level[li] = Int32(lf[1])
+        end
+    else
+        npc = 4
+        ncells = nleaves * p * p
+        conn = Matrix{Int32}(undef, npc, ncells)
+        leaf_of_cell = Vector{Int}(undef, ncells)
+        leaf_level = Vector{Int32}(undef, ncells)
+        cell_type_code = _VTK_QUAD_TYPE
+        c = 0
+        @inbounds for (li, lf) in enumerate(sq.leaves)
+            ids = sq.elem[lf]
+            base = (li - 1) * nv
+            lvl = Int32(lf[1])
+            for k in 1:nv
+                x, y = sq.coords[ids[k]]
+                pts[1, base + k] = x
+                pts[2, base + k] = y
+                pts[3, base + k] = 0.0
+            end
+            for j in 1:p, i in 1:p
+                c += 1
+                conn[1, c] = Int32(base + (j - 1) * n + i - 1)
+                conn[2, c] = Int32(base + (j - 1) * n + (i + 1) - 1)
+                conn[3, c] = Int32(base + j * n + (i + 1) - 1)
+                conn[4, c] = Int32(base + j * n + i - 1)
+                leaf_of_cell[c] = li
+                leaf_level[c] = lvl
+            end
+        end
+    end
+
+    # Collect optional continuous fields / vectors / cell_fields and expand onto N_dg
+    pt_cont, vec_cont, cl_scalars = _collect_export_fields(
+        sq, leaf_of_cell, leaf_level;
+        fields=fields, vectors=vectors, cell_fields=cell_fields,
+        p_field=p_field, sp=sp, include_leaf_level=include_leaf_level)
+
+    pt_scalars = Pair{String,Vector{Float64}}[]
+    for f in dg_list
+        arr = Vector{Float64}(undef, N_dg)
+        @inbounds for (li, lf) in enumerate(sq.leaves)
+            fi = get(f.leaf_index, lf, 0)
+            fi > 0 || throw(ArgumentError(
+                "export_vtu_dg: leaf $lf missing from DGField \"$(f.name)\""))
+            base = (li - 1) * nv
+            for k in 1:nv
+                arr[base + k] = f.vals[k, fi]
+            end
+        end
+        push!(pt_scalars, f.name => arr)
+    end
+    for (name, arr_cg) in pt_cont
+        !(name in dg_names) || throw(ArgumentError(
+            "export_vtu_dg: field name \"$name\" collides with a DGField name"))
+        arr_dg = Vector{Float64}(undef, N_dg)
+        @inbounds for (li, lf) in enumerate(sq.leaves)
+            ids = sq.elem[lf]
+            base = (li - 1) * nv
+            for k in 1:nv
+                arr_dg[base + k] = arr_cg[ids[k]]
+            end
+        end
+        push!(pt_scalars, name => arr_dg)
+    end
+    sort!(pt_scalars; by=first)
+
+    pt_vectors = Pair{String,Matrix{Float64}}[]
+    for (name, mat_cg) in vec_cont
+        mat_dg = Matrix{Float64}(undef, 3, N_dg)
+        @inbounds for (li, lf) in enumerate(sq.leaves)
+            ids = sq.elem[lf]
+            base = (li - 1) * nv
+            for k in 1:nv
+                gid = ids[k]
+                mat_dg[1, base + k] = mat_cg[1, gid]
+                mat_dg[2, base + k] = mat_cg[2, gid]
+                mat_dg[3, base + k] = mat_cg[3, gid]
+            end
+        end
+        push!(pt_vectors, name => mat_dg)
+    end
+
+    offsets = Vector{Int32}(undef, ncells)
+    types = fill(cell_type_code, ncells)
+    @inbounds for c in 1:ncells
+        offsets[c] = Int32(c * npc)
+    end
+
+    dir = dirname(abspath(path))
+    isdir(dir) || mkpath(dir)
+    open(path, "w") do io
+        println(io, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
+        println(io, "<VTKFile type=\"UnstructuredGrid\" version=\"0.1\" byte_order=\"LittleEndian\" header_type=\"UInt32\">")
+        println(io, "  <UnstructuredGrid>")
+        println(io, "    <Piece NumberOfPoints=\"$N_dg\" NumberOfCells=\"$ncells\">")
+        println(io, "      <PointData>")
+        for (name, arr) in pt_scalars
+            _vtk_write_data_array(io, name, arr, encoding; ncomp=1)
+        end
+        for (name, mat) in pt_vectors
+            _vtk_write_data_array(io, name, vec(mat), encoding; ncomp=3)
+        end
+        println(io, "      </PointData>")
+        println(io, "      <CellData>")
+        for (name, arr) in cl_scalars
+            _vtk_write_data_array(io, name, arr, encoding; ncomp=1)
+        end
+        println(io, "      </CellData>")
+        println(io, "      <Points>")
+        _vtk_write_data_array(io, "Points", vec(pts), encoding; ncomp=3)
+        println(io, "      </Points>")
+        println(io, "      <Cells>")
+        _vtk_write_data_array(io, "connectivity", vec(conn), encoding; ncomp=1)
+        _vtk_write_data_array(io, "offsets", offsets, encoding; ncomp=1)
+        _vtk_write_data_array(io, "types", types, encoding; ncomp=1)
+        println(io, "      </Cells>")
+        println(io, "    </Piece>")
+        println(io, "  </UnstructuredGrid>")
+        println(io, "</VTKFile>")
+    end
+    return String(path)
+end
+
+"""
+    geodynamic_export_fields(seis; prefix="") -> Dict{String,Vector{Float64}}
+
+Convert the diagnostic result of [`semquad_seismic_velocities`](@ref) into a
+VTK-ready dictionary of finite nodal scalar arrays (`T_K`, `P_Pa`, `rho`,
+`alpha`, `cp`, plus `vp`, `vs`, `dvp_pct`, `dvs_pct` whenever present and
+finite).  Optional seismic arrays filled with `NaN` (when a `ThermoTable`
+omits `vp`/`vs` columns) are skipped cleanly instead of triggering VTU finite
+guards.
+"""
+function geodynamic_export_fields(seis; prefix::AbstractString="")
+    out = Dict{String,Vector{Float64}}()
+    p = String(prefix)
+    for k in (:T_K, :P_Pa, :rho, :alpha, :cp, :vp, :vs, :dvp_pct, :dvs_pct)
+        hasproperty(seis, k) || continue
+        v = getproperty(seis, k)
+        v isa AbstractVector{<:Real} || continue
+        arr = Float64.(v)
+        all(isfinite, arr) || continue
+        out[p * String(k)] = arr
+    end
+    return out
+end
+
+"""
+    export_vtu_geodynamics(path, sq::SemQuad; seismic=nothing, fields=nothing,
+                           vectors=nothing, cell_fields=nothing, p_field=nothing,
+                           sp=nothing, mode=:auto, encoding=:binary,
+                           include_leaf_level=true) -> String
+
+Convenience wrapper around [`export_vtu`](@ref) that merges NaN-filtered
+thermodynamic and seismic fields from [`geodynamic_export_fields`](@ref)
+(e.g. `semquad_seismic_velocities(...)`) with any additional user `fields`,
+`vectors`, pressure `p_field`/`sp`, and `cell_fields`.
+
+Returns `String(path)`.
+"""
+function export_vtu_geodynamics(path::AbstractString, sq::SemQuad;
+                                seismic=nothing, fields=nothing,
+                                vectors=nothing, cell_fields=nothing,
+                                p_field=nothing, sp::Union{Nothing,SemQuad}=nothing,
+                                mode::Symbol=:auto, encoding::Symbol=:binary,
+                                include_leaf_level::Bool=true)
+    merged = Dict{String,Vector{Float64}}()
+    if seismic !== nothing
+        for (k, v) in geodynamic_export_fields(seismic)
+            merged[k] = v
+        end
+    end
+    if fields !== nothing
+        for (k, v) in _normalize_named_collection(fields, "fields")
+            haskey(merged, k) && throw(ArgumentError(
+                "export_vtu_geodynamics: field \"$k\" provided in both `seismic` and `fields`"))
+            merged[k] = Float64.(v)
+        end
+    end
+    return export_vtu(path, sq;
+                      fields=(isempty(merged) ? nothing : merged),
+                      vectors=vectors, cell_fields=cell_fields,
+                      p_field=p_field, sp=sp, mode=mode,
+                      encoding=encoding,
+                      include_leaf_level=include_leaf_level)
+end
+
+"""
+    export_vtp_surface(path, x, y; fields=nothing, closed=false,
+                       encoding=:binary) -> String
+    export_vtp_surface(path, sq::SemQuad, wall=:top; fields=nothing,
+                       encoding=:binary) -> String
+
+Write a 1-D VTK XML PolyData (`.vtp`) `<Lines>` boundary profile for surface
+geodynamic diagnostics (CBF dynamic topography, gravity/geoid anomalies,
+free-surface elevation, or plate kinematics).
+
+- Explicit `(x, y)` form writes a polyline connecting `(x[1], y[1], 0)` through
+  `(x[end], y[end], 0)` (wrapping `(n -> 1)` when `closed = true`) with all
+  length-`n` finite scalar fields in `fields`.
+- `SemQuad` form extracts all unique nodes along `wall` (`:top` or `:bottom`),
+  orders them monotonically along the surface (automatically setting
+  `closed = true` on periodic `PolarAnnulus` rings), and maps any `sq.N`-length
+  (or wall-length) scalar arrays in `fields` onto the ordered boundary curve.
+
+Returns `String(path)`.
+"""
+function export_vtp_surface(path::AbstractString,
+                            x::AbstractVector{<:Real},
+                            y::AbstractVector{<:Real};
+                            fields=nothing,
+                            closed::Bool=false,
+                            encoding::Symbol=:binary)
+    _vtk_check_encoding(encoding)
+    npts = length(x)
+    length(y) == npts || throw(ArgumentError(
+        "export_vtp_surface: length(y) ($(length(y))) != length(x) ($npts)"))
+    npts >= 2 || throw(ArgumentError(
+        "export_vtp_surface: requires at least 2 boundary points (got $npts)"))
+    pts = Matrix{Float64}(undef, 3, npts)
+    @inbounds for i in 1:npts
+        xi = Float64(x[i]); yi = Float64(y[i])
+        (isfinite(xi) && isfinite(yi)) || throw(ArgumentError(
+            "export_vtp_surface: non-finite coordinate at point $i"))
+        pts[1, i] = xi
+        pts[2, i] = yi
+        pts[3, i] = 0.0
+    end
+    pt_scalars = Pair{String,Vector{Float64}}[]
+    for (name, vec) in _normalize_named_collection(fields, "fields")
+        isempty(name) && throw(ArgumentError("export_vtp_surface: field name must be non-empty"))
+        vec isa AbstractVector{<:Real} || throw(ArgumentError(
+            "export_vtp_surface: field \"$name\" must be an AbstractVector{<:Real}"))
+        length(vec) == npts || throw(ArgumentError(
+            "export_vtp_surface: field \"$name\" has length $(length(vec)), expected $npts"))
+        arr = Float64.(vec)
+        all(isfinite, arr) || throw(ArgumentError(
+            "export_vtp_surface: field \"$name\" contains non-finite values"))
+        push!(pt_scalars, name => arr)
+    end
+    nlines = closed ? npts : (npts - 1)
+    conn = Vector{Int32}(undef, 2 * nlines)
+    offsets = Vector{Int32}(undef, nlines)
+    @inbounds for e in 1:(npts - 1)
+        conn[2 * e - 1] = Int32(e - 1)
+        conn[2 * e] = Int32(e)
+        offsets[e] = Int32(2 * e)
+    end
+    if closed
+        conn[2 * npts - 1] = Int32(npts - 1)
+        conn[2 * npts] = Int32(0)
+        offsets[npts] = Int32(2 * npts)
+    end
+    dir = dirname(abspath(path))
+    isdir(dir) || mkpath(dir)
+    open(path, "w") do io
+        println(io, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
+        println(io, "<VTKFile type=\"PolyData\" version=\"0.1\" byte_order=\"LittleEndian\" header_type=\"UInt32\">")
+        println(io, "  <PolyData>")
+        println(io, "    <Piece NumberOfPoints=\"$npts\" NumberOfVerts=\"0\" NumberOfLines=\"$nlines\" NumberOfStrips=\"0\" NumberOfPolys=\"0\">")
+        println(io, "      <PointData>")
+        for (name, arr) in pt_scalars
+            _vtk_write_data_array(io, name, arr, encoding; ncomp=1)
+        end
+        println(io, "      </PointData>")
+        println(io, "      <CellData/>")
+        println(io, "      <Points>")
+        _vtk_write_data_array(io, "Points", vec(pts), encoding; ncomp=3)
+        println(io, "      </Points>")
+        println(io, "      <Lines>")
+        _vtk_write_data_array(io, "connectivity", conn, encoding; ncomp=1)
+        _vtk_write_data_array(io, "offsets", offsets, encoding; ncomp=1)
+        println(io, "      </Lines>")
+        println(io, "    </Piece>")
+        println(io, "  </PolyData>")
+        println(io, "</VTKFile>")
+    end
+    return String(path)
+end
+
+function export_vtp_surface(path::AbstractString, sq::SemQuad,
+                            wall::Symbol=:top; fields=nothing,
+                            encoding::Symbol=:binary)
+    wall in (:top, :bottom) || throw(ArgumentError(
+        "export_vtp_surface: wall must be :top or :bottom (got :$wall)"))
+    g = sq.geom
+    n = sq.p + 1
+    sideb, sidet = nu_wall_sides(g)
+    side = wall === :top ? sidet : sideb
+    seen = Set{Int}()
+    gids = Int[]
+    s_ord = Float64[]
+    for lf in sq.leaves
+        on_w = if g isa CartesianBox
+            wall === :top ? (lf[3] == sq.ny0 * (1 << lf[1]) - 1) : (lf[3] == 0)
+        else
+            _on_logical_wall(lf, side, sq)
+        end
+        on_w || continue
+        ids = sq.elem[lf]
+        for ii in 1:n
+            gid = if g isa CartesianBox
+                row = wall === :top ? n : 1
+                ids[(row - 1) * n + ii]
+            else
+                _logical_wall_node(ids, n, side, ii)
+            end
+            gid in seen && continue
+            push!(seen, gid)
+            push!(gids, gid)
+            xw, yw = sq.coords[gid]
+            sv = if g isa PolarAnnulus
+                phi = atan(yw, xw)
+                phi < 0.0 && (phi += 2.0 * pi)
+                phi
+            else
+                xw
+            end
+            push!(s_ord, sv)
+        end
+    end
+    perm = sortperm(s_ord)
+    gids = gids[perm]
+    xw = Float64[sq.coords[gid][1] for gid in gids]
+    yw = Float64[sq.coords[gid][2] for gid in gids]
+    npts = length(gids)
+    mapped_fields = Dict{String,Vector{Float64}}()
+    if fields !== nothing
+        for (name, vec) in _normalize_named_collection(fields, "fields")
+            vec isa AbstractVector{<:Real} || throw(ArgumentError(
+                "export_vtp_surface: field \"$name\" must be an AbstractVector{<:Real}"))
+            if length(vec) == sq.N
+                mapped_fields[name] = Float64[Float64(vec[gid]) for gid in gids]
+            elseif length(vec) == npts
+                mapped_fields[name] = Float64.(vec)
+            else
+                throw(ArgumentError(
+                    "export_vtp_surface: field \"$name\" length ($(length(vec))) must equal sq.N ($(sq.N)) or wall node count ($npts)"))
+            end
+        end
+    end
+    return export_vtp_surface(path, xw, yw;
+                              fields=(isempty(mapped_fields) ? nothing : mapped_fields),
+                              closed=_geom_periodic(g),
+                              encoding=encoding)
 end
 
 """

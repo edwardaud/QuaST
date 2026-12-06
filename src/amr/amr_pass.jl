@@ -92,6 +92,16 @@ function semquad_amr_passes!(ss::SemStokes, qt::Quadtree,
                              # now pins that they are passed and used).
                              ux::Union{Nothing,Vector{Float64}}=nothing,
                              uz::Union{Nothing,Vector{Float64}}=nothing,
+                             amr_weights::Union{Nothing,NamedTuple}=nothing,
+                             comp_fields=nothing,
+                             dg_fields=nothing,
+                             chi::Union{Nothing,Vector{Float64}}=nothing,
+                             pr=nothing,
+                             pv::Union{Nothing,Vector{Float64}}=nothing,
+                             phases::AbstractVector{PhaseTransition}=PhaseTransition[],
+                             material_model=nothing,
+                             fs_top::Bool=false,
+                             fs_bot::Bool=false,
                              zero_walls::Bool=true)
     passes >= 1 || throw(ArgumentError("passes must be >= 1"))
     amr_hysteresis >= 0 ||
@@ -100,8 +110,9 @@ function semquad_amr_passes!(ss::SemStokes, qt::Quadtree,
         throw(ArgumentError("amr_cap_aware requires amr_coarsen_gate=true: " *
                             "the legacy gate-off coarsening branch has no " *
                             "mark-protection hook for the fallback marks"))
-    indicator in (:theta, :velocity, :both) ||
-        throw(ArgumentError("indicator must be :theta, :velocity or :both"))
+    indicator in (:theta, :velocity, :both, :composite) ||
+        throw(ArgumentError("indicator must be :theta, :velocity, :both or :composite"))
+    amr_weights !== nothing && _validate_amr_weights(amr_weights)
     cool = amr_cooldown === nothing ? AmrCooldown() : amr_cooldown
     sq = ss.su
     g = sq.geom
@@ -123,7 +134,7 @@ function semquad_amr_passes!(ss::SemStokes, qt::Quadtree,
                                 "hotspot_weight=0.0, hotspot_min_level=0 and " *
                                 "zero_side_eta=false."))
     end
-    if indicator !== :theta
+    if indicator === :velocity || indicator === :both
         ux === nothing &&
             throw(ArgumentError("indicator=$(indicator) needs the velocity " *
                                 "x-component: pass ux (and uz) on the scalar " *
@@ -138,7 +149,20 @@ function semquad_amr_passes!(ss::SemStokes, qt::Quadtree,
         length(uz) == sq.N ||
             throw(ArgumentError("uz node field has $(length(uz)) entries, " *
                                 "mesh needs $(sq.N)"))
+    elseif indicator === :composite
+        if ux !== nothing
+            length(ux) == sq.N ||
+                throw(ArgumentError("ux node field has $(length(ux)) entries, mesh needs $(sq.N)"))
+        end
+        if uz !== nothing
+            length(uz) == sq.N ||
+                throw(ArgumentError("uz node field has $(length(uz)) entries, mesh needs $(sq.N)"))
+        end
     end
+    comp_loc = comp_fields
+    dg_loc = dg_fields
+    chi_loc = chi
+    pv_loc = pv
     nr = 0
     nc = 0
     merged_total = 0
@@ -149,10 +173,20 @@ function semquad_amr_passes!(ss::SemStokes, qt::Quadtree,
         # `:both` normalises each field by its own total before adding
         # (`semquad_combined_jump`), so the velocity's raw 1e13-1e14 scale
         # advantage at Ra=1e8 cannot turn the sum back into `:velocity`.
+        # `:composite` evaluates `semquad_composite_indicator` with user weights.
         eta = indicator === :velocity ?
               semquad_velocity_jump(sq, qt, ux, uz) :
               indicator === :both ?
               semquad_combined_jump(sq, qt, theta, ux, uz) :
+              indicator === :composite ?
+              semquad_composite_indicator(
+                  sq, qt;
+                  weights=(amr_weights === nothing ? (theta=1.0, velocity=1.0) : amr_weights),
+                  theta=theta, ux=ux, uz=uz,
+                  comp=comp_loc, dg_fields=dg_loc, chi=chi_loc,
+                  pr=pr, pv=pv_loc, sp=ss.sp, phases=phases,
+                  material_model=material_model,
+                  fs_top=fs_top, fs_bot=fs_bot) :
               semquad_gradient_jump(sq, qt, theta)
 
         protect = Set{NTuple{3,Int}}()
@@ -329,7 +363,7 @@ function semquad_amr_passes!(ss::SemStokes, qt::Quadtree,
         theta_prev = transfer_semquad(sq, theta_prev, ss2.su;
                                       mode=transfer_mode, zero_walls=zero_walls,
                                       qt_new=qt)
-        if indicator !== :theta
+        if indicator === :velocity || indicator === :both
             # A multi-pass velocity / combined cycle must see the velocity on
             # the tree the previous pass built.  Both components live on the
             # scalar node layout, so they follow the same transfer as theta;
@@ -340,6 +374,30 @@ function semquad_amr_passes!(ss::SemStokes, qt::Quadtree,
                                   zero_walls=false, qt_new=qt)
             uz = transfer_semquad(sq, uz, ss2.su; mode=transfer_mode,
                                   zero_walls=false, qt_new=qt)
+        elseif indicator === :composite && pass < passes
+            ux === nothing || (ux = transfer_semquad(sq, ux, ss2.su; mode=transfer_mode,
+                                                     zero_walls=false, qt_new=qt))
+            uz === nothing || (uz = transfer_semquad(sq, uz, ss2.su; mode=transfer_mode,
+                                                     zero_walls=false, qt_new=qt))
+            chi_loc === nothing || (chi_loc = transfer_semquad(sq, chi_loc, ss2.su;
+                                                               mode=transfer_mode,
+                                                               zero_walls=false, qt_new=qt))
+            pv_loc === nothing || (pv_loc = transfer_semquad(ss.sp, pv_loc, ss2.sp;
+                                                             mode=transfer_mode,
+                                                             zero_walls=false, qt_new=qt))
+            if comp_loc !== nothing
+                comp_loc = comp_loc isa AbstractVector{<:Real} ?
+                    transfer_semquad(sq, Vector{Float64}(comp_loc), ss2.su;
+                                     mode=transfer_mode, zero_walls=false, qt_new=qt) :
+                    [transfer_semquad(sq, Vector{Float64}(c), ss2.su;
+                                      mode=transfer_mode, zero_walls=false, qt_new=qt)
+                     for c in comp_loc]
+            end
+            if dg_loc !== nothing
+                dg_loc = dg_loc isa AbstractVector ?
+                    [transfer_dg_field(f, sq, ss2.su, qt) for f in dg_loc] :
+                    transfer_dg_field(dg_loc, sq, ss2.su, qt)
+            end
         end
         ss = ss2
         sq = ss2.su

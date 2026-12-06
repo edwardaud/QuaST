@@ -280,4 +280,10 @@ using QuaST
     # CG-SEM scalar EV, van Keken 1997 3-way parity) & Perple_X/HeFESTo/BurnMan
     # ThermoTable EOS + SemRefState(eos=:table) + seismic diagnostics (G310)
     include("t_g310_eulerian_comp_thermo.jl")
+    # Stage W1: 2-D quadrature-point multi-lithology ThermoTable driving
+    # (buoyancy, energy rho*cp/alpha_eff, Maxwell latent heat, Newton parity),
+    # full V2-V5 TOML card coverage (+ V3-BUG-009 pic_reject::Bool fix),
+    # VTK/VTP/DG/geodynamic export (+ V3-BUG-010 NaN-safe seismic filter),
+    # and composite weighted AMR indicators (G311)
+    include("t_g311_thermo2d_toml_vtk_amr.jl")
 end

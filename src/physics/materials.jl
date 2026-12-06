@@ -27,8 +27,10 @@ Each `MaterialSpec` carries its own:
   `eta_law = :composite` with Drucker-Prager yielding directly.
 - **Elasticity**: `shear_modulus >= 0` (`0.0` = purely viscous lithology).
 - **Thermal & compositional properties**: thermal conductivity `k > 0`,
-  radiogenic heating rate `H`, and compositional buoyancy ratio `B`
-  (`B > 0` denser than reference).
+  radiogenic heating rate `H`, compositional buoyancy ratio `B`
+  (`B > 0` denser than reference), and optional 2-D `(T, P)` thermodynamic
+  lookup table `table::Union{Nothing,ThermoTable}` (Perple_X / HeFESTo /
+  BurnMan) for full quadrature-point multi-lithology equation-of-state driving.
 """
 struct MaterialSpec
     name::String
@@ -51,7 +53,20 @@ struct MaterialSpec
     k::Float64
     H::Float64
     B::Float64
+    table::Union{Nothing,ThermoTable}
 end
+
+# Legacy 20-argument positional constructor (table = nothing)
+MaterialSpec(name::String, visc_pr::Params, eta_min::Float64, eta_max::Float64,
+             eta_soft::Float64, yield_c::Float64, yield_phi::Float64,
+             yield_taumax::Float64, yield_eps_min::Float64, yield_damper::Float64,
+             yield_c_grad::Float64, yield_mu_grad::Float64, weak_f::Float64,
+             weak_eps_ref::Float64, weak_heal_time::Float64, weak_mode::Symbol,
+             shear_modulus::Float64, k::Float64, H::Float64, B::Float64) =
+    MaterialSpec(name, visc_pr, eta_min, eta_max, eta_soft, yield_c, yield_phi,
+                 yield_taumax, yield_eps_min, yield_damper, yield_c_grad,
+                 yield_mu_grad, weak_f, weak_eps_ref, weak_heal_time, weak_mode,
+                 shear_modulus, k, H, B, nothing)
 
 function MaterialSpec(; name::AbstractString="mantle",
                       eta_law::Symbol=:const,
@@ -71,7 +86,8 @@ function MaterialSpec(; name::AbstractString="mantle",
                       weak_f::Real=1.0, weak_eps_ref::Real=0.0,
                       weak_heal_time::Real=Inf, weak_mode::Symbol=:rate,
                       shear_modulus::Real=0.0,
-                      k::Real=1.0, H::Real=0.0, B::Real=0.0)
+                      k::Real=1.0, H::Real=0.0, B::Real=0.0,
+                      table::Union{Nothing,ThermoTable}=nothing)
     eta_law in (:const, :expT, :expTz, :arrhenius, :composite) ||
         throw(ArgumentError("MaterialSpec eta_law must be :const, :expT, " *
                             ":expTz, :arrhenius or :composite, got :$eta_law"))
@@ -123,13 +139,15 @@ function MaterialSpec(; name::AbstractString="mantle",
                         Float64(yield_mu_grad), Float64(weak_f),
                         Float64(weak_eps_ref), Float64(weak_heal_time),
                         weak_mode, Float64(shear_modulus),
-                        Float64(k), Float64(H), Float64(B))
+                        Float64(k), Float64(H), Float64(B), table)
 end
 
 """
     MaterialModel(materials; eta_averaging=:geometric, k_averaging=:harmonic,
                   G_averaging=:harmonic, H_averaging=:arithmetic,
-                  B_averaging=:arithmetic)
+                  B_averaging=:arithmetic, scale=nothing,
+                  table_interp=:bilinear, table_Psurf_Pa=0.0,
+                  table_Tsurf_K=nothing, table_latent=false)
 
 Multi-lithology composite material model coupling a vector of
 [`MaterialSpec`](@ref) entries to compositional fields (from a
@@ -144,6 +162,15 @@ Convention (matching ASPECT's `visco plastic` / `multicomponent` models):
   (for explicit partition-of-unity compositions).
 
 Averaging rules per property: `:arithmetic`, `:harmonic`, or `:geometric`.
+
+**2-D `ThermoTable` driving (Stage W1):** when each `MaterialSpec` carries a
+[`ThermoTable`](@ref) (`table !== nothing`), supply `scale::MantleScales` to
+evaluate full 2-D `(T, P, C)` density anomalies
+`-(Ra / (alpha0 * dT)) * (rho_mix(T, P, C) - rho_ref(h)) / rho0`, mass-weighted
+`rho * c_p`, and thermal expansivity `alpha` at every quadrature point. Setting
+`table_latent = true` activates thermodynamic Maxwell latent heat
+(`alpha_eff = -(1 / rho) * (drho/dT)_P` together with tabulated effective `cp`)
+matching ASPECT's `steinberger` formulation.
 """
 struct MaterialModel
     materials::Vector{MaterialSpec}
@@ -152,12 +179,22 @@ struct MaterialModel
     G_averaging::Symbol
     H_averaging::Symbol
     B_averaging::Symbol
+    scale::Union{Nothing,MantleScales}
+    table_interp::Symbol
+    table_Psurf_Pa::Float64
+    table_Tsurf_K::Union{Nothing,Float64}
+    table_latent::Bool
     function MaterialModel(materials::AbstractVector{MaterialSpec};
                            eta_averaging::Symbol=:geometric,
                            k_averaging::Symbol=:harmonic,
                            G_averaging::Symbol=:harmonic,
                            H_averaging::Symbol=:arithmetic,
-                           B_averaging::Symbol=:arithmetic)
+                           B_averaging::Symbol=:arithmetic,
+                           scale::Union{Nothing,MantleScales}=nothing,
+                           table_interp::Symbol=:bilinear,
+                           table_Psurf_Pa::Real=0.0,
+                           table_Tsurf_K::Union{Nothing,Real}=nothing,
+                           table_latent::Bool=false)
         isempty(materials) &&
             throw(ArgumentError("MaterialModel requires at least one MaterialSpec"))
         for (lbl, rule) in (("eta_averaging", eta_averaging),
@@ -169,8 +206,26 @@ struct MaterialModel
                 throw(ArgumentError("MaterialModel $lbl must be :arithmetic, " *
                                     ":harmonic or :geometric, got :$rule"))
         end
+        table_interp in (:bilinear, :bicubic) ||
+            throw(ArgumentError("MaterialModel table_interp must be :bilinear or :bicubic, got :$table_interp"))
+        Psf = Float64(table_Psurf_Pa)
+        (isfinite(Psf) && Psf >= 0.0) ||
+            throw(ArgumentError("MaterialModel table_Psurf_Pa must be finite and >= 0, got $table_Psurf_Pa"))
+        Tsf = table_Tsurf_K === nothing ? nothing : Float64(table_Tsurf_K)
+        if Tsf !== nothing
+            (isfinite(Tsf) && Tsf > 0.0) ||
+                throw(ArgumentError("MaterialModel table_Tsurf_K must be finite and > 0, got $table_Tsurf_K"))
+        end
+        n_tab = count(s -> s.table !== nothing, materials)
+        if n_tab > 0
+            n_tab == length(materials) ||
+                throw(ArgumentError("MaterialModel: when ThermoTable driving is used, every MaterialSpec must provide a `table` ($n_tab of $(length(materials)) have one)"))
+            scale !== nothing ||
+                throw(ArgumentError("MaterialModel with ThermoTable(s) requires `scale::MantleScales` for SI <-> nondimensional conversion"))
+        end
         return new(collect(MaterialSpec, materials), eta_averaging,
-                   k_averaging, G_averaging, H_averaging, B_averaging)
+                   k_averaging, G_averaging, H_averaging, B_averaging,
+                   scale, table_interp, Psf, Tsf, table_latent)
     end
 end
 
@@ -512,3 +567,116 @@ _model_has_G(m::MaterialModel) = any(s -> s.shear_modulus > 0.0, m.materials)
 _model_has_B(m::MaterialModel) = any(s -> s.B != 0.0, m.materials)
 _model_has_yield(m::MaterialModel) = any(_spec_yield_active, m.materials)
 _model_has_weak(m::MaterialModel) = any(_spec_weak_active, m.materials)
+_model_has_table(m::MaterialModel) = !isempty(m.materials) && m.materials[1].table !== nothing
+
+"""
+    material_mix_thermo(model::MaterialModel, weights, T_K, P_Pa;
+                        interp=model.table_interp,
+                        latent=model.table_latent) -> NamedTuple
+
+Evaluate volume-/mass-averaged SI thermodynamic properties across all lithology
+[`ThermoTable`](@ref)s in `model` at temperature `T_K` [K] and pressure `P_Pa`
+[Pa] for volume fractions `weights`:
+
+- `rho = sum_i w_i * rho_i` (volume-fraction arithmetic density, kg/m^3),
+- `drho_dT = sum_i w_i * (drho_i / dT)_P`, `drho_dP = sum_i w_i * (drho_i / dP)_T`,
+- `rho_cp = sum_i w_i * rho_i * cp_i` and `cp = rho_cp / rho` (mass-weighted
+  specific heat capacity, J/(kg K)),
+- `alpha_tab = sum_i w_i * alpha_i`, `alpha_eff = -drho_dT / rho` (Maxwell
+  effective expansivity incorporating equilibrium phase-transition latent heat),
+  and `alpha = latent ? alpha_eff : alpha_tab`,
+- `vp`, `vs` (volume-fraction averaged seismic wavespeeds, `NaN` if any active
+  lithology omits seismic columns).
+"""
+function material_mix_thermo(model::MaterialModel,
+                             weights::AbstractVector{Float64},
+                             T_K::Real, P_Pa::Real;
+                             interp::Symbol=model.table_interp,
+                             latent::Bool=model.table_latent)
+    _model_has_table(model) ||
+        throw(ArgumentError("material_mix_thermo requires ThermoTable(s) on MaterialModel"))
+    mats = model.materials
+    length(weights) == length(mats) ||
+        throw(ArgumentError("material_mix_thermo: weights length ($(length(weights))) != nmat ($(length(mats)))"))
+    Tk = Float64(T_K)
+    Pp = Float64(P_Pa)
+    rho = 0.0
+    rho_cp = 0.0
+    alpha_tab = 0.0
+    drho_dT = 0.0
+    drho_dP = 0.0
+    vp = 0.0
+    vs = 0.0
+    has_vp = true
+    has_vs = true
+    @inbounds for i in eachindex(mats)
+        wi = weights[i]
+        wi == 0.0 && continue
+        ev = thermo_eval(mats[i].table::ThermoTable, Tk, Pp; interp=interp)
+        rho += wi * ev.rho
+        rho_cp += wi * ev.rho * ev.cp
+        alpha_tab += wi * ev.alpha
+        drho_dT += wi * ev.drho_dT
+        drho_dP += wi * ev.drho_dP
+        if has_vp
+            if isnan(ev.vp)
+                has_vp = false
+                vp = NaN
+            else
+                vp += wi * ev.vp
+            end
+        end
+        if has_vs
+            if isnan(ev.vs)
+                has_vs = false
+                vs = NaN
+            else
+                vs += wi * ev.vs
+            end
+        end
+    end
+    cp = rho_cp / rho
+    alpha_eff = -drho_dT / rho
+    alpha = latent ? alpha_eff : alpha_tab
+    return (rho=rho, alpha=alpha, alpha_tab=alpha_tab, alpha_eff=alpha_eff,
+            cp=cp, rho_cp=rho_cp, vp=vp, vs=vs,
+            drho_dT=drho_dT, drho_dP=drho_dP)
+end
+
+# Convert dimensionless `(T_nd, h)` into SI `(T_K, P_Pa)` consistent with
+# `SemRefState(; eos=:table, ...)` and `semquad_seismic_velocities`.
+@inline function _mm_thermo_TP(pr::Params, model::MaterialModel,
+                               T_nd::Float64, h::Float64)
+    sc = model.scale::MantleScales
+    rs = pr.refstate
+    h_c = clamp(h, 0.0, 1.0)
+    T_K = if model.table_Tsurf_K !== nothing
+        model.table_Tsurf_K + T_nd * sc.dT
+    elseif rs !== nothing && rs.Tsurf > 0.0
+        T_nd * sc.dT
+    else
+        sc.T_surf + T_nd * sc.dT
+    end
+    P_scale = sc.rho0 * sc.g * sc.D
+    P_hyd = rs === nothing ? (1.0 - h_c) * P_scale :
+            semquad_P_hydro(rs, h_c) * P_scale
+    P_Pa = max(model.table_Psurf_Pa + P_hyd, 0.0)
+    return T_K, P_Pa
+end
+
+# Reference 1-D density [kg/m^3] subtracted from `rho_mix(T, P, C)` in the
+# buoyancy force so `theta = 0`, background composition is strictly hydrostatic.
+@inline function _mm_thermo_ref_rho(pr::Params, g, model::MaterialModel,
+                                    x::Float64, y::Float64,
+                                    h::Float64, P_Pa::Float64)
+    sc = model.scale::MantleScales
+    rs = pr.refstate
+    if rs !== nothing
+        return semquad_rho(rs, clamp(h, 0.0, 1.0)) * sc.rho0
+    end
+    Tbar_nd = g === nothing ? semquad_base_T(pr, h) : semquad_base_T(pr, g, x, y)
+    Tsurf = model.table_Tsurf_K === nothing ? sc.T_surf : model.table_Tsurf_K
+    Tbar_K = Tsurf + Tbar_nd * sc.dT
+    return thermo_eval(model.materials[1].table::ThermoTable, Tbar_K, P_Pa;
+                       interp=model.table_interp).rho
+end

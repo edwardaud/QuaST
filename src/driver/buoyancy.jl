@@ -34,7 +34,18 @@
 
 function _semquad_buoyancy_load(pr::Params, geom::G, Tfun::F,
                                 phases::Vector{PhaseTransition};
-                                comp_buoy::Union{Nothing,Function}=nothing) where {G<:AbstractGeometry,F<:Function}
+                                comp_buoy::Union{Nothing,Function}=nothing,
+                                buoy_override::Union{Nothing,Function}=nothing) where {G<:AbstractGeometry,F<:Function}
+    if buoy_override !== nothing
+        bo = buoy_override
+        if geom isa CartesianBox
+            return ((x, y) -> 0.0, bo)
+        end
+        g = geom
+        fx = (x, y) -> bo(x, y) * _buoyancy_up_dir(g, x, y)[1]
+        fz = (x, y) -> bo(x, y) * _buoyancy_up_dir(g, x, y)[2]
+        return fx, fz
+    end
     rmul = pr.rho_multiplier
     if geom isa CartesianBox
         # Historical box body, verbatim (see `run.jl` before stage 0.5b1): the

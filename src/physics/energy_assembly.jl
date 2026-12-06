@@ -74,15 +74,18 @@ function assemble_semquad_energy(sq::SemQuad, qt::Quadtree, pr::Params,
                                  k_fun::Union{Nothing,Function}=pr.k_fun,
                                  H_fun::Union{Nothing,Function}=pr.H_fun,
                                  uz_mesh::Union{Nothing,Vector{Float64}}=nothing,
+                                 rho_cp_fun::Union{Nothing,Function}=nothing,
+                                 alpha_rho_fun::Union{Nothing,Function}=nothing,
                                  assemble_threads::Int=1)
     advection in (:galerkin, :skew, :conservative) ||
         throw(ArgumentError("advection must be galerkin, skew or conservative"))
     assemble_threads >= 1 ||
         throw(ArgumentError("assemble_threads must be >= 1"))
     k_needs_T = k_fun !== nothing && applicable(k_fun, 0.0, 0.0, 0.0)
-    (rho_heating || rho_cp || (heating_adiabatic && pr.Di > 0.0) || k_needs_T) &&
+    (rho_heating || rho_cp || (heating_adiabatic && pr.Di > 0.0) || k_needs_T ||
+     rho_cp_fun !== nothing || alpha_rho_fun !== nothing) &&
         theta === nothing &&
-        throw(ArgumentError("theta is required when rho_heating/rho_cp/adiabatic heating/T-dependent k_fun is on"))
+        throw(ArgumentError("theta is required when rho_heating/rho_cp/adiabatic heating/T-dependent k_fun/2-D ThermoTable is on"))
     # `ev_field` supplies the elementwise viscosity of a previous assembly (the
     # consistent-boundary-flux residual must use the operator that produced the
     # current theta).  When it is given, the EV globals are not needed and the
@@ -138,7 +141,8 @@ function assemble_semquad_energy(sq::SemQuad, qt::Quadtree, pr::Params,
                            ev, ev_cmax, ev_alpha, ev_timestep, evg, theta_prev,
                            dt, ev_field, ev_out, heating_adiabatic,
                            heating_dissipation, eta_fun, rho_ref, phases,
-                           heating_scale, k_fun, H_fun, uz_mesh)
+                           heating_scale, k_fun, H_fun, uz_mesh,
+                           rho_cp_fun, alpha_rho_fun)
     asm = if sq.geom isa CartesianBox
         # Box path: the historical body, reached by a *static* call (no
         # dispatch frame, 0 B extra; GEOM_DESIGN §5.8, the cut-2 lesson).

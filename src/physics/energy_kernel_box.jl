@@ -34,8 +34,12 @@ function _semquad_assemble_energy_block!(buf::SemQuadEnergyBuf,
     phases = cfg.phases
     k_fun = cfg.k_fun
     H_fun = cfg.H_fun
+    rho_cp_fun = cfg.rho_cp_fun
+    alpha_rho_fun = cfg.alpha_rho_fun
     var_k = k_fun !== nothing
     var_H = H_fun !== nothing
+    has_rcp_fun = rho_cp_fun !== nothing
+    has_ar_fun = alpha_rho_fun !== nothing
     k_takes_T = var_k && applicable(k_fun, 0.0, 0.0, 0.0)
     H_base_box = pr.refstate === nothing ? pr.H : 0.0
     # Hoisted out of the quadrature loop: `:global` gives one `latent_L` per
@@ -95,9 +99,9 @@ function _semquad_assemble_energy_block!(buf::SemQuadEnergyBuf,
             rho = (rho_ref === nothing ? 1.0 : rho_ref(y))::Float64
             Tq = 0.0
             if rho_heating || rho_cp || (heating_adiabatic && pr.Di > 0.0) ||
-               latent_active || k_takes_T
+               latent_active || k_takes_T || has_rcp_fun || has_ar_fun
                 theta === nothing &&
-                    throw(ArgumentError("theta is required when latent heat or T-dependent k_fun is on"))
+                    throw(ArgumentError("theta is required when latent heat, T-dependent k_fun, or 2-D ThermoTable is on"))
                 # The `::Vector{Float64}` assertion is load-bearing: `theta` is a
                 # `Union{Nothing,Vector{Float64}}` config field, and without it
                 # inference makes `Tq` (and `lat_cp`, and `rho` below) `Any`,
@@ -109,7 +113,14 @@ function _semquad_assemble_energy_block!(buf::SemQuadEnergyBuf,
                 Tq = semquad_base_T(pr, y) +
                      _semquad_eval_at_leaf!(evalw, sq, theta::Vector{Float64},
                                             x, y, lf)
-                (rho_heating || rho_cp) && (rho = max(1.0 - Tq, 1.0e-6))
+                if has_rcp_fun
+                    rcp_v = (rho_cp_fun::Function)(x, y, Tq)::Float64
+                    rcp_v > 0.0 ||
+                        throw(ArgumentError("rho_cp_fun returned non-positive heat capacity $rcp_v at ($x, $y)"))
+                    rho = rcp_v
+                elseif rho_heating || rho_cp
+                    rho = max(1.0 - Tq, 1.0e-6)
+                end
             end
             # Latent heat as an apparent heat capacity: with
             #   rho cp DT/Dt = div(k grad T) - rho L (Gamma_T DT/Dt + Gamma_z u_z)
@@ -198,9 +209,14 @@ function _semquad_assemble_energy_block!(buf::SemQuadEnergyBuf,
                     Tfull = theta === nothing ? semquad_base_T(pr, y) : Tq
                     # ASPECT's simplified adiabatic heating is alpha rho T (u.g):
                     # the density factor must stay (King has rho = exp(depth Di)).
-                    rho_ad = (pr.refstate === nothing ? 1.0 :
-                              semquad_rho(pr.refstate, y))::Float64
-                    src -= pr.Di * rho_ad * Tfull * uzq
+                    if has_ar_fun
+                        ar_ad = (alpha_rho_fun::Function)(x, y, Tfull)::Float64
+                        src -= pr.Di * ar_ad * Tfull * uzq
+                    else
+                        rho_ad = (pr.refstate === nothing ? 1.0 :
+                                  semquad_rho(pr.refstate, y))::Float64
+                        src -= pr.Di * rho_ad * Tfull * uzq
+                    end
                 end
             end
             # Local mass/stiffness/advection blocks.  The per-quadrature scalars

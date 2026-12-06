@@ -44,6 +44,7 @@ struct ThermoTable
     inv_dT::Float64
     unif_P::Bool
     inv_dP::Float64
+    source_path::String
 
     function ThermoTable(name::AbstractString, format::Symbol,
                          T_in::AbstractVector{<:Real},
@@ -52,7 +53,8 @@ struct ThermoTable
                          alpha_in::AbstractMatrix{<:Real},
                          cp_in::AbstractMatrix{<:Real},
                          vp_in::AbstractMatrix{<:Real},
-                         vs_in::AbstractMatrix{<:Real})
+                         vs_in::AbstractMatrix{<:Real},
+                         source_path::AbstractString="")
         Tv = Float64.(collect(T_in))
         Pv = Float64.(collect(P_in))
         nT = length(Tv)
@@ -88,7 +90,7 @@ struct ThermoTable
         unif_T, inv_dT = _tt_check_uniform(Tv)
         unif_P, inv_dP = _tt_check_uniform(Pv)
         return new(String(name), format, Tv, Pv, rho, alpha, cp, vp, vs,
-                   unif_T, inv_dT, unif_P, inv_dP)
+                   unif_T, inv_dT, unif_P, inv_dP, String(source_path))
     end
 end
 
@@ -571,7 +573,7 @@ function load_perplex_table(path::AbstractString)
         throw(ArgumentError("Perple_X .tab file $path has $row_count data rows, expected $n1 * $n2 = $expected"))
 
     return ThermoTable(isempty(title) ? basename(path) : title, :perplex,
-                       T_grid, P_grid, rho, alpha, cp, vp, vs)
+                       T_grid, P_grid, rho, alpha, cp, vp, vs, String(path))
 end
 
 # ---------------------------------------------------------------------------
@@ -673,7 +675,8 @@ function _load_tabular_thermo(path::AbstractString, fmt::Symbol)
         vp[i, j] = vp_raw[k]
         vs[i, j] = vs_raw[k]
     end
-    return ThermoTable(basename(path), fmt, T_grid, P_grid, rho, alpha, cp, vp, vs)
+    return ThermoTable(basename(path), fmt, T_grid, P_grid, rho, alpha, cp, vp, vs,
+                       String(path))
 end
 
 """

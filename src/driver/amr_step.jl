@@ -65,6 +65,12 @@ function _amr_step!(ss::SemStokes, qt::Quadtree, theta::Vector{Float64},
                     # comment at the call).
                     ux::Vector{Float64}, uz::Vector{Float64},
                     amr_indicator::Symbol,
+                    amr_weights::Union{Nothing,NamedTuple}=nothing,
+                    comp_fields=nothing, dg_fields=nothing,
+                    pr=nothing, pv::Union{Nothing,Vector{Float64}}=nothing,
+                    phases::AbstractVector{PhaseTransition}=PhaseTransition[],
+                    material_model=nothing,
+                    fs_top::Bool=false, fs_bot::Bool=false,
                     # Driver context: the stage-1 snapshot target, the current
                     # spaces, the fields the block carries across the mesh
                     # change, the config flags, and the step profile/report.
@@ -99,6 +105,11 @@ function _amr_step!(ss::SemStokes, qt::Quadtree, theta::Vector{Float64},
         # cycle -- G234 pins a real `amr_every=1` velocity cycle).
         ux=ux, uz=uz,
         indicator=amr_indicator,
+        amr_weights=amr_weights,
+        comp_fields=comp_fields, dg_fields=dg_fields,
+        chi=chi, pr=pr, pv=pv, phases=phases,
+        material_model=material_model,
+        fs_top=fs_top, fs_bot=fs_bot,
         zero_walls=zero_walls)
     # The pass wrote `LAST_AMR_STATS` and `LAST_AMR_BALANCED`; snapshot
     # them before the verbose print below reads them.

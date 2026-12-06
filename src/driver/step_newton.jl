@@ -88,6 +88,9 @@ function _semquad_step_residual_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
                                     chi_nm1::Union{Nothing,Vector{Float64}}=nothing,
                                     elastic_stress::Union{Nothing,NTuple{3,Vector{Float64}}}=nothing,
                                     comp_buoy::Union{Nothing,Function}=nothing,
+                                    make_buoy::Union{Nothing,Function}=nothing,
+                                    rho_cp_fun::Union{Nothing,Function}=nothing,
+                                    alpha_rho_fun::Union{Nothing,Function}=nothing,
                                     mass_form::Symbol=:anelastic,
                                     compress_block::Union{Nothing,SparseMatrixCSC{Float64,Int}}=nothing,
                                     heating_scale::Float64=1.0,
@@ -117,7 +120,13 @@ function _semquad_step_residual_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
     # mapped geometry, or compositional buoyancy: `CartesianBox` without
     # `comp_buoy`/`refstate` keeps the historical vertical closure verbatim.
     th_at = (x, y) -> QuaST._semquad_eval_at(sq, theta, x, y, leaves)
-    if g isa CartesianBox && comp_buoy === nothing && pr.refstate === nothing
+    dbuoy_dth_fn = nothing
+    if make_buoy !== nothing
+        buoy_fn, dbuoy_dth_fn = make_buoy(theta)
+        fx_load, fz_load = _semquad_buoyancy_load(pr, g, th_at, phases;
+                                                  comp_buoy=comp_buoy,
+                                                  buoy_override=buoy_fn)
+    elseif g isa CartesianBox && comp_buoy === nothing && pr.refstate === nothing
         fx_load = z2
         fz_load = if isempty(phases)
             theta_buoyancy_load(pr, th_at)
@@ -214,6 +223,8 @@ function _semquad_step_residual_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
                                  ev_timestep=ev_timestep, eta_fun=eta_fun,
                                  phases=phases,
                                  latent_theta=latent_implicit ? theta : nothing,
+                                 rho_cp_fun=rho_cp_fun,
+                                 alpha_rho_fun=alpha_rho_fun,
                                  return_parts=true)
     nf = size(sys.Cu, 2)
     nfp = size(sys.Cp, 2)
@@ -284,6 +295,7 @@ function _semquad_step_residual_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
     end
     return (sys=sys, parts=parts, eta_fun=eta_fun, deta_T_fun=deta_T_fun,
             deta_eps_fun=deta_eps_fun, dp_fun=dp_fun, dchi_fun=dchi_fun,
+            dbuoy_dth_fn=dbuoy_dth_fn,
             geo_data=geo_data, kp_data=kp_data, use_mg=use_mg,
             nf=nf, nfp=nfp, nt=nt, FAr=FAr,
             Kred_true=Kred_true, rS=rS, rC=rC, rE=rE, qt=qt, sp=ss.sp,
@@ -460,6 +472,17 @@ function _semquad_mapped_buoyancy_masses(sq::SemQuad, pr::Params)
             assemble_semquad_pressure_mass(sq; weight=wz))
 end
 
+function _semquad_step_buoy_tangent_mass(sq::SemQuad, dbuoy_dth_fn::Function)
+    g = sq.geom
+    if g isa CartesianBox
+        return assemble_semquad_pressure_mass(sq; weight=dbuoy_dth_fn)
+    end
+    wx = (x, y) -> dbuoy_dth_fn(x, y) * _buoyancy_up_dir(g, x, y)[1]
+    wz = (x, y) -> dbuoy_dth_fn(x, y) * _buoyancy_up_dir(g, x, y)[2]
+    return (assemble_semquad_pressure_mass(sq; weight=wx),
+            assemble_semquad_pressure_mass(sq; weight=wz))
+end
+
 # Exact Fréchet derivative of the viscous shear-heating source
 #   F_diss_i = int (Di/Ra) * 2 * eta(T, edot(u), p, chi) * eed(u) * phi_i dV
 # in the direction `(du, dth, dp, dchi)`, where `dth`/`dp`/`dchi` may be
@@ -614,6 +637,9 @@ function semquad_step_jvp(ctx, theta::Vector{Float64}, ufull::Vector{Float64},
                           applyKp::Union{Nothing,Function}=nothing,
                           Mv_x::Union{Nothing,Any}=nothing,
                           Mv_phase::Union{Nothing,Any}=nothing,
+                          Mv_buoy::Union{Nothing,Any}=nothing,
+                          rho_cp_fun::Union{Nothing,Function}=nothing,
+                          alpha_rho_fun::Union{Nothing,Function}=nothing,
                           latent_tangent::Bool=true)
     nf, nfp = ctx.nf, ctx.nfp
     Cu, Cp, Cfree = ctx.sys.Cu, ctx.sys.Cp, ctx.parts.Cfree
@@ -633,7 +659,15 @@ function semquad_step_jvp(ctx, theta::Vector{Float64}, ufull::Vector{Float64},
     dchi_jvp = ctx.weak ?
                ctx.partsW.Cfree * x[(nf + nfp + ctx.nt + 1):end] : nothing
     g = sq.geom
-    if isempty(ctx.phases)
+    if hasproperty(ctx, :dbuoy_dth_fn) && ctx.dbuoy_dth_fn !== nothing
+        wb = Mv_buoy === nothing ?
+             _semquad_step_buoy_tangent_mass(sq, ctx.dbuoy_dth_fn) : Mv_buoy
+        if g isa CartesianBox
+            dfull = vcat(zeros(Float64, N), wb * dth)
+        else
+            dfull = vcat(wb[1] * dth, wb[2] * dth)
+        end
+    elseif isempty(ctx.phases)
         if g isa CartesianBox
             dfull = vcat(zeros(Float64, N), pr.Ra * (Mv * dth))
         else
@@ -681,6 +715,7 @@ function semquad_step_jvp(ctx, theta::Vector{Float64}, ufull::Vector{Float64},
         rho_cp=rho_cp_eff,
         heating_adiabatic=pr.heating_adiabatic,
         rho_ref=rho_ref,
+        rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
         ev=ev, ev_cmax=ev_cmax,
         ev_alpha=ev_alpha, ev_timestep=ev_timestep,
         ev_field=ctx.parts.ev_field, phases=ctx.phases)
@@ -689,7 +724,8 @@ function semquad_step_jvp(ctx, theta::Vector{Float64}, ufull::Vector{Float64},
     # offset into `Fdu` that breaks Krylov linearity (`F(0) != 0`); subtract
     # `F(0)` to isolate the exact linear directional derivative `dF/du * du`.
     if pr.refstate !== nothing || (!(sq.geom isa CartesianBox) && pr.H != 0.0) ||
-       pr.k_fun !== nothing || pr.H_fun !== nothing
+       pr.k_fun !== nothing || pr.H_fun !== nothing ||
+       rho_cp_fun !== nothing || alpha_rho_fun !== nothing
         z0 = zeros(Float64, N)
         _, _, _, F0 = assemble_semquad_energy(
             sq, ctx.qt, pr, z0, z0;
@@ -698,6 +734,7 @@ function semquad_step_jvp(ctx, theta::Vector{Float64}, ufull::Vector{Float64},
             rho_cp=rho_cp_eff,
             heating_adiabatic=pr.heating_adiabatic,
             rho_ref=rho_ref,
+            rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
             ev=ev, ev_cmax=ev_cmax,
             ev_alpha=ev_alpha, ev_timestep=ev_timestep,
             ev_field=ctx.parts.ev_field, phases=ctx.phases)
@@ -817,6 +854,9 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
                              chi_nm1::Union{Nothing,Vector{Float64}}=nothing,
                              elastic_stress::Union{Nothing,NTuple{3,Vector{Float64}}}=nothing,
                              comp_buoy::Union{Nothing,Function}=nothing,
+                             make_buoy::Union{Nothing,Function}=nothing,
+                             rho_cp_fun::Union{Nothing,Function}=nothing,
+                             alpha_rho_fun::Union{Nothing,Function}=nothing,
                              mass_form::Symbol=:anelastic,
                              heating_scale::Float64=1.0,
                              linear::Symbol=:direct,
@@ -885,6 +925,8 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
         geo_spd_safety=geo_spd_safety, phases=phases,
         latent_scheme=latent_scheme, chi=cv, chi_n=chi_n, chi_nm1=chi_nm1,
         elastic_stress=elastic_stress, comp_buoy=comp_buoy,
+        make_buoy=make_buoy, rho_cp_fun=rho_cp_fun,
+        alpha_rho_fun=alpha_rho_fun,
         mass_form=mass_form, compress_block=Pcm,
         heating_scale=heating_scale,
         use_mg=use_mg, mg_threads=mg_nt)
@@ -978,7 +1020,8 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
         # per Newton iteration when refstate is active (box or mapped) or
         # H != 0 on curved/affine maps so `F(du) - F(0)` is strictly linear.
         F0_du = if pr.refstate !== nothing || (!(g isa CartesianBox) && pr.H != 0.0) ||
-                   pr.k_fun !== nothing || pr.H_fun !== nothing
+                   pr.k_fun !== nothing || pr.H_fun !== nothing ||
+                   rho_cp_fun !== nothing || alpha_rho_fun !== nothing
             z0 = zeros(Float64, N)
             assemble_semquad_energy(
                 sq, qt, pr, z0, z0;
@@ -987,6 +1030,7 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
                 rho_cp=rho_cp_eff,
                 heating_adiabatic=pr.heating_adiabatic,
                 rho_ref=rho_ref,
+                rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
                 ev=ev, ev_cmax=ev_cmax,
                 ev_alpha=ev_alpha, ev_timestep=ev_timestep,
                 ev_field=c.parts.ev_field, phases=phases)[4]
@@ -1002,6 +1046,7 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
                 rho_cp=rho_cp_eff,
                 heating_adiabatic=pr.heating_adiabatic,
                 rho_ref=rho_ref,
+                rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
                 ev=ev, ev_cmax=ev_cmax,
                 ev_alpha=ev_alpha, ev_timestep=ev_timestep,
                 ev_field=c.parts.ev_field, phases=phases)
@@ -1013,9 +1058,11 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
             end
             Cfree' * (Cd * theta - Fdu)
         end
-        # The phase-buoyancy tangent is independent of the Kgeo continuation, so
-        # build it once per Newton iteration instead of once per Krylov vector.
+        # The phase-buoyancy / 2-D ThermoTable buoyancy tangents are independent
+        # of the Kgeo continuation, so build them once per Newton iteration.
         Mv_phase = _semquad_step_phase_tangent_mass(sq, qt, pr, phases, theta)
+        Mv_buoy = c.dbuoy_dth_fn === nothing ? nothing :
+                  _semquad_step_buoy_tangent_mass(sq, c.dbuoy_dth_fn)
         rhsN = c.weak ? -vcat(c.rS, c.rC, c.rE, c.rW) : -vcat(c.rS, c.rC, c.rE)
         # On the matrix-free MG path, build the SPD Picard multigrid hierarchy
         # and pressure Schur preconditioner ONCE per Newton iteration, outside
@@ -1097,7 +1144,10 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
                                             applyKtan=applyK_tan,
                                             applyKp=applyKp_fn,
                                             Mv_x=Mv_x,
-                                            Mv_phase=Mv_phase)
+                                            Mv_phase=Mv_phase,
+                                            Mv_buoy=Mv_buoy,
+                                            rho_cp_fun=rho_cp_fun,
+                                            alpha_rho_fun=alpha_rho_fun)
                 ew_tol = clamp(ew_eta, eta_min, 0.1)
                 inner_tol = clamp(0.25 * ew_tol, 1.0e-6, 5.0e-2)
                 precond = b -> begin
@@ -1143,7 +1193,10 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
                                             ev_alpha=ev_alpha,
                                             ev_timestep=ev_timestep, Kred=Kred_s,
                                             Mv_x=Mv_x,
-                                            Mv_phase=Mv_phase)
+                                            Mv_phase=Mv_phase,
+                                            Mv_buoy=Mv_buoy,
+                                            rho_cp_fun=rho_cp_fun,
+                                            alpha_rho_fun=alpha_rho_fun)
                 precond = b -> begin
                     z = zeros(Float64, nf + nfp + nt + nw)
                     sol = solver.solve(vcat(-b[1:nf], -b[(nf + 1):(nf + nfp)]))

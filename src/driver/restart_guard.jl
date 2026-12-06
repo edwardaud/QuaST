@@ -118,6 +118,7 @@ function _run_config(pr::Params;
                      amr_coarsen_gate::Bool,
                      amr_cap_aware::Bool,
                      amr_indicator::Symbol,
+                     amr_weights::Union{Nothing,NamedTuple}=nothing,
                      hotspot_weight::Float64,
                      hotspot_frac::Float64,
                      hotspot_min_level::Int,
@@ -196,6 +197,11 @@ function _run_config(pr::Params;
         # The side walls are part of the physics of the run.
         "side_thermal" => pr.side_thermal,
         "Twall_left" => pr.Twall_left, "Twall_right" => pr.Twall_right)
+    if amr_weights !== nothing
+        parts_aw = String["$k=$(Float64(getproperty(amr_weights, k)))"
+                          for k in sort(collect(keys(amr_weights)); by=String)]
+        run_config["amr_weights"] = join(parts_aw, ",")
+    end
     # Physics parameters that were missing from the guard before G290/G291.
     # The checkpoint recorded the numerics and *some* of the physics (viscosity
     # extras, yield, phases, ...), so a restart could silently change `Ra`, the

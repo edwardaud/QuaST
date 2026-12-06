@@ -6,7 +6,7 @@ docstrings by `julia --project=. scripts/check_api.jl --write` and verified by
 
 ## Stability tiers and compatibility
 
-All 350 historical exports remain exported across the `0.2.x` line
+All 361 historical exports remain exported across the `0.2.x` line
 so no existing caller breaks. Exports are partitioned into five explicit
 stability tiers in `QuaST.API_TIERS`, and 7 non-exported
 qualified-access bindings are listed in `QuaST.PUBLIC_QUALIFIED_SYMBOLS` and
@@ -21,9 +21,9 @@ semantic-versioning and 1-minor-release deprecation rules, and
 
 | Surface | Access | Count | Stability contract |
 |---|---|---:|---|
-| `:core` (Tier 1: Core) | `export` | 62 | Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` entry. |
-| `:geometry_physics` (Tier 2: Geometry and physics) | `export` | 177 | Stable in 0.2.x; geometry dispatch interface and physical constitutive closures. |
-| `:advanced` (Tier 3: Advanced) | `export` | 66 | Supported for library extensions and verification; lower-level assembly, KOp, AMR and cache helpers. |
+| `:core` (Tier 1: Core) | `export` | 67 | Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` entry. |
+| `:geometry_physics` (Tier 2: Geometry and physics) | `export` | 178 | Stable in 0.2.x; geometry dispatch interface and physical constitutive closures. |
+| `:advanced` (Tier 3: Advanced) | `export` | 71 | Supported for library extensions and verification; lower-level assembly, KOp, AMR and cache helpers. |
 | `:diagnostics_state` (Tier 4: Diagnostics and state) | `export` | 38 | Constants, caches and process-global diagnostic `Ref`s (read-only after calls; not thread-safe across concurrent solves). |
 | `:legacy_deprecated` (Tier 5: Legacy and deprecated) | `export` | 7 | Kept exported across 0.2.x for backward compatibility; deprecated names follow a 1-minor-release removal window. |
 | Qualified `public` | `QuaST.<name>` | 7 | Documented qualified API (`Base.ispublic` on Julia 1.11+); not brought into scope by `using QuaST`. |
@@ -52,7 +52,7 @@ after at least one minor release:
 | `QuaST.check_seam_compat` | function | Refuse a tree/geometry pair whose seam topologies disagree. |
 | `QuaST.quad_measure` | function | The fully weighted quadrature volume measure `\|det J\| * gl_w[qx] * gl_w[qy]` — the single quantity a volume quadrature loop sums. |
 
-## Tier 1: Core (`:core`, 62 exports)
+## Tier 1: Core (`:core`, 67 exports)
 
 Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` entry.
 
@@ -75,12 +75,17 @@ Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` ent
 | `coarsen!` | function | Merge four siblings into their parent. Returns false if they are not all leaves. |
 | `current_context` | function | Return the `SolverContext` bound to the current Julia task (via `with_solver_context`), or `QuaST.DEFAULT_CONTEXT` when no custom context is active. |
 | `export_pvd` | function | Write a ParaView Collection (`.pvd`) XML file referencing a sequence of `(timestep, filepath)` tuples (for `.vtu` mesh or tracer time series). |
+| `export_vtp_surface` | function | Write a 1-D VTK XML PolyData (`.vtp`) `<Lines>` boundary profile for surface geodynamic diagnostics (CBF dynamic topography, gravity/geoid anomalies, free-surface elevation, or… |
+| `export_vtp_tracers` | function | Write a native VTK XML PolyData (`.vtp`) point cloud (`<Verts>`) for `swarm`, including all compositional fields `swarm.names`, optional `"leaf_level"`, and (when… |
 | `export_vtu` | function | Write a standard VTK XML UnstructuredGrid (`.vtu`) file for the spectral-element space `sq` (box or mapped geometry, including curved `PolarAnnulus` rings and 2:1-balanced AMR… |
+| `export_vtu_dg` | function | Write a discontinuous per-leaf VTK XML UnstructuredGrid (`.vtu`) preserving exact inter-element jumps of one or more `DGField`s (`dg` may be a single `DGField` or a vector of… |
+| `export_vtu_geodynamics` | function | Convenience wrapper around `export_vtu` that merges NaN-filtered thermodynamic and seismic fields from `geodynamic_export_fields` (e.g. `semquad_seismic_velocities(...)`) with… |
 | `export_vtu_tracers` | function | Write a VTK XML UnstructuredGrid (`.vtu`) point cloud (`VTK_VERTEX`, cell type `1`) containing all particles of `swarm`, their `(x, y, 0.0)` positions, every compositional field… |
 | `export_xdmf` | function | Write paired HDF5 heavy data (`h5_path`) and XDMF v2.0 XML light metadata (`xdmf_path`) for `sq` at simulation time `t`. |
 | `export_xdmf_series` | function | Write a single XDMF v2.0 temporal-collection file (`CollectionType="Temporal"`) referencing a sequence of HDF5 snapshots written by `export_xdmf`. |
+| `geodynamic_export_fields` | function | Convert the diagnostic result of `semquad_seismic_velocities` into a VTK-ready dictionary of finite nodal scalar arrays (`T_K`, `P_Pa`, `rho`, `alpha`, `cp`, plus `vp`, `vs`,… |
 | `load_semquad_state` | function | Read a checkpoint written by `save_semquad_state` and rebuild the quadtree from its leaf list. |
-| `load_toml_card` | function | Read a TOML parameter card file from `path` and parse it via `parse_toml_card`. |
+| `load_toml_card` | function | Read a TOML parameter card file from `path` and parse it via `parse_toml_card`, resolving any relative `table_path` entries against `dirname(abspath(path))`. |
 | `make_card_mesh` | function | Construct the initial `Quadtree` (uniformly refined to `card.mesh.uniform_level` and checked for seam compatibility with `card.geom`) and `SemQuad` space described by a parsed… |
 | `make_semquad` | function | Build the continuous Q_p space on the quadtree leaves. The node coordinates are the geometry map applied to the reference nodes: |
 | `make_semstokes` | function | Velocity Q_p and pressure Q_{p-1} spaces on the same tree and geometry. |
@@ -121,7 +126,7 @@ Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` ent
 | `wall_graded_tree` | function | Uniform tree at `base`, then geometric wall refinement: a leaf at distance `d` from the nearest wall is refined while its level is below `min(wall_level, base +`… |
 | `with_solver_context` | function | Execute `f()` with `ctx` bound as the active `SolverContext` for the current task (restoring any outer context on return or exception). |
 
-## Tier 2: Geometry and physics (`:geometry_physics`, 177 exports)
+## Tier 2: Geometry and physics (`:geometry_physics`, 178 exports)
 
 Stable in 0.2.x; geometry dispatch interface and physical constitutive closures.
 
@@ -223,6 +228,7 @@ Stable in 0.2.x; geometry dispatch interface and physical constitutive closures.
 | `material_mix_H` | function | Evaluate the averaged radiogenic internal heating rate `H` across `model`. |
 | `material_mix_eta` | function | Evaluate the averaged visco-plastic viscosity across all lithologies in `model` for volume fractions `weights`. |
 | `material_mix_k` | function | Evaluate the averaged thermal conductivity `k` across `model` for volume fractions `weights`. |
+| `material_mix_thermo` | function | Evaluate volume-/mass-averaged SI thermodynamic properties across all lithology `ThermoTable`s in `model` at temperature `T_K` [K] and pressure `P_Pa` [Pa] for volume fractions… |
 | `material_plastic_strain_rate` | function | Return the plastic strain rate (`edot` when on the yield surface, `0.0` otherwise) for a single `MaterialSpec`. |
 | `material_weights` | function | Allocating variant of `material_weights!` returning a fresh vector of normalised lithology volume fractions of length `nmat`. |
 | `material_weights!` | function | Compute normalised non-negative lithology volume fractions from compositional values `C_vals` (length `nC`) for `nmat` materials (`nmat == nC + 1` with background `materials[1]`,… |
@@ -305,7 +311,7 @@ Stable in 0.2.x; geometry dispatch interface and physical constitutive closures.
 | `weak_zone_factor` | function | Multiplier on the viscosity for a straight weak zone between the points `a` and `b`, the cheap stand-in for a plate boundary: material within `halfwidth` of the segment keeps… |
 | `yield_active` | function | True when any Drucker-Prager parameter is set (all defaults are inert). |
 
-## Tier 3: Advanced (`:advanced`, 66 exports)
+## Tier 3: Advanced (`:advanced`, 71 exports)
 
 Supported for library extensions and verification; lower-level assembly, KOp, AMR and cache helpers.
 
@@ -360,10 +366,13 @@ Supported for library extensions and verification; lower-level assembly, KOp, AM
 | `semquad_apply_Ktan_red!` | function | Apply the constrained reduced Newton velocity tangent operator `out .= Cu' * (K(etav) + scale * K_geo) * (Cu * v)` completely matrix-free. |
 | `semquad_choose_linear` | function | Production path selector behind `linear=:auto` (S6). `saddle_dofs` is the total number of velocity + pressure unknowns (`2*Nu + Np`, the convention of the measured table in the… |
 | `semquad_combined_jump` | function | The theta and velocity jump indicators combined so that neither field can dominate the other by its raw magnitude. |
+| `semquad_composite_indicator` | function | Scale-invariant mass-normalised composite AMR error indicator combining any weighted subset of: |
+| `semquad_composition_indicator` | function | Per-leaf AMR error indicator tracking sharp compositional interfaces across either Eulerian `DGField`s (`dg_fields`: interior face value jumps `(h/2) int_F [C]^2 ds` plus cell… |
 | `semquad_constraints` | function | Hanging-node constraints of the space `sq` on tree `qt`. The box body is the historical one; a mapped geometry uses the logical method below. |
 | `semquad_eta_contrast` | function | Viscosity contrast `max(eta)/min(eta)` of the actual eta field the solve uses, sampled on a fixed `(npoints+1)^2` grid (default 32 intervals -> 33x33 = 1 089 points) mapped onto… |
 | `semquad_eta_field` | function | Viscosity sampled once at every leaf/quadrature point of `op`. |
 | `semquad_ev_field` | function | Elementwise entropy-viscosity field (one value per leaf, in `sq.leaves` order) exactly as the steady operator of the energy step computes it: `theta_prev = theta` and `dt_ratio =`… |
+| `semquad_free_surface_indicator` | function | Per-leaf AMR error indicator prioritising elements near active free surfaces (`top` and/or `bot`), weighted by local topographic slope and curvature `1 + (h')^2 + \|h''\|` on… |
 | `semquad_geometry_cache_stats` | function | Diagnostics for the gates/docs: the number of live entries, how many of them have the leaf-metric / curvature / face tables built, and the total cached leaf records. |
 | `semquad_gradient_jump` | function | Per-leaf indicator `(h/2) * int_face [du.n]^2 ds` summed over interior faces, plus `(h/2) * int_boundary (du.n)^2 ds` on the domain boundary. |
 | `semquad_kgeo_data` | function | Precompute the matrix-free strain-rate tangent data `SemQuadKGeoData` from the base velocity `u` (length `2 * op.N`) and strain-rate derivative closure `geo_coef(x, y, edot)`. |
@@ -371,6 +380,8 @@ Supported for library extensions and verification; lower-level assembly, KOp, AM
 | `semquad_mass` | function | Global SEM mass matrix on `sq`, assembled with a `p+2` quadrature rule. |
 | `semquad_mg_level_cache_bytes` | function | Approximate bytes held by the per-level cache (`Base.summarysize` of the cached level objects, including their trees, spaces, `Cu` and transfers). |
 | `semquad_mg_level_cache_stats` | function | Snapshot of the per-level cache for the docs/probes: cumulative `builds`, `hits`, `misses` and `prolongations`, the level indices rebuilt/reused in the last build, the number of… |
+| `semquad_phase_indicator` | function | Per-leaf AMR error indicator tracking phase-transition fronts by integrating the dimensionless phase-gradient density `sum_i (width_i * dGamma_i/dz)^2 = sum_i 0.25 * sech^4(dev_i`… |
+| `semquad_plastic_indicator` | function | Per-leaf AMR error indicator tracking plastic shear-band localization and active yielding. Combines: |
 | `semquad_step_newton` | function | Damped Newton-Krylov solve of the nonlinear system of one time step of the quadtree driver (not a steady-state solve): the root of `(r_S, r_C, r_E)` above, i.e. exactly the fixed… |
 | `semquad_stokes_B` | function | Quadrature-assembled divergence matrix on the quadtree, |
 | `semquad_stokes_Pcm` | function | Pressure-velocity block of the TALA/ALA compressibility term. In ASPECT the pressure dependence enters the *density* (code.cc:93-94), |

@@ -51,6 +51,8 @@ function solve_semquad_energy(sq::SemQuad, qt::Quadtree, pr::Params,
                               k_fun::Union{Nothing,Function}=pr.k_fun,
                               H_fun::Union{Nothing,Function}=pr.H_fun,
                               uz_mesh::Union{Nothing,Vector{Float64}}=nothing,
+                              rho_cp_fun::Union{Nothing,Function}=nothing,
+                              alpha_rho_fun::Union{Nothing,Function}=nothing,
                               return_parts::Bool=false)
     rho_ref = (pr.rho_ref_weight && pr.refstate !== nothing) ?
               (y -> semquad_rho(pr.refstate, y) * pr.refstate.cp) : nothing
@@ -90,7 +92,9 @@ function solve_semquad_energy(sq::SemQuad, qt::Quadtree, pr::Params,
                                          dt=dt_prev, ev_out=ev_out_used,
                                          heating_scale=heating_scale,
                                          k_fun=k_fun, H_fun=H_fun,
-                                         uz_mesh=uz_mesh)
+                                         uz_mesh=uz_mesh,
+                                         rho_cp_fun=rho_cp_fun,
+                                         alpha_rho_fun=alpha_rho_fun)
     fixed = Dict{Int,Float64}()
     side_fixed = pr.side_thermal === :fixed
     side_fixed && flux_side !== nothing &&

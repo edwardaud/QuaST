@@ -100,6 +100,102 @@ function _eval_mm_weights(sq::SemQuad,
     return material_weights!(w, cvals, nmat)
 end
 
+# Stage W1: top-level helpers for 2-D multi-lithology ThermoTable driving and
+# initial_refine composite AMR (kept top-level to avoid nested closure / Box
+# compile-time blowup inside `_run_semquad_simulation`, V3-BUG-017).
+function _make_mm_thermo_buoy(mm_loc::MaterialModel, sq_loc::SemQuad,
+                              cf_loc::Union{Nothing,Vector{Vector{Float64}}},
+                              nm_loc::Int, pr_loc::Params,
+                              cur_g::AbstractGeometry,
+                              th_vec::Vector{Float64},
+                              lvs::Set{NTuple{3,Int}})
+    sc = mm_loc.scale::MantleScales
+    rmul = pr_loc.rho_multiplier
+    is_box = cur_g isa CartesianBox
+    c_buoy = -pr_loc.Ra / (sc.rho0 * sc.alpha * sc.dT)
+    c_dth = -pr_loc.Ra / (sc.rho0 * sc.alpha)
+    buoy_fn = (x, y) -> begin
+        h = is_box ? y : height(cur_g, x, y)
+        T_nd = (is_box ? semquad_base_T(pr_loc, h) :
+                semquad_base_T(pr_loc, cur_g, x, y)) +
+               _semquad_eval_at(sq_loc, th_vec, x, y, lvs)
+        Tk, Pp = _mm_thermo_TP(pr_loc, mm_loc, T_nd, h)
+        w = _eval_mm_weights(sq_loc, cf_loc, x, y, lvs, nm_loc)
+        mix = material_mix_thermo(mm_loc, w, Tk, Pp)
+        rho_ref_si = _mm_thermo_ref_rho(pr_loc, is_box ? nothing : cur_g,
+                                        mm_loc, x, y, h, Pp)
+        val = c_buoy * (mix.rho - rho_ref_si)
+        rmul === nothing ? val : val * rmul(x, y)
+    end
+    dbuoy_fn = (x, y) -> begin
+        h = is_box ? y : height(cur_g, x, y)
+        T_nd = (is_box ? semquad_base_T(pr_loc, h) :
+                semquad_base_T(pr_loc, cur_g, x, y)) +
+               _semquad_eval_at(sq_loc, th_vec, x, y, lvs)
+        Tk, Pp = _mm_thermo_TP(pr_loc, mm_loc, T_nd, h)
+        w = _eval_mm_weights(sq_loc, cf_loc, x, y, lvs, nm_loc)
+        mix = material_mix_thermo(mm_loc, w, Tk, Pp)
+        val = c_dth * mix.drho_dT
+        rmul === nothing ? val : val * rmul(x, y)
+    end
+    return buoy_fn, dbuoy_fn
+end
+
+function _make_mm_thermo_energy(mm_loc::MaterialModel, sq_loc::SemQuad,
+                                cf_loc::Union{Nothing,Vector{Vector{Float64}}},
+                                nm_loc::Int, pr_loc::Params,
+                                cur_g::AbstractGeometry,
+                                lvs::Set{NTuple{3,Int}})
+    sc = mm_loc.scale::MantleScales
+    is_box = cur_g isa CartesianBox
+    inv_rcp0 = 1.0 / (sc.rho0 * sc.cp)
+    inv_ra0 = 1.0 / (sc.rho0 * sc.alpha)
+    rcp_fn = (x, y, Tq) -> begin
+        h = is_box ? y : height(cur_g, x, y)
+        Tk, Pp = _mm_thermo_TP(pr_loc, mm_loc, Tq, h)
+        w = _eval_mm_weights(sq_loc, cf_loc, x, y, lvs, nm_loc)
+        material_mix_thermo(mm_loc, w, Tk, Pp).rho_cp * inv_rcp0
+    end
+    ar_fn = (x, y, Tq) -> begin
+        h = is_box ? y : height(cur_g, x, y)
+        Tk, Pp = _mm_thermo_TP(pr_loc, mm_loc, Tq, h)
+        w = _eval_mm_weights(sq_loc, cf_loc, x, y, lvs, nm_loc)
+        mix = material_mix_thermo(mm_loc, w, Tk, Pp)
+        (mix.rho * mix.alpha) * inv_ra0
+    end
+    return rcp_fn, ar_fn
+end
+
+function _initial_refine_composite_eta(sq::SemQuad, qt::Quadtree, pr::Params,
+                                       theta::Vector{Float64},
+                                       amr_weights::Union{Nothing,NamedTuple},
+                                       tracers, tracer_projection::Symbol,
+                                       tracer_clamp, dg_fields, pass::Int,
+                                       phases::Vector{PhaseTransition},
+                                       material_model, fs_top::Bool, fs_bot::Bool)
+    ux0 = zeros(Float64, sq.N)
+    comp_ir = nothing
+    if tracers !== nothing
+        sw_ir = copy(tracers)
+        relocate_tracers!(sw_ir, sq)
+        comp_ir = [project_tracers_to_semquad(sw_ir, sq, qt; field=m,
+                                              method=tracer_projection,
+                                              clamp_bounds=tracer_clamp)
+                   for m in 1:size(sw_ir.C, 1)]
+    elseif dg_fields !== nothing && pass == 1
+        dg_ir = dg_fields isa DGField ? DGField[dg_fields] : dg_fields
+        if all(f -> length(f.leaves) == length(sq.leaves), dg_ir)
+            comp_ir = [dg_to_semquad(f, sq, qt; clamp_bounds=f.bounds) for f in dg_ir]
+        end
+    end
+    return semquad_composite_indicator(
+        sq, qt;
+        weights=(amr_weights === nothing ? (theta=1.0, velocity=1.0) : amr_weights),
+        theta=theta, ux=ux0, uz=ux0, comp=comp_ir,
+        pr=pr, phases=phases, material_model=material_model,
+        fs_top=fs_top, fs_bot=fs_bot)
+end
+
 # The implementation body (everything from here to the end of the function was
 # the body of `run_semquad_simulation` before stage 0.5b1; the only change is
 # that `geom` is now a positional, concretely typed argument).
@@ -120,9 +216,11 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                 # `amr_cycle_balanced!`.  Default false keeps
                                 # every historical trajectory bit-for-bit.
                                 amr_cap_aware::Bool=false,
-                                # :theta (default, historical), :velocity, or
-                                # :both (normalised sum); see src/amr/indicator.jl
+                                # :theta (default, historical), :velocity,
+                                # :both (normalised sum), or :composite
+                                # (weighted multi-physics, Stage W1); see src/amr/indicator.jl
                                 amr_indicator::Symbol=:theta,
+                                amr_weights::Union{Nothing,NamedTuple}=nothing,
                                 transfer_mode::Symbol=:nodal,
                                 initial_refine::Int=0,
                                 theta_ic::Union{Nothing,Function}=nothing,
@@ -299,7 +397,22 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                 # another geometry is refused.
                                 verbose::Bool=false) where {G<:AbstractGeometry}
     has_mm = material_model !== nothing
+    has_mm_table = has_mm && _model_has_table(material_model)
     fs_active = geom isa FreeSurfaceBox
+    if has_mm_table
+        isempty(phases) ||
+            throw(ArgumentError("MaterialModel with ThermoTable(s) cannot be combined " *
+                                "with explicit PhaseTransition entries: phase density " *
+                                "jumps are already tabulated in the ThermoTable(s)."))
+        !semquad_latent_active(pr, phases) ||
+            throw(ArgumentError("MaterialModel with ThermoTable(s) cannot be combined " *
+                                "with explicit phase latent heat (pr.latent_L): use " *
+                                "MaterialModel(...; table_latent=true) instead."))
+        !_model_has_B(material_model) ||
+            throw(ArgumentError("MaterialModel with ThermoTable(s) cannot be combined " *
+                                "with nonzero MaterialSpec.B: compositional density " *
+                                "contrasts are computed directly from the per-lithology ThermoTable(s)."))
+    end
     if !has_mm && !fs_active
         pr.eta_law in (:expT, :expTz, :arrhenius, :tosi, :composite) ||
             throw(ArgumentError("run_semquad_simulation requires eta_law=:expT, " *
@@ -569,8 +682,9 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
     max_level >= 1 || throw(ArgumentError("max_level must be >= 1"))
     wall_min_level >= 0 || throw(ArgumentError("wall_min_level must be >= 0"))
     0.0 < wall_strip < 0.5 || throw(ArgumentError("wall_strip must be in (0, 0.5)"))
-    amr_indicator in (:theta, :velocity, :both) ||
-        throw(ArgumentError("amr_indicator must be :theta, :velocity or :both"))
+    amr_indicator in (:theta, :velocity, :both, :composite) ||
+        throw(ArgumentError("amr_indicator must be :theta, :velocity, :both or :composite"))
+    amr_weights !== nothing && _validate_amr_weights(amr_weights)
     symmetry in (:none, :x) ||
         throw(ArgumentError("symmetry must be :none or :x"))
     amr_hysteresis >= 0 ||
@@ -651,6 +765,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                              amr_coarsen_gate=amr_coarsen_gate,
                              amr_cap_aware=amr_cap_aware,
                              amr_indicator=amr_indicator,
+                             amr_weights=amr_weights,
                              hotspot_weight=hotspot_weight,
                              hotspot_frac=hotspot_frac,
                              hotspot_min_level=hotspot_min_level,
@@ -789,6 +904,11 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         # missing refinement; `run.jl`'s time loop passes the real velocity.
         if amr_indicator === :theta
             eta = semquad_gradient_jump(sq, qt, theta)
+        elseif amr_indicator === :composite
+            eta = _initial_refine_composite_eta(
+                sq, qt, pr, theta, amr_weights, tracers, tracer_projection,
+                tracer_clamp, dg_fields, pass, phases, material_model,
+                fs_active && fs_top, fs_active && fs_bot)
         else
             ux0 = zeros(Float64, sq.N)
             eta = amr_indicator === :velocity ?
@@ -1194,6 +1314,11 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                     "with $nc_s compositional fields " *
                                     "(expected $mm_nmat or $(mm_nmat - 1))"))
         end
+        if has_mm_table && comp_buoy_active
+            throw(ArgumentError("MaterialModel with ThermoTable(s) cannot be combined " *
+                                "with nonzero comp_B / comp_B_fields: compositional density " *
+                                "contrasts are computed directly from the per-lithology ThermoTable(s)."))
+        end
     end
     if tracer_history_weak
         swarm !== nothing ||
@@ -1559,8 +1684,16 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                 s
             end
         end
-        fx, fz = _semquad_buoyancy_load(pr_loc, cur_geom, Tfun, phases;
-                                        comp_buoy=comp_buoy_fn)
+        if has_mm_table
+            buoy_ovr, _ = _make_mm_thermo_buoy(material_model::MaterialModel, sq,
+                                               comp_fields, mm_nmat, pr_loc,
+                                               cur_geom, th, leaves)
+            fx, fz = _semquad_buoyancy_load(pr_loc, cur_geom, Tfun, phases;
+                                            buoy_override=buoy_ovr)
+        else
+            fx, fz = _semquad_buoyancy_load(pr_loc, cur_geom, Tfun, phases;
+                                            comp_buoy=comp_buoy_fn)
+        end
         eff_wall_tn = pr_loc.wall_tn
         K_fs = nothing
         if fs_active
@@ -2068,6 +2201,21 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                 end
                 heat_scale_n = isfinite(pr_step.H_half_life) ?
                     exp(-log(2.0) * (t + dt) / pr_step.H_half_life) : 1.0
+                newton_make_buoy = nothing
+                rcp_n = nothing
+                ar_n = nothing
+                if has_mm_table
+                    cur_g_n = fs_geom_ref === nothing ? geom : fs_geom_ref[]
+                    mm_n = material_model::MaterialModel
+                    sq_n = sq
+                    cf_n = comp_fields
+                    nm_n = mm_nmat
+                    pr_n = pr_step
+                    newton_make_buoy = th_v -> _make_mm_thermo_buoy(
+                        mm_n, sq_n, cf_n, nm_n, pr_n, cur_g_n, th_v, lvs_n)
+                    rcp_n, ar_n = _make_mm_thermo_energy(
+                        mm_n, sq_n, cf_n, nm_n, pr_n, cur_g_n, lvs_n)
+                end
                 nrs = semquad_step_newton(ss, qt, pr_step, theta_prev, theta_iter,
                                           ux, uz, pv, newton_make_eta;
                                           dt=dt, dt_prev=dt_prev,
@@ -2084,6 +2232,9 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                           latent_scheme=latent_scheme,
                                           elastic_stress=ve_elastic,
                                           comp_buoy=newton_comp_buoy,
+                                          make_buoy=newton_make_buoy,
+                                          rho_cp_fun=rcp_n,
+                                          alpha_rho_fun=ar_n,
                                           chi=chi_iter, chi_n=chi,
                                           chi_nm1=chi_prev,
                                           mass_form=mass_form,
@@ -2172,6 +2323,14 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                                     scheme=fs_scheme)
                 uz_mesh_step = ale_mesh_velocity_z(g_old_fs, fs_geom_step, sq, dt)
             end
+            rcp_e = nothing
+            ar_e = nothing
+            if has_mm_table
+                cur_g_e = fs_geom_ref === nothing ? geom : fs_geom_ref[]
+                rcp_e, ar_e = _make_mm_thermo_energy(material_model::MaterialModel,
+                                                     sq, comp_fields, mm_nmat,
+                                                     pr_step, cur_g_e, Set(sq.leaves))
+            end
             theta_new = solve_semquad_energy(sq, qt, pr_step, theta_old, theta_prev,
                                              ux, uz, dt, dt_prev, step == 0;
                                              advection=advection,
@@ -2183,7 +2342,9 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                              phases=phases,
                                              latent_theta=lat_theta_used,
                                              heating_scale=heat_scale,
-                                             uz_mesh=uz_mesh_step)
+                                             uz_mesh=uz_mesh_step,
+                                             rho_cp_fun=rcp_e,
+                                             alpha_rho_fun=ar_e)
             tprof !== nothing && (tprof[3] += (time_ns() - tp) / 1.0e9)
             change = norm(theta_new - theta_iter) / max(norm(theta_new), 1.0e-30)
             # `pic_reject` can undo this sweep; the chi iterate of the state the
@@ -2512,6 +2673,12 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                              amr_cap_aware=amr_cap_aware,
                              amr_cooldown=cooldown_state,
                              amr_indicator=amr_indicator, ux=ux, uz=uz,
+                             amr_weights=amr_weights,
+                             comp_fields=comp_fields, dg_fields=dg_vec,
+                             pr=pr_step, pv=pv, phases=phases,
+                             material_model=material_model,
+                             fs_top=(fs_active && fs_top),
+                             fs_bot=(fs_active && fs_bot),
                              chi=chi, chi_prev=chi_prev, chi_iter=chi_iter,
                              txx=txx, tyy=tyy, txy=txy,
                              weak=weak, stress=(stress && !tracer_history_stress),

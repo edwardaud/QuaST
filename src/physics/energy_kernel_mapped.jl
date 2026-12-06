@@ -61,9 +61,13 @@ function _semquad_assemble_energy_block_mapped!(buf::SemQuadEnergyBuf,
     k_fun = cfg.k_fun
     H_fun = cfg.H_fun
     uz_mesh = cfg.uz_mesh
+    rho_cp_fun = cfg.rho_cp_fun
+    alpha_rho_fun = cfg.alpha_rho_fun
     var_k = k_fun !== nothing
     var_H = H_fun !== nothing
     has_ale = uz_mesh !== nothing
+    has_rcp_fun = rho_cp_fun !== nothing
+    has_ar_fun = alpha_rho_fun !== nothing
     # On `FreeSurfaceBox`, the top/bottom walls are piecewise C^2 cubic splines
     # whose second derivatives have kinks at spline knots; integrating the weak
     # form `-int k grad(phi) . grad(Tbar)` instead of strong `lap(Tbar)` eliminates
@@ -116,9 +120,9 @@ function _semquad_assemble_energy_block_mapped!(buf::SemQuadEnergyBuf,
             rho = (rho_ref === nothing ? 1.0 : rho_ref(h))::Float64
             Tq = 0.0
             if rho_heating || rho_cp || (heating_adiabatic && pr.Di > 0.0) ||
-               latent_active || k_takes_T
+               latent_active || k_takes_T || has_rcp_fun || has_ar_fun
                 theta === nothing &&
-                    throw(ArgumentError("theta is required when latent heat or T-dependent k_fun is on"))
+                    throw(ArgumentError("theta is required when latent heat, T-dependent k_fun, or 2-D ThermoTable is on"))
                 thq = 0.0
                 # `theta` is a Union field of the config; the assertion keeps the
                 # accumulation monomorphic (the box body's algebra does the same
@@ -131,7 +135,14 @@ function _semquad_assemble_energy_block_mapped!(buf::SemQuadEnergyBuf,
                 # quadratic evaluated at `h`; on the box/validation geometries
                 # the dispatch returns exactly the historical `Tbar(h,H)`.
                 Tq = semquad_base_T(pr, g, x, y) + thq
-                (rho_heating || rho_cp) && (rho = max(1.0 - Tq, 1.0e-6))
+                if has_rcp_fun
+                    rcp_v = (rho_cp_fun::Function)(x, y, Tq)::Float64
+                    rcp_v > 0.0 ||
+                        throw(ArgumentError("rho_cp_fun returned non-positive heat capacity $rcp_v at ($x, $y)"))
+                    rho = rcp_v
+                elseif rho_heating || rho_cp
+                    rho = max(1.0 - Tq, 1.0e-6)
+                end
             end
             # `u.grad h`: the mapped generalisation of `u_z` in every
             # directional term (GEOM_DESIGN §2.7/§6.4).  On a moving ALE mesh,
@@ -203,9 +214,14 @@ function _semquad_assemble_energy_block_mapped!(buf::SemQuadEnergyBuf,
                 end
                 if heating_adiabatic
                     Tfull = theta === nothing ? semquad_base_T(pr, g, x, y) : Tq
-                    rho_ad = (pr.refstate === nothing ? 1.0 :
-                              semquad_rho(pr.refstate, h))::Float64
-                    src -= pr.Di * rho_ad * Tfull * ugh
+                    if has_ar_fun
+                        ar_ad = (alpha_rho_fun::Function)(x, y, Tfull)::Float64
+                        src -= pr.Di * ar_ad * Tfull * ugh
+                    else
+                        rho_ad = (pr.refstate === nothing ? 1.0 :
+                                  semquad_rho(pr.refstate, h))::Float64
+                        src -= pr.Di * rho_ad * Tfull * ugh
+                    end
                 end
             end
             k_q = if var_k
