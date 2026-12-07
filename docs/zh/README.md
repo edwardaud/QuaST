@@ -1,20 +1,38 @@
-<p align="right"><a href="../en/README.md">English</a> · <a href="README.md">中文</a></p>
+<p align="right"><a href="../en/README.md">English</a> · <a href="../zh/README.md">中文</a></p>
 
-# 中文文档
+# QuaST 中文文档导航
 
-五篇中文用户文档。每篇都有顶层章节相同、事实一致的英文对应页；子节细节可因语言而异；中文页按中文读者
-的阅读习惯撰写，不是逐字翻译。
+本套文档严格按**用户意图**与 **Diátaxis 四分法**组织：基础高频流程前置，进阶专题按研究方向拆分为独立操作分册，概念原理解析与参数查阅彼此独立，方便按需直达。
 
-| 页面 | 回答的问题 |
-|---|---|
-| [快速开始](quickstart.md) | 如何安装 QuaST、运行 smoke、读取输出，以及如何停止和续跑？ |
-| [用户指南](guide.md) | 方程、离散、自适应策略、线性求解器和边界条件是什么；每个参数、输出和重启规则是什么意思？ |
-| [算例](examples.md) | 仓库包含哪些算例，每个用什么命令运行，应该看到什么输出？ |
-| [验证](validation.md) | 相对公开基准和跨代码参考验证了什么，证据边界在哪里？ |
-| [常见问题](faq.md) | 第一次运行之后，如何做某个具体修改？ |
+---
 
-完整文档地图（含架构、验证记录和贡献页面）见
-[../README.md](../README.md)。代码布局见
-[../architecture.md](../architecture.md)。
+## 从零上手（入门教程）
 
-**下一步：**[快速开始](quickstart.md) · [English documentation](../en/README.md)
+- [快速上手教程](quickstart.md) — 安装 QuaST，跑通内置真实算例冒烟测试，编写第一段 Julia 模拟脚本并导出 ParaView `.vtu` 文件。
+
+---
+
+## 解决具体任务（操作指南分册）
+
+日常使用先读**核心工作流**，再按课题方向翻阅对应专题分册：
+
+1. **核心工作流（日常高频场景）：** [核心工作流操作指南](howto-essentials.md) — 极坐标圆环建模、逐壁面 `:open`/`:rigid` 与 `:robin`/`:flux` 热边界、组合 AMR、HDF5 检查点续算、TOML 参数卡、并发 `SolverContext` 扫描、ParaView 导出及常见故障排查。
+2. **专题分册一——岩石圈、组分与高级流变：** [岩石圈、化学组分与高级流变指南](howto-lithosphere-composition.md) — PIC 示踪粒子 / DG-SEM / CG-EV 三类组分输运、多岩性 `MaterialModel` + 二维 `ThermoTable` + `MantleScales` SI 换算、Peierls 蠕变、严格 VEP 返回映射与晶粒尺寸演化损伤。
+3. **专题分册二——自由表面、球壳与行星物理：** [自由表面、轴对称球壳与行星物理指南](howto-freesurface-planetary.md) — `FreeSurfaceBox` + 隐式 FSSA + 地表过程与水/冰载荷、`FreeSurfaceAnnulus` + 调和网格光滑、`AxisymmetricShell` + 不连续压力 `SemDGP`、Katz (2003) 熔融 + 一维地核冷却、两相 Darcy–Stokes 压实求解。
+4. **专题分册三——求解器调优、伴随反演与地球物理诊断：** [求解器加速、伴随反演、地球物理诊断与基准对比指南](howto-solvers-adjoints-benchmarks.md) — 无矩阵 Newton–Krylov + GMG、离散稳态/瞬态伴随与灵敏度梯度、动力地形/重力/大地水准面/板块性/地震波速诊断，以及 ASPECT 与外部文献基准比对。
+
+---
+
+## 精确查阅（参考手册）
+
+- [控制方程与物理公式参考](reference-equations.md) — 完整偏微分方程、正负号约定、流变/熔融/两相/地核冷却/ALE 公式、诊断与伴随方程定义。
+- [配置参数、文件格式与输出参考](reference-config.md) — 全部 `Params` 字段、`run_semquad_simulation` 关键字、参数拒绝清单、返回结构、`history.csv`、帧文件、HDF5 v2、TOML v1 及 `CASE_*` 环境变量。
+- [内置示例与基准脚本参考](examples.md) — `examples/` 下全部脚本的命令、模式、耗时与核对指标。
+- [Julia API 参考](../api.md) — 自动生成的公开导出符号与文档字符串索引（英文）。
+
+---
+
+## 理解原理与证据（原理阐释）
+
+- [数值架构与求解器取舍说明](explanation-architecture-solvers.md) — 连续与不连续压力对比、平衡 AMR 与防冻结机制、直接法 vs 无矩阵多重网格与 `:auto` 规则、Picard vs Newton–MG、`eta_ref` 与黏弹反差坍缩，以及三类努塞尔数的差异。
+- [验证证据与适用范围](validation.md) — Blankenbach、Tosi、二维圆环、King (2010)、Davies 2.3 与 van Keken (1997) 基准表、GCI 不确定度、ASPECT 对比分析、黏弹校验与明确能力边界。

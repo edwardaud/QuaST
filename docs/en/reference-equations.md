@@ -1,0 +1,256 @@
+<p align="right"><a href="../en/reference-equations.md">English</a> · <a href="../zh/reference-equations.md">中文</a></p>
+
+# Governing equations reference
+
+- **Type:** Reference
+- **Audience:** Researchers verifying the exact PDEs, sign conventions, constitutive laws, and diagnostic definitions implemented in QuaST 0.2.0.
+- **Prerequisites:** Familiarity with continuum mechanics and mantle convection nondimensionalization.
+- **Outcome:** Authoritative mathematical specification of every equation solved or diagnosed by `QuaST`.
+
+---
+
+## Nondimensionalization and notation
+
+QuaST solves in nondimensional units anchored to layer depth $d$, imposed temperature drop $\Delta T$, thermal diffusivity $\kappa$, and reference viscosity $\eta\_{\mathrm{ref}}$. Convert to and from SI units with `MantleScales` and `params_from_si`.
+
+| Quantity | Scale | Julia symbol / field |
+|---|---|---|
+| Length | $d$ (box height or annulus gap $R\_1 - R\_0$) | `x`, `y`, `h = height(g, x, y)` |
+| Temperature | $\Delta T$ | `T = Tbar + theta`, `theta` |
+| Time | $d^2 / \kappa$ | `t`, `dt` |
+| Velocity | $\kappa / d$ | `ux`, `uz` |
+| Strain rate | $\kappa / d^2$ | $\boldsymbol\varepsilon(\mathbf u) = (\nabla\mathbf u + \nabla\mathbf u^{\mathsf T})/2$, $\dot\varepsilon\_{\mathrm{II}} = \sqrt{\frac{1}{2}\boldsymbol\varepsilon:\boldsymbol\varepsilon}$ |
+| Viscosity | $\eta\_{\mathrm{ref}}$ | `eta / eta_ref` |
+| Dynamic pressure / stress | $\eta\_{\mathrm{ref}} \kappa / d^2$ | `pv`, `txx`, `tyy`, `txy` |
+| Rayleigh number | $\mathrm{Ra} = \rho\_0 g \alpha\_0 \Delta T d^3 / (\kappa \eta\_{\mathrm{ref}})$ | `Params.Ra` |
+| Dissipation number | $\mathrm{Di} = \alpha\_0 g d / c\_p$ | `Params.Di` |
+
+---
+
+## Momentum and continuity (Stokes)
+
+The flow is quasi-static (infinite Prandtl number). On `CartesianBox` and mapped 2-D geometries (`PolarAnnulus`, `FreeSurfaceBox`, `FreeSurfaceAnnulus`), the momentum and mass equations are:
+
+$$
+-\nabla\cdot\left(2\eta_{\mathrm{eff}}\,\boldsymbol\varepsilon'(\mathbf u)\right) + \nabla p = \mathbf f + \nabla\cdot(a\,\boldsymbol\tau^{n})
+$$
+
+$$
+\nabla\cdot(\bar\rho\,\mathbf u) = 0
+$$
+
+- **Deviatoric projection (`Params.deviatoric`):** `false` (default, Boussinesq) uses $\boldsymbol\varepsilon' = \boldsymbol\varepsilon$; `true` (compressible anelastic) uses the 3-D deviatoric projection $\boldsymbol\varepsilon' = \boldsymbol\varepsilon - \frac{1}{3}(\nabla\cdot\mathbf u)\mathbf I$.
+- **Mass conservation (`mass_form`):** `:boussinesq` (default when `refstate === nothing`, or TALA) sets $\bar\rho = 1$; `:anelastic` (ALA with `refstate`) assembles the full Galerkin form $\int q\,(\bar\rho\,\nabla\cdot\mathbf u + \mathbf u\cdot\nabla\bar\rho)\,\mathrm dV = 0$ (multiplied by `rho_multiplier` when present).
+- **Anelastic pressure compressibility (`Params.compress_p = true`):** adds $-\bar\rho\,\mathrm{Di}\,\gamma\,p\,\nabla h$ to the upward body force with $\gamma = \texttt{compress\_gamma}$.
+- **Axisymmetric spherical shell (`AxisymmetricShell`):** uses exact cylindrical coordinates $(r\_c, z\_c)$ with volume weight $2\pi r\_c\,\mathrm dA$, hoop strain $\varepsilon\_{\phi\phi} = u\_r / r\_c$, and divergence $\nabla\cdot\mathbf u = \partial u\_r/\partial r\_c + u\_r/r\_c + \partial u\_z/\partial z\_c$.
+
+### Body force
+
+The upward direction is $\nabla h$ ($\hat{\mathbf e}\_y$ on the box, $\hat{\mathbf e}\_r$ on the annulus and axisymmetric shell):
+
+$$
+\mathbf f = \mathrm{Ra}\,\Bigl[\bar\rho\bar\alpha\,\theta - \sum_i B_i\bigl(\Gamma_i(h, T) - \Gamma_i(h, \bar T)\bigr) - \sum_k B_k\,C_k\Bigr]\,\nabla h
+$$
+
+- When `MaterialModel` carries 2-D `ThermoTable` data, the buoyancy scalar is replaced at every quadrature point by the tabulated density contrast $-\mathrm{Ra}\,(\rho(T, P, \mathbf w) - \bar\rho(h)) / (\rho\_0\alpha\_0\Delta T)$.
+- `Params.rho_multiplier` scales thermal buoyancy and anelastic mass density; it does not rescale phase-transition anomalies.
+
+---
+
+## Conductive base state and energy equation
+
+The energy equation advances the perturbation $\theta = T - \bar T$ with variable-step BDF2 (backward Euler on step 0). With step ratio $w = \Delta t / \Delta t\_{\mathrm{prev}}$:
+
+$$
+a = \frac{2w + 1}{1 + w}, \qquad b = 1 + w, \qquad c = \frac{w^2}{1 + w}
+$$
+
+$$
+\bar\rho c_p^{\mathrm{eff}}\left(\frac{a\theta^{n+1} - b\theta^n + c\theta^{n-1}}{\Delta t} + (\mathbf u - \mathbf u_{\mathrm{mesh}})\cdot\nabla\theta^{n+1}\right) - \nabla\cdot\bigl((k + \nu_{\mathrm{ev}})\nabla\theta^{n+1}\bigr) = -\bar\rho c_p^{\mathrm{eff}}\,(\mathbf u - \mathbf u_{\mathrm{mesh}})\cdot\nabla\bar T + \mathcal S
+$$
+
+- **ALE mesh velocity ($\mathbf u\_{\mathrm{mesh}}$):** zero on static geometries; set by `ale_mesh_velocity` on `FreeSurfaceBox` and `FreeSurfaceAnnulus`.
+- **Optional energy terms ($\mathcal S$):**
+  - Radiogenic decay (`H_half_life`): scales volumetric heating by $2^{-(t+\Delta t)/t\_{1/2}}$ while keeping $\bar T$ fixed at initial $H$.
+  - Density-weighted heating (`rho_heating`): adds $-T\,H$.
+  - Adiabatic heating (`Di > 0`, `heating_adiabatic`): adds $-\mathrm{Di}\,\bar\rho\bar\alpha\,T\,u\_h$.
+  - Viscous dissipation (`Di > 0`, `heating_dissipation`): adds $(\mathrm{Di}/\mathrm{Ra})\,2\eta\,\boldsymbol\varepsilon':\boldsymbol\varepsilon'$.
+  - Latent heat (`phases`, `latent_mode`): multiplies advection/time-derivative by apparent capacity $1 + \sum\_i \lambda\_i\,\partial\Gamma\_i/\partial T$ and adds $-\sum\_i \lambda\_i\,(\partial\Gamma\_i/\partial h)\,u\_h$.
+  - Entropy viscosity ($\nu\_{\mathrm{ev}}$): elementwise $\nu\_e = \min(c\_{\mathrm{ev}} h\_e^2 R\_e / \sigma,\ c\_{\max}|\mathbf u| h\_e)$ with $h\_e = \sqrt{2}\,h$ (zero on Dirichlet wall rows).
+
+### Conductive base profiles
+
+| Geometry | Base temperature $\bar T$ | Critical $H$ for wall Nusselt |
+|---|---|---|
+| `CartesianBox` | $\bar T(y) = (1 - y) + \frac{H}{2}\,y(1 - y)$ | none (linear/quadratic profile) |
+| `PolarAnnulus`, `FreeSurfaceAnnulus` ($R\_1 - R\_0 = 1$) | $\bar T(r) = \left(1 - \frac{H(R\_1^2 - R\_0^2)}{4}\right)\frac{\ln(R\_1/r)}{\ln(R\_1/R\_0)} + \frac{H}{4}(R\_1^2 - r^2)$ | $H\_{\mathrm{crit}} = \frac{4}{(R\_1^2 - R\_0^2) - 2 R\_0^2 \ln(R\_1/R\_0)} \approx 2.4127$ (for $1.22 / 2.22$) |
+| `AxisymmetricShell` ($R\_1 - R\_0 = 1$) | Spherical conduction solution of $r^{-2}\frac{\mathrm d}{\mathrm dr}(r^2\bar T') = -H$ with $\bar T(R\_0)=1$, $\bar T(R\_1)=0$ | Inner-wall gradient reverses at high $H$ |
+
+---
+
+## Rheology, plasticity, viscoelasticity, and damage
+
+### Viscous creep laws (`Params.eta_law`)
+
+All laws are clipped to `[eta_min, eta_max]` (or smooth floor `eta_soft > 0`), multiplied by optional `eta_multiplier`, compositional factor $\prod\_k \Delta\eta\_{C,k}^{C\_k}$, and melt factor $\exp(-\alpha\_{\mathrm{melt}}\phi)$, then divided by `eta_ref`.
+
+| `eta_law` | Formula ($z = \text{height}$, $d = 1 - z$) |
+|---|---|
+| `:expT` | $\eta = \exp(-\ln(\Delta\eta\_T)\,T)$ (`deta_T = 1` is isoviscous) |
+| `:expTz` | $\eta = \exp(-b\,T + c\,d)$ (`eta_b = b`, `eta_c = c`) |
+| `:arrhenius` | $\eta = \exp\bigl(E\,[1/(T + T\_0) - 1/(1 + T\_0)]\bigr)$ |
+| `:tosi` | Tosi et al. (2015) viscoplastic law in absolute units via `TosiLaw` |
+| `:composite` | Diffusion + dislocation (+ optional Peierls creep & grain-size factor $(d\_g / d\_0)^m$) |
+
+For `:composite` with $T\_{\mathrm{nd}} = \max(T + T\_0,\ T\_{\mathrm{cut}})$:
+
+$$
+\eta_{\mathrm{diff}}^{-1} = A_d \left(\frac{d_g}{d_0}\right)^{-m} \exp\left(-\frac{E_d + V_d\,d}{T_{\mathrm{nd}}}\right),
+\qquad
+\eta_{\mathrm{disl}}^{-1} = A_s \exp\left(-\frac{E_s + V_s\,d}{n\,T_{\mathrm{nd}}}\right)\dot\varepsilon_{\mathrm{II}}^{(n-1)/n}
+$$
+
+When `peierls_A > 0`, Peierls creep adds a third parallel strain-rate branch (Mei et al. 2010 / Kameyama et al. 1999):
+
+$$
+\dot\varepsilon_P(\tau) = A_P \left(\frac{\tau}{\sigma_P}\right)^{n_P} \exp\left(-\frac{E_P + V_P\,d}{T_{\mathrm{nd}}}\left(1 - \min\bigl(\tau/\sigma_P, 1\bigr)^{p_P}\right)^{q_P}\right)
+$$
+
+Under `comp_rule = :isostress` (default), all active branches share stress $\tau$ and sum strain rates $\dot\varepsilon\_{\mathrm{diff}} + \dot\varepsilon\_{\mathrm{disl}} + \dot\varepsilon\_P = \dot\varepsilon\_{\mathrm{II}}$, solved to `COMP_ISO_TOL = 1e-15`; `:isostrain` takes the harmonic mean at total $\dot\varepsilon\_{\mathrm{II}}$.
+
+### Drucker–Prager yielding and strain weakening
+
+$$
+\tau_y = \min\Bigl(f(\chi)\bigl[(c_0 + c_{\mathrm{grad}}\,d)\cos\phi + (\sin\phi + \mu_{\mathrm{grad}}\,d)\,p\bigr],\ \tau_{\max}\Bigr),
+\qquad
+f(\chi) = 1 - (1 - f_{\mathrm{weak}})\,\chi
+$$
+
+The split viscoplastic viscosity is $\eta\_{\mathrm{pl}} = \tau\_y / (2\max(\dot\varepsilon\_{\mathrm{II}}, \dot\varepsilon\_{\min})) + \eta\_{\mathrm{damper}}$, taking $\min(\eta\_{\mathrm{visc}}, \eta\_{\mathrm{pl}})$. Strain weakening $\chi \in [0, 1]$ evolves via BDF2 advection-source-healing (`weak_mode = :rate | :linear`, `weak_heal_time`).
+
+### Maxwell viscoelasticity and VEP return mapping
+
+With shear modulus $G$ (`shear_modulus` or `G_fun`) and Maxwell time $\tau\_M = \eta / G$:
+
+$$
+\eta_{\mathrm{ve}} = \frac{1}{1/\eta + 1/(G\,\Delta t)},
+\qquad
+a = \frac{\eta}{\eta + G\,\Delta t},
+\qquad
+\boldsymbol\tau^{n+1} = \frac{\mathcal R(\boldsymbol\tau^n) + 2 G\,\Delta t\,\hat{\boldsymbol\varepsilon}^{\,n+1}}{1 + \Delta t / \tau_M}
+$$
+
+- **Objective rotation $\mathcal R(\boldsymbol\tau^n)$:** `maxwell_corotation = :linear` uses linearized Jaumann $1 + \Delta t\,\mathrm{ad}\_{\mathbf W}$ (valid for $2|\mathbf W|\min(\Delta t, \tau\_M) \le 0.1$); `:exact` integrates the exact 2×2 matrix exponential `maxwell_stress_corotate_exact` with zero norm/trace drift.
+- **True VEP return mapping (`maxwell_vep = :return_mapping`):** forms the viscoelastic trial stress $\boldsymbol\tau\_{\mathrm{tr}} = 2\eta\_{\mathrm{ve}}\hat{\boldsymbol\varepsilon} + a\,\mathcal R(\boldsymbol\tau^n)$ and radially projects $|\boldsymbol\tau\_{\mathrm{tr}}|\_{\mathrm{II}} > \tau\_y$ onto $\tau\_y$ (plus optional viscous damper $\eta\_d$), supplying both the consistent tangent viscosity and elastic load.
+
+### Paleowattmeter grain-size evolution
+
+Active when `grain_m > 0`, `grain_k > 0`, or `grain_recryst > 0` (Austin & Evans 2007; Bercovici & Ricard 2012; Rozel et al. 2011):
+
+$$
+\frac{\mathrm D d_g}{\mathrm Dt} = \frac{k_g}{p_g\,d_g^{p_g - 1}}\exp\left(-\frac{E_g + V_g\,d}{T_{\mathrm{nd}}}\right) - \gamma_{\mathrm{recryst}}\,\Psi_{\mathrm{disl}}\,d_g^2
+$$
+
+Integrated in $\ln d\_g$ via positivity-preserving Strang-split reaction + transport (`grain_adv_scheme = :cn | :be | :bdf2`) clamped to `[grain_min, grain_max]`.
+
+---
+
+## Phase transitions, melting, two-phase flow, and core cooling
+
+### Phase transitions and latent heat
+
+$$
+\Gamma_i(h, T) = \frac{1}{2}\left[1 + \tanh\left(\frac{(z_{0,i} - h) - s_i\,(T - T_{\mathrm{ref},i})}{w_i}\right)\right]
+$$
+
+$$
+\gamma_i = \frac{s_i\,\rho_0\,g\,d}{\Delta T},
+\qquad
+\Delta S_{A,i} = \frac{\gamma_i\,\Delta\rho_i}{\rho_0^2},
+\qquad
+\lambda_i = -\frac{T_{\mathrm{abs},i}\,\Delta S_{A,i}}{c_p}
+$$
+
+With `latent_mode = :per_phase`, each transition carries its signed $\lambda\_i$ (positive Clapeyron slope heats downwellings; negative cools them).
+
+### Katz (2003) peridotite partial melting
+
+Equilibrium melt fraction $F\_{\mathrm{eq}}(T, P, X\_{\mathrm{H\_2O}})$ follows the parameterized anhydrous/hydrous solidus, lherzolite liquidus, and cpx-out curve of Katz et al. (2003). On tracers, incremental melt generation $\Delta F = \max(F\_{\mathrm{eq}} - F\_{\mathrm{dep}}, 0)$ updates depletion $F\_{\mathrm{dep}}$, caps retained porosity at `phi_max` (extracting excess melt), applies latent cooling $-(L\_{\mathrm{melt}} / (c\_p\Delta T))\,\Delta F / \Delta t$, and weakens viscosity by $\exp(-\alpha\_{\mathrm{melt}}\phi)$.
+
+### Two-phase Darcy–Stokes compaction
+
+Lock-free 3-field McKenzie (1984) / Dannberg & Heister (2016) system for solid velocity $\mathbf u\_s$, total pressure $p\_t$, and compaction pressure $p\_c = -\xi(\phi)\nabla\cdot\mathbf u\_s$ (with fluid pressure $p\_f = p\_t - p\_c$ and compaction viscosity $\xi(\phi) = \eta\_s / \phi$ by default):
+
+$$
+-\nabla\cdot\left(2\eta\,\boldsymbol\varepsilon'(\mathbf u_s)\right) + \nabla p_t = \mathbf f,
+\qquad
+-\nabla\cdot\mathbf u_s - \frac{p_c}{\xi(\phi)} = 0,
+\qquad
+-\nabla\cdot\left(\frac{k_0\,\phi^{n_{\mathrm{perm}}}}{\eta_f}(\nabla(p_t - p_c) - \rho_f\mathbf g)\right) - \frac{p_c}{\xi(\phi)} = \Gamma_{\mathrm{src}}
+$$
+
+Reduces identically to incompressible Taylor–Hood Stokes ($p\_c = 0$) wherever $\phi = 0$.
+
+### 1-D parameterized core cooling
+
+`CoreCoolingModel` updates the nondimensional core–mantle boundary temperature $T\_{\mathrm{cmb}}$ from the mean CMB heat flux $q\_{\mathrm{cmb}}$:
+
+$$
+C_{\mathrm{eff}}(T_{\mathrm{cmb}})\,\frac{\mathrm dT_{\mathrm{cmb}}}{\mathrm dt} = -\,\texttt{geom\_factor}\cdot q_{\mathrm{cmb}} + Q_{\mathrm{rad0}}\,2^{-t/t_{1/2}}
+$$
+
+where $C\_{\mathrm{eff}}(T\_{\mathrm{cmb}})$ combines sensible core heat capacity (`C_core`) with inner-core crystallization latent and gravitational heat (`C_ic_scale`, `T_ic_start`, `ic_power`), and `Q_rad0` decays with `half_life`.
+
+---
+
+## ALE free surface, FSSA, and surface processes
+
+On `FreeSurfaceBox` and `FreeSurfaceAnnulus`, top/bottom surface elevations $h\_s$ evolve kinematically with optional surface processes $\mathcal P(h\_s)$:
+
+$$
+\frac{\partial h_s}{\partial t} + u_t\,\frac{\partial h_s}{\partial s} = u_n + \mathcal P(h_s)
+$$
+
+- **Implicit FSSA stabilization (Kaus et al. 2010; Rose et al. 2017):** adds the symmetric PSD boundary bilinear form $\theta\_{\mathrm{fs}}\,\Delta t\,\gamma\_{\mathrm{fs}} \int\_{\Gamma\_s} (\mathbf u\cdot\mathbf n)(\mathbf v\cdot\mathbf n)\,\mathrm dS$ (plus finite-slope correction) to the Stokes velocity block `K_extra`.
+- **Surface processes (`AbstractSurfaceProcess` and linear diffusion):** built-in linear surface diffusion (`fs_kappa_surf`, $\kappa\_s\nabla\_s^2 h\_s$), `NonlinearHillslopeProcess` (Roering et al. 1999 critical-slope diffusion with slope limit $S\_c$), and `FluvialPelagicProcess` (Braun & Willett 2013 implicit stream-power incision $-K\_{\mathrm{sp}} A^{m\_{\mathrm{sp}}} |\nabla h\_s|^{n\_{\mathrm{sp}}}$ plus marine pelagic sedimentation).
+- **Water / GIA loads (`WaterLoadModel`):** applies normal traction $-\gamma\_w \max(y\_{\mathrm{sea}} - h\_s, 0)\,\mathbf n$ (or a custom `(x, t)` closure) on the open free surface.
+
+---
+
+## Diagnostic and adjoint definitions
+
+### Nusselt numbers and energy closure
+
+| Family | Definition | Where reported |
+|---|---|---|
+| **A (wall gradient, default)** | Box: $\mathrm{Nu}\_{\mathrm{top}} = 1 + \frac{H}{2} - \langle\partial\theta/\partial y\rangle\_{\mathrm{top}}$, $\mathrm{Nu}\_{\mathrm{bot}} = 1 - \frac{H}{2} - \langle\partial\theta/\partial y\rangle\_{\mathrm{bot}}$. Mapped: $\langle -\partial T/\partial n \rangle\_{\mathrm{wall}} / (-\mathrm d\bar T/\mathrm dh)\_{\mathrm{wall}}$. | `history.csv` columns 3–4 |
+| **B (steady CBF)** | Summed residual of the steady energy operator on wall DOFs (`semquad_nu_cbf`). | Optional `Nu_cbf_top`, `Nu_cbf_bot` (`nu_cbf = true`) |
+| **C (transient CBF)** | Summed residual of the full BDF2 energy operator (matches ASPECT `heat flux statistics`). | Exact discrete budget audit (`examples/nusselt_audit.jl`) |
+
+Steady-state energy balance on the unit-depth box satisfies $\mathrm{Nu}\_{\mathrm{top}} - \mathrm{Nu}\_{\mathrm{bot}} = H$. Mechanical balance satisfies $\mathrm{Ra}\,W = U$, where $W = \frac{1}{A}\int f\_h u\_h\,\mathrm dV$ and $U = \frac{1}{A}\int 2\eta\,\boldsymbol\varepsilon':\boldsymbol\varepsilon'\,\mathrm dV$.
+
+### Geodynamic observables
+
+- **CBF dynamic topography (`semquad_dynamic_topography`):** solves the consistent boundary flux equation for wall normal stress $\sigma\_{nn}$ (Zhong, Gurnis & Hulbert 1993) and scales $h\_{\mathrm{dyn}} = \mp \sigma\_{nn} / (\Delta\rho\,g)$.
+- **Gravity & geoid (`semquad_gravity_geoid`):** 2-D Cartesian cosine/Fourier or cylindrical harmonic potential $U\_k$ combining internal density anomalies and top/bottom boundary deflections, yielding geoid height $N = U / g$, free-air gravity anomaly $\delta g$, and admittance $Z\_k = \delta g\_k / h\_k$.
+- **Plate kinematics (`semquad_plate_diagnostics`):** Tackley (2000) plateness $P\_{80} = 1 - f\_{80}/0.8$, $L^2$ localization (`plateness_l2`), mobility $M = u\_{\mathrm{rms,surf}} / V\_{\mathrm{rms}}$, and trench/ridge detection from surface tangential divergence $\partial u\_t/\partial s$.
+
+### Discrete Stokes–energy adjoint
+
+For a scalar objective $\Phi(\mathbf x, m)$ and coupled residual $\mathbf R(\mathbf x, m) = \mathbf 0$ with state $\mathbf x = (\mathbf u, p, \theta)$:
+
+$$
+\left(\frac{\partial\mathbf R}{\partial\mathbf x}\right)^{\mathsf T}\boldsymbol\lambda = \left(\frac{\partial\Phi}{\partial\mathbf x}\right)^{\mathsf T},
+\qquad
+\frac{\mathrm d\Phi}{\mathrm dm} = \frac{\partial\Phi}{\partial m} - \sum_n \boldsymbol\lambda_n^{\mathsf T}\frac{\partial\mathbf R_n}{\partial m}
+$$
+
+Implemented for steady (`solve_semquad_adjoint_steady`) and checkpointed BDF2 transient (`solve_semquad_adjoint_transient`) trajectories via `semquad_adjoint_jtvp` and `semquad_sensitivity_gradient`.
+
+---
+
+## See also
+
+- [Configuration, schemas, and outputs reference](reference-config.md) — every `Params` field, driver keyword, TOML/HDF5 schema, and validation refusal.
+- [Numerical design and solver trade-offs](explanation-architecture-solvers.md) — why these discretizations and preconditioners are built this way.
+- [Validation evidence and scope](validation.md) — measured benchmark accuracy and explicit limits.

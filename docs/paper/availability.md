@@ -194,10 +194,11 @@ given in the reference list. The code is released under the MIT licence, except
 the ASPECT material-model plugins under aspect_runs/, which are
 GPL-2.0-or-later because they are derived from ASPECT; the initial-condition
 data in examples/data/ and the benchmark provenance records are released under
-CC0-1.0. The read-me material is the repository README files and
-docs/en/guide.md, which describe every output file and every column of
-history.csv; all reported quantities are nondimensional and the
-nondimensionalisation is stated in the guide. The calculations used Julia
+CC0-1.0. The read-me material is the repository README files,
+docs/en/reference-equations.md, and docs/en/reference-config.md, which describe
+every output file and every column of history.csv; all reported quantities are
+nondimensional and the nondimensionalisation is stated in
+docs/en/reference-equations.md. The calculations used Julia
 1.12.7 with 8 threads and 25 GB of shared memory under Ubuntu 24.04, with the
 environment pinned by the committed Manifest.toml. For each number reported in
 the article, benchmarks/results/ records the command, the input card, the

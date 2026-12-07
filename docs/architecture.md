@@ -4,7 +4,8 @@ This page describes the code layout: the six layers, the files that belong to
 each, the include order that makes the single Julia module legal, the
 dependency direction, and the path of one time step. It is written for a
 contributor who is about to change a file; the user-facing equations and
-parameter reference are in the [guide](en/guide.md).
+parameter reference live in [reference-equations.md](en/reference-equations.md)
+and [reference-config.md](en/reference-config.md).
 
 `src/` is one Julia module. `src/QuaST.jl` fixes the include order and the
 export list; every other file is included by it. The eight folders hold 200

@@ -1,0 +1,104 @@
+<p align="right"><a href="../en/explanation-architecture-solvers.md">English</a> · <a href="../zh/explanation-architecture-solvers.md">中文</a></p>
+
+# Numerical design and solver trade-offs
+
+- **Type:** Explanation
+- **Audience:** Researchers choosing between discretization options, AMR strategies, linear/nonlinear solvers, and thermochemical formulations in QuaST.
+- **Prerequisites:** Basic familiarity with finite elements, Stokes saddle-point systems, and mantle convection modeling.
+- **Outcome:** A clear mental model of *why* QuaST's numerical components behave as they do, and which trade-offs govern accuracy, stability, and speed.
+
+---
+
+## Continuous vs discontinuous pressure
+
+QuaST provides two inf-sup stable velocity–pressure pairs on Gauss–Legendre–Lobatto (GLL) tensor-product elements, integrated with $p + 2$ Gauss–Legendre quadrature points per direction and no mass lumping:
+
+- **Taylor–Hood `Q_p / Q_{p-1}` (default, `pressure = :continuous`):** Shares pressure degrees of freedom across element edges. It minimizes pressure unknowns, integrates cleanly with the geometric multigrid hierarchy and matrix-free Newton–Krylov solver, and reaches optimal convergence on smooth buoyancy fields.
+- **Locally conservative `Q_p / P_{-(p-1)}` (`pressure = :discontinuous`, `SemDGP`):** Uses element-local Legendre pressure modes with no inter-element continuity. Because the constant mode `1` belongs to every leaf's test space, the discrete divergence integrates to machine precision (`~1e-15`) on *every individual element*.
+
+**When to choose each:** Keep `:continuous` for thermally smooth convection or when minimizing pressure unknowns matters most. Switch to `:discontinuous` when sharp compositional density jumps or phase boundaries cause checkerboard pressure oscillations or local mass-balance leakage on `Q_p / Q_{p-1}`. `SemDGP` works with `:direct`, matrix-free `:mg` (default viscosity-weighted pressure mass diagonal; only `mg_pressure_mode = :stiffness` and `mg_pressure_precond = :pcd` are refused), and `pic_mode = :newton`. The trade-off is memory and pressure DOF count: `P_{-(p-1)}` carries `p(p+1)/2` unshared pressure modes per leaf (3 per leaf at `p = 2` vs ~1 shared node). On curved free-slip domains with a pinned pressure gauge, every unpinned leaf satisfies $\int\_K \nabla\cdot\mathbf u\_h\,\mathrm dV = 0$ to machine precision, while the single pinned leaf absorbs the global $O(h^3)$ curved-boundary flux residual.
+
+---
+
+## Balanced AMR and cap-aware progress
+
+QuaST builds meshes on a 2:1-balanced quadtree where adjacent leaves differ by at most one refinement level. Hanging nodes on coarse–fine edges are eliminated algebraically by exact polynomial interpolation from the coarse edge into the fine edge, preserving $C^0$ conformity without modifying element quadrature.
+
+Three design choices shape adaptive behavior:
+
+1. **Why wall strips exist.** In mantle convection, global `V_rms` converges on coarse grids while wall Nusselt numbers depend on sharp gradients inside thin thermal boundary layers. Refining only on interior temperature jumps under-resolves the boundary layers. Holding leaves within `wall_strip` at `wall_min_level` concentrates cells where heat flux is measured without paying for uniform refinement across the interior (measured convergence in [Validation evidence and scope](validation.md#steady-benchmarks)).
+2. **Why weighted `:composite` indicators exist.** A temperature-only gradient-jump indicator misses shear bands in viscoplastic lithospheres, phase boundaries, free-surface relief, and compositional interfaces that carry little thermal contrast. Weighted `:composite` scoring normalizes and combines `theta`, `velocity`, `composition`, `plastic`, `phase`, and `free_surface` signals into one refinement criterion.
+3. **Why cap-aware max-level fallback exists.** When an adaptive run approaches `max_leaves`, 2:1 balancing cascades can cause every candidate refinement at `max_level` to exceed the budget, freezing the mesh even as plumes migrate. Setting `amr_cap_aware = true` temporarily demotes the refinement ceiling for that cycle so coarser regions can still track moving plumes while staying strictly under `max_leaves`. The library default remains `false` to preserve historical checkpoint trajectories; the realistic annulus demo enables it explicitly.
+
+---
+
+## Linear and nonlinear solver trade-offs
+
+### Direct shift-ladder vs matrix-free geometric multigrid
+
+At each Stokes solve, QuaST solves the indefinite saddle-point system with either:
+
+- **Sparse direct (`linear = :direct`):** Assembles the sparse system and factors it with a diagonal shift ladder (`0`, `1e-10`, `1e-8`, `1e-6`, `1e-4`) if an indefinite pivot appears. Direct factorization is insensitive to viscosity contrast (`10^6+`) and handles `SemDGP`, two-phase compaction, and small meshes (`< 2 000` saddle DOFs) in milliseconds. Its cost scales super-linearly with unknowns and is single-threaded.
+- **Matrix-free geometric multigrid (`linear = :mg`):** Uses flexible GMRES with a block-triangular preconditioner: an S1 velocity V-cycle over the quadtree hierarchy (matrix-free operator application + Chebyshev/Jacobi smoothers, threaded up to `min(8, Threads.nthreads())`) paired with a BFBT/viscosity-scaled Schur-complement pressure solve. Memory grows linearly with leaf count, enabling million-DOF runs on a single workstation.
+
+On a 10 000-leaf realistic box (8 threads), warm `:mg` solves Stokes in `1.36 s` (`1.3 GB` RSS) vs `3.37 s` (`2.4 GB` RSS) for `:direct`. The `:auto` heuristic selects `:mg` whenever saddle DOFs reach `>= 20 000` (any viscosity contrast) or `>= 2 000` at contrast `<= 100`, and falls back to `:direct` otherwise.
+
+### Picard vs matrix-free Newton–Krylov
+
+Strong strain-rate-dependent rheologies (dislocation creep, Peierls creep, Drucker–Prager yielding) make fixed-point Picard iteration slow or oscillatory.
+
+- **Picard (`pic_mode = :picard`):** Linearizes viscosity at the previous iterate. Each solve is symmetric positive definite in the velocity block and cheap, but convergence is linear and may stall near sharp yield zones without damping (`pic_relax < 1`).
+- **Newton–Krylov + GMG (`pic_mode = :newton`):** Adds the directional viscosity derivative to form the full Newton tangent. Because raw non-Newtonian tangents can lose positive definiteness when the stress exponent is large, QuaST uses SPD tangent regularization (projecting local strain-rate derivatives into the SPD cone) and Eisenstat–Walker inexact Krylov tolerances with Armijo backtracking line search. The tangent operator is applied matrix-free and preconditioned by the same GMG hierarchy across Cartesian boxes, mapped annuli, per-wall `:open`/`:rigid` BCs, TALA/ALA compressibility, and ALE free surfaces (Newton–FSSA).
+
+Use Picard for linear or weakly nonlinear rheologies and steady-relaxation benchmarks; switch to `:newton` when Picard stalls or requires more than ~15–20 iterations per step.
+
+### Single-node parallelism and memory ceiling
+
+QuaST is a shared-memory single-node solver (no MPI). Deterministic multi-threading accelerates matrix-free MG V-cycles (`mg_threads`), sparse assembly (`assemble_threads`), PIC tracer advection (`tracer_threads`), and DG-SEM transport (`dg_threads`). Concurrent parameter sweeps run safely on separate Julia tasks by passing an explicit `SolverContext()` to each call. Because all data live on one node, host RAM sets the upper mesh limit (~63–69 kB/leaf on the annulus; 128×1536 fits in 13.7 GB, whereas 512×2048 requires 66–72 GB).
+
+---
+
+## Reference viscosity, viscoelasticity, and contrast collapse
+
+### Why `eta_ref` anchors `Ra`
+
+In QuaST, `Ra` is defined with `eta_ref`, and every Stokes solve divides the evaluated constitutive viscosity by `eta_ref`. Scaling both the viscosity law and `eta_ref` by a constant leaves the physical flow invariant (verified to round-off in [Validation evidence and scope](validation.md#viscoelasticity-eta_ref-and-automated-regression-gates)). Because composite laws can drop orders of magnitude below the calibration point inside the hot convecting interior, the nominal card `Ra` does not equal the vigor of convection. Always report the developed interior Rayleigh number `Ra_interior` alongside nominal `Ra`.
+
+### How Maxwell viscoelasticity reshapes conditioning
+
+With finite shear modulus `G`, the effective Maxwell viscosity is $\eta\_{\mathrm{eff}} = \eta / (1 + \eta / (G\,\Delta t))$. In stiff cold lithosphere where $\eta \gg G\,\Delta t$, $\eta\_{\mathrm{eff}}$ saturates near $G\,\Delta t$ rather than climbing to `eta_max`. On the developed realistic box card (`G * dt = 1.485`), this elastic cap collapses the active viscosity contrast from `3.3e6` down to `~5e2`, cutting linear-solver work by roughly one third.
+
+Two subtleties govern physical fidelity:
+
+- **Co-rotation:** `:linear` is accurate only when the rotational step angle $|\omega|\,\Delta t$ is small (the driver monitors this via `corotation_guard`). Use `:exact` (matrix exponential rotation) when large rotations occur in a single step.
+- **VEP coupling:** Default `:split` clips viscous stress against the yield surface outside the elastic update. True VEP trial-stress return mapping (`maxwell_vep = :return_mapping`) computes the elastic trial stress first and returns excess stress radially onto the Drucker–Prager yield surface, ensuring exact consistency when elasticity and plasticity act simultaneously.
+
+---
+
+## Thermochemical transport and free-surface trade-offs
+
+### Choosing a compositional method
+
+| Method | Strengths | Trade-offs |
+|---|---|---|
+| **Lagrangian PIC (`tracers`)** | Virtually zero numerical diffusion; carries per-particle history (plastic strain, stress, depletion, porosity) naturally across AMR. | Particle noise on coarse projection; requires reseeding/population maintenance in strong shear. |
+| **Eulerian DG-SEM (`dg_fields`)** | Strictly conservative to machine precision; high-order accurate with Zhang–Shu positivity/bounds limiter; fast deterministic threading. | Slight interface smearing over very long overturning times compared to PIC; does not carry Lagrangian point history. |
+| **Eulerian CG-EV (`comp_ev_fields`)** | Shares the existing `Q_p` nodal mesh and BDF2 energy machinery; minimal memory overhead. | More diffusive across sharp compositional interfaces than PIC or DG-SEM. |
+
+### Sticky-air vs ALE free surface with FSSA
+
+Approximating a free surface with a low-viscosity sticky-air layer introduces a sharp `10^3–10^5` viscosity jump right at the boundary and degrades Krylov conditioning. QuaST's ALE free surfaces (`FreeSurfaceBox`, `FreeSurfaceAnnulus`) move the physical mesh boundary directly and remove the sticky-air layer altogether.
+
+Because explicit free-surface advection suffers from the "drunken-sailor" sloshing instability at mantle time steps, QuaST adds Kaus (2010) / Rose et al. (2017) implicit Free Surface Stabilization Algorithm (FSSA) terms directly into the Stokes bilinear form (`fs_theta`, `fs_gamma_top`). For large topographic relief, harmonic or weighted-Laplace internal mesh smoothing (`ale_smoothing = :laplace` / `:weighted_laplace`) prevents element inversion beneath steep trenches or mountain belts without global remeshing.
+
+---
+
+## Why three Nusselt definitions exist
+
+QuaST exposes three discrete wall-flux families, all defined mathematically in [Governing equations reference](reference-equations.md#nusselt-numbers-and-energy-closure):
+
+1. **Family A — Pointwise GLL wall gradient (`Nu_top`, `Nu_bot`):** Exact derivative of the discrete polynomial at the wall. Second-order accurate and invariant under wall refinement of a fixed field, so it is the standard quantity to quote when the thermal boundary layer spans at least 2–4 wall cells.
+2. **Family B — Steady consistent boundary flux (`semquad_nu_cbf`):** Weak residual of the steady diffusion–advection operator summed over wall DOFs. First-order accurate in wall height $h$, differing from Family A by $-\frac{h}{3}\,\theta''\_{\mathrm{wall}}$. Because it integrates interior flux imbalances rather than differentiating a coarse boundary polynomial, it is much closer to the converged flux on coarse walls (as seen on the 16×192 annulus vs ASPECT).
+3. **Family C — Transient BDF2 consistent boundary flux:** Same weak residual including the BDF2 time-derivative term (the definition ASPECT's `heat flux statistics` outputs). Use Family C when closing the discrete step-by-step energy budget to solver tolerance.
+
+When the wall boundary layer is well resolved, all three families converge onto one another (see the 2b comparison in [Validation evidence and scope](validation.md#steady-benchmarks)). Reporting `Nu_top`/`Nu_bot` alongside wall cell height `h_wall` and boundary-layer thickness `delta_T` makes resolution adequacy transparent.

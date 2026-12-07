@@ -11,10 +11,11 @@ header documents, and set `CASE_OUT` (box cards) or `ANN_REAL_OUT` (the annulus
 demonstration) to a scratch directory. Run output is written under `out_julia/`,
 which git ignores.
 
-The user-facing walk-through is [docs/en/examples.md](../docs/en/examples.md)
-([中文](../docs/zh/examples.md)): it gives the canonical case table, the commands
-and the numbers to check. This page is the catalogue of what each script is for;
-the scripts themselves document their arguments, settings and outputs.
+The command-and-check reference is [docs/en/examples.md](../docs/en/examples.md)
+([中文](../docs/zh/examples.md)): it gives the canonical case table, exact CLI
+commands, wall clocks, and expected numbers. This page lists what each script
+under `examples/` is for; the scripts themselves document their arguments,
+settings, and outputs.
 
 | Script | What it is for |
 |---|---|

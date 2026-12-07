@@ -1,62 +1,35 @@
-# Documentation
+# QuaST Documentation
 
-This page is the map of the documentation. It is organized by what you are
-trying to do, not by file tree: start with the entry page, then choose the user
-guide, validation, examples, reference or contributing path. The five user
-pages exist in English (`en/`) and Chinese (`zh/`); the two language landings
-list the same five subjects with the same structure, and the root README files
-are separate documents with the same facts and links.
+QuaST documentation is organized by **user intent** and strict **Diátaxis document types**. Every user-facing page serves one clear role — Tutorial, How-to, Reference, or Explanation — in both English and independently authored Chinese.
 
-## Where to start
+- **English portal:** [docs/en/README.md](en/README.md)
+- **中文总入口：** [docs/zh/README.md](zh/README.md)
 
-| You want to… | Read |
+---
+
+## Start by intent
+
+| Goal | English | 中文 | Type |
+|---|---|---|---|
+| Install QuaST and finish a first verified run + ParaView VTU | [Quickstart tutorial](en/quickstart.md) | [快速上手教程](zh/quickstart.md) | Tutorial |
+| Run daily box/annulus workflows, BCs, AMR, checkpoints, TOML, sweeps | [Essential workflows](en/howto-essentials.md) | [核心工作流操作指南](zh/howto-essentials.md) | How-to |
+| Model composition (PIC / DG / EV), `ThermoTable`, Peierls, VEP, grain size | [Lithosphere, composition & rheology](en/howto-lithosphere-composition.md) | [岩石圈、组分与高级流变指南](zh/howto-lithosphere-composition.md) | How-to |
+| Model ALE free surfaces, axisymmetric shells, `SemDGP`, melting, two-phase flow, core cooling | [Free surfaces, shells & planetary physics](en/howto-freesurface-planetary.md) | [自由表面、球壳与行星物理指南](zh/howto-freesurface-planetary.md) | How-to |
+| Tune Newton–MG, solve adjoints, compute geodynamic observables, compare with ASPECT | [Solvers, adjoints, diagnostics & benchmarks](en/howto-solvers-adjoints-benchmarks.md) | [求解器、伴随、诊断与基准指南](zh/howto-solvers-adjoints-benchmarks.md) | How-to |
+| Check exact PDEs, signs, constitutive laws, and diagnostic formulas | [Governing equations](en/reference-equations.md) | [控制方程与物理公式参考](zh/reference-equations.md) | Reference |
+| Look up `Params`, driver keywords, refusals, HDF5/TOML schemas, outputs | [Configuration, schemas & outputs](en/reference-config.md) | [配置参数、文件格式与输出参考](zh/reference-config.md) | Reference |
+| Find CLI commands, modes, wall clocks, and reference numbers for `examples/` | [Shipped examples](en/examples.md) | [内置示例与基准脚本参考](zh/examples.md) | Reference |
+| Understand discretization choices, AMR policy, solver trade-offs, and memory limits | [Numerical design & trade-offs](en/explanation-architecture-solvers.md) | [数值架构与求解器取舍说明](zh/explanation-architecture-solvers.md) | Explanation |
+| Evaluate benchmark ladders, GCI uncertainty, ASPECT comparisons, and scope limits | [Validation evidence & scope](en/validation.md) | [验证证据与适用范围](zh/validation.md) | Explanation |
+
+---
+
+## Developer and archive documents
+
+| Document | Purpose |
 |---|---|
-| See what QuaST is and run a first case | [README](../README.md) · [中文](../README.zh.md) |
-| Install, run the smoke test, read the output, recover from a failure | [Quick start (EN)](en/quickstart.md) · [快速开始 (中文)](zh/quickstart.md) |
-| Understand the model, discretization, AMR, solvers and every parameter | [Guide (EN)](en/guide.md) · [用户指南 (中文)](zh/guide.md) |
-| Run a shipped case and know what number to check | [Examples (EN)](en/examples.md) · [算例 (中文)](zh/examples.md) |
-| See what has been verified and how far the evidence reaches | [Validation (EN)](en/validation.md) · [验证 (中文)](zh/validation.md) |
-| Make a specific change after the first run | [FAQ (EN)](en/faq.md) · [常见问题 (中文)](zh/faq.md) |
-| Browse exported and qualified public symbols by stability tier | [Public API Reference](api.md) |
-| Understand the code layout and layer rules | [Architecture](architecture.md) |
-| Contribute or reproduce the suite | [CONTRIBUTING](../CONTRIBUTING.md) · [test/README](../test/README.md) |
-| Check release, DOI, data and licences | [Code and data availability](paper/availability.md) |
-
-## Reading orders
-
-### New user
-
-1. [README](../README.md) — what the solver is and how to get a first result.
-2. [Quick start](en/quickstart.md) — install, smoke test, files, recovery.
-3. [Examples](en/examples.md) — one case at a time, with the number to check.
-4. [Guide](en/guide.md) — the sections you need; the Parameters section is a lookup.
-5. [FAQ](en/faq.md) — common modifications.
-
-### Verifying a number
-
-1. [Validation](en/validation.md) — benchmark, quantity, agreement and scope.
-2. [Examples](en/examples.md) — rerun the case behind the number.
-3. [Architecture](architecture.md) — follow the code path that produced it.
-4. [test/README](../test/README.md) — the automated-suite record and how to
-   reproduce it.
-
-## Document families
-
-- **User pages.** `en/` and `zh/` quick start, guide, examples, validation and
-  FAQ. These teach and verify; they are not release notes.
-- **Reference.** [Public API Reference](api.md), [Architecture](architecture.md),
-  [src/README](../src/README.md) and the per-folder README files describe the
-  stability-tiered public API surface, the final code tree and the six layers.
-- **Repository records.** [CONTRIBUTING](../CONTRIBUTING.md),
-  [test/README](../test/README.md), [scripts/README](../scripts/README.md),
-  [benchmarks/README](../benchmarks/README.md), [examples/README](../examples/README.md)
-  and the `aspect_runs/` READMEs are process/provenance pages. They are linked
-  from this map where a user needs them, but they are not part of the learning
-  path.
-- **Annex.** [Code and data availability](paper/availability.md),
-  [CHANGELOG](../CHANGELOG.md) and [SECURITY](../SECURITY.md) cover release,
-  history and disclosure.
-- Maintainer design notes are kept outside the released tree and are not part of
-  this documentation set.
-
-**Next:** [Quick start](en/quickstart.md) · [Documentation in Chinese](zh/README.md)
+| [API reference](api.md) | Auto-generated index of all exported Julia symbols and docstrings (updated via `scripts/check_api.jl --write`). |
+| [Code architecture](architecture.md) | Six-layer module layout, file ownership across `src/`, and include-order rules for contributors. |
+| [Paper availability & citations](paper/availability.md) | Data/code availability templates, licences, and archive status for manuscripts. |
+| [Benchmark provenance](../benchmarks/results/README.md) | Immutable per-number run records (CC0-1.0) with commands, card SHA-256s, and logs. |
+| [Automated test suite](../test/README.md) | Canonical gate-file count and recorded assertion totals. |
