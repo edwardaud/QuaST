@@ -109,7 +109,7 @@ minutes at eight threads on the recording machine.
 
 | Path | What is there |
 |---|---|
-| `src/` | The single `QuaST` module: 135 Julia files and 56 240 lines in eight folders over six layers; `src/QuaST.jl` fixes the include order and the exports. The layer rules and the time-step path are in [docs/architecture.md](docs/architecture.md). |
+| `src/` | The single `QuaST` module: 201 Julia files and 56 063 lines in eight folders over six layers; `src/QuaST.jl` fixes the include order and the exports. The layer rules and the time-step path are in [docs/architecture.md](docs/architecture.md). |
 | `test/` | The 234 gate files and the two runners; [test/README.md](test/README.md) is the canonical suite record. |
 | `scripts/` | Documentation and API checks, benchmark campaign launchers and figure renderers; [scripts/README.md](scripts/README.md). |
 | `benchmarks/` | Performance instruments and archived provenance records; [benchmarks/README.md](benchmarks/README.md). |

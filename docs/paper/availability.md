@@ -43,7 +43,7 @@ julia --project=. -e 'using QuaST'
 `Pkg.instantiate()` installs the package set pinned by the committed
 `Manifest.toml` and downloads the HDF5 binaries. `Project.toml` admits Julia
 1.10 and later; the recorded runs used Julia 1.12.7 (the `julia_version` of the
-committed manifest). The source is one module of 135 Julia files and 56 240
+committed manifest). The source is one module of 201 Julia files and 56 063
 lines in six layers; the layer rules, include order and time-step path are in
 the [architecture page](../architecture.md). The package has one external
 dependency, HDF5.jl, pinned by `Project.toml` and the manifest.

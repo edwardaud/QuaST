@@ -1,0 +1,224 @@
+# Crank-Nicolson scalar advection-diffusion step with EV viscosity on `sq`
+# (used by Strang-split log-space grain-size transport for 2nd-order accuracy).
+function _solve_semquad_scalar_cn(sq::SemQuad, qt::Quadtree,
+                                  s_n::Vector{Float64},
+                                  s_nm1::Vector{Float64},
+                                  ux::Vector{Float64}, uz::Vector{Float64},
+                                  dt::Float64, dt_prev::Float64,
+                                  firststep::Bool;
+                                  ev::Float64=0.5, ev_cmax::Float64=0.052,
+                                  kappa::Float64=0.0,
+                                  advection::Symbol=:galerkin,
+                                  clamp_bounds::Union{Nothing,Tuple{Float64,Float64}}=nothing,
+                                  ux_mesh::Union{Nothing,Vector{Float64}}=nothing,
+                                  uz_mesh::Union{Nothing,Vector{Float64}}=nothing)
+    ux_eff = ux_mesh === nothing ? ux : (ux .- ux_mesh)
+    uz_eff = uz_mesh === nothing ? uz : (uz .- uz_mesh)
+    nu_ev = _comp_ev_field(sq, s_n, s_nm1, ux_eff, uz_eff, dt_prev, ev, ev_cmax,
+                           kappa, firststep)
+    g = sq.geom
+    N = sq.N
+    n = sq.p + 1
+    nv = n * n
+    fd = make_fedata(sq.p, max(sq.p - 1, 1))
+    IM = Int[]; JM = Int[]; VM = Float64[]
+    IK = Int[]; JK = Int[]; VK = Float64[]
+    IC = Int[]; JC = Int[]; VC = Float64[]
+    phi = Vector{Float64}(undef, nv)
+    gx = Vector{Float64}(undef, nv)
+    gz = Vector{Float64}(undef, nv)
+    Me = zeros(Float64, nv, nv)
+    Ke = zeros(Float64, nv, nv)
+    Ce = zeros(Float64, nv, nv)
+    @inbounds for (li, lf) in enumerate(sq.leaves)
+        ids = sq.elem[lf]
+        lm = leaf_metric(g, sq, lf, fd)
+        k_eff = kappa + nu_ev[li]
+        for qy in 1:fd.nq, qx in 1:fd.nq
+            w = quad_measure(lm, fd, qx, qy)
+            uxq = 0.0; uzq = 0.0
+            for j in 1:n, i in 1:n
+                k = (j - 1) * n + i
+                phi[k] = fd.phi_v[i, qx] * fd.phi_v[j, qy]
+                gx[k], gz[k] = basis_grad(lm, fd, qx, qy, i, j)
+                gid = ids[k]
+                uxq += ux_eff[gid] * phi[k]
+                uzq += uz_eff[gid] * phi[k]
+            end
+            cK = w * k_eff
+            for l in 1:nv
+                pl = phi[l]
+                xl = gx[l]; zl = gz[l]
+                cx = uxq * xl + uzq * zl
+                for k in 1:nv
+                    pk = phi[k]
+                    Me[k, l] += w * pk * pl
+                    Ke[k, l] += cK * (gx[k] * xl + gz[k] * zl)
+                    Ce[k, l] += w * pk * cx
+                end
+            end
+        end
+        for l in 1:nv, k in 1:nv
+            vm = Me[k, l]
+            vm != 0.0 && (push!(IM, ids[k]); push!(JM, ids[l]); push!(VM, vm))
+            vk = Ke[k, l]
+            vk != 0.0 && (push!(IK, ids[k]); push!(JK, ids[l]); push!(VK, vk))
+            vc = Ce[k, l]
+            vc != 0.0 && (push!(IC, ids[k]); push!(JC, ids[l]); push!(VC, vc))
+        end
+        fill!(Me, 0.0); fill!(Ke, 0.0); fill!(Ce, 0.0)
+    end
+    M = sparse(IM, JM, VM, N, N)
+    K = sparse(IK, JK, VK, N, N)
+    Cmat = sparse(IC, JC, VC, N, N)
+    if advection === :skew
+        Cmat = 0.5 * (Cmat - Cmat')
+    elseif advection === :conservative
+        Cmat = -Cmat'
+    end
+    cons = semquad_constraints(sq, qt)
+    u0, Cfree, _ = _affine_constraint(N, cons, Dict{Int,Float64}())
+    L = K + Cmat
+    A = (1.0 / dt) * M + 0.5 * L
+    rhs = ((1.0 / dt) * M - 0.5 * L) * s_n
+    Ar = Cfree' * A * Cfree
+    br = Cfree' * (rhs - A * u0)
+    s_new = u0 + Cfree * (Ar \ br)
+    if clamp_bounds !== nothing
+        lo, hi = clamp_bounds
+        @inbounds for i in eachindex(s_new)
+            s_new[i] = clamp(s_new[i], lo, hi)
+        end
+    end
+    return s_new
+end
+
+"""
+    solve_semquad_grain_size(sq, qt, pr, d_n, d_nm1, theta, ux, uz,
+                             dt, dt_prev, firststep;
+                             ev=0.5, ev_cmax=0.052, kappa=0.0,
+                             advection=:galerkin, adv_scheme=:cn,
+                             react_method=:sdirk2, ux_mesh=nothing,
+                             uz_mesh=nothing,
+                             work_rate=nothing, eta_fun=nothing) -> Vector{Float64}
+
+Advance the nodal microphysical grain-size field `d` over one time step `dt`
+using positivity-preserving Strang splitting:
+
+1. Half-step (`dt / 2`) exact/SDIRK2 paleowattmeter reaction
+   [`grain_size_react_step`](@ref) at every node.
+2. Advection-diffusion of `s = log(d)` over `dt` (`adv_scheme = :cn` for
+   2nd-order Crank–Nicolson Strang splitting, `:be` for Backward Euler, or
+   `:bdf2` for BDF2 via [`solve_semquad_composition_ev`](@ref)), with scalar
+   entropy viscosity and homogeneous Neumann walls.  Skipped automatically when
+   velocity and `kappa` are identically zero.
+3. Second half-step (`dt / 2`) paleowattmeter reaction.
+
+Returns the updated strictly positive nodal grain-size vector clamped to
+`[pr.grain_min, pr.grain_max]`.
+"""
+function solve_semquad_grain_size(sq::SemQuad, qt::Quadtree, pr::Params,
+                                  d_n::Vector{Float64},
+                                  d_nm1::Vector{Float64},
+                                  theta::Vector{Float64},
+                                  ux::Vector{Float64},
+                                  uz::Vector{Float64},
+                                  dt::Float64, dt_prev::Float64,
+                                  firststep::Bool;
+                                  ev::Float64=0.5,
+                                  ev_cmax::Float64=0.052,
+                                  kappa::Float64=0.0,
+                                  advection::Symbol=:galerkin,
+                                  adv_scheme::Symbol=:cn,
+                                  react_method::Symbol=:sdirk2,
+                                  ux_mesh::Union{Nothing,Vector{Float64}}=nothing,
+                                  uz_mesh::Union{Nothing,Vector{Float64}}=nothing,
+                                  work_rate::Union{Nothing,Vector{Float64}}=nothing,
+                                  eta_fun::Union{Nothing,Function}=nothing)
+    N = sq.N
+    (length(d_n) == N && length(d_nm1) == N && length(theta) == N &&
+     length(ux) == N && length(uz) == N) ||
+        throw(ArgumentError("solve_semquad_grain_size: field lengths must match sq.N ($N)"))
+    adv_scheme in (:cn, :be, :bdf2) ||
+        throw(ArgumentError("adv_scheme must be :cn, :be or :bdf2, got :$adv_scheme"))
+    (isfinite(dt) && dt >= 0.0) ||
+        throw(ArgumentError("dt must be finite and >= 0, got $dt"))
+    dt == 0.0 && return clamp.(d_n, pr.grain_min, pr.grain_max)
+
+    psi = work_rate !== nothing ? work_rate :
+          grain_dislocation_work(sq, pr, theta, ux, uz, d_n; eta_fun=eta_fun)
+    length(psi) == N ||
+        throw(ArgumentError("work_rate length ($(length(psi))) != sq.N ($N)"))
+
+    g = sq.geom
+    is_box = g isa CartesianBox
+    G_vec = Vector{Float64}(undef, N)
+    R_vec = Vector{Float64}(undef, N)
+    d_half = Vector{Float64}(undef, N)
+    half_dt = 0.5 * dt
+    @inbounds for gid in 1:N
+        x, y = sq.coords[gid]
+        h = is_box ? y : height(g, x, y)
+        T = (is_box ? Tbar(y, pr.H) : semquad_base_T(pr, g, x, y)) + theta[gid]
+        Gg = grain_growth_rate(T, h, pr)
+        Rw = pr.grain_recryst * max(psi[gid], 0.0)
+        G_vec[gid] = Gg
+        R_vec[gid] = Rw
+        d_half[gid] = grain_size_react_step(d_n[gid], half_dt, Gg, Rw, pr;
+                                            method=react_method)
+    end
+
+    # Check if advection/diffusion is nonzero
+    has_transport = kappa > 0.0
+    if !has_transport
+        @inbounds for gid in 1:N
+            ux_g = ux_mesh === nothing ? ux[gid] : (ux[gid] - ux_mesh[gid])
+            uz_g = uz_mesh === nothing ? uz[gid] : (uz[gid] - uz_mesh[gid])
+            if ux_g != 0.0 || uz_g != 0.0
+                has_transport = true
+                break
+            end
+        end
+    end
+
+    if has_transport
+        log_lo = log(pr.grain_min)
+        log_hi = log(pr.grain_max)
+        s_half = Vector{Float64}(undef, N)
+        s_prev = Vector{Float64}(undef, N)
+        @inbounds for gid in 1:N
+            s_half[gid] = log(clamp(d_half[gid], pr.grain_min, pr.grain_max))
+            s_prev[gid] = log(clamp(d_nm1[gid], pr.grain_min, pr.grain_max))
+        end
+        s_adv = if adv_scheme === :cn
+            _solve_semquad_scalar_cn(sq, qt, s_half, s_prev, ux, uz,
+                                     dt, dt_prev, firststep;
+                                     ev=ev, ev_cmax=ev_cmax, kappa=kappa,
+                                     advection=advection,
+                                     clamp_bounds=(log_lo, log_hi),
+                                     ux_mesh=ux_mesh, uz_mesh=uz_mesh)
+        else
+            solve_semquad_composition_ev(sq, qt, s_half, s_prev, ux, uz,
+                                         dt, dt_prev,
+                                         adv_scheme === :be ? true : firststep;
+                                         ev=ev, ev_cmax=ev_cmax, kappa=kappa,
+                                         advection=advection,
+                                         clamp_bounds=(log_lo, log_hi),
+                                         ux_mesh=ux_mesh, uz_mesh=uz_mesh)
+        end
+        d_adv = Vector{Float64}(undef, N)
+        @inbounds for gid in 1:N
+            d_adv[gid] = clamp(exp(s_adv[gid]), pr.grain_min, pr.grain_max)
+        end
+    else
+        d_adv = d_half
+    end
+
+    d_new = Vector{Float64}(undef, N)
+    @inbounds for gid in 1:N
+        d_new[gid] = grain_size_react_step(d_adv[gid], half_dt,
+                                           G_vec[gid], R_vec[gid], pr;
+                                           method=react_method)
+    end
+    return d_new
+end

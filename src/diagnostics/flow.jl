@@ -381,3 +381,86 @@ function _semquad_mean_T_mapped(g::AbstractGeometry, sq::SemQuad,
     return s / total_measure(g, sq, fd)
 end
 
+"""
+    semquad_local_mass_conservation(ss, u) -> (max_abs, l2, sum_div, leaf_divs)
+    semquad_local_mass_conservation(ss, ux, uz)
+
+Compute the element-local divergence integral `d_K = int_K div(u_h) dV` on
+every leaf `K` of `ss.su` (in `ss.su.leaves` order), using the geometry's exact
+volume measure and divergence operator (including `+ u_R / R` and `2*pi*R` on
+[`AxisymmetricShell`](@ref)).
+
+For the locally conservative discontinuous pressure pair `Q_p / P_{-(p-1)}`
+(`make_semstokes(qt, p; pressure=:discontinuous)`), `max_abs` vanishes to
+machine round-off (`~1e-14`) on every leaf — even across 2:1 AMR hanging nodes,
+curved geometries, and sharp density/viscosity contrasts where continuous
+`Q_p / Q_{p-1}` exhibits non-zero local mass-balance errors.
+"""
+function semquad_local_mass_conservation(ss, ux::AbstractVector{<:Real},
+                                         uz::AbstractVector{<:Real})
+    su = ss.su
+    nu = su.N
+    length(ux) == nu && length(uz) == nu ||
+        throw(ArgumentError("ux/uz lengths ($(length(ux)), $(length(uz))) must equal ss.su.N ($nu)"))
+    g = su.geom
+    p = su.p
+    n = p + 1
+    fd = make_fedata(p, max(p - 1, 1))
+    nl = length(su.leaves)
+    divs = Vector{Float64}(undef, nl)
+    is_box = g isa CartesianBox
+    is_axisym = g isa AxisymmetricShell
+    @inbounds for li in 1:nl
+        lf = su.leaves[li]
+        uids = su.elem[lf]
+        s = 0.0
+        if is_box
+            hx = leaf_hx(su, lf[1]); hy = leaf_hy(su, lf[1])
+            ihx = 2.0 / hx; ihy = 2.0 / hy
+            wfac = 0.25 * hx * hy
+            for qy in 1:fd.nq, qx in 1:fd.nq
+                w = wfac * fd.gl_w[qx] * fd.gl_w[qy]
+                dux = 0.0; duz = 0.0
+                for j in 1:n, i in 1:n
+                    gid = uids[(j - 1) * n + i]
+                    dux += Float64(ux[gid]) * fd.dphi_v[i, qx] * fd.phi_v[j, qy] * ihx
+                    duz += Float64(uz[gid]) * fd.phi_v[i, qx] * fd.dphi_v[j, qy] * ihy
+                end
+                s += w * (dux + duz)
+            end
+        else
+            lm = leaf_metric(g, su, lf, fd)
+            for qy in 1:fd.nq, qx in 1:fd.nq
+                w = quad_measure(lm, fd, qx, qy)
+                dux = 0.0; duz = 0.0; uxq = 0.0
+                for j in 1:n, i in 1:n
+                    gid = uids[(j - 1) * n + i]
+                    gx, gz = basis_grad(lm, fd, qx, qy, i, j)
+                    uvx = Float64(ux[gid])
+                    dux += uvx * gx
+                    duz += Float64(uz[gid]) * gz
+                    if is_axisym
+                        uxq += uvx * fd.phi_v[i, qx] * fd.phi_v[j, qy]
+                    end
+                end
+                divu = dux + duz
+                if is_axisym
+                    xq, _ = quad_point(lm, su, lf, fd, qx, qy)
+                    divu += uxq / xq
+                end
+                s += w * divu
+            end
+        end
+        divs[li] = s
+    end
+    max_abs = isempty(divs) ? 0.0 : maximum(abs, divs)
+    l2 = sqrt(sum(abs2, divs))
+    return (max_abs=max_abs, l2=l2, sum_div=sum(divs), leaf_divs=divs)
+end
+
+function semquad_local_mass_conservation(ss, u::AbstractVector{<:Real})
+    nu = ss.su.N
+    length(u) == 2 * nu ||
+        throw(ArgumentError("u has $(length(u)) entries, expected 2*ss.su.N = $(2 * nu)"))
+    return semquad_local_mass_conservation(ss, view(u, 1:nu), view(u, (nu + 1):(2 * nu)))
+end

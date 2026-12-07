@@ -1,0 +1,423 @@
+# Post-step physics advances (stress, grain size, tracers, melting, DG/EV),
+# AMR + projection, checkpoint persistence, and end-of-run finalization for
+# `_run_semquad_simulation`.
+
+@noinline function _driver_advance_post_step!(
+        cfg::_SimConfig, st::_SimLoopState, cur_geom::G,
+        ux_mesh_step, uz_mesh_step, melt_F_eq_step) where {G<:AbstractGeometry}
+    pr = cfg.pr
+    pr_step = st.pr_step
+    sq = st.sq
+    ss = st.ss
+    qt = st.qt
+    ux = st.ux
+    uz = st.uz
+    pv = st.pv
+    dt = st.dt
+    if cfg.weak
+        st.chi_prev = st.chi
+        st.chi = clamp.(st.chi_iter, 0.0, 1.0)
+    end
+    if cfg.stress && st.eta_base_probe !== nothing
+        eta_nodes = _nodal_eta(st.eta_base_probe, sq)
+        G_fn_step = cfg.has_G_fun ? _step_G_fun(cfg, st, Set(sq.leaves)) : nothing
+        G_nodes_step = G_fn_step === nothing ? nothing :
+                       Float64[G_fn_step(x, y) for (x, y) in sq.coords]
+        band = nothing
+        if cfg.tracer_history_stress
+            G_part_eval = if pr.G_fun !== nothing
+                pr.G_fun
+            elseif cfg.has_mm && _model_has_G(cfg.material_model)
+                np_s = length(st.swarm.x)
+                gvec = Vector{Float64}(undef, np_s)
+                w_tmp = Vector{Float64}(undef, cfg.mm_nmat)
+                @inbounds for k in 1:np_s
+                    material_weights!(w_tmp, @view(st.swarm.C[:, k]), cfg.mm_nmat)
+                    gvec[k] = material_mix_G(cfg.material_model, w_tmp)
+                end
+                gvec
+            else
+                pr.shear_modulus
+            end
+            if cfg.vep_rm_active
+                lvs_ts = Set(sq.leaves)
+                ty_eval_ts = _ss_vep_tracer_yield_fn(
+                    sq, ss, pr_step, cur_geom, pv, st.chi_iter,
+                    cfg.material_model, st.comp_fields, cfg.mm_nmat, lvs_ts)
+                advance_tracer_stress!(st.swarm, sq, ux, uz, dt,
+                                       st.eta_base_probe, G_part_eval;
+                                       corotation=pr.maxwell_corotation,
+                                       tau_y_eval=ty_eval_ts,
+                                       eta_damper=pr.yield_damper / pr.eta_ref,
+                                       nthreads=cfg.tracer_threads)
+            else
+                advance_tracer_stress!(st.swarm, sq, ux, uz, dt,
+                                       st.eta_base_probe, G_part_eval;
+                                       corotation=pr.maxwell_corotation,
+                                       nthreads=cfg.tracer_threads)
+            end
+        elseif cfg.vep_rm_active
+            lvs_vep = Set(sq.leaves)
+            ty_nodes, dm_nodes = _ss_vep_yield_nodes(sq, ss, pr_step, cur_geom,
+                                                     pv, st.chi_iter,
+                                                     cfg.material_model,
+                                                     st.comp_fields, cfg.mm_nmat,
+                                                     lvs_vep)
+            emin_vep, emax_vep = _vep_eta_bounds(pr_step, cfg.material_model)
+            G_arg_vep = G_nodes_step !== nothing ? G_nodes_step : pr.shear_modulus
+            band = _advance_maxwell_stress_vep!(
+                st.txx, st.tyy, st.txy, sq, ux, uz, dt, eta_nodes, G_arg_vep,
+                ty_nodes;
+                eta_damper=dm_nodes, eta_min=emin_vep, eta_max=emax_vep,
+                corotation=pr.maxwell_corotation)
+        elseif G_nodes_step !== nothing
+            band = _advance_maxwell_stress!(st.txx, st.tyy, st.txy, sq, ux, uz,
+                                            dt, eta_nodes, G_nodes_step;
+                                            corotation=pr.maxwell_corotation)
+        else
+            band = _advance_maxwell_stress!(st.txx, st.tyy, st.txy, sq, ux, uz,
+                                            dt, eta_nodes, pr.shear_modulus;
+                                            corotation=pr.maxwell_corotation)
+        end
+        if cfg.regime_report
+            if G_nodes_step !== nothing
+                st.regime_last = maxwell_regime(eta_nodes, dt, G_nodes_step)
+                st.regime_G_last = maximum(G_nodes_step)
+            else
+                st.regime_last = maxwell_regime(eta_nodes, dt, pr.shear_modulus)
+                st.regime_G_last = pr.shear_modulus
+            end
+            if !st.regime_reported
+                st.regime_reported = true
+                @info _maxwell_regime_message(st.regime_last, st.step + 1,
+                                              st.t + dt, dt,
+                                              st.regime_G_last, false)
+            end
+        end
+        if cfg.corotation_guard && band !== nothing
+            st.corot_band = (two_w_dt=max(st.corot_band.two_w_dt, band.two_w_dt),
+                             two_taum_w=max(st.corot_band.two_taum_w,
+                                            band.two_taum_w),
+                             resolved_rotation=max(st.corot_band.resolved_rotation,
+                                                   band.resolved_rotation))
+            st.corot_band_steps += 1
+            if pr.maxwell_corotation === :linear && !st.corot_band_warned &&
+               band.resolved_rotation > MAXWELL_COROTATION_BOUND
+                st.corot_band_warned = true
+                @warn _corotation_band_warning(st.step + 1, st.t + dt,
+                                               band.two_w_dt,
+                                               band.two_taum_w,
+                                               band.resolved_rotation)
+            end
+        end
+    end
+    if cfg.grain_on
+        gd_old = st.grain_d
+        st.grain_d = solve_semquad_grain_size(
+            sq, qt, pr_step, gd_old, st.grain_d_prev, st.theta, ux, uz,
+            dt, st.dt_prev, st.step == 0;
+            ev=cfg.grain_ev, ev_cmax=cfg.ev_cmax, kappa=cfg.grain_kappa,
+            advection=cfg.advection, adv_scheme=cfg.grain_adv_scheme,
+            ux_mesh=ux_mesh_step, uz_mesh=uz_mesh_step,
+            eta_fun=st.eta_for_energy)
+        st.grain_d_prev = gd_old
+    end
+    if cfg.tracer_history_weak && st.swarm !== nothing
+        _ss_advance_tracer_plastic!(st.swarm, sq, ss, ux, uz, pv,
+                                    st.theta, pr, dt;
+                                    material_model=cfg.material_model,
+                                    nthreads=cfg.tracer_threads)
+    end
+    if cfg.melt_active && melt_F_eq_step !== nothing && st.swarm !== nothing
+        _, dF_ext_mean = _w5_commit_melting!(st.swarm, melt_F_eq_step,
+                                             cfg.melt_model::KatzMeltingModel,
+                                             st.melt_idx_dep, st.melt_idx_phi)
+        st.melt_extracted_total += dF_ext_mean
+    end
+    if st.swarm !== nothing
+        advect_tracers!(st.swarm, sq, ux, uz, dt; scheme=cfg.tracer_scheme,
+                        substeps=cfg.tracer_substeps, nthreads=cfg.tracer_threads)
+    end
+    if st.dg_vec !== nothing
+        ux_dg = ux_mesh_step === nothing ? ux : (ux .- ux_mesh_step)
+        uz_dg = uz_mesh_step === nothing ? uz : (uz .- uz_mesh_step)
+        dg_closed = !any(f -> f !== nothing, pr.wall_un)
+        if dg_closed
+            fs_top_w = cfg.fs_active && cfg.fs_top ? (cur_geom isa FreeSurfaceAnnulus ? 2 : 4) : 0
+            fs_bot_w = cfg.fs_active && cfg.fs_bot ? (cur_geom isa FreeSurfaceAnnulus ? 1 : 3) : 0
+            for wi in 1:4
+                (wi == fs_top_w || wi == fs_bot_w) && continue
+                if pr.wall_bc[wi] === :open
+                    dg_closed = false
+                    break
+                end
+            end
+        end
+        for f in st.dg_vec
+            advance_dg_field!(f, sq, qt, ux_dg, uz_dg, dt;
+                              cfl=cfg.dg_cfl, limit=cfg.dg_limit,
+                              closed_walls=dg_closed,
+                              nthreads=cfg.dg_threads)
+        end
+    elseif st.comp_ev_active
+        for m in eachindex(st.comp_fields)
+            c_old = st.comp_fields[m]
+            c_new = solve_semquad_composition_ev(
+                sq, qt, c_old, st.comp_ev_prev[m], ux, uz,
+                dt, st.dt_prev, st.step == 0;
+                ev=cfg.comp_ev_c, ev_cmax=cfg.comp_ev_cmax,
+                kappa=cfg.comp_kappa,
+                advection=cfg.advection, clamp_bounds=cfg.comp_ev_clamp,
+                ux_mesh=ux_mesh_step, uz_mesh=uz_mesh_step)
+            st.comp_ev_prev[m] = c_old
+            st.comp_fields[m] = c_new
+        end
+    end
+    return nothing
+end
+
+@noinline function _driver_amr_and_project!(
+        cfg::_SimConfig, st::_SimLoopState, cur_geom::G,
+        tprof) where {G<:AbstractGeometry}
+    if cfg.amr_every > 0 && st.step % cfg.amr_every == 0
+        sq_pre_amr = (st.dg_vec !== nothing || st.comp_ev_active) ? st.sq : nothing
+        amr = _amr_step!(st.ss, st.qt, st.theta, st.theta_prev;
+                         diag=st.diag, sq=st.sq,
+                         refine_frac=cfg.refine_frac,
+                         coarsen_frac=cfg.coarsen_frac,
+                         amr_passes=cfg.amr_passes,
+                         max_level=cfg.max_level,
+                         max_leaves=cfg.max_leaves,
+                         wall_min_level=cfg.wall_min_level,
+                         wall_strip=cfg.wall_strip,
+                         symmetry=cfg.symmetry,
+                         transfer_mode=cfg.transfer_mode,
+                         hotspot_weight=cfg.hotspot_weight,
+                         hotspot_frac=cfg.hotspot_frac,
+                         hotspot_min_level=cfg.hotspot_min_level,
+                         hotspot_mode=cfg.hotspot_mode,
+                         hotspot_zmin=cfg.hotspot_zmin,
+                         zero_side_eta=cfg.zero_side_eta,
+                         side_strip=cfg.side_strip,
+                         top_wall_level=cfg.top_wall_level,
+                         top_wall_frac=cfg.top_wall_frac,
+                         amr_hysteresis=cfg.amr_hysteresis,
+                         amr_coarsen_gate=cfg.amr_coarsen_gate,
+                         amr_cap_aware=cfg.amr_cap_aware,
+                         amr_cooldown=st.cooldown_state,
+                         amr_indicator=cfg.amr_indicator, ux=st.ux, uz=st.uz,
+                         amr_weights=cfg.amr_weights,
+                         comp_fields=st.comp_fields, dg_fields=st.dg_vec,
+                         pr=st.pr_step, pv=st.pv, phases=cfg.phases,
+                         material_model=cfg.material_model,
+                         fs_top=(cfg.fs_active && cfg.fs_top),
+                         fs_bot=(cfg.fs_active && cfg.fs_bot),
+                         chi=st.chi, chi_prev=st.chi_prev, chi_iter=st.chi_iter,
+                         txx=st.txx, tyy=st.tyy, txy=st.txy,
+                         weak=cfg.weak, stress=(cfg.stress && !cfg.tracer_history_stress),
+                         grain_size=st.grain_d, grain_size_prev=st.grain_d_prev,
+                         grain_min=cfg.pr.grain_min, grain_max=cfg.pr.grain_max,
+                         linear=cfg.linear,
+                         zero_walls=cfg.zero_walls_theta,
+                         tprof=tprof, profile_steps=cfg.profile_steps,
+                         verbose=cfg.verbose)
+        st.ss = amr.ss
+        st.theta = amr.theta
+        st.theta_prev = amr.theta_prev
+        st.sq = amr.sq
+        if !cfg.zero_walls_theta
+            sq_n = st.sq
+            pr_s = st.pr_step
+            for gid in 1:sq_n.N
+                x = sq_n.coords[gid][1]
+                y = sq_n.coords[gid][2]
+                h = cur_geom isa CartesianBox ? y : height(cur_geom, x, y)
+                if h <= 1.0e-14 && pr_s.bot_thermal === :fixed
+                    st.theta[gid] = pr_s.Twall_bot - semquad_base_T(pr_s, cur_geom, x, y)
+                elseif h >= 1.0 - 1.0e-14 && pr_s.top_thermal === :fixed
+                    st.theta[gid] = pr_s.Twall_top - semquad_base_T(pr_s, cur_geom, x, y)
+                end
+            end
+        end
+        st.chi = amr.chi
+        st.chi_prev = amr.chi_prev
+        st.chi_iter = amr.chi_iter
+        st.txx = amr.txx
+        st.tyy = amr.tyy
+        st.txy = amr.txy
+        st.grain_d = amr.grain_size
+        st.grain_d_prev = amr.grain_size_prev
+        st.ux = amr.ux
+        st.uz = amr.uz
+        st.pv = amr.pv
+        st.edot_field = amr.edot_field
+        st.ev_field = amr.ev_field
+        st.velocity_stale = amr.velocity_stale
+        if st.swarm !== nothing
+            relocate_tracers!(st.swarm, st.sq; nthreads=cfg.tracer_threads)
+            if cfg.tracer_min_per_leaf > 0 || cfg.tracer_max_per_leaf > 0
+                control_tracer_population!(st.swarm, st.sq;
+                                           min_per_leaf=cfg.tracer_min_per_leaf,
+                                           max_per_leaf=cfg.tracer_max_per_leaf,
+                                           seed=42 + st.step)
+            end
+        elseif st.dg_vec !== nothing
+            for m in eachindex(st.dg_vec)
+                st.dg_vec[m] = transfer_dg_field(st.dg_vec[m], sq_pre_amr, st.sq,
+                                                 st.qt; limit=cfg.dg_limit)
+            end
+        elseif st.comp_ev_active
+            for m in eachindex(st.comp_fields)
+                st.comp_fields[m] = transfer_semquad(sq_pre_amr, st.comp_fields[m],
+                                                     st.sq;
+                                                     mode=cfg.transfer_mode,
+                                                     zero_walls=false, qt_new=st.qt)
+                st.comp_ev_prev[m] = transfer_semquad(sq_pre_amr, st.comp_ev_prev[m],
+                                                      st.sq;
+                                                      mode=cfg.transfer_mode,
+                                                      zero_walls=false, qt_new=st.qt)
+            end
+        end
+    end
+    if st.swarm !== nothing
+        st.comp_fields = [project_tracers_to_semquad(st.swarm, st.sq, st.qt;
+                                                     field=m,
+                                                     method=cfg.tracer_projection,
+                                                     clamp_bounds=cfg.tracer_clamp,
+                                                     nthreads=cfg.tracer_threads)
+                          for m in 1:size(st.swarm.C, 1)]
+        if cfg.tracer_history_weak
+            st.chi = project_tracer_property_to_semquad(st.swarm, st.swarm.chi,
+                                                        st.sq, st.qt;
+                                                        method=cfg.tracer_projection,
+                                                        clamp_bounds=(0.0, 1.0),
+                                                        nthreads=cfg.tracer_threads)
+            st.chi_prev = copy(st.chi)
+            st.chi_iter = copy(st.chi)
+        end
+        if cfg.tracer_history_stress
+            st.txx = project_tracer_property_to_semquad(st.swarm, st.swarm.txx,
+                                                        st.sq, st.qt;
+                                                        method=cfg.tracer_projection,
+                                                        nthreads=cfg.tracer_threads)
+            st.tyy = project_tracer_property_to_semquad(st.swarm, st.swarm.tyy,
+                                                        st.sq, st.qt;
+                                                        method=cfg.tracer_projection,
+                                                        nthreads=cfg.tracer_threads)
+            st.txy = project_tracer_property_to_semquad(st.swarm, st.swarm.txy,
+                                                        st.sq, st.qt;
+                                                        method=cfg.tracer_projection,
+                                                        nthreads=cfg.tracer_threads)
+        end
+    elseif st.dg_vec !== nothing
+        st.comp_fields = [dg_to_semquad(f, st.sq, st.qt; clamp_bounds=f.bounds)
+                          for f in st.dg_vec]
+    end
+    return nothing
+end
+
+@noinline function _driver_save_checkpoint(cfg::_SimConfig, st::_SimLoopState,
+                                           run_config::Dict{String,Any};
+                                           velocity_stale::Union{Nothing,Bool}=nothing)
+    fs_out = st.fs_geom_ref === nothing ? nothing : st.cur_geom
+    if velocity_stale === nothing
+        save_semquad_state(cfg.checkpoint_path, st.qt, st.theta, st.theta_prev,
+                           st.ux, st.uz, st.pv;
+                           t=st.t, dt=st.dt, dt_prev=st.dt_prev,
+                           step=st.step, p=st.p,
+                           config=run_config, meta=cfg.checkpoint_meta,
+                           ev=st.ev_field, weak=st.chi, weak_prev=st.chi_prev,
+                           txx=st.txx, tyy=st.tyy, txy=st.txy,
+                           tracers=st.swarm,
+                           free_surface=fs_out,
+                           dg_fields=st.dg_vec,
+                           comp_ev=(st.comp_ev_active ? st.comp_fields : nothing),
+                           comp_ev_prev=st.comp_ev_prev,
+                           grain_size=st.grain_d,
+                           grain_size_prev=st.grain_d_prev,
+                           T_cmb=(cfg.cc_active ? st.T_cmb_cur : nothing),
+                           q_cmb_prev=(cfg.cc_active ? st.q_cmb_prev : nothing),
+                           melt_extracted=(cfg.melt_active ? st.melt_extracted_total : nothing),
+                           cooldown=st.cooldown_state)
+    else
+        save_semquad_state(cfg.checkpoint_path, st.qt, st.theta, st.theta_prev,
+                           st.ux, st.uz, st.pv;
+                           t=st.t, dt=st.dt, dt_prev=st.dt_prev,
+                           step=st.step, p=st.p,
+                           config=run_config, meta=cfg.checkpoint_meta,
+                           ev=st.ev_field, weak=st.chi, weak_prev=st.chi_prev,
+                           txx=st.txx, tyy=st.tyy, txy=st.txy,
+                           tracers=st.swarm,
+                           free_surface=fs_out,
+                           dg_fields=st.dg_vec,
+                           comp_ev=(st.comp_ev_active ? st.comp_fields : nothing),
+                           comp_ev_prev=st.comp_ev_prev,
+                           grain_size=st.grain_d,
+                           grain_size_prev=st.grain_d_prev,
+                           T_cmb=(cfg.cc_active ? st.T_cmb_cur : nothing),
+                           q_cmb_prev=(cfg.cc_active ? st.q_cmb_prev : nothing),
+                           melt_extracted=(cfg.melt_active ? st.melt_extracted_total : nothing),
+                           cooldown=st.cooldown_state,
+                           velocity_stale=velocity_stale)
+    end
+    return nothing
+end
+
+@noinline function _driver_finalize_simulation(
+        cfg::_SimConfig, st::_SimLoopState, cur_geom::G,
+        run_config::Dict{String,Any}) where {G<:AbstractGeometry}
+    pr = cfg.pr
+    final_velocity_stale = st.velocity_stale
+    if st.velocity_stale && st.step > 0
+        _driver_solve_flow!(cfg, st, cur_geom;
+                            stokes_scaling=cfg.stokes_scaling, t_eval=st.t)
+        snapshot!(st.diag)
+    end
+    if pr.eta_ref != 1.0 && st.eta_ref_reported && st.eta_probe !== nothing
+        stats = _eta_ref_field_stats(st.sq, st.qt, st.eta_probe, pr)
+        @info _eta_ref_message(pr, stats, st.step, st.t, true, cfg.eta_ref_scale)
+    end
+    if !isempty(cfg.checkpoint_path) && st.step > 0
+        _driver_save_checkpoint(cfg, st, run_config;
+                                velocity_stale=final_velocity_stale)
+    end
+    if cfg.stress && cfg.regime_report && st.regime_last !== nothing
+        @info _maxwell_regime_message(st.regime_last, st.step, st.t, st.dt,
+                                      st.regime_G_last, true)
+    end
+    if cfg.stress && cfg.corotation_guard && st.corot_band_steps > 0
+        @info _corotation_band_report(st.corot_band_steps,
+                                      st.corot_band.two_w_dt,
+                                      st.corot_band.two_taum_w,
+                                      st.corot_band.resolved_rotation,
+                                      st.corot_band_warned)
+    end
+    avg = st.avg_n > 0 ? (n=st.avg_n, t_start=cfg.tavg_start,
+                          Nu_top=st.avg_sut / st.avg_n,
+                          Nu_bot=st.avg_sub / st.avg_n,
+                          Vrms=st.avg_sv / st.avg_n,
+                          meanT=st.avg_st / st.avg_n,
+                          Nu_top_std=sqrt(max(st.avg_sut2 / st.avg_n - (st.avg_sut / st.avg_n)^2, 0.0)),
+                          Nu_bot_std=sqrt(max(st.avg_sub2 / st.avg_n - (st.avg_sub / st.avg_n)^2, 0.0)),
+                          Vrms_std=sqrt(max(st.avg_sv2 / st.avg_n - (st.avg_sv / st.avg_n)^2, 0.0)),
+                          meanT_std=sqrt(max(st.avg_st2 / st.avg_n - (st.avg_st / st.avg_n)^2, 0.0))) : nothing
+    hist_extra = String[]
+    semquad_latent_active(pr, cfg.phases) && push!(hist_extra, "closure_nolatent")
+    cfg.nu_cbf && append!(hist_extra, ["Nu_cbf_top", "Nu_cbf_bot"])
+    cfg.extdiag && push!(hist_extra, "resid_A")
+    return (theta=st.theta, t=st.t, steps=st.step, history=st.hist,
+            history_extra=hist_extra,
+            qt=st.qt, ss=st.ss,
+            ux=st.ux, uz=st.uz, pv=st.pv, avg=avg,
+            weak=(cfg.weak || cfg.tracer_history_weak),
+            chi=st.chi, chi_prev=st.chi_prev,
+            txx=st.txx, tyy=st.tyy, txy=st.txy,
+            cooldown=st.cooldown_state,
+            tracers=st.swarm, comp=st.comp_fields,
+            geom=st.cur_geom,
+            dg_fields=st.dg_vec,
+            grain_size=st.grain_d,
+            T_cmb=(cfg.cc_active ? st.T_cmb_cur : nothing),
+            T_cmb_history=st.T_cmb_hist,
+            melt_extracted=st.melt_extracted_total)
+end

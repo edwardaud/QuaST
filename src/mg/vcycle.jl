@@ -12,12 +12,6 @@
 # one per call.  The chunk body is a shared named function, so both drivers run
 # the identical arithmetic on identical index ranges, and the phase order is the
 # call order of the per-call path (G223 pins it bitwise).
-@inline function _semquad_td_lo(n::Int, nc::Int, b::Int)
-    return ((b - 1) * n) ÷ nc + 1
-end
-@inline function _semquad_td_hi(n::Int, nc::Int, b::Int)
-    return (b * n) ÷ nc
-end
 
 """
     SEMQUAD_MG_SERIAL_DOFS

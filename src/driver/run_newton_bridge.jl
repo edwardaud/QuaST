@@ -1,0 +1,352 @@
+@noinline function _driver_invoke_newton(
+        ss::SemStokes, qt::Quadtree, sq::SemQuad,
+        pr_step::Params, geom::AbstractGeometry,
+        fs_geom_ref, fs_active::Bool,
+        fs_top::Bool, fs_bot::Bool, fs_theta::Float64,
+        fs_gamma_top::Float64, fs_gamma_bot::Float64,
+        fs_kappa_surf::Float64, fs_scheme::Symbol,
+        fs_hooks::_FSRunHooks, fs_ale_sm_eff::Symbol, fs_ale_sw_eff::Float64,
+        theta_prev::Vector{Float64}, theta_iter::Vector{Float64},
+        ux::Vector{Float64}, uz::Vector{Float64}, pv::Vector{Float64},
+        newton_make_eta, newton_make_eta_law,
+        vep_rm_active::Bool, has_G_fun::Bool, _step_G_fun,
+        txx, tyy, txy,
+        has_mm::Bool, has_mm_table::Bool, material_model,
+        comp_fields, mm_nmat::Int, grain_d,
+        comp_eta_active::Bool, log_deta_C_vec,
+        comp_buoy_active::Bool, comp_B_vec,
+        chi_iter, chi, chi_prev,
+        dt::Float64, dt_prev::Float64, step::Int, t::Float64,
+        advection::Symbol, ev::Float64, ev_cmax::Float64, ev_alpha::Int,
+        pic_tol::Float64, newton_maxit::Int, newton_krylov::Int,
+        newton_restart::Int, newton_ls::Int, newton_geo_safety::Float64,
+        phases::Vector{PhaseTransition}, latent_scheme::Symbol,
+        mass_form::Symbol, linear::Symbol,
+        mg_threads::Int, assemble_threads::Int,
+        mg_vel_solver::Symbol, mg_smoothing::Symbol,
+        mg_omega, mg_pressure_eta_tol::Float64, mg_tol::Float64,
+        verbose::Bool)
+    lvs_n = Set(sq.leaves)
+    G_fun_n = has_G_fun ? _step_G_fun(lvs_n) : nothing
+    newton_eta_cb = newton_make_eta
+    newton_make_el = nothing
+    ve_elastic = nothing
+    if vep_rm_active
+        cur_g_vep = fs_geom_ref === nothing ? geom : fs_geom_ref[]
+        G_vep_n = G_fun_n !== nothing ? G_fun_n : pr_step.shear_modulus
+        newton_eta_cb, newton_make_el = _ss_vep_newton_factories(
+            sq, ss, pr_step, cur_g_vep, txx, tyy, txy, dt,
+            G_vep_n, material_model, comp_fields, mm_nmat,
+            grain_d, comp_eta_active, log_deta_C_vec, lvs_n)
+    elseif G_fun_n !== nothing
+        eta_mat = newton_make_eta_law(theta_iter, vcat(ux, uz), pv)[1]
+        G_nodes_n = Float64[G_fun_n(x, y) for (x, y) in sq.coords]
+        ve_elastic = pr_step.maxwell_corot_load ?
+            maxwell_force_stress(txx, tyy, txy,
+                                 _nodal_eta(eta_mat, sq), dt,
+                                 G_nodes_n;
+                                 wxy=semquad_spin_component(sq, ux, uz),
+                                 corotation=pr_step.maxwell_corotation) :
+            maxwell_force_stress(txx, tyy, txy,
+                                 _nodal_eta(eta_mat, sq), dt,
+                                 G_nodes_n)
+    elseif pr_step.shear_modulus > 0.0
+        eta_mat = newton_make_eta_law(theta_iter, vcat(ux, uz), pv)[1]
+        ve_elastic = pr_step.maxwell_corot_load ?
+            maxwell_force_stress(txx, tyy, txy,
+                                 _nodal_eta(eta_mat, sq), dt,
+                                 pr_step.shear_modulus;
+                                 wxy=semquad_spin_component(sq, ux, uz),
+                                 corotation=pr_step.maxwell_corotation) :
+            maxwell_force_stress(txx, tyy, txy,
+                                 _nodal_eta(eta_mat, sq), dt,
+                                 pr_step.shear_modulus)
+    end
+    newton_comp_buoy = nothing
+    mm_B_n = has_mm && _model_has_B(material_model)
+    if mm_B_n || (comp_buoy_active && comp_fields !== nothing)
+        cf_nb = comp_fields
+        cbv_n = comp_B_vec
+        mm_nb = material_model
+        nm_nb = mm_nmat
+        has_cb_n = comp_buoy_active && comp_fields !== nothing
+        newton_comp_buoy = (x, y) -> begin
+            s = 0.0
+            if mm_B_n
+                s += material_mix_B(mm_nb,
+                                    _eval_mm_weights(sq, cf_nb, x, y,
+                                                     lvs_n, nm_nb))
+            end
+            if has_cb_n
+                @inbounds for m in eachindex(cbv_n)
+                    cbv_n[m] == 0.0 && continue
+                    s += cbv_n[m] * _semquad_eval_at(sq, cf_nb[m], x, y, lvs_n)
+                end
+            end
+            s
+        end
+    end
+    heat_scale_n = isfinite(pr_step.H_half_life) ?
+        exp(-log(2.0) * (t + dt) / pr_step.H_half_life) : 1.0
+    newton_make_buoy = nothing
+    rcp_n = nothing
+    ar_n = nothing
+    if has_mm_table
+        cur_g_n = fs_geom_ref === nothing ? geom : fs_geom_ref[]
+        mm_n = material_model::MaterialModel
+        sq_n = sq
+        cf_n = comp_fields
+        nm_n = mm_nmat
+        pr_n = pr_step
+        newton_make_buoy = th_v -> _make_mm_thermo_buoy(
+            mm_n, sq_n, cf_n, nm_n, pr_n, cur_g_n, th_v, lvs_n)
+        rcp_n, ar_n = _make_mm_thermo_energy(
+            mm_n, sq_n, cf_n, nm_n, pr_n, cur_g_n, lvs_n)
+    end
+    pr_newton = pr_step
+    K_fs_n = nothing
+    ale_hooks_n = nothing
+    if fs_geom_ref !== nothing
+        cur_g_fs_n = fs_geom_ref[]
+        eff_wtn_n, K_fs_n = _build_fs_stokes_terms(
+            ss, qt, cur_g_fs_n, pr_step.wall_tn, dt, t + dt;
+            fs_top=fs_top, fs_bot=fs_bot, fs_theta=fs_theta,
+            fs_gamma_top=fs_gamma_top, fs_gamma_bot=fs_gamma_bot,
+            fs_load_top=fs_hooks.load_top, fs_load_bot=fs_hooks.load_bot)
+        pr_newton = _copy_params(pr_step; wall_tn=eff_wtn_n)
+        ale_hooks_n = _make_fs_ale_vel_cbs(
+            cur_g_fs_n, sq, dt;
+            top=fs_top, bot=fs_bot, kappa_surf=fs_kappa_surf,
+            scheme=fs_scheme, surface_process=fs_hooks.surface_process,
+            ale_smoothing=fs_ale_sm_eff,
+            ale_stiff_wall=fs_ale_sw_eff)
+    end
+    nrs = semquad_step_newton(ss, qt, pr_newton, theta_prev, theta_iter,
+                              ux, uz, pv, newton_eta_cb;
+                              dt=dt, dt_prev=dt_prev,
+                              firststep=(step == 0),
+                              advection=advection, ev=ev,
+                              ev_cmax=ev_cmax, ev_alpha=ev_alpha,
+                              ev_timestep=step, tol=pic_tol,
+                              maxit=newton_maxit,
+                              krylov=newton_krylov,
+                              restart=newton_restart,
+                              ls_halvings=newton_ls,
+                              geo_spd_safety=newton_geo_safety,
+                              phases=phases,
+                              latent_scheme=latent_scheme,
+                              elastic_stress=ve_elastic,
+                              make_elastic=newton_make_el,
+                              comp_buoy=newton_comp_buoy,
+                              make_buoy=newton_make_buoy,
+                              rho_cp_fun=rcp_n,
+                              alpha_rho_fun=ar_n,
+                              chi=chi_iter, chi_n=chi,
+                              chi_nm1=chi_prev,
+                              mass_form=mass_form,
+                              K_extra=K_fs_n,
+                              ale_hooks=ale_hooks_n,
+                              heating_scale=heat_scale_n,
+                              linear=linear,
+                              mg_threads=mg_threads,
+                              assemble_threads=assemble_threads,
+                              mg_vel_solver=mg_vel_solver,
+                              mg_smoothing=mg_smoothing,
+                              mg_omega=mg_omega,
+                              mg_pressure_eta_tol=mg_pressure_eta_tol,
+                              mg_tol=mg_tol,
+                              verbose=verbose)
+    return nrs, lvs_n
+end
+
+function _newton_scale_eta_factory(mk, scale_fn::Function)
+    eta0 = mk[1]; dT0 = mk[2]; de0 = mk[3]
+    eta_s = (x, y) -> eta0(x, y) * scale_fn(x, y)
+    dT_s = dT0 === nothing ? nothing : ((x, y) -> dT0(x, y) * scale_fn(x, y))
+    de_s = de0 === nothing ? nothing : ((x, y, ed) -> de0(x, y, ed) * scale_fn(x, y))
+    if length(mk) <= 3
+        return eta_s, dT_s, de_s
+    end
+    dp0 = mk[4]
+    dp_s = dp0 === nothing ? nothing : ((x, y, ed, pq) -> dp0(x, y, ed, pq) * scale_fn(x, y))
+    if length(mk) == 4
+        return eta_s, dT_s, de_s, dp_s
+    end
+    dc0 = mk[5]
+    dc_s = dc0 === nothing ? nothing : ((x, y, ed) -> dc0(x, y, ed) * scale_fn(x, y))
+    return eta_s, dT_s, de_s, dp_s, dc_s
+end
+
+@noinline function _driver_make_newton_eta_law(
+        cfg::_SimConfig, st::_SimLoopState, cur_geom::G,
+        th::Vector{Float64}, ufull::Vector{Float64},
+        pfull::Union{Nothing,Vector{Float64}}=nothing,
+        chi_v::Union{Nothing,Vector{Float64}}=nothing) where {G<:AbstractGeometry}
+    pr = cfg.pr
+    pr_step = st.pr_step
+    ss = st.ss
+    sq = st.sq
+    lvs = Set(sq.leaves)
+    Nn = sq.N
+    uxv = ufull[1:Nn]
+    uzv = ufull[(Nn + 1):(2Nn)]
+    if cur_geom isa CartesianBox
+        T_at = (x, y) -> Tbar(y, pr.H) + _semquad_eval_at(sq, th, x, y, lvs)
+        h_at = (x, y) -> y
+    else
+        T_at = (x, y) -> semquad_base_T(pr, cur_geom, x, y) +
+                         _semquad_eval_at(sq, th, x, y, lvs)
+        h_at = (x, y) -> height(cur_geom, x, y)
+    end
+    ed_at(x, y) = semquad_strain_rate_at(sq, uxv, uzv, x, y, lvs)
+    mk = if cfg.has_mm
+        mm_loc = cfg.material_model
+        cf_mm = st.comp_fields
+        nm_mm = cfg.mm_nmat
+        gd_mm_n = st.grain_d
+        inv_d0_mm_n = 1.0 / pr.grain_d0
+        dmin_mm_n = pr.grain_min; dmax_mm_n = pr.grain_max
+        dr_mm_at = gd_mm_n === nothing ? ((x, y) -> 1.0) :
+                   ((x, y) -> clamp(_semquad_eval_at(sq, gd_mm_n, x, y, lvs), dmin_mm_n, dmax_mm_n) * inv_d0_mm_n)
+        p_at = (x, y) -> pfull === nothing ? 0.0 :
+                         _ss_eval_p(ss, pfull, x, y, lvs)
+        chi_use = chi_v === nothing ? st.chi : chi_v
+        c_at = chi_use === nothing ? ((x, y) -> 0.0) :
+               ((x, y) -> _semquad_eval_at(sq, chi_use, x, y, lvs))
+        eta_f = (x, y) -> begin
+            w = _eval_mm_weights(sq, cf_mm, x, y, lvs, nm_mm)
+            material_mix_eta(mm_loc, w, T_at(x, y), h_at(x, y),
+                             ed_at(x, y), p_at(x, y), c_at(x, y);
+                             d_ratio=dr_mm_at(x, y))
+        end
+        dT_f = (x, y) -> begin
+            w = _eval_mm_weights(sq, cf_mm, x, y, lvs, nm_mm)
+            Tv = T_at(x, y); hv = h_at(x, y); edv = ed_at(x, y)
+            pvq = p_at(x, y); cv = c_at(x, y); dr = dr_mm_at(x, y)
+            hT = 1.0e-6
+            (material_mix_eta(mm_loc, w, Tv + hT, hv, edv, pvq, cv; d_ratio=dr) -
+             material_mix_eta(mm_loc, w, Tv - hT, hv, edv, pvq, cv; d_ratio=dr)) / (2.0 * hT)
+        end
+        de_f = (x, y, ed) -> begin
+            w = _eval_mm_weights(sq, cf_mm, x, y, lvs, nm_mm)
+            Tv = T_at(x, y); hv = h_at(x, y)
+            pvq = p_at(x, y); cv = c_at(x, y); dr = dr_mm_at(x, y)
+            he = max(1.0e-7 * max(ed, 1.0e-6), 1.0e-12)
+            e_lo = max(ed - he, 0.0)
+            e_hi = ed + he
+            (material_mix_eta(mm_loc, w, Tv, hv, e_hi, pvq, cv; d_ratio=dr) -
+             material_mix_eta(mm_loc, w, Tv, hv, e_lo, pvq, cv; d_ratio=dr)) / (e_hi - e_lo)
+        end
+        if _model_has_yield(mm_loc)
+            dp_f = (x, y, ed, pq) -> begin
+                w = _eval_mm_weights(sq, cf_mm, x, y, lvs, nm_mm)
+                Tv = T_at(x, y); hv = h_at(x, y); cv = c_at(x, y); dr = dr_mm_at(x, y)
+                hp = max(1.0e-6 * max(abs(pq), 1.0), 1.0e-8)
+                (material_mix_eta(mm_loc, w, Tv, hv, ed, pq + hp, cv; d_ratio=dr) -
+                 material_mix_eta(mm_loc, w, Tv, hv, ed, pq - hp, cv; d_ratio=dr)) / (2.0 * hp)
+            end
+            dchi_f = _model_has_weak(mm_loc) ?
+                ((x, y, ed) -> begin
+                    w = _eval_mm_weights(sq, cf_mm, x, y, lvs, nm_mm)
+                    Tv = T_at(x, y); hv = h_at(x, y)
+                    pvq = p_at(x, y); cv = c_at(x, y); dr = dr_mm_at(x, y)
+                    hc = 1.0e-5
+                    c_lo = max(cv - hc, 0.0)
+                    c_hi = min(cv + hc, 1.0)
+                    (material_mix_eta(mm_loc, w, Tv, hv, ed, pvq, c_hi; d_ratio=dr) -
+                     material_mix_eta(mm_loc, w, Tv, hv, ed, pvq, c_lo; d_ratio=dr)) / (c_hi - c_lo)
+                end) : nothing
+            (eta_f, dT_f, de_f, dp_f, dchi_f)
+        else
+            (eta_f, dT_f, de_f)
+        end
+    elseif pr.eta_law === :composite
+        if st.grain_d !== nothing && pr.grain_m > 0.0
+            gd_n = st.grain_d
+            inv_d0_n = 1.0 / pr.grain_d0
+            dmin_n = pr.grain_min; dmax_n = pr.grain_max
+            dr_at = (x, y) -> clamp(_semquad_eval_at(sq, gd_n, x, y, lvs), dmin_n, dmax_n) * inv_d0_n
+            eta_f = (x, y) -> eta_composite_at(T_at(x, y), ed_at(x, y), h_at(x, y), pr; d_ratio=dr_at(x, y))[1]
+            dT_f = (x, y) -> deta_composite_at(T_at(x, y), ed_at(x, y), h_at(x, y), pr; d_ratio=dr_at(x, y))[1]
+            de_f = (x, y, ed) -> deta_composite_at(T_at(x, y), ed, h_at(x, y), pr; d_ratio=dr_at(x, y))[2]
+        else
+            eta_f = (x, y) -> eta_composite_at(T_at(x, y), ed_at(x, y), h_at(x, y), pr)[1]
+            dT_f = (x, y) -> deta_composite_at(T_at(x, y), ed_at(x, y), h_at(x, y), pr)[1]
+            de_f = (x, y, ed) -> deta_composite_at(T_at(x, y), ed, h_at(x, y), pr)[2]
+        end
+        (eta_f, dT_f, de_f)
+    elseif pr.eta_law === :tosi
+        eta_f = (x, y) -> semquad_eta_tosi(T_at(x, y), ed_at(x, y), h_at(x, y),
+                                           pr.tosi)[1]
+        dT_f = (x, y) -> semquad_deta_tosi(T_at(x, y), ed_at(x, y), h_at(x, y),
+                                           pr.tosi)[2]
+        de_f = (x, y, ed) -> semquad_deta_tosi(T_at(x, y), ed, h_at(x, y), pr.tosi)[1]
+        (eta_f, dT_f, de_f)
+    elseif yield_active(pr)
+        p_at = (x, y) -> pfull === nothing ? 0.0 :
+                         _ss_eval_p(ss, pfull, x, y, lvs)
+        chi_use = chi_v === nothing ? st.chi : chi_v
+        c_at = chi_use === nothing ? ((x, y) -> 0.0) :
+                ((x, y) -> _semquad_eval_at(sq, chi_use, x, y, lvs))
+        eta_f = (x, y) -> semquad_visco_plastic_eta(T_at(x, y), h_at(x, y),
+                                                    ed_at(x, y), p_at(x, y),
+                                                    c_at(x, y), pr)
+        dT_f = (x, y) -> semquad_dp_deta_T(T_at(x, y), h_at(x, y), ed_at(x, y),
+                                           p_at(x, y), c_at(x, y), pr)
+        de_f = (x, y, ed) -> semquad_deta_dp_eps(T_at(x, y), h_at(x, y), ed,
+                                                 p_at(x, y), c_at(x, y), pr)
+        dp_f = (x, y, ed, pq) -> semquad_deta_dp(T_at(x, y), h_at(x, y), ed, pq,
+                                                 c_at(x, y), pr)
+        dchi_f = (x, y, ed) -> semquad_deta_chi(T_at(x, y), h_at(x, y), ed,
+                                                p_at(x, y), c_at(x, y), pr)
+        (eta_f, dT_f, de_f, dp_f, dchi_f)
+    else
+        eta_f = (x, y) -> eta_at(T_at(x, y), h_at(x, y), pr)[1]
+        dT_f = (x, y) -> deta_dT_at(T_at(x, y), h_at(x, y), pr)
+        (eta_f, dT_f, nothing)
+    end
+    has_mul = pr_step.eta_multiplier !== nothing
+    has_ceta = st.comp_eta_active && st.comp_fields !== nothing
+    has_melt_eta = cfg.melt_active && (cfg.melt_model::KatzMeltingModel).alpha_melt > 0.0 &&
+                   st.comp_fields !== nothing
+    has_ref = pr_step.eta_ref != 1.0
+    if has_mul || has_ceta || has_melt_eta || has_ref
+        mulf = pr_step.eta_multiplier
+        cf_eta = st.comp_fields
+        ldc = st.log_deta_C_vec
+        inv_ref = 1.0 / pr_step.eta_ref
+        mm_mlt_n = has_melt_eta ? cfg.melt_model::KatzMeltingModel : nothing
+        phi_mlt_n = has_melt_eta ? st.comp_fields[st.melt_idx_phi] : nothing
+        scale_fn = (x, y) -> begin
+            s = inv_ref
+            mulf === nothing || (s *= mulf(x, y))
+            if has_ceta
+                exponent = 0.0
+                @inbounds for m in eachindex(ldc)
+                    ldc[m] == 0.0 && continue
+                    exponent += ldc[m] * _semquad_eval_at(sq, cf_eta[m], x, y, lvs)
+                end
+                s *= exp(exponent)
+            end
+            if mm_mlt_n !== nothing
+                s *= eta_melt_factor(mm_mlt_n, _semquad_eval_at(sq, phi_mlt_n, x, y, lvs))
+            end
+            s
+        end
+        mk = _newton_scale_eta_factory(mk, scale_fn)
+    end
+    return mk
+end
+
+@noinline function _driver_make_newton_eta(
+        cfg::_SimConfig, st::_SimLoopState, cur_geom::G,
+        th::Vector{Float64}, ufull::Vector{Float64},
+        pfull::Union{Nothing,Vector{Float64}}=nothing,
+        chi_v::Union{Nothing,Vector{Float64}}=nothing) where {G<:AbstractGeometry}
+    mk = _driver_make_newton_eta_law(cfg, st, cur_geom, th, ufull, pfull, chi_v)
+    if cfg.has_G_fun
+        G_f = _step_G_fun(cfg, st, Set(st.sq.leaves))
+        G_f !== nothing && return _ve_soften_eta_factory(mk, G_f, st.dt)
+    end
+    return _ve_soften_eta_factory(mk, cfg.pr.shear_modulus, st.dt)
+end

@@ -202,3 +202,56 @@ function _semquad_elastic_load_mapped(g::AbstractGeometry, su::SemQuad,
     end
     return fv_el
 end
+
+# Mapped rotation-gauge compatibility with Maxwell elastic loads and
+# periodic free-surface normal tractions (`V3-BUG-007`):
+# - The continuum internal stress load `-int (a tau^n):eps(v) dV` has
+#   identically zero net torque (`eps((-y, x)) == 0`).
+# - On a closed periodic `FreeSurfaceAnnulus`, any normal restoring traction
+#   `t_n(r) * n` has identically zero continuum torque because
+#   `int_0^{2pi} (x x n) t_n(r) dS = -int_0^{2pi} r t_n(r) r' dphi = 0`.
+# Check the remaining external load untouched so genuine torque imbalances
+# (G275) are still refused, then project out only the curved-element O(h^p)
+# discrete quadrature torque defect before forming `fr`.
+@noinline function _semquad_project_rotation_load_defect!(
+        fv::Vector{Float64}, geom::AbstractGeometry, su::SemQuad,
+        bmask::Vector{UInt8}, fd::FEData, nu::Int, Nu2::Int,
+        elastic_stress::Union{Nothing,NTuple{3,Vector{Float64}}},
+        wall_tn::NTuple{4,Union{Nothing,Function}},
+        resolved_wall_bc::NTuple{4,Symbol}, gauge::Symbol)
+    fv_proj = zeros(Float64, Nu2)
+    if elastic_stress !== nothing
+        fv_proj .+= _semquad_elastic_load_mapped(geom, su, fd, elastic_stress)
+    end
+    if geom isa FreeSurfaceAnnulus && any(f -> f !== nothing, wall_tn)
+        _semquad_boundary_traction!(fv_proj, geom, su, bmask, fd,
+                                    (nothing, nothing, nothing, nothing),
+                                    wall_tn, resolved_wall_bc)
+    end
+    _semquad_check_rotation_load(su, fv .- fv_proj, gauge)
+    ztf_p = 0.0
+    nz_p = 0.0
+    nf_p = 0.0
+    @inbounds for (gid, pt) in enumerate(su.coords)
+        zx = -pt[2]
+        zy = pt[1]
+        fx_p = fv_proj[gid]
+        fy_p = fv_proj[nu + gid]
+        ztf_p += fx_p * zx + fy_p * zy
+        nz_p += zx * zx + zy * zy
+        nf_p += fx_p * fx_p + fy_p * fy_p
+    end
+    # Guard against a genuinely torque-imbalanced external normal load on a
+    # deformed free surface: discrete O(h^p) quadrature defect is small,
+    # whereas a gross torque imbalance is O(1).
+    if elastic_stress === nothing && nf_p > 0.0 &&
+       abs(ztf_p) > 1.0e-2 * sqrt(nz_p) * sqrt(nf_p)
+        _semquad_check_rotation_load(su, fv, gauge)
+    end
+    alpha_p = ztf_p / nz_p
+    @inbounds for (gid, pt) in enumerate(su.coords)
+        fv[gid] -= alpha_p * (-pt[2])
+        fv[nu + gid] -= alpha_p * pt[1]
+    end
+    return fv
+end

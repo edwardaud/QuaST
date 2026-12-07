@@ -1,0 +1,376 @@
+# Stage W5.1b: Two-phase Darcy-Stokes compaction flow (McKenzie 1984;
+# Dannberg & Heister 2016, GJI 207:1343-1366).
+#
+# Formulation (exact Dannberg & Heister 2016 total-pressure / compaction-pressure
+# splitting with lock-free phi -> 0 limit):
+#
+#   Total pressure:      p_t = p_f + p_c,     p_c = -xi(phi) * div(u_s)
+#   Fluid pressure:      p_f = p_t - p_c
+#   Solid momentum:     -div(2 eta eps'(u_s)) + grad(p_t) = f_u  (= rho_bar * g)
+#   Compaction balance:  div(u_s) + p_c / xi(phi) = 0
+#   Fluid mass balance: -div(K_D(phi) (grad(p_t - p_c) - rho_f * g)) - p_c / xi(phi) = S_gamma
+#
+#   Permeability mobility:   K_D(phi) = k0 * phi^n_perm / eta_f
+#   Segregation velocity:    u_f - u_s = -(k0 * phi^(n_perm - 1) / eta_f) * (grad(p_f) - rho_f * g)
+#
+# Key invariants:
+#   1. V3-BUG-008: analytic cancellation of `phi` in `k_phi / phi = k0 * phi^(n_perm - 1)`
+#      prevents `0/0 = NaN` as `phi -> 0` for `n_perm >= 1`.
+#   2. Lock-free `phi -> 0` limit: when `phi == 0` on all quadrature points
+#      touching a compaction DOF, `p_c` is pinned to `0`, and `(u_s, p_t)`
+#      reduces identically to standard incompressible Taylor-Hood Stokes!
+#   3. Exact 1-D McKenzie (1984) compaction length `delta_c = sqrt((xi + 4/3 eta) * K_D)`
+#      (for `deviatoric=true`) or `sqrt((xi + 2 eta) * K_D)` (for `deviatoric=false`).
+
+@inline function _tp_eval_scalar(v::Real, x::Float64, y::Float64)
+    return Float64(v)
+end
+@inline function _tp_eval_scalar(f::Function, x::Float64, y::Float64)
+    return Float64(f(x, y))
+end
+
+@inline function _tp_eval_nodal(sq::SemQuad, v::AbstractVector{<:Real},
+                                ids::Vector{Int}, phi::Vector{Float64}, nv::Int)
+    s = 0.0
+    @inbounds for k in 1:nv
+        s += Float64(v[ids[k]]) * phi[k]
+    end
+    return s
+end
+
+@inline function _tp_mobility(phi::Float64, k0::Float64, n_perm::Float64,
+                              eta_f::Float64)
+    (phi <= 0.0 || k0 <= 0.0) && return 0.0
+    return (k0 * (phi^n_perm)) / eta_f
+end
+
+# V3-BUG-008: exact analytic phi-cancellation in `K_D / phi = k0 * phi^(n_perm - 1) / eta_f`
+# so vanishing porosity never evaluates `0/0 = NaN`.
+@inline function _tp_segregation_coeff(phi::Float64, k0::Float64,
+                                       n_perm::Float64, eta_f::Float64)
+    (phi <= 0.0 || k0 <= 0.0) && return 0.0
+    if n_perm == 1.0
+        return k0 / eta_f
+    elseif n_perm > 1.0
+        return (k0 * (phi^(n_perm - 1.0))) / eta_f
+    else
+        return (k0 * (phi^(n_perm - 1.0))) / eta_f
+    end
+end
+
+@inline function _tp_inv_xi(phi::Float64, eta_s::Float64, xi_fun,
+                            x::Float64, y::Float64, phi_min::Float64)
+    phi <= 0.0 && return 0.0
+    if xi_fun !== nothing
+        xi_v = Float64(xi_fun(x, y, phi))
+        (isfinite(xi_v) && xi_v > 0.0) ||
+            throw(ArgumentError("two-phase xi_fun returned non-positive bulk viscosity $xi_v at ($x, $y)"))
+        return 1.0 / xi_v
+    end
+    # Default McKenzie/Dannberg-Heister compaction viscosity: xi(phi) = eta_s / max(phi, phi_min)
+    # -> 1/xi(phi) = phi / eta_s smoothly vanishing to 0 as phi -> 0!
+    return max(phi, phi_min) / eta_s
+end
+
+# Assemble scalar Darcy stiffness `A_D = int K_D grad(psi_a).grad(psi_b) dV`,
+# inverse-compaction mass `M_xi = int (1/xi) psi_a psi_b dV`, and optional
+# fluid-buoyancy + melting-volume RHS on a conforming continuous space `sp`.
+function _assemble_darcy_compaction_ops(sp::SemQuad, qt::Quadtree,
+                                        phi_src;
+                                        k0::Float64, n_perm::Float64,
+                                        eta_f::Float64, eta_s::Float64,
+                                        xi_fun::Union{Nothing,Function},
+                                        phi_min::Float64,
+                                        rho_f_gx, rho_f_gy,
+                                        gamma_src,
+                                        p_t_vec::Union{Nothing,Vector{Float64}}=nothing)
+    g = sp.geom
+    is_box = g isa CartesianBox
+    p = sp.p
+    n = p + 1
+    nv = n * n
+    use_p_basis = (p < 2)
+    fd = use_p_basis ? make_fedata(2, p) : make_fedata(p, p)
+    phi_1d = use_p_basis ? fd.phi_p : fd.phi_v
+    dphi_1d = use_p_basis ? fd.dphi_p : fd.dphi_v
+    Np = sp.N
+    phi_is_vec = phi_src isa AbstractVector{<:Real}
+    phi_is_vec && length(phi_src) != Np &&
+        throw(ArgumentError("phi vector length ($(length(phi_src))) != space N ($Np)"))
+    p_t_vec !== nothing && length(p_t_vec) != Np &&
+        throw(ArgumentError("p_t vector length ($(length(p_t_vec))) != space N ($Np)"))
+
+    IA = Int[]; JA = Int[]; VA = Float64[]
+    IM = Int[]; JM = Int[]; VM = Float64[]
+    rhs = zeros(Float64, Np)
+    active = falses(Np)
+    psi = zeros(Float64, nv)
+    gx = zeros(Float64, nv)
+    gz = zeros(Float64, nv)
+    Ae = zeros(Float64, nv, nv)
+    Me = zeros(Float64, nv, nv)
+    re = zeros(Float64, nv)
+
+    for lf in sp.leaves
+        ids = sp.elem[lf]
+        fill!(Ae, 0.0); fill!(Me, 0.0); fill!(re, 0.0)
+        if is_box
+            hx = leaf_hx(sp, lf[1]); hy = leaf_hy(sp, lf[1])
+            x0 = lf[2] * hx; y0 = lf[3] * hy
+            lm = nothing
+        else
+            hx = 0.0; hy = 0.0; x0 = 0.0; y0 = 0.0
+            lm = leaf_metric(g, sp, lf, fd)
+        end
+        leaf_active = false
+        for qy in 1:fd.nq, qx in 1:fd.nq
+            if is_box
+                x = x0 + 0.5 * (fd.gl_x[qx] + 1.0) * hx
+                y = y0 + 0.5 * (fd.gl_x[qy] + 1.0) * hy
+                w = 0.25 * hx * hy * fd.gl_w[qx] * fd.gl_w[qy]
+            else
+                x, y = quad_point(lm, sp, lf, fd, qx, qy)
+                w = quad_measure(lm, fd, qx, qy)
+            end
+            qidx = (qy - 1) * fd.nq + qx
+            @inbounds for j in 1:n, i in 1:n
+                k = (j - 1) * n + i
+                psi[k] = phi_1d[i, qx] * phi_1d[j, qy]
+                if is_box
+                    gx[k] = dphi_1d[i, qx] * phi_1d[j, qy] * (2.0 / hx)
+                    gz[k] = phi_1d[i, qx] * dphi_1d[j, qy] * (2.0 / hy)
+                elseif use_p_basis
+                    dpxi = dphi_1d[i, qx] * phi_1d[j, qy]
+                    dpet = phi_1d[i, qx] * dphi_1d[j, qy]
+                    gx[k] = lm.jinv[1][qidx] * dpxi + lm.jinv[2][qidx] * dpet
+                    gz[k] = lm.jinv[3][qidx] * dpxi + lm.jinv[4][qidx] * dpet
+                else
+                    gxk, gzk = basis_grad(lm, fd, qx, qy, i, j)
+                    gx[k] = gxk; gz[k] = gzk
+                end
+            end
+            phiq = phi_is_vec ? max(_tp_eval_nodal(sp, phi_src, ids, psi, nv), 0.0) :
+                   max(_tp_eval_scalar(phi_src, x, y), 0.0)
+            KD = _tp_mobility(phiq, k0, n_perm, eta_f)
+            ixi = _tp_inv_xi(phiq, eta_s, xi_fun, x, y, phi_min)
+            if KD > 0.0 || ixi > 0.0
+                leaf_active = true
+            end
+            fgx = _tp_eval_scalar(rho_f_gx, x, y)
+            fgy = _tp_eval_scalar(rho_f_gy, x, y)
+            sg = _tp_eval_scalar(gamma_src, x, y)
+            dpt_x = 0.0; dpt_y = 0.0
+            if p_t_vec !== nothing
+                @inbounds for k in 1:nv
+                    pk = p_t_vec[ids[k]]
+                    dpt_x += pk * gx[k]
+                    dpt_y += pk * gz[k]
+                end
+            end
+            # Operator-split RHS (when p_t_vec !== nothing):
+            #   (A_D + M_xi) p_c = int K_D (grad p_t - rho_f g) . grad w dV - int S_gamma w dV
+            # Coupled RHS (when p_t_vec === nothing, with Row 3 = -A_D p_t + (A_D + M_xi) p_c):
+            #   rhs = -int K_D (rho_f g) . grad w dV - int S_gamma w dV
+            qx_f = KD * (dpt_x - fgx)
+            qy_f = KD * (dpt_y - fgy)
+            @inbounds for k in 1:nv
+                re[k] += (qx_f * gx[k] + qy_f * gz[k] - sg * psi[k]) * w
+            end
+            if KD > 0.0 || ixi > 0.0
+                wKD = w * KD
+                wixi = w * ixi
+                @inbounds for l in 1:nv
+                    gxl = gx[l]; gzl = gz[l]; psl = psi[l]
+                    for k in 1:nv
+                        Ae[k, l] += wKD * (gx[k] * gxl + gz[k] * gzl)
+                        Me[k, l] += wixi * (psi[k] * psl)
+                    end
+                end
+            end
+        end
+        if leaf_active
+            @inbounds for k in 1:nv
+                active[ids[k]] = true
+            end
+        end
+        @inbounds for k in 1:nv
+            rhs[ids[k]] += re[k]
+        end
+        if leaf_active
+            @inbounds for l in 1:nv, k in 1:nv
+                va = Ae[k, l]
+                vm = Me[k, l]
+                va != 0.0 && (push!(IA, ids[k]); push!(JA, ids[l]); push!(VA, va))
+                vm != 0.0 && (push!(IM, ids[k]); push!(JM, ids[l]); push!(VM, vm))
+            end
+        end
+    end
+    A_D = sparse(IA, JA, VA, Np, Np)
+    M_xi = sparse(IM, JM, VM, Np, Np)
+    return A_D, M_xi, rhs, active
+end
+
+# Project Darcy segregation velocity
+#   u_f - u_s = -(k0 * phi^(n_perm - 1) / eta_f) * (grad p_f - rho_f * g)
+# onto the velocity space `su` via lumped L^2 projection with exact analytic
+# `phi` cancellation (`V3-BUG-008`).
+function _project_darcy_fluid_velocity(su::SemQuad, sp::SemQuad,
+                                       ux_s::Vector{Float64}, uz_s::Vector{Float64},
+                                       p_f::Vector{Float64}, phi_src;
+                                       k0::Float64, n_perm::Float64,
+                                       eta_f::Float64,
+                                       rho_f_gx, rho_f_gy)
+    g = su.geom
+    is_box = g isa CartesianBox
+    Nu = su.N
+    p = su.p
+    n = p + 1
+    nv = n * n
+    same_space = (sp === su)
+    q = sp.p
+    nq_p = q + 1
+    npv = nq_p * nq_p
+    fd = make_fedata(p, same_space ? p : q)
+    phi_is_vec = phi_src isa AbstractVector{<:Real}
+    phi_on_su = phi_is_vec && length(phi_src) == Nu
+    phi_on_sp = phi_is_vec && !phi_on_su && length(phi_src) == sp.N
+    phi_is_vec && !phi_on_su && !phi_on_sp &&
+        throw(ArgumentError("phi vector length ($(length(phi_src))) must match su.N ($Nu) or sp.N ($(sp.N))"))
+
+    num_x = zeros(Float64, Nu)
+    num_z = zeros(Float64, Nu)
+    den = zeros(Float64, Nu)
+    phi_u = zeros(Float64, nv)
+    phi_p = zeros(Float64, npv)
+    gpx = zeros(Float64, npv)
+    gpz = zeros(Float64, npv)
+
+    for lf in su.leaves
+        uids = su.elem[lf]
+        pids = sp.elem[lf]
+        if is_box
+            hx = leaf_hx(su, lf[1]); hy = leaf_hy(su, lf[1])
+            x0 = lf[2] * hx; y0 = lf[3] * hy
+            lm = nothing
+        else
+            hx = 0.0; hy = 0.0; x0 = 0.0; y0 = 0.0
+            lm = leaf_metric(g, su, lf, fd)
+        end
+        for qy in 1:fd.nq, qx in 1:fd.nq
+            if is_box
+                x = x0 + 0.5 * (fd.gl_x[qx] + 1.0) * hx
+                y = y0 + 0.5 * (fd.gl_x[qy] + 1.0) * hy
+                w = 0.25 * hx * hy * fd.gl_w[qx] * fd.gl_w[qy]
+            else
+                x, y = quad_point(lm, su, lf, fd, qx, qy)
+                w = quad_measure(lm, fd, qx, qy)
+            end
+            @inbounds for j in 1:n, i in 1:n
+                phi_u[(j - 1) * n + i] = fd.phi_v[i, qx] * fd.phi_v[j, qy]
+            end
+            dpf_x = 0.0; dpf_y = 0.0
+            if same_space
+                @inbounds for j in 1:n, i in 1:n
+                    k = (j - 1) * n + i
+                    if is_box
+                        gxk = fd.dphi_v[i, qx] * fd.phi_v[j, qy] * (2.0 / hx)
+                        gzk = fd.phi_v[i, qx] * fd.dphi_v[j, qy] * (2.0 / hy)
+                    else
+                        gxk, gzk = basis_grad(lm, fd, qx, qy, i, j)
+                    end
+                    pk = p_f[pids[k]]
+                    dpf_x += pk * gxk
+                    dpf_y += pk * gzk
+                end
+            else
+                @inbounds for b in 1:nq_p, a in 1:nq_p
+                    k = (b - 1) * nq_p + a
+                    phi_p[k] = fd.phi_p[a, qx] * fd.phi_p[b, qy]
+                    if is_box
+                        gxk = fd.dphi_p[a, qx] * fd.phi_p[b, qy] * (2.0 / hx)
+                        gzk = fd.phi_p[a, qx] * fd.dphi_p[b, qy] * (2.0 / hy)
+                    else
+                        dpxi = fd.dphi_p[a, qx] * fd.phi_p[b, qy]
+                        dpet = fd.phi_p[a, qx] * fd.dphi_p[b, qy]
+                        # Chain rule via mapped inverse Jacobian on leaf metric
+                        qidx = (qy - 1) * fd.nq + qx
+                        gxk = lm.jinv[1][qidx] * dpxi + lm.jinv[2][qidx] * dpet
+                        gzk = lm.jinv[3][qidx] * dpxi + lm.jinv[4][qidx] * dpet
+                    end
+                    gpx[k] = gxk; gpz[k] = gzk
+                    pk = p_f[pids[k]]
+                    dpf_x += pk * gxk
+                    dpf_y += pk * gzk
+                end
+            end
+            phiq = if phi_on_su
+                max(_tp_eval_nodal(su, phi_src, uids, phi_u, nv), 0.0)
+            elseif phi_on_sp
+                max(_tp_eval_nodal(sp, phi_src, pids, same_space ? phi_u : phi_p, npv), 0.0)
+            else
+                max(_tp_eval_scalar(phi_src, x, y), 0.0)
+            end
+            seg = _tp_segregation_coeff(phiq, k0, n_perm, eta_f)
+            fgx = _tp_eval_scalar(rho_f_gx, x, y)
+            fgy = _tp_eval_scalar(rho_f_gy, x, y)
+            # u_f - u_s = -seg * (grad p_f - rho_f * g)
+            dvx = -seg * (dpf_x - fgx)
+            dvz = -seg * (dpf_y - fgy)
+            @inbounds for k in 1:nv
+                gid = uids[k]
+                wk = w * phi_u[k]
+                den[gid] += wk
+                num_x[gid] += wk * dvx
+                num_z[gid] += wk * dvz
+            end
+        end
+    end
+    ux_f = copy(ux_s)
+    uz_f = copy(uz_s)
+    @inbounds for i in 1:Nu
+        if den[i] > 0.0
+            ux_f[i] += num_x[i] / den[i]
+            uz_f[i] += num_z[i] / den[i]
+        end
+    end
+    return ux_f, uz_f
+end
+
+function _tp_wall_dofs(sp::SemQuad, wall::Symbol)
+    g = sp.geom
+    sideb, sidet = nu_wall_sides(g)
+    sidel, sider = (sideb === :xminus || sidet === :xminus) ?
+                   (:yminus, :yplus) : (:xminus, :xplus)
+    side = if wall === :bottom
+        sideb
+    elseif wall === :top
+        sidet
+    elseif wall === :left
+        sidel
+    elseif wall === :right
+        sider
+    elseif wall in (:xminus, :xplus, :yminus, :yplus)
+        wall
+    else
+        throw(ArgumentError("unknown boundary wall :$wall in pc_dirichlet_walls"))
+    end
+    n = sp.p + 1
+    isx = (side === :xminus || side === :xplus)
+    dofs = Int[]
+    for lf in sp.leaves
+        _on_logical_wall(lf, side, sp) || continue
+        ids = sp.elem[lf]
+        if isx
+            i = side === :xplus ? n : 1
+            for j in 1:n
+                push!(dofs, ids[(j - 1) * n + i])
+            end
+        else
+            j = side === :yplus ? n : 1
+            for i in 1:n
+                push!(dofs, ids[(j - 1) * n + i])
+            end
+        end
+    end
+    return dofs
+end

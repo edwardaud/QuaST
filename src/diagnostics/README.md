@@ -1,22 +1,27 @@
 # diagnostics
 
-The acceptance quantities read from a solved state. Every entry point
-dispatches once on the stored geometry: the `CartesianBox` body is the
-historical statement and the mapped body reads the geometry's metric and
-physical height. None of these changes the state; the driver assembles the
-`history.csv` columns from them in `driver/diagnostics_row.jl`.
+The acceptance quantities and geodynamic observables read from a solved state.
+Every entry point dispatches once on the stored geometry: the `CartesianBox`
+body is the historical statement and the mapped body reads the geometry's
+metric and physical height. None of these changes the state; the driver
+assembles the `history.csv` columns from them in `driver/diagnostics_row.jl`.
 
 ## Files
 
 | File | Lines | Responsibility |
 |---|---:|---|
-| `budget.jl` | 548 | Work/dissipation and the heat budget including latent and adiabatic terms, box, mapped, and axisymmetric. |
-| `exact_residual.jl` | 140 | The exact constrained residual of the energy solve and the mapped base-curvature integral it subtracts. |
-| `flow.jl` | 383 | Base-state advection, theta^2 div u, max divergence, surface velocity, Vrms and mean temperature, box, mapped, and axisymmetric. |
-| `flux.jl` | 264 | Consistent boundary flux (CBF) of the temperature equation and the CBF Nusselt number. |
-| `geodynamics.jl` | 1304 | Geodynamic observables: Zhong (1993) CBF normal stress & dynamic topography, 2-D Cartesian/cylindrical gravity/geoid anomalies & admittance, Tackley (2000) plate kinematics, and `ThermoTable` seismic velocities (`Vp`/`Vs`). |
+| `dynamic_topography.jl` | 198 | Zhong, Gurnis & Hulbert (1993) consistent boundary flux (CBF) normal stress (`semquad_cbf_normal_stress`) and dynamic topography (`semquad_dynamic_topography`). |
+| `exact_residual.jl` | 140 | Exact constrained residual of the energy solve and mapped base-curvature integral it subtracts. |
+| `flow.jl` | 466 | Base-state advection, `theta^2 div u`, max divergence, surface velocity, `Vrms`, mean temperature, and elementwise `SemDGP` local mass conservation (`semquad_local_mass_conservation`). |
+| `flux.jl` | 264 | Consistent boundary flux (CBF) of the temperature equation and CBF Nusselt number. |
+| `geodynamics_wall.jl` | 271 | Shared wall-node geometry extraction, arc-length quadrature weights, and Stokes residual assembly helpers for geodynamic observables. |
+| `gravity_geoid.jl` | 339 | 2-D Cartesian cosine/Fourier and `PolarAnnulus` cylindrical harmonic gravity/geoid anomalies and admittance (`semquad_gravity_geoid`). |
+| `heat_budget.jl` | 384 | Volume integrals of the heat budget including latent and adiabatic terms (`semquad_heat_budget`), box, mapped, and axisymmetric. |
 | `level_stats.jl` | 81 | Per-level leaf/DOF and wall-strip statistics of the adaptive tree. |
 | `nusselt.jl` | 348 | Wall Nusselt pair from the pointwise wall gradient and the energy Nusselt number, box, mapped, and axisymmetric. |
+| `plate_kinematics.jl` | 214 | Tackley (2000) surface plateness, mobility, and convergent/divergent boundary detection (`semquad_plate_diagnostics`). |
+| `seismic.jl` | 278 | 2-D `ThermoTable` seismic velocity (`Vp`/`Vs`) and density/anomaly field diagnostics (`semquad_seismic_velocities`). |
+| `work_dissipation.jl` | 163 | Buoyancy work `W` and viscous dissipation `U` (`semquad_work_dissipation`), box, mapped, and axisymmetric. |
 
 ## Notes
 
@@ -27,17 +32,11 @@ physical height. None of these changes the state; the driver assembles the
 - Box bodies are historical, byte-pinned arithmetic; mapped bodies use
   `height`, `upward_velocity`, the mapped face metric and `total_measure`.
   Change both when a definition changes.
-- The mapped bodies take the base state from `semquad_base_T(pr, g, x, y)` and
-  `semquad_base_gradient(pr, g, x, y)`, so an annular run sees the radial
-  log/H conduction state rather than the Cartesian quadratic in height.
-- Sign convention: box wall bodies keep the historical positive-upward sign
-  table; mapped wall bodies integrate the outward normal.
-- `semquad_heat_budget` (`budget.jl`) feeds the history `closure` columns and
-  `semquad_nu_cbf` (`flux.jl`) the optional consistent-boundary-flux columns;
-  both are wired in `driver/diagnostics_row.jl`.
-- They are read-only with respect to the state: the functions compute scalars or
-  a record and write nothing.
-- Where to change: a wall quantity in `nusselt.jl`/`flux.jl`, a volume/flow
-  quantity in `flow.jl`, the energy bookkeeping in `budget.jl`, the residual in
-  `exact_residual.jl`, AMR level output in `level_stats.jl`. New history columns
-  are wired in `driver/diagnostics_row.jl`.
+- `semquad_heat_budget` (`heat_budget.jl`) feeds the history `closure` columns
+  and `semquad_nu_cbf` (`flux.jl`) feeds the optional CBF columns; both are
+  wired in `driver/diagnostics_row.jl`.
+- All diagnostics are read-only with respect to solver state.
+- Where to change: wall heat flux in `nusselt.jl`/`flux.jl`; flow/mass
+  conservation in `flow.jl`; work/heat budgets in `work_dissipation.jl`/
+  `heat_budget.jl`; geodynamic observables in `geodynamics_wall.jl`/
+  `dynamic_topography.jl`/`gravity_geoid.jl`/`plate_kinematics.jl`/`seismic.jl`.

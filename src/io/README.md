@@ -3,21 +3,29 @@
 HDF5 checkpoint/restart, standard ParaView/XDMF visualisation export, and
 declarative stdlib TOML parameter cards. `save_semquad_state`/`load_semquad_state`
 write and read the complete quadtree state as one deterministic file so a run
-resumes bit-identically. `export_vtu`, `export_vtu_tracers`, `export_pvd`,
-`export_xdmf`, and `export_xdmf_series` export meshes, fields, and PIC tracer
-swarms directly for ParaView/VisIt/PyVista. `parse_toml_card`/`load_toml_card`/
-`save_toml_card`/`make_card_mesh` handle strictly validated TOML parameter cards.
+resumes bit-identically. `export_vtu`, `export_vtu_tracers`, `export_vtp_surface`,
+`export_vtu_dg`, `export_pvd`, `export_xdmf`, and `export_xdmf_series` export
+meshes, fields, surfaces, DG fields, and PIC tracer swarms directly for
+ParaView/VisIt/PyVista. `parse_toml_card`/`load_toml_card`/`save_toml_card`/
+`make_card_mesh` handle strictly validated TOML parameter cards.
 
 ## Files
 
 | File | Lines | Responsibility |
 |---|---:|---|
-| `checkpoint.jl` | 813 | `CHECKPOINT_FORMAT_VERSION`, `save_semquad_state`/`load_semquad_state`: schema-versioned HDF5 state (including tracers, free surfaces, DG/CG-EV, grain size, `T_cmb`, `q_cmb_prev`, `melt_extracted`) and its validating reader. |
-| `checkpoint_config.jl` | 24 | Canonical `key=value` spelling of run settings and the parser of the stored `config` string. |
-| `checkpoint_cooldown.jl` | 63 | Deterministic (sorted `4 x n` Int64 matrix) datasets for the balanced-cycle cooldown, and their validating reader. |
+| `checkpoint_config.jl` | 24 | Canonical `key=value` spelling of run settings and parser of the stored `config` string. |
+| `checkpoint_cooldown.jl` | 63 | Deterministic (sorted `4 x n` Int64 matrix) datasets for the balanced-cycle cooldown and validating reader. |
+| `checkpoint_load.jl` | 359 | `load_semquad_state`: backward-compatible v1/v2 validating HDF5 reader restoring mesh, fields, tracers, ALE, DG/CG-EV, grain size, core cooling, and melt state. |
+| `checkpoint_save.jl` | 302 | `save_semquad_state`: deterministic schema-versioned HDF5 state writer preserving byte-identical layout when optional features are inactive. |
+| `checkpoint_schema.jl` | 150 | `CHECKPOINT_FORMAT_VERSION`, `CHECKPOINT_RESERVED_ATTRS`, and typed HDF5 attribute/dataset validators. |
 | `checkpoint_tree.jl` | 58 | Validates the stored leaf table and rebuilds the `Quadtree` a checkpoint describes. |
-| `export_vtk.jl` | 1333 | Standard VTK XML (`.vtu` `VTK_BIQUADRATIC_QUAD`/`VTK_QUAD`/`VTK_VERTEX`, `.vtp` `export_vtp`, `export_vtu_dg`, `SemDGP` support, `.pvd`) and paired HDF5+XDMF v2.0 exporters. |
-| `toml_card.jl` | 1119 | Strictly validated declarative stdlib `TOML` parameter card parser, round-trip writer, and mesh builder (`TOML_CARD_SCHEMA_VERSION = 1`, full V2–V5 + W1–W5 coverage). |
+| `export_vtk_core.jl` | 376 | XML escaping, resolution/encoding validation, `SemQuad`/`SemDGP` pressure interpolation, VTK connectivity builder, and binary/ASCII `DataArray` writers. |
+| `export_vtp_pvd.jl` | 360 | `export_vtu_tracers`, `export_vtp_tracers`, `export_vtp_surface`, and `export_pvd` time-series collection writers. |
+| `export_vtu.jl` | 350 | `export_vtu`, `export_vtu_dg`, `geodynamic_export_fields`, and `export_vtu_geodynamics` unstructured-grid writers. |
+| `export_xdmf.jl` | 244 | Paired HDF5 + XDMF v2.0 single-snapshot (`export_xdmf`) and time-series (`export_xdmf_series`) writers. |
+| `toml_parse.jl` | 563 | `parse_toml_card`, `load_toml_card`, `make_card_mesh`, and section parsers (geometry, physics, materials, solver, AMR, tracers, ALE, melting, core cooling). |
+| `toml_save.jl` | 345 | `save_toml_card` and TOML serialization helpers for round-trip reproducible cards. |
+| `toml_schema.jl` | 209 | `TOML_CARD_SCHEMA_VERSION = 1`, allowed section/key allowlists, and strict key/type validators. |
 
 ## Schema versioning and migration policy
 
@@ -49,22 +57,13 @@ swarms directly for ParaView/VisIt/PyVista. `parse_toml_card`/`load_toml_card`/
 
 - One file holds the leaf table, the state arrays and the scalars as HDF5
   datasets/attributes. The tree is stored as the `leaves` dataset plus
-  `maxlevel`/`nx0`/`ny0`/`Lx`/`seam` attributes, not as an object;
-  `checkpoint_tree.jl` rebuilds and validates it.
-- Optional state (EV field, weakening, Maxwell stress, cooldown, PIC tracer
-  swarms via `tracer_x`/`tracer_y`/`tracer_C`/`tracer_names`) is written only
-  when present, so old files and `shear_modulus = 0` / `tracers = nothing` runs
-  stay byte-identical, and the reader accepts the absence. A present but
-  wrong-shaped dataset is refused with a named `ArgumentError`.
-- Writer and reader are one contract: change a dataset name, shape or attribute
-  in `checkpoint.jl` and its reader in the same edit. `checkpoint_cooldown.jl`
-  and `checkpoint_tree.jl` are the two independent pieces of that reading.
-- `config` is the canonical configuration string built by `checkpoint_config.jl`;
-  the driver's restart guard parses it back with `parse_config_string`.
-- The EV field is stored rather than recomputed: the next energy assembly and
-  the consistent-boundary-flux diagnostic need the exact elementwise values the
-  last energy step used.
-- Where to change: a new state array in `checkpoint.jl` (writer, reader and the
-  `load_semquad_state` named tuple); a new configuration key in `run_config`
-  (spelling is generic) and, if its meaning is behaviour, in the restart guard;
-  the cooldown encoding in `checkpoint_cooldown.jl`.
+  `maxlevel`/`nx0`/`ny0`/`Lx`/`seam` attributes; `checkpoint_tree.jl` rebuilds
+  and validates it.
+- Writer (`checkpoint_save.jl`) and reader (`checkpoint_load.jl`) share one
+  contract (`checkpoint_schema.jl`): update all three together when adding a
+  new state dataset.
+- Where to change: checkpoint schema/datasets in `checkpoint_schema.jl`/
+  `checkpoint_save.jl`/`checkpoint_load.jl`; VTK/XDMF formats in
+  `export_vtk_core.jl`/`export_vtu.jl`/`export_vtp_pvd.jl`/`export_xdmf.jl`;
+  TOML card schema/parsing/saving in `toml_schema.jl`/`toml_parse.jl`/
+  `toml_save.jl`.

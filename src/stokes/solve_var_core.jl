@@ -1,12 +1,3 @@
-@inline _bind_time_fn(::Nothing, ::Float64) = nothing
-@inline function _bind_time_fn(f::Function, t::Float64)
-    return applicable(f, 0.0, 0.0, t) ? ((x, y) -> f(x, y, t)) : f
-end
-@inline function _bind_time_tuple(wt::NTuple{4,Union{Nothing,Function}},
-                                  t::Float64)
-    return ntuple(i -> _bind_time_fn(wt[i], t), 4)
-end
-
 function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
                                   eta_fun::Function,
                                   fx::Function, fz::Function,
@@ -110,223 +101,19 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
     wall_un = _bind_time_tuple(wall_un, t)
     wall_t = _bind_time_tuple(wall_t, t)
     wall_tn = _bind_time_tuple(wall_tn, t)
-    bc in (:free, :rigid) || throw(ArgumentError("bc must be :free or :rigid"))
-    all(w -> w in (:same, :free, :rigid, :open), wall_bc) ||
-        throw(ArgumentError("wall_bc entries must be :same, :free, :rigid or " *
-                            ":open"))
-    # Stage 1 validation (G258 (e)): `wall_u` is a *tangential* value and only a
-    # `:rigid` wall applies it; on a `:free` wall the tangential component is
-    # traction-free and on an `:open` wall there is no Dirichlet component at
-    # all, so the value would be a silent no-op.  `Params` refuses the same
-    # configuration, but a direct library call bypasses it -- hence the
-    # duplicate check here.
-    #
-    # BC stage 3: `wall_un` is a *normal velocity* (Dirichlet data) and does not
-    # exist on an `:open` wall (its normal component is free); `wall_t` needs a
-    # free tangential component (`:free`/`:open`) and `wall_tn` needs the free
-    # normal component of an `:open` wall (see `_semquad_validate_wall_tnormal`).
-    #
-    # The *resolved* wall tuple (`:same` -> `bc`) is built once and reused by the
-    # fixed-dof loop, the validation, the well-posedness test and the load pass;
-    # the resolution is pure, so every legacy `fixed` dict is unchanged.
-    resolved_wall_bc = ntuple(i -> wall_bc[i] === :same ? bc : wall_bc[i], 4)
-    for i in 1:4
-        wbc = resolved_wall_bc[i]
-        wall_u[i] === nothing || wbc === :rigid ||
-            throw(ArgumentError("wall_u[$i] sets the tangential velocity of a " *
-                                "wall that resolves to :$wbc; " *
-                                (wbc === :open ?
-                                 "an :open wall has no Dirichlet component (the " *
-                                 "natural traction condition applies to both " *
-                                 "components)" :
-                                 "only a :rigid wall has a Dirichlet " *
-                                 "tangential component") *
-                                ", so the value would be silently ignored.  Set " *
-                                "wall_bc[$i] = :rigid (or `bc = :rigid`), or " *
-                                "drop wall_u[$i]."))
-        wall_un[i] === nothing || wbc !== :open ||
-            throw(ArgumentError("wall_un[$i] sets the normal velocity of a " *
-                                "wall that resolves to :open, which has no " *
-                                "Dirichlet component: its normal velocity is an " *
-                                "unknown and the natural (zero unless wall_tn) " *
-                                "traction applies, so the value would be " *
-                                "silently ignored.  Set wall_bc[$i] = :free (or " *
-                                ":rigid) to prescribe a normal velocity, or use " *
-                                "wall_tn[$i] for a normal traction on the open " *
-                                "wall, or drop wall_un[$i]."))
-    end
-    # Stage 2/3: `wall_t` is a tangential *traction*, i.e. a data term on the free
-    # side, so its wall's tangential component must be free (`:free` or `:open`).
-    # On a `:rigid` wall the tangential component is Dirichlet and `Cu'` would
-    # drop the assembled load: a silent no-op, refused here and in `Params`.
-    # `wall_tn` is the *normal* traction and needs the free normal component of
-    # an `:open` wall; both validators are shared with `Params`.
-    _semquad_validate_wall_traction(wall_t, resolved_wall_bc)
-    _semquad_validate_wall_tnormal(wall_tn, resolved_wall_bc)
-    # BC stage 3: the well-posedness refusal that needs no mesh -- all four walls
-    # `:open` is the pure traction problem (velocity determined only up to a
-    # rigid motion, pressure not fixed by the boundary, and a net force/torque
-    # compatibility condition the data generally violate).  The *other* refused
-    # configuration (a rigid mode left admissible by an open pair) is diagnosed
-    # after the fixed-dof set is built, where the actual Dirichlet dofs are
-    # known; `_semquad_check_rigid_modes`.
-    all(w -> w === :open, resolved_wall_bc) &&
-        throw(ArgumentError("all four walls are :open.  That is the pure " *
-                            "traction problem: with the natural condition " *
-                            "sigma.n = 0 on the whole boundary the velocity is " *
-                            "determined only up to a rigid motion (and the data " *
-                            "must satisfy zero net force and torque " *
-                            "compatibility), the discrete saddle is singular and " *
-                            "the pressure is not fixed by the boundary.  Leave " *
-                            "at least one x-wall (xminus/xplus) and one y-wall " *
-                            "(yminus/yplus) with a Dirichlet normal component " *
-                            "(wall_bc = :free or :rigid on those walls)."))
-    stokes_scaling in SEMSTOKES_SCALINGS ||
-        throw(ArgumentError("stokes_scaling must be :none or :equilibrated"))
-    (geo_u === nothing) == (geo_coef === nothing) ||
-        throw(ArgumentError("geo_u and geo_coef must be given together"))
-    if elastic_stress !== nothing
-        # 2b step 2: `elastic_stress` is the previous step's deviatoric stress
-        # (already relaxed by `a = eta/(eta+G dt)`), a nodal Q2 tensor field on
-        # the velocity space.  It enters the load vector as `-int tau:eps(v)`;
-        # all three components must live on the velocity nodes.
-        for i in 1:3
-            length(elastic_stress[i]) == ss.su.N ||
-                throw(ArgumentError("elastic_stress component $i has " *
-                                    "$(length(elastic_stress[i])) entries, " *
-                                    "the velocity space has $(ss.su.N)"))
-        end
-    end
-    if geo_u !== nothing
-        length(geo_u) == 2 * ss.su.N ||
-            throw(ArgumentError("geo_u has $(length(geo_u)) entries, expected $(2 * ss.su.N)"))
-    end
-    # Pressure-derivative (Drucker-Prager) Jacobian block `Kp`: the momentum
-    # residual is `K(eta(T, edot(u), p)) u - B'p - f`, so its pressure
-    # derivative is
-    #     (Kp)_{i,a} = int 2 (deta/dp) eps'(u):eps(v_i) phi_a
-    # in the velocity rows and nothing in the constraint rows (where eps' is
-    # 3-D deviatoric eps - (tr/3)I when `deviatoric=true`, full eps otherwise).
-    # The resulting saddle system is non-symmetric (velocity rows <-> pressure
-    # columns), which the direct LU and FGMRES handle.
-    if dp_u !== nothing || dp_pfield !== nothing || dp_coef !== nothing
-        (dp_u !== nothing && dp_pfield !== nothing && dp_coef !== nothing) ||
-            throw(ArgumentError("dp_u, dp_pfield and dp_coef must be given " *
-                                "together"))
-        length(dp_u) == 2 * ss.su.N ||
-            throw(ArgumentError("dp_u has $(length(dp_u)) entries, expected $(2 * ss.su.N)"))
-        length(dp_pfield) == ss.sp.N ||
-            throw(ArgumentError("dp_pfield has $(length(dp_pfield)) entries, " *
-                                "expected $(ss.sp.N)"))
-    end
-    linear in (:direct, :schur_cg, :mg, :lagged, :auto) ||
-        throw(ArgumentError("linear must be :direct, :schur_cg, :mg, :lagged " *
-                            "or :auto"))
-    # BC stage 3: an `:open` wall removes the nodal pressure pin (the constant
-    # pressure is no longer in the null space of the reduced gradient, so pinning
-    # one dof would replace a continuity equation by `p_a = 0`, i.e. solve a
-    # different problem).  The direct path (with its shift ladder), the
-    # multigrid path and the `:auto` selector are verified without the pin;
-    # `:schur_cg` and `:lagged` carry their own gauge/scaling assumptions and are
-    # refused on an open-wall configuration rather than answered wrongly.
-    if any(w -> w === :open, resolved_wall_bc) &&
-       (linear === :schur_cg || linear === :lagged)
-        throw(ArgumentError("linear=:$linear is not supported with an :open " *
-                            "wall: the derived pressure gauge removes the nodal " *
-                            "pin, so the reduced saddle is a different " *
-                            "(unpinned) problem and the :schur_cg/:lagged paths " *
-                            "assume the closed-boundary gauge.  Use " *
-                            "linear=:direct (with its shift ladder), linear=:mg " *
-                            "or linear=:auto -- all three are verified for open " *
-                            "walls (G263)."))
-    end
-    (assemble_only === false || assemble_only === true || assemble_only === :mg) ||
-        throw(ArgumentError("assemble_only must be false (solve), true (assemble " *
-                            "everything) or :mg (the reduced matrix-free MG " *
-                            "geometry: no velocity stiffness K, no Kred)"))
-    mg_cycles >= 1 || throw(ArgumentError("mg_cycles must be >= 1"))
-    mg_tol > 0.0 || throw(ArgumentError("mg_tol must be > 0"))
-    mg_pressure_scale >= 0.0 ||
-        throw(ArgumentError("mg_pressure_scale must be >= 0 (0 = auto)"))
-    mg_pressure_weight in (:inv_eta, :eta, :none) ||
-        throw(ArgumentError("mg_pressure_weight must be :inv_eta, :eta or :none"))
-    mg_pressure_mode in (:auto, :mass, :stiffness, :lsc, :bfbt) ||
-        throw(ArgumentError("mg_pressure_mode must be :auto, :mass, :stiffness, :lsc or :bfbt"))
-    mg_pressure_precond in (:auto, :bfbt, :mass, :scaled_mass, :pcd, :lsc) ||
-        throw(ArgumentError("mg_pressure_precond must be :auto, :bfbt, :mass, " *
-                            ":scaled_mass, :pcd or :lsc"))
-    if ss.sp isa SemDGP && (mg_pressure_mode === :stiffness || mg_pressure_precond === :pcd)
-        throw(ArgumentError("SemDGP discontinuous pressure (P_{-(p-1)}) does not support " *
-                            "mg_pressure_mode=:stiffness or mg_pressure_precond=:pcd " *
-                            "(no conforming H^1 pressure stiffness matrix); use " *
-                            ":auto, :mass, :scaled_mass, :bfbt, or :lsc."))
-    end
-    mg_pressure_eta_tol > 0.0 ||
-        throw(ArgumentError("mg_pressure_eta_tol must be > 0 (Inf = never " *
-                            "rebuild on eta drift; a tree change still rebuilds)"))
-    mg_pressure_bfbt_d in (:auto, :leaf, :exact, :matrix) ||
-        throw(ArgumentError("mg_pressure_bfbt_d must be :auto, :leaf, :exact " *
-                            "or :matrix"))
-    mg_pressure_bfbt_s2 in (:free, :matrix) ||
-        throw(ArgumentError("mg_pressure_bfbt_s2 must be :free or :matrix"))
-    mg_pressure_bfbt_s1 in (:chol, :mass) ||
-        throw(ArgumentError("mg_pressure_bfbt_s1 must be :chol or :mass"))
-    mg_pressure_bfbt_s1_solve in (:chol, :level, :cg_diag, :cg_ichol) ||
-        throw(ArgumentError("mg_pressure_bfbt_s1_solve must be :chol, :level, " *
-                            ":cg_diag or :cg_ichol"))
-    mg_pressure_bfbt_s1_tol > 0.0 ||
-        throw(ArgumentError("mg_pressure_bfbt_s1_tol must be > 0"))
-    mg_pressure_bfbt_s1_maxit >= 1 ||
-        throw(ArgumentError("mg_pressure_bfbt_s1_maxit must be >= 1"))
-    mg_smoother in (:auto, :jacobi, :sgs) ||
-        throw(ArgumentError("mg_smoother must be :auto, :jacobi or :sgs"))
-    mg_coarse in (:auto, :rediscretize, :galerkin) ||
-        throw(ArgumentError("mg_coarse must be :auto, :rediscretize or :galerkin"))
-    mg_coarsen_layers >= 1 ||
-        throw(ArgumentError("mg_coarsen_layers must be >= 1"))
-    (mg_coarsen_factor === nothing ||
-     (mg_coarsen_factor >= 1.0 && isfinite(mg_coarsen_factor))) ||
-        throw(ArgumentError("mg_coarsen_factor must be >= 1 (or `nothing` = " *
-                            "the matrix-free production default 1.5)"))
-    mg_coarse_direct_max >= 0 ||
-        throw(ArgumentError("mg_coarse_direct_max must be >= 0"))
-    mg_smoothing in (:auto, :uniform, :taper) ||
-        throw(ArgumentError("mg_smoothing must be :auto, :uniform or :taper"))
-    _mg_sw_ok(v) = v isa Integer ? v >= 0 : all(x -> x >= 0, v)
-    _mg_sw_ok(mg_pre) || throw(ArgumentError("mg_pre must be >= 0"))
-    _mg_sw_ok(mg_post) || throw(ArgumentError("mg_post must be >= 0"))
-    (mg_omega === nothing || 0.0 < mg_omega < 1.0) ||
-        throw(ArgumentError("mg_omega must be in (0,1) or `nothing`"))
-    mg_operator in (:sparse, :matrixfree) ||
-        throw(ArgumentError("mg_operator must be :sparse or :matrixfree"))
-    # Production default of the h-coarsening step.  `coarsen_factor=2.0` was
-    # measured on the F tree (1.5x end to end) but on
-    # P1 it collapses the hierarchy from 8 to 6 levels and costs 177 outer
-    # iterations instead of 61 (8.03 s against 5.45 s, measured at 1e-6).  The
-    # shipped default is therefore 1.5: it still removes F's 1.7 %-coarsening
-    # near-duplicate level (F: 8 -> 6 levels) but keeps P1's 40 776-dof level
-    # (P1: 8 -> 7 levels), and wins on both states (F 5.42 -> 3.36 s,
-    # P1 5.45 -> 5.12 s at one thread).  `mg_coarsen_factor=1.0` restores the
-    # historical rule and `2.0` remains selectable; uniform/blob trees are a
-    # bitwise no-op at 1.5 (their steps already coarsen by >=2x).
-    coarsen_factor = mg_coarsen_factor === nothing ?
-                     (mg_operator === :matrixfree ? 1.5 : 1.0) :
-                     mg_coarsen_factor
-    mg_vel_solver in (:cg, :vcycle) ||
-        throw(ArgumentError("mg_vel_solver must be :cg or :vcycle"))
-    mg_vel_tol > 0.0 || throw(ArgumentError("mg_vel_tol must be > 0"))
-    mg_vel_maxit >= 1 || throw(ArgumentError("mg_vel_maxit must be >= 1"))
-    mg_restart >= 5 || throw(ArgumentError("mg_restart must be >= 5"))
-    mg_maxit >= 1 || throw(ArgumentError("mg_maxit must be >= 1"))
-    mg_threads >= 1 || throw(ArgumentError("mg_threads must be >= 1"))
-    mg_diag in (:constrained, :lumped) ||
-        throw(ArgumentError("mg_diag must be :constrained or :lumped"))
-    mass_form in (:anelastic, :boussinesq) ||
-        throw(ArgumentError("mass_form must be :anelastic or :boussinesq"))
-    schur_precond in (:none, :mass) ||
-        throw(ArgumentError("schur_precond must be :none or :mass"))
-    assemble_threads >= 1 ||
-        throw(ArgumentError("assemble_threads must be >= 1"))
+    resolved_wall_bc, coarsen_factor = _validate_stokes_var_args(
+        ss, bc, wall_bc, wall_u, wall_un, wall_t, wall_tn,
+        stokes_scaling, geo_u, geo_coef, dp_u, dp_pfield, dp_coef,
+        elastic_stress, linear, assemble_only,
+        mg_cycles, mg_tol, mg_pressure_scale, mg_pressure_weight,
+        mg_pressure_mode, mg_pressure_precond, mg_pressure_eta_tol,
+        mg_pressure_bfbt_d, mg_pressure_bfbt_s2, mg_pressure_bfbt_s1,
+        mg_pressure_bfbt_s1_solve, mg_pressure_bfbt_s1_tol,
+        mg_pressure_bfbt_s1_maxit, mg_smoother, mg_coarse,
+        mg_coarsen_layers, mg_coarsen_factor, mg_coarse_direct_max,
+        mg_smoothing, mg_pre, mg_post, mg_omega, mg_operator,
+        mg_vel_solver, mg_vel_tol, mg_vel_maxit, mg_restart, mg_maxit,
+        mg_threads, mg_diag, mass_form, schur_precond, assemble_threads)
     # S6: resolve `linear=:auto` **before** the assembly, so an MG decision
     # never pays for or stores the sparse velocity operator.  The decision uses
     # only O(1) node counts and the fixed 33x33-grid eta sample (measured cost);
@@ -565,54 +352,12 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
     fixed, cons2, u0, Cu, free, wd = _semquad_velocity_boundary(
         ss, geom, su, qt, bmask, resolved_wall_bc, wall_u, wall_un, uDx, uDz,
         fd, n, nu, Nu2)
-    # Mapped rotation-gauge compatibility with Maxwell elastic loads and
-    # periodic free-surface normal tractions (`V3-BUG-007`):
-    # - The continuum internal stress load `-int (a tau^n):eps(v) dV` has
-    #   identically zero net torque (`eps((-y, x)) == 0`).
-    # - On a closed periodic `FreeSurfaceAnnulus`, any normal restoring traction
-    #   `t_n(r) * n` has identically zero continuum torque because
-    #   `int_0^{2pi} (x x n) t_n(r) dS = -int_0^{2pi} r t_n(r) r' dphi = 0`.
-    # Check the remaining external load untouched so genuine torque imbalances
-    # (G275) are still refused, then project out only the curved-element O(h^p)
-    # discrete quadrature torque defect before forming `fr`.
     if wd.gauge === :rotation &&
        (elastic_stress !== nothing ||
         (geom isa FreeSurfaceAnnulus && any(f -> f !== nothing, wall_tn)))
-        fv_proj = zeros(Float64, Nu2)
-        if elastic_stress !== nothing
-            fv_proj .+= _semquad_elastic_load_mapped(geom, su, fd, elastic_stress)
-        end
-        if geom isa FreeSurfaceAnnulus && any(f -> f !== nothing, wall_tn)
-            _semquad_boundary_traction!(fv_proj, geom, su, bmask, fd,
-                                        (nothing, nothing, nothing, nothing),
-                                        wall_tn, resolved_wall_bc)
-        end
-        _semquad_check_rotation_load(su, fv .- fv_proj, wd.gauge)
-        ztf_p = 0.0
-        nz_p = 0.0
-        nf_p = 0.0
-        @inbounds for (gid, pt) in enumerate(su.coords)
-            zx = -pt[2]
-            zy = pt[1]
-            fx_p = fv_proj[gid]
-            fy_p = fv_proj[nu + gid]
-            ztf_p += fx_p * zx + fy_p * zy
-            nz_p += zx * zx + zy * zy
-            nf_p += fx_p * fx_p + fy_p * fy_p
-        end
-        # Guard against a genuinely torque-imbalanced external normal load on a
-        # deformed free surface (e.g., an asymmetric external pressure out of
-        # phase with h'): discrete O(h^p) quadrature defect is small, whereas a
-        # gross torque imbalance is O(1).
-        if elastic_stress === nothing && nf_p > 0.0 &&
-           abs(ztf_p) > 1.0e-2 * sqrt(nz_p) * sqrt(nf_p)
-            _semquad_check_rotation_load(su, fv, wd.gauge)
-        end
-        alpha_p = ztf_p / nz_p
-        @inbounds for (gid, pt) in enumerate(su.coords)
-            fv[gid] -= alpha_p * (-pt[2])
-            fv[nu + gid] -= alpha_p * pt[1]
-        end
+        _semquad_project_rotation_load_defect!(
+            fv, geom, su, bmask, fd, nu, Nu2, elastic_stress, wall_tn,
+            resolved_wall_bc, wd.gauge)
     end
     # BC stage 3: is there an `:open` wall?  It decides the pressure gauge (pin
     # only when *no* wall is open; the net-flux/well-posedness checks ran in the
@@ -711,13 +456,6 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
     # the Dirichlet/wall data, so a non-finite boundary closure shows up here.
     _require_finite!(fr, "the reduced Stokes right-hand side fr",
                      "the boundary data (uDx/uDz/wall_u/wall_un) of this solve")
-    # Stage 0.5b2: a rotation-gauge configuration pins one free velocity dof to
-    # remove the solid-body rotation from the linear system, but the pinned
-    # saddle is still unsolvable for a load with a net torque: no wall of a
-    # free-slip curved wall with an `:open` wall can exert one, and the
-    # projected velocity would not satisfy the momentum equation.  Refuse the
-    # card with the measured torque instead of returning a wrong field.
-# Stage 0.5b2 rotation-gauge load solvability (see the file header)
     # Stage 0.5b2: a rotation-gauge configuration pins one free velocity dof to
     # remove the solid-body rotation from the linear system, but the pinned
     # saddle is still unsolvable for a load with a net torque: no wall of a
@@ -825,202 +563,25 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
     ctx.last_ladder[] = nothing
     ctx.last_ladder_phase[] = nothing
     if linear === :schur_cg
-        # Saddle [Kred (-CpB'); (-CpB) 0] with Bs = -CpB, Bt = Bs':
-        #   Kred u + Bt p = fr,   Bs u = gr,
-        # solved by a matrix-free Schur CG on S = Bs Kred^{-1} Bt.
-        # A constrained/hanging velocity mode can leave a zero eigenvalue in
-        # Kred after AMR; regularize with a 1e-12 relative diagonal shift so the
-        # sparse LU is defined.  The shift is below the G44 exactness tolerance.
-        dmax = maximum(abs, diag(Kred))
-        Kred = Kred + (1.0e-12 * max(dmax, 1.0)) * I
-        # Row/column equilibration: wall-refined AMR trees have h_min/h_max
-        # ~1e-4 and Kred condition numbers ~1e12; the scaled LU is much better
-        # conditioned and removes the artificial large velocity from the shift.
-        d = sqrt.(max.(diag(Kred), 1.0e-14 * dmax))
-        Dinv = spdiagm(0 => 1.0 ./ d)
-        Kscaled = Dinv * Kred * Dinv
-        Fv = lu(Kscaled)
-        ufree = Dinv * (Fv \ (Dinv * fr))
-        r = Bs * ufree - gr
-        pfree = zeros(Float64, nfp)
-        z = Fp === nothing ? copy(r) : Fp \ r
-        pp = copy(z)
-        rho = dot(r, z)
-        bnorm = max(dot(r, r), 1.0e-300)
-        for it in 1:schur_maxiter
-            nit = it
-            Ap = Bs * (Dinv * (Fv \ (Dinv * (Bt * pp))))
-            den = dot(pp, Ap)
-            den == 0.0 && break
-            alpha = rho / den
-            pfree .+= alpha .* pp
-            r .-= alpha .* Ap
-            rs = dot(r, r)
-            rs <= 1.0e-18 * bnorm && break
-            z = Fp === nothing ? copy(r) : Fp \ r
-            rho_new = dot(r, z)
-            pp .= z .+ (rho_new / rho) .* pp
-            rho = rho_new
-        end
-        ufree = Dinv * (Fv \ (Dinv * (fr - Bt * pfree)))
+        ufree, pfree, nit, Kred = _solve_stokes_var_schur_cg(
+            Kred, Bs, Bt, fr, gr, Fp, nfp, schur_maxiter)
     elseif linear === :mg
-        # Scalable path: geometric MG for the velocity block plus a pressure
-        # Schur block, used as a block-triangular right preconditioner for
-        # flexible GMRES on the reduced saddle (S3/MF-4).  The velocity block
-        # is solved by the fixed `mg_cycles` V-cycles
-        # (`mg_vel_solver=:vcycle`, the default since MF-6, 33% faster than the
-        # inner-CG variant on the 1024-leaf blob tree); `mg_vel_solver=:cg`
-        # keeps the MF-4 scheme, CG on the SPD `Kred` preconditioned by the
-        # hierarchy (the deal.II/ASPECT FGMRES+CGMG form).  The criterion is
-        # the *true* reduced-saddle residual (see `fgmres_restarted`), never
-        # the preconditioned one.
-        uniform = length(unique(lf[1] for lf in qt.leaves)) == 1
-        smoother = mg_smoother === :auto ? :jacobi : mg_smoother
-        coarse = mg_coarse === :auto ? (uniform ? :rediscretize : :galerkin) :
-                 mg_coarse
-        # S3/MF-2: the matrix-free hierarchy always coarsens by
-        # rediscretisation (see make_semquad_mg).
-        mg_operator === :matrixfree && (coarse = :rediscretize)
-        mg = make_semquad_mg(ss, qt, p, bc, deviatoric, eta_fun, Kred;
-                             wall_bc=wall_bc,
-                             cycles=mg_cycles, smoother=smoother,
-                             coarse_operator=coarse, operator=mg_operator,
-                             coarsen_layers=mg_coarsen_layers,
-                             coarsen_factor=coarsen_factor,
-                             coarse_direct_max=mg_coarse_direct_max,
-                             smoothing=mg_smoothing, pre=mg_pre,
-                             post=mg_post, omega=mg_omega,
-                             mg_threads=mg_threads, mg_diag=mg_diag,
-                             fine_Cu=Cu, fine_free=free,
-                             # On the matrix-free path the solve already built
-                             # the finest level's leaf-local operator and its
-                             # eta field; reuse both instead of resampling the
-                             # viscosity a third time (0.17 s at one thread).
-                             fine_mfop=mf_path ? mfop : nothing,
-                             fine_mfeta=mf_path ? mfetav : nothing,
-                             K_extra_red=K_extra_red)
-        Fp === nothing &&
-            throw(ArgumentError("linear=:mg requires the pressure mass " *
-                                "preconditioner (schur_precond=:mass)"))
-        nftot = nf + nfp
-        sol, nit, relres, cgiters =
-            semquad_mg_saddle_solve(Kred, Bs, Bt, Fp, pscale, vcat(fr, gr), mg;
-                                    tol=mg_tol, maxit=mg_maxit,
-                                    restart=mg_restart,
-                                    vel_solver=mg_vel_solver,
-                                    vel_tol=mg_vel_tol,
-                                    vel_maxit=mg_vel_maxit,
-                                    applyK=mfapplyK)
-        ctx.last_vel_cg_iters[] = cgiters
-        ufree = sol[1:nf]
-        pfree = sol[(nf + 1):nftot]
-        relres > 1.0e-5 &&
-            @warn "MG-FGMRES true relres=$relres exceeds 1e-5 at level " *
-                  "$(mg.geo.L)"
+        ufree, pfree, nit = _solve_stokes_var_mg(
+            ss, qt, p, bc, deviatoric, eta_fun, Kred, Bs, Bt, Fp, pscale,
+            fr, gr, nf, nfp, Cu, free, wall_bc, mg_cycles, mg_smoother,
+            mg_coarse, mg_operator, mg_coarsen_layers, coarsen_factor,
+            mg_coarse_direct_max, mg_smoothing, mg_pre, mg_post, mg_omega,
+            mg_threads, mg_diag, mf_path, mfop, mfetav, mfapplyK,
+            K_extra_red, mg_tol, mg_maxit, mg_restart, mg_vel_solver,
+            mg_vel_tol, mg_vel_maxit, ctx)
     elseif linear === :lagged
-        S = [Kred Bt; Bs spzeros(nfp, nfp)]
-        rhs = vcat(fr, gr)
-        # S2: reuse the previous LU as a preconditioner and polish with iterative
-        # refinement; refactor only on a cache miss / stall.  The saddle depends
-        # on the viscosity field and the tree, not on dt, so between two AMR
-        # cycles the stale factor is a good preconditioner.
-        key = _saddle_key(qt, geom, ss.su.p, bc, nf, nfp;
-                          nonsym_tag=(sp isa SemDGP ? UInt64(0x9e3779b97f4a7c15) : UInt64(0)))
-        sol, rn = _lagged_solve!(S, rhs, key; tol=1.0e-8, maxit=25)
-        ctx.last_regularized[] = false
-        if rn > 1.0e-8
-            dmax = maximum(abs, diag(S)) + 1.0
-            Ssh = S + (1.0e-12 * dmax) * I
-            sol, rn = _lagged_solve!(Ssh, rhs, key; tol=1.0e-8, maxit=6,
-                                     force_refactor=true)
-            ctx.last_regularized[] = true
-        end
-        ufree = sol[1:nf]
-        pfree = sol[nf+1:end]
+        ufree, pfree, nit = _solve_stokes_var_lagged(
+            Kred, Bs, Bt, fr, gr, qt, geom, ss.su.p, bc, sp isa SemDGP,
+            nf, nfp, ctx)
     else
-        S = [Kred Bt; Bs spzeros(nfp, nfp)]
-        rhs = vcat(fr, gr)
-        # Wall-refined trees with free-slip walls make the *unshifted* sparse LU
-        # unstable: on the 2b base=3/4 wall trees the factorisation has a growth
-        # factor ~1e15 (max |U_ii| ~ 1e13-1e16 against a 2.9e-5 smallest pivot)
-        # and the backward residual is ~1e3, while the same system solved with a
-        # 1e-12 relative diagonal shift -- exactly what `_semquad_newton_saddle`
-        # and the :schur_cg path already use -- is exact (residual 3e-11) and
-        # gives the same velocity to 1e-6.  The near-null mode is a pressure mode
-        # of the level-6 wall strip (|Bs'q|/|q| ~ 5e-3, velocity part 2e-4).
-        #
-        # `_shift_ladder_solve` keeps that single retry as its first rung and
-        # only escalates (1e-10, 1e-8) while the residual misses
-        # `stokes_accept_tol`, the driver's Stokes gate; the last resort is a few
-        # iterative-refinement steps with the same factorisation.  The default
-        # `accept_tol = Inf` stops after the first rung, so the well-conditioned
-        # systems (uniform meshes, L2-L4 2b, the blob) stay bit-identical.
-        # on the 8192-leaf realistic tree the 1e-12
-        # rung alone leaves 1.3e-3 (1.3x the card's 1e-3) and the driver aborted
-        # the long run at step 6130.  §13.10: when the unshifted solve is *lost*
-        # (`stokes_lost_tol`, default 1.0) the ladder tries the tiny shifts
-        # first, because the shift's bias is `shift*|x|` and the near-null
-        # cluster of the level-5 wall strip sits ~170x below the 1e-12 rung
-        # (measured: 4.7e7 unshifted -> 5.2e-7 at 1e-14 on the step-6600 state,
-        # while the 1e-12 rung leaves 1.1e-4).
-        rden0 = max(norm(fr), norm(gr), 1.0)
-        rel = function (x)
-            rv = norm(Kred * x[1:nf] + Bt * x[(nf + 1):(nf + nfp)] - fr) / rden0
-            rd = norm(Bs * x[1:nf] - gr) / rden0
-            return max(rv, rd)
-        end
-        if stokes_scaling === :equilibrated
-            # solver-side symmetric equilibration
-            # of the same saddle.  First the historical unscaled unshifted solve,
-            # exactly the ladder's rule 1: a solve that is healthy there is
-            # returned untouched, so healthy paths stay bitwise identical even
-            # with the option on, and the scaling is only paid for on a solve
-            # that would otherwise enter the shift ladder.
-            x_un = S \ rhs
-            r_un = rel(x_un)
-            r_un = isfinite(r_un) ? r_un : Inf
-            if !(r_un > 1.0e-8) && !(r_un > stokes_accept_tol)
-                sol, sh, nref, rungs = x_un, 0.0, 0, nothing
-                ctx.last_ladder_phase[] = :healthy
-            else
-                # The congruence S -> D*S*D, rhs -> D*rhs leaves the solution
-                # unchanged (`x = D*y`); it changes only the arithmetic of the
-                # factorisation.  In the scaled operator the wall-strip pressure
-                # family is lifted far above the round-off floor (the measured
-                # smallest eigenvalue is a momentum mode at 4.2e-11 relative,
-                # not the unscaled 1.7e-14 pressure mode), so the *unshifted* LU
-                # resolves it: 6.0e-10 (AMR 7641) and 3.6e-8 (uniform L5,
-                # round-off limited by the null component) against 3.7e-7 /
-                # 1.2e-6 for the unscaled tiny-shift stopgap.  The 1e-6 gate is
-                # the stated accuracy goal; if the scaled solve misses it, the
-                # historical unscaled ladder is the unchanged fallback.
-                sol_scaled, _ = _semquad_stokes_equil_solve(S, Kred, Bt, Bs, rhs)
-                r_sc = rel(sol_scaled)
-                r_sc = isfinite(r_sc) ? r_sc : Inf
-                if r_sc <= 1.0e-6 && r_sc <= stokes_accept_tol
-                    sol, sh, nref = sol_scaled, 0.0, 0
-                    rungs = Any[(0.0, r_un), (:equilibrated, r_sc)]
-                    ctx.last_ladder_phase[] = :equilibrated
-                    ctx.last_scaled[] += 1
-                else
-                    sol, _, sh, nref, rungs =
-                        _shift_ladder_solve(S, rhs; accept_tol=stokes_accept_tol,
-                                            lost_tol=stokes_lost_tol,
-                                            bad_tol=1.0e-8, resid=rel)
-                end
-            end
-        else
-            sol, _, sh, nref, rungs =
-                _shift_ladder_solve(S, rhs; accept_tol=stokes_accept_tol,
-                                    lost_tol=stokes_lost_tol,
-                                    bad_tol=1.0e-8, resid=rel)
-        end
-        ctx.last_regularized[] = sh > 0.0
-        ctx.last_shift[] = sh
-        ctx.last_refine_iters[] = nref
-        ctx.last_ladder[] = rungs
-        ufree = sol[1:nf]
-        pfree = sol[nf+1:end]
+        ufree, pfree, nit = _solve_stokes_var_direct(
+            Kred, Bs, Bt, fr, gr, nf, nfp, stokes_scaling,
+            stokes_accept_tol, stokes_lost_tol, ctx)
     end
     # True reduced-saddle residual of the system that was actually solved
     # (Schur uses the regularized Kred).  This is what distinguishes a

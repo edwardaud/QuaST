@@ -1,0 +1,562 @@
+# Stage W5.4: Discrete Steady & Transient Stokes-Energy Adjoint Solver
+# (exact machine-precision transpose of `step_newton.jl`'s coupled residual).
+#
+# For the coupled per-step (or steady-state) discrete residual
+#
+#     R(x; m) = [ r_S(u, p, theta; m) ] = 0,
+#               [ r_C(u; m)           ]
+#               [ r_E(u, p, theta; m) ]
+#
+# with Jacobian J = dR/dx (applied forward by `semquad_step_jvp`), this file
+# provides:
+#   - `semquad_adjoint_jtvp`: exact matrix-free transpose `J' * lambda`
+#     satisfying `<J v, w> == <v, J' w>` to machine precision (< 1e-13) on both
+#     `CartesianBox` and mapped geometries (`PolarAnnulus`, `AxisymmetricShell`,
+#     `FreeSurfaceBox`, `FreeSurfaceAnnulus`), with temperature- and
+#     strain-rate-dependent viscosity (`Kgeo'`), `deviatoric=true/false`, and
+#     optional viscous dissipation / adiabatic heating (`Di > 0`).
+#   - `solve_semquad_adjoint_steady`: upper block-triangular preconditioned
+#     GMRES solving `J' * lambda = dPhi_dx`.
+#   - `solve_semquad_adjoint_transient`: reverse-mode checkpointed Backward Euler
+#     / BDF2 adjoint sweep over `n = N:-1:1` returning `(lambdas, grad_theta0)`.
+#   - `semquad_sensitivity_gradient`: exact discrete parameter sensitivities
+#     `dPhi/dm = dPhi_partial/dm - sum_n lambda_n' * (dR_n/dm)` w.r.t. `:Ra`,
+#     `:H`, `:Twall_bot`, and spatially varying nodal viscosity perturbation
+#     `:eta_field` (`dPhi/d(eta_node)` via a single O(nleaves) quadrature pass).
+
+# Exact transpose of `d(K(eta) u)/d(theta)` acting on velocity adjoint `v = Cu * lu`:
+#   g_a = int 2 * (deta/dT) * (eps'(u) : eps(v)) * phi_a dV
+# so that `< -Cu' dKu(dth), lu > = < xth, -Cfree' * g >`.
+function _semquad_adj_ku_T(sq::SemQuad, q::Int, pr::Params,
+                           theta::Vector{Float64},
+                           u::Vector{Float64},
+                           v::Vector{Float64};
+                           deta_T_fun::Union{Nothing,Function}=nothing)
+    N = sq.N
+    p = sq.p
+    n = p + 1
+    nv = n * n
+    fd = make_fedata(p, q)
+    g = sq.geom
+    is_box = g isa CartesianBox
+    is_axisym = g isa AxisymmetricShell
+    phi = zeros(Float64, nv)
+    gx = zeros(Float64, nv)
+    gz = zeros(Float64, nv)
+    out = zeros(Float64, N)
+    for lf in sq.leaves
+        ids = sq.elem[lf]
+        if is_box
+            hx = leaf_hx(sq, lf[1]); hy = leaf_hy(sq, lf[1])
+            x0 = lf[2] * hx; y0 = lf[3] * hy
+            lm = nothing
+        else
+            hx = 0.0; hy = 0.0; x0 = 0.0; y0 = 0.0
+            lm = leaf_metric(g, sq, lf, fd)
+        end
+        for qy in 1:fd.nq, qx in 1:fd.nq
+            if is_box
+                x = x0 + 0.5 * (fd.gl_x[qx] + 1.0) * hx
+                y = y0 + 0.5 * (fd.gl_x[qy] + 1.0) * hy
+                w = 0.25 * hx * hy * fd.gl_w[qx] * fd.gl_w[qy]
+            else
+                x, y = quad_point(lm, sq, lf, fd, qx, qy)
+                w = quad_measure(lm, fd, qx, qy)
+            end
+            Tq = 0.0
+            uxx = 0.0; uxz = 0.0; uzx = 0.0; uzz = 0.0; uxq = 0.0
+            vxx = 0.0; vxz = 0.0; vzx = 0.0; vzz = 0.0; vxq = 0.0
+            @inbounds for j in 1:n, i in 1:n
+                k = (j - 1) * n + i
+                gid = ids[k]
+                phk = fd.phi_v[i, qx] * fd.phi_v[j, qy]
+                phi[k] = phk
+                if is_box
+                    gxk = fd.dphi_v[i, qx] * fd.phi_v[j, qy] * (2.0 / hx)
+                    gzk = fd.phi_v[i, qx] * fd.dphi_v[j, qy] * (2.0 / hy)
+                else
+                    gxk, gzk = basis_grad(lm, fd, qx, qy, i, j)
+                end
+                gx[k] = gxk; gz[k] = gzk
+                Tq += theta[gid] * phk
+                ukx = u[gid]; ukz = u[N + gid]
+                vkx = v[gid]; vkz = v[N + gid]
+                uxx += ukx * gxk; uxz += ukx * gzk
+                uzx += ukz * gxk; uzz += ukz * gzk
+                vxx += vkx * gxk; vxz += vkx * gzk
+                vzx += vkz * gxk; vzz += vkz * gzk
+                if is_axisym
+                    uxq += ukx * phk
+                    vxq += vkx * phk
+                end
+            end
+            deta = if deta_T_fun !== nothing
+                Float64(deta_T_fun(x, y))
+            elseif is_box
+                deta_dT_at(Tbar(y, pr.H) + Tq, y, pr)
+            else
+                h = height(g, x, y)
+                deta_dT_at(semquad_base_T(pr, g, x, y) + Tq, h, pr)
+            end
+            deta == 0.0 && continue
+            ephi_u = is_axisym ? (uxq / x) : 0.0
+            ephi_v = is_axisym ? (vxq / x) : 0.0
+            exz_u = 0.5 * (uxz + uzx)
+            exz_v = 0.5 * (vxz + vzx)
+            s = 2.0 * (uxx * vxx + uzz * vzz + ephi_u * ephi_v + 2.0 * exz_u * exz_v)
+            if pr.deviatoric
+                s -= (2.0 / 3.0) * (uxx + uzz + ephi_u) * (vxx + vzz + ephi_v)
+            end
+            c = deta * s * w
+            @inbounds for k in 1:nv
+                out[ids[k]] += c * phi[k]
+            end
+        end
+    end
+    return out
+end
+
+# Spatial sensitivity kernel of `K(eta) u` w.r.t. nodal viscosity perturbation
+# `delta_eta(x,y) = sum_a delta_eta_a * phi_a(x,y)`:
+#   g_a = int 2 * (eps'(u) : eps(v)) * phi_a dV
+function _semquad_adj_eta_kernel(sq::SemQuad, q::Int, pr::Params,
+                                 u::Vector{Float64}, v::Vector{Float64};
+                                 w_th::Union{Nothing,Vector{Float64}}=nothing)
+    N = sq.N
+    p = sq.p
+    n = p + 1
+    nv = n * n
+    fd = make_fedata(p, q)
+    g = sq.geom
+    is_box = g isa CartesianBox
+    is_axisym = g isa AxisymmetricShell
+    has_diss = (w_th !== nothing && pr.Di > 0.0 && pr.heating_dissipation)
+    c_di = has_diss ? (pr.Di / pr.Ra) : 0.0
+    phi = zeros(Float64, nv)
+    out = zeros(Float64, N)
+    for lf in sq.leaves
+        ids = sq.elem[lf]
+        if is_box
+            hx = leaf_hx(sq, lf[1]); hy = leaf_hy(sq, lf[1])
+            x0 = lf[2] * hx; y0 = lf[3] * hy
+            lm = nothing
+        else
+            hx = 0.0; hy = 0.0; x0 = 0.0; y0 = 0.0
+            lm = leaf_metric(g, sq, lf, fd)
+        end
+        for qy in 1:fd.nq, qx in 1:fd.nq
+            if is_box
+                x = x0 + 0.5 * (fd.gl_x[qx] + 1.0) * hx
+                w = 0.25 * hx * hy * fd.gl_w[qx] * fd.gl_w[qy]
+            else
+                x, _ = quad_point(lm, sq, lf, fd, qx, qy)
+                w = quad_measure(lm, fd, qx, qy)
+            end
+            uxx = 0.0; uxz = 0.0; uzx = 0.0; uzz = 0.0; uxq = 0.0
+            vxx = 0.0; vxz = 0.0; vzx = 0.0; vzz = 0.0; vxq = 0.0
+            wq = 0.0
+            @inbounds for j in 1:n, i in 1:n
+                k = (j - 1) * n + i
+                gid = ids[k]
+                phk = fd.phi_v[i, qx] * fd.phi_v[j, qy]
+                phi[k] = phk
+                if is_box
+                    gxk = fd.dphi_v[i, qx] * fd.phi_v[j, qy] * (2.0 / hx)
+                    gzk = fd.phi_v[i, qx] * fd.dphi_v[j, qy] * (2.0 / hy)
+                else
+                    gxk, gzk = basis_grad(lm, fd, qx, qy, i, j)
+                end
+                ukx = u[gid]; ukz = u[N + gid]
+                vkx = v[gid]; vkz = v[N + gid]
+                uxx += ukx * gxk; uxz += ukx * gzk
+                uzx += ukz * gxk; uzz += ukz * gzk
+                vxx += vkx * gxk; vxz += vkx * gzk
+                vzx += vkz * gxk; vzz += vkz * gzk
+                if is_axisym
+                    uxq += ukx * phk
+                    vxq += vkx * phk
+                end
+                has_diss && (wq += w_th[gid] * phk)
+            end
+            ephi_u = is_axisym ? (uxq / x) : 0.0
+            ephi_v = is_axisym ? (vxq / x) : 0.0
+            exz_u = 0.5 * (uxz + uzx)
+            exz_v = 0.5 * (vxz + vzx)
+            s = 2.0 * (uxx * vxx + uzz * vzz + ephi_u * ephi_v + 2.0 * exz_u * exz_v)
+            if pr.deviatoric
+                s -= (2.0 / 3.0) * (uxx + uzz + ephi_u) * (vxx + vzz + ephi_v)
+            end
+            if has_diss
+                # r_E = Cfree' (A theta - F_diss - ...), so d r_E / d eta_a = -Cfree' dF_diss/d eta_a,
+                # hence -lambda_theta' * (d r_E / d eta_a) = +int (Di/Ra) * 2 * eed(u) * lambda_theta * phi_a dV
+                eed = uxx * uxx + uzz * uzz + ephi_u * ephi_u + 2.0 * exz_u * exz_u
+                if pr.deviatoric
+                    tr_u = uxx + uzz + ephi_u
+                    eed -= (1.0 / 3.0) * tr_u * tr_u
+                end
+                s += c_di * 2.0 * eed * wq
+            end
+            c = s * w
+            @inbounds for k in 1:nv
+                out[ids[k]] += c * phi[k]
+            end
+        end
+    end
+    return out
+end
+
+# Exact transpose of `d r_E / d(u, p, theta_diss)` acting on energy adjoint
+# `w = Cfree * lth`, returning `(gu_full, gth_diss, gp_diss)`.
+# Matches `assemble_semquad_energy` (`advection = :galerkin`) +
+# `_semquad_energy_dissipation_jvp` to machine precision (~1e-14).
+function _semquad_adj_energy_u_T(sq::SemQuad, pr::Params,
+                                 theta::Vector{Float64},
+                                 theta_n::Vector{Float64},
+                                 ufull::Vector{Float64},
+                                 w_adj::Vector{Float64};
+                                 eta_fun::Union{Nothing,Function}=nothing,
+                                 deta_T_fun::Union{Nothing,Function}=nothing,
+                                 deta_eps_fun::Union{Nothing,Function}=nothing,
+                                 dp_fun::Union{Nothing,Function}=nothing,
+                                 pfull::Union{Nothing,Vector{Float64}}=nothing,
+                                 sp::Union{Nothing,SemQuad,SemDGP}=nothing,
+                                 phases::Vector{PhaseTransition}=PhaseTransition[],
+                                 latent_implicit::Bool=false,
+                                 rho_cp_fun::Union{Nothing,Function}=nothing,
+                                 alpha_rho_fun::Union{Nothing,Function}=nothing)
+    N = sq.N
+    p = sq.p
+    n = p + 1
+    nv = n * n
+    fd = make_fedata(p, p - 1)
+    q1 = p
+    g = sq.geom
+    is_box = g isa CartesianBox
+    is_axisym = g isa AxisymmetricShell
+    weak_base = (pr.k_fun !== nothing) || _geom_weak_base(g)
+    nodal_weak_base = weak_base && (g isa FreeSurfaceAnnulus)
+    rho_cp_eff = pr.rho_cp || pr.rho_heating
+    rho_ref = (pr.rho_ref_weight && pr.refstate !== nothing) ?
+              (y -> semquad_rho(pr.refstate, y) * pr.refstate.cp) : nothing
+    has_rcp_fun = rho_cp_fun !== nothing
+    has_ar_fun = alpha_rho_fun !== nothing
+    lat_active = semquad_latent_active(pr, phases)
+    lcoef = lat_active ? semquad_latent_coefficients(pr, phases) : Float64[]
+    do_diss = (pr.Di > 0.0 && pr.heating_dissipation && eta_fun !== nothing)
+    need_p = (do_diss && dp_fun !== nothing && pfull !== nothing && sp !== nothing)
+    is_dgp = need_p && (sp isa SemDGP)
+    pvals = is_dgp ? Vector{Float64}(undef, (sp::SemDGP).nloc) : Float64[]
+    do_adiab = (pr.Di > 0.0 && pr.heating_adiabatic)
+    c_di = pr.Di / pr.Ra
+
+    phi = zeros(Float64, nv)
+    gx = zeros(Float64, nv)
+    gz = zeros(Float64, nv)
+    tb_loc = nodal_weak_base ? Vector{Float64}(undef, nv) : Float64[]
+    gu = zeros(Float64, 2 * N)
+    gth_diss = zeros(Float64, N)
+    gp_diss = need_p ? zeros(Float64, sp.N) : nothing
+
+    for lf in sq.leaves
+        ids = sq.elem[lf]
+        pids = need_p ? sp.elem[lf] : nothing
+        xc = 0.0; yc = 0.0; inv_sx = 1.0; inv_sy = 1.0
+        if is_dgp
+            li_p = (sp::SemDGP).leaf_index[lf]
+            xc, yc = (sp::SemDGP).centers[li_p]
+            sx, sy = (sp::SemDGP).scales[li_p]
+            inv_sx = 1.0 / sx; inv_sy = 1.0 / sy
+        end
+        if is_box
+            hx = leaf_hx(sq, lf[1]); hy = leaf_hy(sq, lf[1])
+            x0 = lf[2] * hx; y0 = lf[3] * hy
+            lm = nothing
+        else
+            hx = 0.0; hy = 0.0; x0 = 0.0; y0 = 0.0
+            lm = leaf_metric(g, sq, lf, fd)
+        end
+        if nodal_weak_base
+            @inbounds for k in 1:nv
+                xc, yc = sq.coords[ids[k]]
+                tb_loc[k] = semquad_base_T(pr, g, xc, yc)
+            end
+        end
+        for qy in 1:fd.nq, qx in 1:fd.nq
+            if is_box
+                x = x0 + 0.5 * (fd.gl_x[qx] + 1.0) * hx
+                y = y0 + 0.5 * (fd.gl_x[qy] + 1.0) * hy
+                w = 0.25 * hx * hy * fd.gl_w[qx] * fd.gl_w[qy]
+                h = y
+            else
+                x, y = quad_point(lm, sq, lf, fd, qx, qy)
+                w = quad_measure(lm, fd, qx, qy)
+                h = height(g, x, y)
+            end
+            wq = 0.0
+            dthx = 0.0; dthz = 0.0
+            thn_q = 0.0; th_q = 0.0
+            duxdx = 0.0; duxdz = 0.0; duzdx = 0.0; duzdz = 0.0; uxq = 0.0
+            @inbounds for j in 1:n, i in 1:n
+                k = (j - 1) * n + i
+                gid = ids[k]
+                phk = fd.phi_v[i, qx] * fd.phi_v[j, qy]
+                phi[k] = phk
+                if is_box
+                    gxk = fd.dphi_v[i, qx] * fd.phi_v[j, qy] * (2.0 / hx)
+                    gzk = fd.phi_v[i, qx] * fd.dphi_v[j, qy] * (2.0 / hy)
+                else
+                    gxk, gzk = basis_grad(lm, fd, qx, qy, i, j)
+                end
+                gx[k] = gxk; gz[k] = gzk
+                wq += w_adj[gid] * phk
+                thk = theta[gid]
+                th_q += thk * phk
+                dthx += thk * gxk
+                dthz += thk * gzk
+                thn_q += theta_n[gid] * phk
+                if do_diss
+                    uxk = ufull[gid]; uzk = ufull[N + gid]
+                    duxdx += uxk * gxk; duxdz += uxk * gzk
+                    duzdx += uzk * gxk; duzdz += uzk * gzk
+                    is_axisym && (uxq += uxk * phk)
+                end
+            end
+            wq == 0.0 && continue
+            Tbase = is_box ? semquad_base_T(pr, y) : semquad_base_T(pr, g, x, y)
+            Tq = Tbase + thn_q
+            rho = if has_rcp_fun
+                Float64(rho_cp_fun(x, y, Tq))
+            elseif rho_ref !== nothing
+                Float64(rho_ref(h))
+            elseif rho_cp_eff
+                max(1.0 - Tq, 1.0e-6)
+            else
+                1.0
+            end
+            lat_cp = 0.0
+            lat_z_coef = 0.0
+            if lat_active
+                Tl = Tbase + (latent_implicit ? th_q : thn_q)
+                for i in eachindex(phases)
+                    Li = lcoef[i]; pt = phases[i]
+                    lat_cp += Li * phase_dgamma_dT(pt, h, Tl)
+                    lat_z_coef += Li * phase_dgamma_dz(pt, h, Tl)
+                end
+            end
+            # Advection C(du)*theta contribution to gu:
+            #   int (1 + lat_cp) * rho * w_adj * (dthx * dux + dthz * duz) dV
+            c_adv = (1.0 + lat_cp) * rho * wq * w
+            fx_u = c_adv * dthx
+            fz_u = c_adv * dthz
+            # Minus base-state advection -F_base(du) contribution to gu:
+            #   F_base = -int rho * (du . grad Tbar) * phi dV  ->  -F_base adds +rho * w_adj * grad Tbar
+            if nodal_weak_base
+                dTbx = 0.0; dTby = 0.0
+                @inbounds for k in 1:nv
+                    tbk = tb_loc[k]
+                    dTbx += tbk * gx[k]
+                    dTby += tbk * gz[k]
+                end
+                fx_u += (rho * wq * w) * dTbx
+                fz_u += (rho * wq * w) * dTby
+            elseif is_box
+                dTb_dz = semquad_base_gradient(pr, y)
+                fz_u += (rho * wq * w) * dTb_dz
+            else
+                dTb_dh = semquad_base_gradient(pr, g, x, y)
+                ghx, ghy = grad_height(g, x, y)
+                fx_u += (rho * wq * w) * dTb_dh * ghx
+                fz_u += (rho * wq * w) * dTb_dh * ghy
+            end
+            # Latent advective source: F_lat = -sum Li Gamma_z * ugh -> -F_lat adds +lat_z_coef * ugh
+            if lat_z_coef != 0.0
+                if is_box
+                    fz_u += (lat_z_coef * wq * w)
+                else
+                    ghx, ghy = grad_height(g, x, y)
+                    fx_u += (lat_z_coef * wq * w) * ghx
+                    fz_u += (lat_z_coef * wq * w) * ghy
+                end
+            end
+            # Adiabatic heating: F_ad = -Di * rho_ad * Tq * ugh -> -F_ad adds +Di * rho_ad * Tq * ugh
+            if do_adiab
+                rho_ad = has_ar_fun ? Float64(alpha_rho_fun(x, y, Tq)) :
+                         (pr.refstate === nothing ? 1.0 : Float64(semquad_rho(pr.refstate, h)))
+                cad = pr.Di * rho_ad * Tq * wq * w
+                if is_box
+                    fz_u += cad
+                else
+                    ghx, ghy = grad_height(g, x, y)
+                    fx_u += cad * ghx
+                    fz_u += cad * ghy
+                end
+            end
+            @inbounds for k in 1:nv
+                gid = ids[k]
+                phk = phi[k]
+                gu[gid] += fx_u * phk
+                gu[N + gid] += fz_u * phk
+            end
+            # Minus viscous dissipation -dF_diss(du, dth) transpose
+            if do_diss
+                exz = 0.5 * (duxdz + duzdx)
+                ephi = is_axisym ? (uxq / x) : 0.0
+                eed = duxdx * duxdx + duzdz * duzdz + ephi * ephi + 2.0 * exz * exz
+                tr_u = pr.deviatoric ? (duxdx + duzdz + ephi) : 0.0
+                if pr.deviatoric
+                    eed -= (1.0 / 3.0) * tr_u * tr_u
+                end
+                eta_q = Float64(eta_fun(x, y))
+                # Coefficient multiplying `inner_e = duxdx*ddxdx + duzdz*ddzdz + ephi*dephi + 2*exz*dexz`
+                # and `-(2/3) tr_u * tr_du`:
+                #   dF_diss = c_di * (2 * eta_q * (2*inner_e - (2/3)*tr_u*tr_du) + 2*deta_eps*(0.5*inner_e/edot)*eed) * w
+                edot = sqrt(max(0.5 * (duxdx * duxdx + duzdz * duzdz + ephi * ephi +
+                                       2.0 * exz * exz), 0.0))
+                ce_inner = 4.0 * eta_q
+                if deta_eps_fun !== nothing && edot > 0.0
+                    ce_inner += (Float64(deta_eps_fun(x, y, edot)) / edot) * eed
+                end
+                fac = -c_di * wq * w
+                # Contribution from ce_inner * inner_e - (4/3)*eta_q*tr_u*tr_du:
+                sxx = fac * (ce_inner * duxdx - (pr.deviatoric ? (4.0 / 3.0) * eta_q * tr_u : 0.0))
+                szz = fac * (ce_inner * duzdz - (pr.deviatoric ? (4.0 / 3.0) * eta_q * tr_u : 0.0))
+                sxz = fac * (ce_inner * exz)
+                sphi = is_axisym ?
+                       fac * (ce_inner * ephi - (pr.deviatoric ? (4.0 / 3.0) * eta_q * tr_u : 0.0)) / x :
+                       0.0
+                @inbounds for k in 1:nv
+                    gid = ids[k]
+                    gxk = gx[k]; gzk = gz[k]
+                    gu[gid] += sxx * gxk + sxz * gzk + (is_axisym ? sphi * phi[k] : 0.0)
+                    gu[N + gid] += sxz * gxk + szz * gzk
+                end
+                if deta_T_fun !== nothing
+                    cth = fac * (2.0 * Float64(deta_T_fun(x, y)) * eed)
+                    @inbounds for k in 1:nv
+                        gth_diss[ids[k]] += cth * phi[k]
+                    end
+                end
+                if need_p
+                    pq = 0.0
+                    if is_dgp
+                        _dgp_basis!(pvals, (sp::SemDGP).p, (x - xc) * inv_sx, (y - yc) * inv_sy)
+                        @inbounds for lp in 1:length(pvals)
+                            pq += pfull[pids[lp]] * pvals[lp]
+                        end
+                        cp_q = fac * (2.0 * Float64(dp_fun(x, y, edot, pq)) * eed)
+                        @inbounds for lp in 1:length(pvals)
+                            gp_diss[pids[lp]] += cp_q * pvals[lp]
+                        end
+                    else
+                        @inbounds for b in 1:q1, a in 1:q1
+                            lp = (b - 1) * q1 + a
+                            pq += pfull[pids[lp]] * fd.phi_p[a, qx] * fd.phi_p[b, qy]
+                        end
+                        cp_q = fac * (2.0 * Float64(dp_fun(x, y, edot, pq)) * eed)
+                        @inbounds for b in 1:q1, a in 1:q1
+                            lp = (b - 1) * q1 + a
+                            gp_diss[pids[lp]] += cp_q * fd.phi_p[a, qx] * fd.phi_p[b, qy]
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return gu, gth_diss, gp_diss
+end
+
+"""
+    semquad_adjoint_jtvp(ctx, theta, ufull, lambda, Mv;
+                         N, sq, q, pr, Kred=nothing, applyKtan_T=nothing,
+                         Mv_x=nothing, Mv_phase=nothing, Mv_buoy=nothing,
+                         rho_cp_fun=nothing, alpha_rho_fun=nothing) -> Vector{Float64}
+
+Exact matrix-free transpose Jacobian-vector product `J' * lambda` corresponding
+to `semquad_step_jvp` at the nonlinear state that produced `ctx`, with
+`lambda = [lu; lp; lth]` in the reduced `(u, p, theta)` unknowns (`nf + nfp + nt`).
+
+Satisfies the discrete adjoint dot-product identity `<J v, w> == <v, J' w>` to
+machine precision (`< 1e-13`) on both `CartesianBox` and mapped geometries.
+"""
+function semquad_adjoint_jtvp(ctx, theta::Vector{Float64},
+                              ufull::Vector{Float64},
+                              lambda::Vector{Float64}, Mv;
+                              N::Int, sq::SemQuad, q::Int, pr::Params,
+                              Kred::Union{Nothing,Any}=nothing,
+                              applyKtan_T::Union{Nothing,Function}=nothing,
+                              Mv_x::Union{Nothing,Any}=nothing,
+                              Mv_phase::Union{Nothing,Any}=nothing,
+                              Mv_buoy::Union{Nothing,Any}=nothing,
+                              rho_cp_fun::Union{Nothing,Function}=nothing,
+                              alpha_rho_fun::Union{Nothing,Function}=nothing)
+    ctx.latent_implicit && throw(ArgumentError(
+        "semquad_adjoint_jtvp does not support latent_scheme=:implicit; " *
+        "build ctx with latent_scheme=:lagged"))
+    nf, nfp, nt = ctx.nf, ctx.nfp, ctx.nt
+    Cu, Cp, Cfree = ctx.sys.Cu, ctx.sys.Cp, ctx.parts.Cfree
+    Kred_jac = Kred === nothing ? ctx.sys.Kred : Kred
+    Bt_jac = ctx.sys.Kp_red === nothing ? ctx.sys.Bt : (ctx.sys.Bt + ctx.sys.Kp_red)
+    lu = lambda[1:nf]
+    lp = lambda[(nf + 1):(nf + nfp)]
+    lth = lambda[(nf + nfp + 1):(nf + nfp + nt)]
+
+    v_u = Cu * lu
+    w_th = Cfree * lth
+    g = sq.geom
+
+    # 1. Row u of J' * lambda:
+    #    -Ktan' * lu - Bs' * lp + (d r_E / d u)' * lth
+    Ktlu = if applyKtan_T !== nothing
+        tmp = Vector{Float64}(undef, nf)
+        applyKtan_T(tmp, lu)
+        tmp
+    else
+        transpose(Kred_jac) * lu
+    end
+    gu_E, gth_diss, gp_diss = _semquad_adj_energy_u_T(
+        sq, pr, theta, ctx.theta_n, ufull, w_th;
+        eta_fun=ctx.eta_fun, deta_T_fun=ctx.deta_T_fun,
+        deta_eps_fun=ctx.deta_eps_fun,
+        dp_fun=ctx.dp_fun,
+        pfull=hasproperty(ctx, :pfull) ? ctx.pfull : nothing,
+        sp=hasproperty(ctx, :sp) ? ctx.sp : nothing,
+        phases=ctx.phases, latent_implicit=ctx.latent_implicit,
+        rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun)
+    yu = -Ktlu - (transpose(ctx.sys.Bs) * lp) + (Cu' * gu_E)
+
+    # 2. Row p of J' * lambda:
+    #    -(Bt + Kp)' * lu + (d r_E / d p)' * lth
+    yp = -(transpose(Bt_jac) * lu)
+    if gp_diss !== nothing
+        yp .+= Cp' * gp_diss
+    end
+
+    # 3. Row theta of J' * lambda:
+    #    (d r_S / d theta)' * lu + Ar' * lth + gth_diss_red
+    if hasproperty(ctx, :dbuoy_dth_fn) && ctx.dbuoy_dth_fn !== nothing
+        wb = Mv_buoy === nothing ?
+             _semquad_step_buoy_tangent_mass(sq, ctx.dbuoy_dth_fn) : Mv_buoy
+        g_buoy = g isa CartesianBox ?
+                 (transpose(wb) * v_u[(N + 1):(2 * N)]) :
+                 (transpose(wb[1]) * v_u[1:N] + transpose(wb[2]) * v_u[(N + 1):(2 * N)])
+    elseif isempty(ctx.phases)
+        if g isa CartesianBox
+            g_buoy = pr.Ra * (transpose(Mv) * v_u[(N + 1):(2 * N)])
+        else
+            mx, mz = Mv_x === nothing ? _semquad_mapped_buoyancy_masses(sq, pr) :
+                     (Mv_x, Mv)
+            g_buoy = pr.Ra * (transpose(mx) * v_u[1:N] + transpose(mz) * v_u[(N + 1):(2 * N)])
+        end
+    else
+        wph = Mv_phase === nothing ?
+              _semquad_step_phase_tangent_mass(sq, ctx.qt, pr, ctx.phases, theta) :
+              Mv_phase
+        g_buoy = g isa CartesianBox ?
+                 (transpose(wph) * v_u[(N + 1):(2 * N)]) :
+                 (transpose(wph[1]) * v_u[1:N] + transpose(wph[2]) * v_u[(N + 1):(2 * N)])
+    end
+    g_ku = _semquad_adj_ku_T(sq, q, pr, theta, ufull, v_u;
+                             deta_T_fun=ctx.deta_T_fun)
+    yth = Cfree' * (g_buoy .- g_ku .+ gth_diss) + (transpose(ctx.parts.Ar) * lth)
+    return vcat(yu, yp, yth)
+end
