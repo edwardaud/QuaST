@@ -266,8 +266,8 @@ function make_semquad_mg(ss::SemStokes, qt::Quadtree, p::Int, bc::Symbol,
                          wall_bc::NTuple{4,Symbol}=(:same, :same, :same, :same),
                          K_extra_red::Union{Nothing,SparseMatrixCSC{Float64,Int}}=nothing,
                          allow_x_gauge::Bool=true)
-    smoother in (:jacobi, :sgs) ||
-        throw(ArgumentError("MG smoother must be :jacobi or :sgs"))
+    smoother in (:jacobi, :sgs, :vanka) ||
+        throw(ArgumentError("MG smoother must be :jacobi, :sgs or :vanka"))
     coarse_operator in (:rediscretize, :galerkin) ||
         throw(ArgumentError("MG coarse_operator must be :rediscretize or :galerkin"))
     operator in (:sparse, :matrixfree) ||
@@ -444,6 +444,20 @@ function make_semquad_mg(ss::SemStokes, qt::Quadtree, p::Int, bc::Symbol,
             push!(UF, UpperTriangular(A[k]))
         end
     end
+    vanka_levels = Any[]
+    if smoother === :vanka
+        push!(vanka_levels, nothing)
+        for k in 2:(L + 1)
+            if operator === :sparse
+                push!(vanka_levels, _make_vanka_level_sparse(geo.sss[k], geo.Cuts[k], A[k]))
+            else
+                ke_k = isempty(Kextra_store) ? nothing : Kextra_store[k]
+                push!(vanka_levels, _make_vanka_level_matrixfree(
+                    geo.sss[k], mfops[k]::AnySemQuadKOp, geo.Cuts[k],
+                    (mfetas[k]::SemQuadEtaLane).scalar, ke_k))
+            end
+        end
+    end
     sc = [zeros(Float64, geo.nfs[k]) for k in 1:(L + 1)]
     sr = [zeros(Float64, geo.nfs[k]) for k in 1:(L + 1)]
     sy = [zeros(Float64, geo.nfs[k]) for k in 1:(L + 1)]
@@ -500,6 +514,6 @@ function make_semquad_mg(ss::SemStokes, qt::Quadtree, p::Int, bc::Symbol,
     _SEMT.total_build_s += _SEMT.last_build_s
     return SemQuadMG(geo, A, D, cA, cycles, pre_v, post_v, om, smoother,
                      LF, UF, operator, mfops, mfetas, mfwork, sc, sr, sy,
-                     nt, par, Pts, rcs, ecs, pys, Kextra_store)
+                     nt, par, Pts, rcs, ecs, pys, Kextra_store, vanka_levels)
 end
 

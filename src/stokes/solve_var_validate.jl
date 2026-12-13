@@ -180,8 +180,8 @@ function _validate_stokes_var_args(
         throw(ArgumentError("mg_pressure_bfbt_s1_tol must be > 0"))
     mg_pressure_bfbt_s1_maxit >= 1 ||
         throw(ArgumentError("mg_pressure_bfbt_s1_maxit must be >= 1"))
-    mg_smoother in (:auto, :jacobi, :sgs) ||
-        throw(ArgumentError("mg_smoother must be :auto, :jacobi or :sgs"))
+    mg_smoother in (:auto, :jacobi, :sgs, :vanka) ||
+        throw(ArgumentError("mg_smoother must be :auto, :jacobi, :sgs or :vanka"))
     mg_coarse in (:auto, :rediscretize, :galerkin) ||
         throw(ArgumentError("mg_coarse must be :auto, :rediscretize or :galerkin"))
     mg_coarsen_layers >= 1 ||

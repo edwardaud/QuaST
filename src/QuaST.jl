@@ -231,6 +231,7 @@ include("stokes/operator_Pcm.jl")
 include("mg/hierarchy.jl")
 include("mg/transfer.jl")
 include("mg/levelcache.jl")
+include("mg/vanka.jl")
 include("mg/build.jl")
 include("mg/vcycle.jl")
 include("mg/pressure.jl")
@@ -254,6 +255,8 @@ include("driver/step_newton.jl")
 include("driver/adjoint_jtvp.jl")
 include("driver/adjoint_solve.jl")
 include("driver/adjoint_sensitivity.jl")
+include("driver/adjoint_revolve.jl")
+include("driver/adjoint_inversion.jl")
 include("driver/maxwell_state.jl")
 include("driver/maxwell_reports.jl")
 include("driver/eta_ref_report.jl")
@@ -368,7 +371,11 @@ export run_semquad_simulation, Params, PhaseTransition, TosiLaw,
        TwoPhaseModel, solve_semquad_porosity_step,
        solve_semquad_volatile_step, solitary_wave_profile,
        solve_semquad_adjoint_steady, solve_semquad_adjoint_transient,
-       semquad_sensitivity_gradient
+       semquad_sensitivity_gradient,
+       revolve_beta, revolve_actions, solve_semquad_adjoint_revolve,
+       lbfgs_minimize, invert_semquad_initial_condition,
+       invert_semquad_parameters,
+       SemQuadCoupledVanka, make_semquad_vanka, semquad_vanka_smooth!
 
 # Tier 2 (:geometry_physics) — geometry abstraction, metrics/measures, base
 # states, EOS, rheology, phases, plasticity, weakening, and Maxwell closures.
@@ -544,6 +551,10 @@ const API_TIERS = (
         :solve_semquad_volatile_step, :solitary_wave_profile,
         :solve_semquad_adjoint_steady, :solve_semquad_adjoint_transient,
         :semquad_sensitivity_gradient,
+        :revolve_beta, :revolve_actions, :solve_semquad_adjoint_revolve,
+        :lbfgs_minimize, :invert_semquad_initial_condition,
+        :invert_semquad_parameters,
+        :SemQuadCoupledVanka, :make_semquad_vanka, :semquad_vanka_smooth!,
     ),
     geometry_physics = (
         :AbstractGeometry, :CartesianBox, :AffineBox, :CurvedBox,

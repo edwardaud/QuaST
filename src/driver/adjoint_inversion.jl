@@ -1,0 +1,472 @@
+# Stage X5: Zero-dependency two-loop L-BFGS optimizer with strong Wolfe line
+# search (Nocedal & Wright 2006, Algorithms 3.5, 3.6, 7.4) and PDE-constrained
+# discrete-adjoint inversion drivers with Tikhonov (L^2) and Sobolev (H^1)
+# regularization.
+
+# Strong Wolfe zoom phase (Nocedal & Wright Alg. 3.6).
+function _wolfe_zoom(f_and_g::Function, x::Vector{Float64}, d::Vector{Float64},
+                     f0::Float64, dg0::Float64,
+                     a_lo::Float64, f_lo::Float64, dg_lo::Float64,
+                     a_hi::Float64, f_hi::Float64,
+                     c1::Float64, c2::Float64, max_zoom::Int)
+    xt = similar(x)
+    for _ in 1:max_zoom
+        # Safeguarded cubic / bisection interpolation
+        aj = 0.5 * (a_lo + a_hi)
+        @. xt = x + aj * d
+        fj, gj = f_and_g(xt)
+        dgj = dot(gj, d)
+        if !isfinite(fj) || fj > f0 + c1 * aj * dg0 || fj >= f_lo
+            a_hi = aj
+            f_hi = fj
+        else
+            if abs(dgj) <= -c2 * dg0
+                return (alpha=aj, x=copy(xt), f=fj, g=gj, ok=true)
+            end
+            if dgj * (a_hi - a_lo) >= 0.0
+                a_hi = a_lo
+                f_hi = f_lo
+            end
+            a_lo = aj
+            f_lo = fj
+            dg_lo = dgj
+        end
+        abs(a_hi - a_lo) <= 1.0e-14 * max(1.0, abs(a_lo)) && break
+    end
+    @. xt = x + a_lo * d
+    fl, gl = f_and_g(xt)
+    return (alpha=a_lo, x=copy(xt), f=fl, g=gl, ok=(fl <= f0))
+end
+
+# Strong Wolfe line search (Nocedal & Wright Alg. 3.5) with Armijo fallback.
+function _strong_wolfe_ls(f_and_g::Function, x::Vector{Float64},
+                          f0::Float64, g0::Vector{Float64}, d::Vector{Float64};
+                          c1::Float64=1.0e-4, c2::Float64=0.9,
+                          alpha0::Float64=1.0, alpha_max::Float64=20.0,
+                          max_evals::Int=12)
+    dg0 = dot(g0, d)
+    dg0 < 0.0 || return (alpha=0.0, x=copy(x), f=f0, g=copy(g0), ok=false, evals=0)
+    a_prev = 0.0
+    f_prev = f0
+    dg_prev = dg0
+    a_cur = alpha0
+    xt = similar(x)
+    evals = 0
+    for it in 1:max_evals
+        @. xt = x + a_cur * d
+        f_cur, g_cur = f_and_g(xt)
+        evals += 1
+        if !isfinite(f_cur)
+            a_cur *= 0.5
+            continue
+        end
+        dg_cur = dot(g_cur, d)
+        if f_cur > f0 + c1 * a_cur * dg0 || (it > 1 && f_cur >= f_prev)
+            zm = _wolfe_zoom(f_and_g, x, d, f0, dg0,
+                             a_prev, f_prev, dg_prev, a_cur, f_cur,
+                             c1, c2, 10)
+            return (alpha=zm.alpha, x=zm.x, f=zm.f, g=zm.g, ok=zm.ok, evals=evals + 1)
+        end
+        if abs(dg_cur) <= -c2 * dg0
+            return (alpha=a_cur, x=copy(xt), f=f_cur, g=g_cur, ok=true, evals=evals)
+        end
+        if dg_cur >= 0.0
+            zm = _wolfe_zoom(f_and_g, x, d, f0, dg0,
+                             a_cur, f_cur, dg_cur, a_prev, f_prev,
+                             c1, c2, 10)
+            return (alpha=zm.alpha, x=zm.x, f=zm.f, g=zm.g, ok=zm.ok, evals=evals + 1)
+        end
+        a_prev = a_cur
+        f_prev = f_cur
+        dg_prev = dg_cur
+        a_cur = min(2.0 * a_cur, alpha_max)
+    end
+    # Armijo backtracking safeguard if curvature not met within max_evals
+    a_bt = alpha0
+    for _ in 1:12
+        @. xt = x + a_bt * d
+        f_bt, g_bt = f_and_g(xt)
+        evals += 1
+        if isfinite(f_bt) && f_bt <= f0 + c1 * a_bt * dg0
+            return (alpha=a_bt, x=copy(xt), f=f_bt, g=g_bt, ok=true, evals=evals)
+        end
+        a_bt *= 0.5
+    end
+    return (alpha=0.0, x=copy(x), f=f0, g=copy(g0), ok=false, evals=evals)
+end
+
+"""
+    lbfgs_minimize(f_and_grad, x0; m=7, maxiter=40, gtol=1.0e-6, ftol=1.0e-12,
+                   c1=1.0e-4, c2=0.9, precond=nothing, verbose=false) -> NamedTuple
+
+Zero-dependency limited-memory BFGS minimizer (Nocedal & Wright 2006, Algorithm
+7.4) with strong Wolfe line search (Algorithms 3.5-3.6) and optional SPD
+initial-Hessian preconditioner `precond(g) -> H0 * g`.
+
+`f_and_grad(x)` must return `(f::Float64, g::Vector{Float64})`.
+Returns `(x, f, g, gnorm, iters, fevals, converged, history)`.
+"""
+function lbfgs_minimize(f_and_grad::Function, x0::AbstractVector{<:Real};
+                        m::Int=7, maxiter::Int=40,
+                        gtol::Float64=1.0e-6, ftol::Float64=1.0e-12,
+                        c1::Float64=1.0e-4, c2::Float64=0.9,
+                        precond::Union{Nothing,Function}=nothing,
+                        verbose::Bool=false)
+    m >= 1 || throw(ArgumentError("lbfgs_minimize: m must be >= 1 (got $m)"))
+    maxiter >= 1 || throw(ArgumentError("lbfgs_minimize: maxiter must be >= 1"))
+    (0.0 < c1 < c2 < 1.0) || throw(ArgumentError("lbfgs_minimize: require 0 < c1 < c2 < 1"))
+    x = Float64.(collect(x0))
+    f, g = f_and_grad(x)
+    f = Float64(f); g = Float64.(g)
+    fevals = 1
+    gn0 = norm(g)
+    gn = gn0
+    hist = NamedTuple{(:iter, :f, :gnorm, :alpha),Tuple{Int,Float64,Float64,Float64}}[
+        (iter=0, f=f, gnorm=gn, alpha=0.0)]
+    if gn <= gtol
+        return (x=x, f=f, g=g, gnorm=gn, iters=0, fevals=fevals,
+                converged=true, history=hist)
+    end
+
+    S = Vector{Float64}[]
+    Y = Vector{Float64}[]
+    RHO = Float64[]
+    converged = false
+    iters = 0
+
+    for it in 1:maxiter
+        iters = it
+        # Two-loop recursion for H_k * g
+        k_mem = length(S)
+        q = copy(g)
+        alphas = Vector{Float64}(undef, k_mem)
+        for i in k_mem:-1:1
+            ai = RHO[i] * dot(S[i], q)
+            alphas[i] = ai
+            @. q -= ai * Y[i]
+        end
+        r = if precond !== nothing
+            Hq = Float64.(precond(q))
+            if k_mem > 0
+                Hy = Float64.(precond(Y[end]))
+                denom = dot(Y[end], Hy)
+                gamma = denom > 1.0e-300 ? (dot(S[end], Y[end]) / denom) : 1.0
+                gamma .* Hq
+            else
+                Hq
+            end
+        elseif k_mem > 0
+            gamma = dot(S[end], Y[end]) / max(dot(Y[end], Y[end]), 1.0e-300)
+            gamma .* q
+        else
+            copy(q)
+        end
+        for i in 1:k_mem
+            bi = RHO[i] * dot(Y[i], r)
+            @. r += S[i] * (alphas[i] - bi)
+        end
+        d = -r
+        # Descent safeguard: reset memory to steepest descent if numerical drift
+        if dot(g, d) >= 0.0
+            empty!(S); empty!(Y); empty!(RHO)
+            d = precond !== nothing ? -Float64.(precond(g)) : -copy(g)
+        end
+        alpha0 = (it == 1 && k_mem == 0 && precond === nothing) ?
+                 min(1.0, 1.0 / max(gn, 1.0)) : 1.0
+        ls = _strong_wolfe_ls(f_and_grad, x, f, g, d; c1=c1, c2=c2, alpha0=alpha0)
+        fevals += ls.evals
+        if !ls.ok || ls.alpha == 0.0
+            break
+        end
+        s_vec = ls.x .- x
+        y_vec = ls.g .- g
+        f_old = f
+        x = ls.x
+        f = ls.f
+        g = ls.g
+        gn = norm(g)
+        push!(hist, (iter=it, f=f, gnorm=gn, alpha=ls.alpha))
+        verbose && @printf("  lbfgs %3d: f=%.6e  |g|=%.3e  alpha=%.2e\n", it, f, gn, ls.alpha)
+
+        sy = dot(s_vec, y_vec)
+        if sy > 1.0e-14 * norm(s_vec) * norm(y_vec)
+            if length(S) == m
+                popfirst!(S); popfirst!(Y); popfirst!(RHO)
+            end
+            push!(S, s_vec); push!(Y, y_vec); push!(RHO, 1.0 / sy)
+        end
+
+        if gn <= gtol * max(1.0, gn0) || gn <= gtol
+            converged = true
+            break
+        end
+        if abs(f_old - f) <= ftol * max(1.0, abs(f_old)) && gn <= 10.0 * gtol
+            converged = true
+            break
+        end
+    end
+    return (x=x, f=f, g=g, gnorm=gn, iters=iters, fevals=fevals,
+            converged=converged, history=hist)
+end
+
+# Assemble scalar stiffness K_diff = int (grad phi_i . grad phi_j) dV on any
+# geometry (CartesianBox or mapped) for H^1 Sobolev regularization.
+function _assemble_semquad_h1_stiffness(sq::SemQuad)
+    g = sq.geom
+    p = sq.p
+    n = p + 1
+    nv = n * n
+    fd = make_fedata(p, max(p - 1, 1))
+    nq = fd.nq
+    is_box = g isa CartesianBox
+    I = Int[]; J = Int[]; V = Float64[]
+    Ke = Matrix{Float64}(undef, nv, nv)
+    gx = Vector{Float64}(undef, nv)
+    gz = Vector{Float64}(undef, nv)
+    @inbounds for lf in sq.leaves
+        ids = sq.elem[lf]
+        fill!(Ke, 0.0)
+        if is_box
+            hx = leaf_hx(sq, lf[1]); hy = leaf_hy(sq, lf[1])
+            ihx = 2.0 / hx; ihy = 2.0 / hy
+            wfac = 0.25 * hx * hy
+            for qy in 1:nq, qx in 1:nq
+                w = wfac * fd.gl_w[qx] * fd.gl_w[qy]
+                for j in 1:n, i in 1:n
+                    k = (j - 1) * n + i
+                    gx[k] = fd.dphi_v[i, qx] * fd.phi_v[j, qy] * ihx
+                    gz[k] = fd.phi_v[i, qx] * fd.dphi_v[j, qy] * ihy
+                end
+                for b in 1:nv, a in 1:nv
+                    Ke[a, b] += w * (gx[a] * gx[b] + gz[a] * gz[b])
+                end
+            end
+        else
+            lm = leaf_metric(g, sq, lf, fd)
+            for qy in 1:nq, qx in 1:nq
+                w = quad_measure(lm, fd, qx, qy)
+                for j in 1:n, i in 1:n
+                    k = (j - 1) * n + i
+                    gx[k], gz[k] = basis_grad(lm, fd, qx, qy, i, j)
+                end
+                for b in 1:nv, a in 1:nv
+                    Ke[a, b] += w * (gx[a] * gx[b] + gz[a] * gz[b])
+                end
+            end
+        end
+        for b in 1:nv, a in 1:nv
+            val = Ke[a, b]
+            val != 0.0 && (push!(I, ids[a]); push!(J, ids[b]); push!(V, val))
+        end
+    end
+    return sparse(I, J, V, sq.N, sq.N)
+end
+
+"""
+    invert_semquad_initial_condition(ss, qt, pr, theta_obs, dts, make_eta;
+                                     theta_init=nothing, reg_l2=0.0, reg_h1=0.0,
+                                     snaps=nothing, m=7, maxiter=20,
+                                     gtol=1.0e-6, ftol=1.0e-12,
+                                     adj_tol=1.0e-10, newton_tol=1.0e-11,
+                                     verbose=false) -> NamedTuple
+
+PDE-constrained discrete-adjoint inversion recovering the initial temperature
+perturbation `theta0` (respecting all Dirichlet and hanging-node constraints)
+that minimizes:
+
+    J(theta0) = 0.5 * (theta(T) - theta_obs)' M (theta(T) - theta_obs)
+              + 0.5 * reg_l2 * theta0' M theta0
+              + 0.5 * reg_h1 * theta0' K_H1 theta0
+
+Uses [`solve_semquad_adjoint_revolve`](@ref) (with `snaps` binomial checkpoints
+when `snaps !== nothing`, or full-storage `snaps = length(dts)`) paired with
+[`lbfgs_minimize`](@ref) and exact discrete BDF2 adjoint gradients.
+
+Returns `(theta0, final_state, misfit, objective, reg_cost, gnorm, iters,
+fevals, converged, history)`.
+"""
+function invert_semquad_initial_condition(ss::SemStokes, qt::Quadtree, pr::Params,
+                                          theta_obs::Vector{Float64},
+                                          dts::AbstractVector{<:Real},
+                                          make_eta::Function;
+                                          theta_init::Union{Nothing,Vector{Float64}}=nothing,
+                                          reg_l2::Real=0.0, reg_h1::Real=0.0,
+                                          snaps::Union{Nothing,Int}=nothing,
+                                          m::Int=7, maxiter::Int=20,
+                                          gtol::Float64=1.0e-6,
+                                          ftol::Float64=1.0e-12,
+                                          adj_tol::Float64=1.0e-10,
+                                          newton_tol::Float64=1.0e-11,
+                                          verbose::Bool=false)
+    sq = ss.su
+    N = sq.N
+    Np = ss.sp.N
+    length(theta_obs) == N || throw(ArgumentError(
+        "invert_semquad_initial_condition: theta_obs length ($(length(theta_obs))) != sq.N ($N)"))
+    rl2 = Float64(reg_l2); rh1 = Float64(reg_h1)
+    (isfinite(rl2) && rl2 >= 0.0 && isfinite(rh1) && rh1 >= 0.0) ||
+        throw(ArgumentError("reg_l2 and reg_h1 must be finite and >= 0"))
+    Nsteps = length(dts)
+    sn_eff = snaps === nothing ? Nsteps : snaps
+
+    # Build temperature constraint space (u0 + Cfree * x_free) and L^2 / H^1 operators
+    M = semquad_mass(sq)
+    K_h1 = rh1 > 0.0 ? _assemble_semquad_h1_stiffness(sq) : spzeros(Float64, N, N)
+    e_parts = solve_semquad_energy(sq, qt, pr, zeros(Float64, N), zeros(Float64, N),
+                                   zeros(Float64, N), zeros(Float64, N),
+                                   Float64(dts[1]), Float64(dts[1]), true;
+                                   return_parts=true)
+    Cfree = e_parts.Cfree
+    u0_bc = e_parts.u0
+    free_idx = e_parts.free
+    x0 = theta_init === nothing ? zeros(Float64, length(free_idx)) :
+         Float64.(theta_init[free_idx])
+    z_u = zeros(Float64, 2 * N)
+    z_p = zeros(Float64, Np)
+    z_th = zeros(Float64, N)
+    last_final = Ref{Any}(nothing)
+
+    function _f_and_g(x::Vector{Float64})
+        th0 = u0_bc .+ Cfree * x
+        dPhi_step = (n, st) -> begin
+            if n == Nsteps
+                diff = st.theta .- theta_obs
+                return (z_u, z_p, M * diff)
+            end
+            return (z_u, z_p, z_th)
+        end
+        rev = solve_semquad_adjoint_revolve(
+            ss, qt, pr, th0, dts, make_eta, dPhi_step;
+            snaps=sn_eff, tol=adj_tol, newton_tol=newton_tol)
+        fs = rev.final_state
+        last_final[] = fs
+        diff = fs.theta .- theta_obs
+        mis = 0.5 * dot(diff, M * diff)
+        reg = 0.0
+        g_full = copy(rev.grad_theta0)
+        if rl2 > 0.0
+            Mth0 = M * th0
+            reg += 0.5 * rl2 * dot(th0, Mth0)
+            @. g_full += rl2 * Mth0
+        end
+        if rh1 > 0.0
+            Kth0 = K_h1 * th0
+            reg += 0.5 * rh1 * dot(th0, Kth0)
+            @. g_full += rh1 * Kth0
+        end
+        g_red = Vector{Float64}(transpose(Cfree) * g_full)
+        return (mis + reg, g_red)
+    end
+
+    # Riesz / Sobolev preconditioner H0 = (M_red + reg_h1 * K_h1_red)^{-1}
+    # eliminates GLL quadrature-weight disparity (1:4:16) for mesh-independent
+    # Hilbert-space L-BFGS convergence.
+    M_red = SparseMatrixCSC{Float64,Int}(sparse(transpose(Cfree) * M * Cfree))
+    P_red = rh1 > 0.0 ?
+            SparseMatrixCSC{Float64,Int}(sparse(M_red + rh1 * (transpose(Cfree) * K_h1 * Cfree))) :
+            M_red
+    F_riesz = cholesky(Symmetric(P_red))
+    riesz_precond = v -> (F_riesz \ v)
+
+    opt = lbfgs_minimize(_f_and_g, x0; m=m, maxiter=maxiter, gtol=gtol,
+                         ftol=ftol, precond=riesz_precond, verbose=verbose)
+    th0_opt = u0_bc .+ Cfree * opt.x
+    fs = last_final[]
+    diff_f = fs.theta .- theta_obs
+    mis_f = 0.5 * dot(diff_f, M * diff_f)
+    reg_f = opt.f - mis_f
+    return (theta0=th0_opt, final_state=fs, misfit=mis_f, objective=opt.f,
+            reg_cost=reg_f, gnorm=opt.gnorm, iters=opt.iters,
+            fevals=opt.fevals, converged=opt.converged, history=opt.history)
+end
+
+"""
+    invert_semquad_parameters(ss, qt, pr, theta0, dts, make_eta, target_fn,
+                              params_list; snaps=nothing, reg_prior=0.0,
+                              prior=nothing, m=7, maxiter=20,
+                              gtol=1.0e-6, ftol=1.0e-12,
+                              adj_tol=1.0e-10, newton_tol=1.0e-11,
+                              verbose=false) -> NamedTuple
+
+PDE-constrained scalar parameter inversion recovering a subset of physical
+parameters `params_list` (subset of `[:Ra, :H, :Twall_bot]`) via exact
+discrete adjoint gradients ([`solve_semquad_adjoint_revolve`](@ref)) and
+[`lbfgs_minimize`](@ref).
+
+`target_fn(n, state) -> (phi_n::Float64, dPhi_du, dPhi_dp, dPhi_dtheta)`
+returns the per-step objective contribution and nodal partial derivatives.
+Returns `(params, values, objective, gnorm, iters, fevals, converged, history)`.
+"""
+function invert_semquad_parameters(ss::SemStokes, qt::Quadtree, pr::Params,
+                                   theta0::Vector{Float64},
+                                   dts::AbstractVector{<:Real},
+                                   make_eta::Function,
+                                   target_fn::Function,
+                                   params_list::AbstractVector{Symbol};
+                                   snaps::Union{Nothing,Int}=nothing,
+                                   reg_prior::Real=0.0,
+                                   prior::Union{Nothing,AbstractVector{<:Real}}=nothing,
+                                   m::Int=7, maxiter::Int=20,
+                                   gtol::Float64=1.0e-6, ftol::Float64=1.0e-12,
+                                   adj_tol::Float64=1.0e-10,
+                                   newton_tol::Float64=1.0e-11,
+                                   verbose::Bool=false)
+    isempty(params_list) && throw(ArgumentError("params_list must be non-empty"))
+    for p_sym in params_list
+        p_sym in (:Ra, :H, :Twall_bot) || throw(ArgumentError(
+            "invert_semquad_parameters: unsupported param :$p_sym (expected :Ra, :H, or :Twall_bot)"))
+    end
+    rp = Float64(reg_prior)
+    (isfinite(rp) && rp >= 0.0) || throw(ArgumentError("reg_prior must be finite and >= 0"))
+    x0 = Float64[p_sym === :Ra ? pr.Ra : (p_sym === :H ? pr.H : pr.Twall_bot) for p_sym in params_list]
+    x_pr = prior === nothing ? copy(x0) : Float64.(collect(prior))
+    length(x_pr) == length(x0) || throw(ArgumentError("prior length must match params_list"))
+    Nsteps = length(dts)
+    sn_eff = snaps === nothing ? Nsteps : snaps
+
+    function _pr_from_x(xv::Vector{Float64})
+        Ra_v = pr.Ra; H_v = pr.H; Tb_v = pr.Twall_bot
+        for (k, p_sym) in enumerate(params_list)
+            p_sym === :Ra && (Ra_v = xv[k])
+            p_sym === :H && (H_v = xv[k])
+            p_sym === :Twall_bot && (Tb_v = xv[k])
+        end
+        return _copy_params(pr; Ra=Ra_v, H=H_v, Twall_bot=Tb_v)
+    end
+
+    function _f_and_g(xv::Vector{Float64})
+        for (k, p_sym) in enumerate(params_list)
+            p_sym === :Ra && xv[k] <= 0.0 && return (Inf, zeros(Float64, length(xv)))
+            p_sym === :H && xv[k] < 0.0 && return (Inf, zeros(Float64, length(xv)))
+        end
+        pr_x = _pr_from_x(xv)
+        phi_acc = Ref(0.0)
+        dPhi_step = (n, st) -> begin
+            pn, gu, gp, gth = target_fn(n, st)
+            phi_acc[] += Float64(pn)
+            return (gu, gp, gth)
+        end
+        rev = solve_semquad_adjoint_revolve(
+            ss, qt, pr_x, theta0, dts, make_eta, dPhi_step;
+            snaps=sn_eff, sens_params=params_list,
+            tol=adj_tol, newton_tol=newton_tol)
+        g = Float64[Float64(rev.sens[p_sym]) for p_sym in params_list]
+        fval = phi_acc[]
+        if rp > 0.0
+            for k in eachindex(xv)
+                dk = xv[k] - x_pr[k]
+                fval += 0.5 * rp * dk * dk
+                g[k] += rp * dk
+            end
+        end
+        return (fval, g)
+    end
+
+    opt = lbfgs_minimize(_f_and_g, x0; m=m, maxiter=maxiter, gtol=gtol,
+                         ftol=ftol, verbose=verbose)
+    pr_opt = _pr_from_x(opt.x)
+    vals = Dict{Symbol,Float64}(params_list[k] => opt.x[k] for k in eachindex(params_list))
+    return (params=pr_opt, values=vals, objective=opt.f, gnorm=opt.gnorm,
+            iters=opt.iters, fevals=opt.fevals, converged=opt.converged,
+            history=opt.history)
+end

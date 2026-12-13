@@ -6,7 +6,7 @@ docstrings by `julia --project=. scripts/check_api.jl --write` and verified by
 
 ## Stability tiers and compatibility
 
-All 421 historical exports remain exported across the `0.2.x` line
+All 430 historical exports remain exported across the `0.2.x` line
 so no existing caller breaks. Exports are partitioned into five explicit
 stability tiers in `QuaST.API_TIERS`, and 7 non-exported
 qualified-access bindings are listed in `QuaST.PUBLIC_QUALIFIED_SYMBOLS` and
@@ -21,7 +21,7 @@ semantic-versioning and 1-minor-release deprecation rules, and
 
 | Surface | Access | Count | Stability contract |
 |---|---|---:|---|
-| `:core` (Tier 1: Core) | `export` | 90 | Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` entry. |
+| `:core` (Tier 1: Core) | `export` | 99 | Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` entry. |
 | `:geometry_physics` (Tier 2: Geometry and physics) | `export` | 213 | Stable in 0.2.x; geometry dispatch interface and physical constitutive closures. |
 | `:advanced` (Tier 3: Advanced) | `export` | 73 | Supported for library extensions and verification; lower-level assembly, KOp, AMR and cache helpers. |
 | `:diagnostics_state` (Tier 4: Diagnostics and state) | `export` | 38 | Constants, caches and process-global diagnostic `Ref`s (read-only after calls; not thread-safe across concurrent solves). |
@@ -52,7 +52,7 @@ after at least one minor release:
 | `QuaST.check_seam_compat` | function | Refuse a tree/geometry pair whose seam topologies disagree (`:none`, `:periodic` in logical `T` for closed rings, or `:periodic_x` in logical `S` for horizontally periodic boxes). |
 | `QuaST.quad_measure` | function | The fully weighted quadrature volume measure `\|det J\| * gl_w[qx] * gl_w[qy]` — the single quantity a volume quadrature loop sums. |
 
-## Tier 1: Core (`:core`, 90 exports)
+## Tier 1: Core (`:core`, 99 exports)
 
 Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` entry.
 
@@ -69,6 +69,7 @@ Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` ent
 | `Quadtree` | type | `cells_x × cells_y` base cells over `[0,Lx]×[0,1]`, `Lx` defaulting to `cells_x/cells_y`. |
 | `SemDGP` | type | Locally conservative discontinuous pressure space `P_{-(p-1)}` on a `Quadtree` (Arnold–Boffi–Falk 2002 / ASPECT `FE_DGP`). |
 | `SemQuad` | type | Continuous `Q_p` spectral-element scalar space defined on the leaves of a `Quadtree`. |
+| `SemQuadCoupledVanka` | type | Pre-factored coupled `(u_K, p_K)` element-patch Vanka saddle smoother constructed by `make_semquad_vanka` and applied by `semquad_vanka_smooth!`. |
 | `SemRefProfile` | type | Integrated 1-D self-consistent adiabatic equation-of-state (EOS) reference profile on `z in [0, 1]` (`eos = :adams_williamson` or `:murnaghan`), storing cubic-Hermite nodal… |
 | `SemRefState` | type | Adiabatic reference state for the quadtree SEM path: |
 | `SemStokes` | type | Paired spectral-element Stokes spaces on a `Quadtree`: velocity/ temperature polynomial degree `p`, pressure degree `q = p - 1`, velocity scalar space `su::SemQuad`, and pressure… |
@@ -90,18 +91,24 @@ Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` ent
 | `export_xdmf` | function | Write paired HDF5 heavy data (`h5_path`) and XDMF v2.0 XML light metadata (`xdmf_path`) for `sq` at simulation time `t`. |
 | `export_xdmf_series` | function | Write a single XDMF v2.0 temporal-collection file (`CollectionType="Temporal"`) referencing a sequence of HDF5 snapshots written by `export_xdmf`. |
 | `geodynamic_export_fields` | function | Convert the diagnostic result of `semquad_seismic_velocities` into a VTK-ready dictionary of finite nodal scalar arrays (`T_K`, `P_Pa`, `rho`, `alpha`, `cp`, plus `vp`, `vs`,… |
+| `invert_semquad_initial_condition` | function | PDE-constrained discrete-adjoint inversion recovering the initial temperature perturbation `theta0` (respecting all Dirichlet and hanging-node constraints) that minimizes: |
+| `invert_semquad_parameters` | function | PDE-constrained scalar parameter inversion recovering a subset of physical parameters `params_list` (subset of `[:Ra, :H, :Twall_bot]`) via exact discrete adjoint gradients… |
+| `lbfgs_minimize` | function | Zero-dependency limited-memory BFGS minimizer (Nocedal & Wright 2006, Algorithm 7.4) with strong Wolfe line search (Algorithms 3.5-3.6) and optional SPD initial-Hessian… |
 | `load_semquad_state` | function | Read a checkpoint written by `save_semquad_state` and rebuild the quadtree from its leaf list. |
 | `load_toml_card` | function | Read a TOML parameter card file from `path` and parse it via `parse_toml_card`, resolving any relative `table_path` entries against `dirname(abspath(path))`. |
 | `make_card_mesh` | function | Construct the initial `Quadtree` (uniformly refined to `card.mesh.uniform_level` and checked for seam compatibility with `card.geom`) and `SemQuad` space described by a parsed… |
 | `make_postprocess_callback` | function | Create a stateful declarative postprocessor `(callback, finalize)` driven by `cfg::PostprocessConfig`. |
 | `make_semdgp` | function | Construct the locally conservative discontinuous pressure space `P_{-q}` on the leaves of `qt` and geometry `geom` (`q >= 0`; typically `q = p - 1` for the `Q_p / P_{-(p-1)}`… |
 | `make_semquad` | function | Build the continuous Q_p space on the quadtree leaves. The node coordinates are the geometry map applied to the reference nodes: |
+| `make_semquad_vanka` | function | Build coupled `(u_K, p_K)` element-patch Vanka local saddle LU factorizations on every leaf of `ss` (`SemQuad` or `SemDGP` pressure). |
 | `make_semstokes` | function | Velocity `Q_p` and pressure spaces on the same tree and geometry: |
 | `parse_math_expr` | function | Compile a safe, zero-dependency mathematical expression string into a callable `MathExpr2` (`(x, y) -> Float64`) or `MathExpr3` (`(x, y, t) -> Float64`) without invoking… |
 | `parse_toml_card` | function | Parse and strictly validate a QuaST TOML parameter card string (using Julia's standard-library `TOML` parser). |
 | `refine!` | function | Split one leaf into four children. Returns false at `maxlevel`. |
 | `refine_wall_to_min!` | function | Refine leaves whose centers lie within `strip` of the bottom/top walls until they reach at least `min_level`, then balance. |
 | `reset_solver_context!` | function | Clear all cached geometry, face-pair, multigrid, pressure, energy-buffer, lagged-saddle, matrix-free `KOp`, and FGMRES workspaces owned by `ctx`, and reset its cumulative… |
+| `revolve_actions` | function | Generate the optimal Griewank & Walther (2000) binomial checkpointing schedule for reversing `Nsteps >= 1` time steps using at most `snaps >= 1` checkpoint slots. |
+| `revolve_beta` | function | Binomial checkpoint capacity `beta(snaps, reps) = binomial(snaps + reps, reps)` (Griewank & Walther 2000), the maximum number of time steps that can be reversed using `snaps`… |
 | `run_semquad_simulation` | function | Run the 2-D Boussinesq convection loop on a quadtree. `theta0` is the perturbation on the conductive base `Tbar` and must vanish on the top/bottom walls (the energy solve imposes… |
 | `run_toml_card` | function | Load (or accept a parsed) TOML parameter card, construct its mesh, initial conditions (`[initial_condition]`), optional physics models (`[core_cooling]`, `[melting]`,… |
 | `save_semquad_state` | function | Write a schema-versioned (`format_version = CHECKPOINT_FORMAT_VERSION`) HDF5 checkpoint of the quadtree SEM state. |
@@ -131,10 +138,12 @@ Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` ent
 | `semquad_strain_rate_field` | function | Nodal second invariant of the strain-rate tensor, `sqrt(0.5(exx^2+ezz^2+2exz^2))`, computed element-locally with each element's own derivative matrix. |
 | `semquad_surface_velocity` | function | RMS and maximum of the velocity magnitude along a horizontal wall, integrated with the wall-adjacent GLL rule (the same one `semquad_nu_walls` uses): |
 | `semquad_theta2_divu_integral` | function | Volume integral `int theta^2 div u`. |
+| `semquad_vanka_smooth!` | function | Perform `sweeps` multiplicative Gauss-Seidel coupled `(u_K, p_K)` element-patch Vanka sweeps on the reduced saddle system `[Kred Bt; Bs 0] [u; p] = [fu; fp]` with relaxation… |
 | `semquad_vep_energy_partition` | function | Volume-averaged mechanical power partition for a visco-elasto-plastic (VEP) step on `CartesianBox` or any mapped geometry, integrating `vep_dissipation` over all Gauss quadrature… |
 | `semquad_vrms` | function | Volume RMS velocity on the quadtree (Gauss quadrature, same as `vrms`). |
 | `semquad_work_dissipation` | function | Volume integrals of the buoyancy work and the viscous dissipation, |
 | `solitary_wave_profile` | function | Exact closed-form 1-D Barcilon & Richter (1986) / Dannberg & Heister (2016) solitary porosity wave for permeability exponent `n = 3` and constant compaction viscosity (`m = 0`),… |
+| `solve_semquad_adjoint_revolve` | function | Memory-optimal reverse-mode discrete adjoint solver over `Nsteps = length(dts)` BDF2 time steps using Griewank & Walther (2000) binomial Revolve checkpointing with at most… |
 | `solve_semquad_adjoint_steady` | function | Solve the discrete coupled adjoint linear system `J' * lambda = dPhi_dx` at state `(theta, ux, uz, pv)` using upper block-triangular preconditioned GMRES (mirroring… |
 | `solve_semquad_adjoint_transient` | function | Reverse-mode checkpointed discrete adjoint solver over a forward transient trajectory `trajectory = [(theta=..., ux=..., uz=..., pv=..., dt=...), ...]` of length `Nsteps` (step 1… |
 | `solve_semquad_darcy_compaction` | function | Operator-split SPD Darcy–compaction elliptic solver on the conforming `Q_p` quadtree space `sq` (McKenzie 1984; Dannberg & Heister 2016): |

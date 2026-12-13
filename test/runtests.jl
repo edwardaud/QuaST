@@ -327,4 +327,10 @@ using QuaST
     # profiles, declarative postprocessors (`run_toml_card`), and unified CLI
     # `scripts/quast.jl` (G319)
     include("t_g319_x4_toml_cli_postprocess.jl")
+    # Stage X5: Griewank & Walther (2000) Revolve binomial checkpointing for
+    # transient BDF2 adjoints (`solve_semquad_adjoint_revolve`), zero-dependency
+    # two-loop L-BFGS + strong Wolfe PDE inversion (`invert_semquad_initial_condition`,
+    # `invert_semquad_parameters`), and overlapping element-patch / coupled `(u,p)`
+    # Vanka smoothers (`mg_smoother=:vanka`, `make_semquad_vanka`) (G320)
+    include("t_g320_x5_revolve_lbfgs_vanka.jl")
 end

@@ -219,6 +219,13 @@ function _semquad_mg_smooth!(x::Vector{Float64}, b::Vector{Float64},
             x .+= UF \ r
         end
         return nothing
+    elseif mg.smoother === :vanka
+        vl = mg.vanka[lev]::SemQuadVankaLevel
+        for _ in 1:ns
+            _semquad_mg_residual!(r, b, x, mg, lev, region)
+            _semquad_vanka_level_apply!(x, r, vl, mg.omega)
+        end
+        return nothing
     end
     for _ in 1:ns
         _semquad_mg_residual!(r, b, x, mg, lev, region)
