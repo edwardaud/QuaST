@@ -83,20 +83,38 @@ function _assemble_darcy_compaction_ops(sp::SemQuad, qt::Quadtree,
                                         phi_min::Float64,
                                         rho_f_gx, rho_f_gy,
                                         gamma_src,
-                                        p_t_vec::Union{Nothing,Vector{Float64}}=nothing)
+                                        p_t_vec::Union{Nothing,Vector{Float64}}=nothing,
+                                        phi_space::Union{Nothing,SemQuad}=nothing)
     g = sp.geom
     is_box = g isa CartesianBox
     p = sp.p
     n = p + 1
     nv = n * n
-    use_p_basis = (p < 2)
-    fd = use_p_basis ? make_fedata(2, p) : make_fedata(p, p)
-    phi_1d = use_p_basis ? fd.phi_p : fd.phi_v
-    dphi_1d = use_p_basis ? fd.dphi_p : fd.dphi_v
-    Np = sp.N
     phi_is_vec = phi_src isa AbstractVector{<:Real}
-    phi_is_vec && length(phi_src) != Np &&
-        throw(ArgumentError("phi vector length ($(length(phi_src))) != space N ($Np)"))
+    use_phi_su = phi_is_vec && phi_space !== nothing && phi_space !== sp
+    Np = sp.N
+    if use_phi_su
+        ps_u = phi_space::SemQuad
+        length(phi_src) == ps_u.N ||
+            throw(ArgumentError("phi vector length ($(length(phi_src))) != phi_space N ($(ps_u.N))"))
+        pu = ps_u.p
+        nu_loc = pu + 1
+        nvu = nu_loc * nu_loc
+        use_p_basis = (p < pu)
+        fd = make_fedata(pu, p)
+        phi_1d = use_p_basis ? fd.phi_p : fd.phi_v
+        dphi_1d = use_p_basis ? fd.dphi_p : fd.dphi_v
+    else
+        ps_u = nothing
+        nu_loc = 0
+        nvu = 0
+        use_p_basis = (p < 2)
+        fd = use_p_basis ? make_fedata(2, p) : make_fedata(p, p)
+        phi_1d = use_p_basis ? fd.phi_p : fd.phi_v
+        dphi_1d = use_p_basis ? fd.dphi_p : fd.dphi_v
+        phi_is_vec && length(phi_src) != Np &&
+            throw(ArgumentError("phi vector length ($(length(phi_src))) != space N ($Np)"))
+    end
     p_t_vec !== nothing && length(p_t_vec) != Np &&
         throw(ArgumentError("p_t vector length ($(length(p_t_vec))) != space N ($Np)"))
 
@@ -105,6 +123,7 @@ function _assemble_darcy_compaction_ops(sp::SemQuad, qt::Quadtree,
     rhs = zeros(Float64, Np)
     active = falses(Np)
     psi = zeros(Float64, nv)
+    psi_u = use_phi_su ? zeros(Float64, nvu) : Float64[]
     gx = zeros(Float64, nv)
     gz = zeros(Float64, nv)
     Ae = zeros(Float64, nv, nv)
@@ -113,6 +132,7 @@ function _assemble_darcy_compaction_ops(sp::SemQuad, qt::Quadtree,
 
     for lf in sp.leaves
         ids = sp.elem[lf]
+        uids_phi = use_phi_su ? (ps_u::SemQuad).elem[lf] : ids
         fill!(Ae, 0.0); fill!(Me, 0.0); fill!(re, 0.0)
         if is_box
             hx = leaf_hx(sp, lf[1]); hy = leaf_hy(sp, lf[1])
@@ -149,8 +169,16 @@ function _assemble_darcy_compaction_ops(sp::SemQuad, qt::Quadtree,
                     gx[k] = gxk; gz[k] = gzk
                 end
             end
-            phiq = phi_is_vec ? max(_tp_eval_nodal(sp, phi_src, ids, psi, nv), 0.0) :
-                   max(_tp_eval_scalar(phi_src, x, y), 0.0)
+            phiq = if use_phi_su
+                @inbounds for j in 1:nu_loc, i in 1:nu_loc
+                    psi_u[(j - 1) * nu_loc + i] = fd.phi_v[i, qx] * fd.phi_v[j, qy]
+                end
+                max(_tp_eval_nodal(ps_u::SemQuad, phi_src, uids_phi, psi_u, nvu), 0.0)
+            elseif phi_is_vec
+                max(_tp_eval_nodal(sp, phi_src, ids, psi, nv), 0.0)
+            else
+                max(_tp_eval_scalar(phi_src, x, y), 0.0)
+            end
             KD = _tp_mobility(phiq, k0, n_perm, eta_f)
             ixi = _tp_inv_xi(phiq, eta_s, xi_fun, x, y, phi_min)
             if KD > 0.0 || ixi > 0.0

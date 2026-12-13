@@ -72,6 +72,10 @@ function save_semquad_state(path::AbstractString, qt::Quadtree,
                             T_cmb::Union{Nothing,Real}=nothing,
                             q_cmb_prev::Union{Nothing,Real}=nothing,
                             melt_extracted::Union{Nothing,Real}=nothing,
+                            porosity::Union{Nothing,AbstractVector{<:Real}}=nothing,
+                            porosity_prev::Union{Nothing,AbstractVector{<:Real}}=nothing,
+                            volatile::Union{Nothing,AbstractVector{<:Real}}=nothing,
+                            volatile_prev::Union{Nothing,AbstractVector{<:Real}}=nothing,
                             cooldown::Union{Nothing,AmrCooldown}=nothing,
                             velocity_stale::Bool=false)
     leaves = sort(collect(qt.leaves))
@@ -133,10 +137,12 @@ function save_semquad_state(path::AbstractString, qt::Quadtree,
     # (the driver passes all three or none).
     for (name, val) in (("txx", txx), ("tyy", tyy), ("txy", txy),
                         ("txx_prev", txx_prev), ("tyy_prev", tyy_prev),
-                        ("txy_prev", txy_prev))
+                        ("txy_prev", txy_prev),
+                        ("porosity", porosity), ("porosity_prev", porosity_prev),
+                        ("volatile", volatile), ("volatile_prev", volatile_prev))
         val === nothing && continue
         length(val) == ntheta ||
-            throw(ArgumentError("$name Maxwell stress field has " *
+            throw(ArgumentError("$name field has " *
                                 "$(length(val)) entries, the state has $ntheta"))
     end
     L = Matrix{Int32}(undef, 3, nl)
@@ -167,6 +173,10 @@ function save_semquad_state(path::AbstractString, qt::Quadtree,
         txx_prev !== nothing && (f["txx_prev"] = collect(Float64, txx_prev))
         tyy_prev !== nothing && (f["tyy_prev"] = collect(Float64, tyy_prev))
         txy_prev !== nothing && (f["txy_prev"] = collect(Float64, txy_prev))
+        porosity !== nothing && (f["porosity"] = collect(Float64, porosity))
+        porosity_prev !== nothing && (f["porosity_prev"] = collect(Float64, porosity_prev))
+        volatile !== nothing && (f["volatile"] = collect(Float64, volatile))
+        volatile_prev !== nothing && (f["volatile_prev"] = collect(Float64, volatile_prev))
         if tracers !== nothing
             f["tracer_x"] = collect(Float64, tracers.x)
             f["tracer_y"] = collect(Float64, tracers.y)

@@ -135,6 +135,8 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
     melt_scales = w5_hooks.melting_scales
     melt_X_H2O = w5_hooks.melting_X_H2O
     melt_active = melt_model !== nothing
+    tp_model = w5_hooks.two_phase
+    tp_active = tp_model !== nothing
     fs_ale_sm_eff = fs_ale_smoothing !== nothing ? fs_ale_smoothing :
                     (fs_active && geom.harmonic !== nothing ? geom.harmonic.mode : :linear)
     fs_ale_sw_eff = fs_ale_stiff_wall !== nothing ? fs_ale_stiff_wall :
@@ -179,6 +181,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         comp_ev_cmax, comp_kappa, comp_ev_clamp, grain_adv_scheme, grain_ev,
         grain_kappa, w5_hooks, has_mm, has_mm_table, mm_nmat, cc_model,
         cc_active, melt_model, melt_scales, melt_X_H2O, melt_active,
+        tp_model, tp_active,
         w5_hooks.assemble_threads, w5_hooks.tracer_threads,
         w5_hooks.dg_threads, yielding, weak, has_G_fun, stress, vep_rm_active,
         grain_on, pr.eta_law === :tosi, pr.eta_law === :composite,
@@ -202,6 +205,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         theta_old = copy(st.theta)
         theta_iter = copy(st.theta)
         st.chi_iter = (cfg.weak || cfg.tracer_history_weak) ? copy(st.chi) : nothing
+        st.porosity_iter = cfg.tp_active ? copy(st.porosity) : nothing
         pic_changes = Float64[]
         n_reject = 0
         prev_clamp = NaN
@@ -216,6 +220,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         ux_mesh_step = nothing
         uz_mesh_step = nothing
         melt_F_eq_step = nothing
+        st.melt_gamma_step = nothing
         H_melt_step_nodal = nothing
         it = 0
         while it < cfg.maxpic
@@ -248,6 +253,9 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                         st.diag.residual, st.diag.schur_iters)
             if it == 1 && cfg.cfl > 0.0
                 umax = maximum(hypot.(st.ux, st.uz))
+                if cfg.tp_active && st.ux_f !== nothing
+                    umax = max(umax, maximum(hypot.(st.ux_f, st.uz_f)))
+                end
                 if umax > 0.0
                     hmin = if cur_g isa CartesianBox
                         minimum(min(leaf_hx(st.qt, lf[1]), leaf_hy(st.qt, lf[1]))
@@ -276,12 +284,20 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
             st.pr_step = cfg.has_mm ? _step_pr_with_mm(cfg, st, pr_t_step, lvs_step) : pr_t_step
             if cfg.melt_active
                 if it == 1
-                    melt_F_eq_step, H_melt_step_nodal = _w5_preview_melting(
-                        st.swarm, st.sq, st.qt, st.pr_step, cur_g, theta_old,
-                        st.dt, cfg.melt_model::KatzMeltingModel,
-                        cfg.melt_scales::MantleScales, cfg.melt_X_H2O,
-                        st.melt_idx_dep, st.melt_idx_phi, st.melt_idx_h2o,
-                        lvs_step, cfg.tracer_projection, cfg.tracer_threads)
+                    if st.swarm !== nothing
+                        melt_F_eq_step, H_melt_step_nodal = _w5_preview_melting(
+                            st.swarm, st.sq, st.qt, st.pr_step, cur_g, theta_old,
+                            st.dt, cfg.melt_model::KatzMeltingModel,
+                            cfg.melt_scales::MantleScales, cfg.melt_X_H2O,
+                            st.melt_idx_dep, st.melt_idx_phi, st.melt_idx_h2o,
+                            lvs_step, cfg.tracer_projection, cfg.tracer_threads)
+                    elseif cfg.tp_active
+                        st.melt_gamma_step, H_melt_step_nodal = _w5_preview_melting_eulerian(
+                            st.sq, st.pr_step, cur_g, theta_old,
+                            st.porosity::Vector{Float64}, st.volatile,
+                            st.dt, cfg.melt_model::KatzMeltingModel,
+                            cfg.melt_scales::MantleScales, cfg.melt_X_H2O)
+                    end
                 end
                 if H_melt_step_nodal !== nothing
                     hs_m = isfinite(st.pr_step.H_half_life) ?
@@ -394,9 +410,10 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                     cfg.material_model::MaterialModel, st.sq, st.comp_fields,
                     cfg.mm_nmat, st.pr_step, cur_g, Set(st.sq.leaves))
             end
+            ux_en, uz_en = _driver_tp_energy_vel(cfg, st)
             theta_new = solve_semquad_energy(st.sq, st.qt, st.pr_step,
                                              theta_old, st.theta_prev,
-                                             st.ux, st.uz, st.dt, st.dt_prev,
+                                             ux_en, uz_en, st.dt, st.dt_prev,
                                              st.step == 0;
                                              advection=cfg.advection,
                                              ev=cfg.ev, ev_cmax=cfg.ev_cmax,
@@ -429,6 +446,9 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                 st.chi_iter = (1.0 - st.pic_relax) .* st.chi_iter .+
                               st.pic_relax .* chi_target
                 change = max(change, chi_change)
+            end
+            if cfg.tp_active && cfg.maxpic > 1
+                change = max(change, _driver_tp_picard_step!(cfg, st, ux_mesh_step, uz_mesh_step))
             end
             cfg.verbose && @printf("    Picard it=%d change=%.3e\n", it, change)
             push!(pic_changes, change)

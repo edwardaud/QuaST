@@ -135,6 +135,9 @@ function solve_semquad_two_phase_stokes(ss::SemStokes, qt::Quadtree,
                                         rho_f_gx::Union{Real,Function}=0.0,
                                         rho_f_gy::Union{Real,Function}=0.0,
                                         gamma_src::Union{Real,Function}=0.0,
+                                        t::Float64=0.0,
+                                        elastic_stress::Union{Nothing,NTuple{3,Vector{Float64}}}=nothing,
+                                        K_extra::Union{Nothing,SparseMatrixCSC{Float64,Int}}=nothing,
                                         bc::Symbol=:free,
                                         wall_bc::NTuple{4,Symbol}=(:same,:same,:same,:same),
                                         wall_u::NTuple{4,Any}=(nothing,nothing,nothing,nothing),
@@ -157,8 +160,10 @@ function solve_semquad_two_phase_stokes(ss::SemStokes, qt::Quadtree,
     (isfinite(esf) && esf > 0.0) || throw(ArgumentError("eta_s must be finite and > 0"))
     (isfinite(pmf) && pmf >= 0.0) || throw(ArgumentError("phi_min must be finite and >= 0"))
 
+    phi_sp = (phi isa AbstractVector{<:Real} && length(phi) == Nu) ? su : nothing
     z2 = (x, y) -> 0.0
     sys = solve_semquad_stokes_var(ss, qt, eta_fun, fx, fz, z2, z2;
+                                   t=t, elastic_stress=elastic_stress, K_extra=K_extra,
                                    bc=bc, wall_bc=wall_bc, wall_u=wall_u,
                                    wall_un=wall_un, wall_t=wall_t, wall_tn=wall_tn,
                                    deviatoric=deviatoric, linear=:direct,
@@ -167,7 +172,7 @@ function solve_semquad_two_phase_stokes(ss::SemStokes, qt::Quadtree,
         sp, qt, phi;
         k0=k0f, n_perm=npf, eta_f=eff, eta_s=esf, xi_fun=xi_fun, phi_min=pmf,
         rho_f_gx=rho_f_gx, rho_f_gy=rho_f_gy, gamma_src=gamma_src,
-        p_t_vec=nothing)
+        p_t_vec=nothing, phi_space=phi_sp)
 
     Cu = sys.Cu; Cp = sys.Cp
     nf = size(Cu, 2); nfp = size(Cp, 2)

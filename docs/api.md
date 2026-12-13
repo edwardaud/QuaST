@@ -6,7 +6,7 @@ docstrings by `julia --project=. scripts/check_api.jl --write` and verified by
 
 ## Stability tiers and compatibility
 
-All 407 historical exports remain exported across the `0.2.x` line
+All 411 historical exports remain exported across the `0.2.x` line
 so no existing caller breaks. Exports are partitioned into five explicit
 stability tiers in `QuaST.API_TIERS`, and 7 non-exported
 qualified-access bindings are listed in `QuaST.PUBLIC_QUALIFIED_SYMBOLS` and
@@ -21,7 +21,7 @@ semantic-versioning and 1-minor-release deprecation rules, and
 
 | Surface | Access | Count | Stability contract |
 |---|---|---:|---|
-| `:core` (Tier 1: Core) | `export` | 76 | Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` entry. |
+| `:core` (Tier 1: Core) | `export` | 80 | Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` entry. |
 | `:geometry_physics` (Tier 2: Geometry and physics) | `export` | 213 | Stable in 0.2.x; geometry dispatch interface and physical constitutive closures. |
 | `:advanced` (Tier 3: Advanced) | `export` | 73 | Supported for library extensions and verification; lower-level assembly, KOp, AMR and cache helpers. |
 | `:diagnostics_state` (Tier 4: Diagnostics and state) | `export` | 38 | Constants, caches and process-global diagnostic `Ref`s (read-only after calls; not thread-safe across concurrent solves). |
@@ -52,7 +52,7 @@ after at least one minor release:
 | `QuaST.check_seam_compat` | function | Refuse a tree/geometry pair whose seam topologies disagree (`:none`, `:periodic` in logical `T` for closed rings, or `:periodic_x` in logical `S` for horizontally periodic boxes). |
 | `QuaST.quad_measure` | function | The fully weighted quadrature volume measure `\|det J\| * gl_w[qx] * gl_w[qy]` — the single quantity a volume quadrature loop sums. |
 
-## Tier 1: Core (`:core`, 76 exports)
+## Tier 1: Core (`:core`, 80 exports)
 
 Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` entry.
 
@@ -71,6 +71,7 @@ Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` ent
 | `SolverContext` | type | Isolated, reentrant execution context owning private copies of all QuaST mutable caches, scratch workspaces, tuning switches, one-shot warning flags, and diagnostic out-parameter… |
 | `TOML_CARD_SCHEMA_VERSION` | constant | Current schema version integer (`1`) for QuaST declarative TOML parameter cards read and written by `parse_toml_card`, `load_toml_card`, and `save_toml_card`. |
 | `TosiLaw` | type | Tosi et al. (2015) viscoplastic law (their equations 6-8), in absolute units, together with the reference viscosity used to make it nondimensional: |
+| `TwoPhaseModel` | type | Configuration for transient coupled two-phase Darcy-Stokes magma migration inside `run_semquad_simulation` (McKenzie 1984; Dannberg & Heister 2016). |
 | `amr_cycle_balanced!` | function | One AMR cycle of the balanced policy, the only adaptive policy. |
 | `balance!` | function | Refine leaves until every face neighbor differs by at most one level. |
 | `coarsen!` | function | Merge four siblings into their parent. Returns false if they are not all leaves. |
@@ -125,12 +126,15 @@ Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` ent
 | `semquad_vep_energy_partition` | function | Volume-averaged mechanical power partition for a visco-elasto-plastic (VEP) step on `CartesianBox` or any mapped geometry, integrating `vep_dissipation` over all Gauss quadrature… |
 | `semquad_vrms` | function | Volume RMS velocity on the quadtree (Gauss quadrature, same as `vrms`). |
 | `semquad_work_dissipation` | function | Volume integrals of the buoyancy work and the viscous dissipation, |
+| `solitary_wave_profile` | function | Exact closed-form 1-D Barcilon & Richter (1986) / Dannberg & Heister (2016) solitary porosity wave for permeability exponent `n = 3` and constant compaction viscosity (`m = 0`),… |
 | `solve_semquad_adjoint_steady` | function | Solve the discrete coupled adjoint linear system `J' * lambda = dPhi_dx` at state `(theta, ux, uz, pv)` using upper block-triangular preconditioned GMRES (mirroring… |
 | `solve_semquad_adjoint_transient` | function | Reverse-mode checkpointed discrete adjoint solver over a forward transient trajectory `trajectory = [(theta=..., ux=..., uz=..., pv=..., dt=...), ...]` of length `Nsteps` (step 1… |
 | `solve_semquad_darcy_compaction` | function | Operator-split SPD Darcy–compaction elliptic solver on the conforming `Q_p` quadtree space `sq` (McKenzie 1984; Dannberg & Heister 2016): |
 | `solve_semquad_energy` | function | One implicit BDF2 (or backward-Euler) step of |
+| `solve_semquad_porosity_step` | function | Advance the continuous `Q_p` porosity field `phi` over one time step `dt` using the solid-frame two-phase conservation equation (Dannberg & Heister 2016): |
 | `solve_semquad_stokes_var` | function | Variable-viscosity quadtree Taylor-Hood Stokes solve. The weak form is |
 | `solve_semquad_two_phase_stokes` | function | Coupled 2-D three-field `(u_s, p_t, p_c)` Taylor–Hood Darcy–Stokes compaction solver (McKenzie 1984; Dannberg & Heister 2016) on a continuous-pressure `SemStokes` space (`ss.sp`… |
+| `solve_semquad_volatile_step` | function | Advance a bulk equilibrium volatile concentration `X` (e.g. `X_H2O`) in two-phase flow with solid/melt partition coefficient `D_part = X_s / X_f > 0`: |
 | `transfer_semquad` | function | Move a continuous quadtree SEM field from mesh `old` onto mesh `new`. |
 | `wall_graded_tree` | function | Uniform tree at `base`, then geometric wall refinement: a leaf at distance `d` from the nearest wall is refined while its level is below `min(wall_level, base +`… |
 | `with_solver_context` | function | Execute `f()` with `ctx` bound as the active `SolverContext` for the current task (restoring any outer context on return or exception). |

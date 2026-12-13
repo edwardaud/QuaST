@@ -90,8 +90,8 @@ const _RESTART_PHYSICS_KEYS = (
     "phases", "latent_L", "latent_mode",
     "refstate", "ref_Tsurf", "ref_alpha", "ref_cp", "ref_g", "ref_rho0",
     "ref_nz", "ref_K0", "ref_K0prime",
-    # Stage W5: core cooling and partial melting
-    "core_cooling", "melting_model",
+    # Stage W5 + X3: core cooling, partial melting, and two-phase Darcy-Stokes
+    "core_cooling", "melting_model", "two_phase",
     # numerical terms that are physical-model coefficients of Params
     "supg", "div_penalty",
 )

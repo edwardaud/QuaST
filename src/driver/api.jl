@@ -328,6 +328,9 @@ function run_semquad_simulation(qt::Quadtree, pr::Params,
                                 maxwell_ev::Real=0.5,
                                 maxwell_ev_cmax::Real=0.052,
                                 maxwell_kappa::Real=0.0,
+                                two_phase::Union{Nothing,TwoPhaseModel}=nothing,
+                                porosity0::Union{Nothing,Vector{Float64}}=nothing,
+                                volatile0::Union{Nothing,Vector{Float64}}=nothing,
                                 context::Union{Nothing,SolverContext}=nothing,
                                 kwargs...)
     # The knob is resolved before the implementation body, which is dispatched
@@ -351,11 +354,14 @@ function run_semquad_simulation(qt::Quadtree, pr::Params,
                 assemble_threads == 1 && tracer_threads == 1 && dg_threads == 1 &&
                 wev == 0.0 && wev_cm == 0.052 &&
                 maxwell_advection === :none && mev == 0.5 &&
-                mev_cm == 0.052 && mkap == 0.0) ?
+                mev_cm == 0.052 && mkap == 0.0 &&
+                two_phase === nothing && porosity0 === nothing &&
+                volatile0 === nothing) ?
                _NO_W5_HOOKS :
                _W5RunHooks(core_cooling, melting_model, melting_scales,
                            xh2o, assemble_threads, tracer_threads, dg_threads,
-                           wev, wev_cm, maxwell_advection, mev, mev_cm, mkap)
+                           wev, wev_cm, maxwell_advection, mev, mev_cm, mkap,
+                           two_phase, porosity0, volatile0)
     if context !== nothing
         return with_solver_context(context) do
             _run_semquad_simulation(qt, pr, theta0, g;

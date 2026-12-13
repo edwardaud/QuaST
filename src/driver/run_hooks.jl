@@ -45,9 +45,13 @@ struct _W5RunHooks
     maxwell_ev::Float64
     maxwell_ev_cmax::Float64
     maxwell_kappa::Float64
+    two_phase::Union{Nothing,TwoPhaseModel}
+    porosity0::Union{Nothing,Vector{Float64}}
+    volatile0::Union{Nothing,Vector{Float64}}
 end
 const _NO_W5_HOOKS = _W5RunHooks(nothing, nothing, nothing, 0.0, 1, 1, 1,
-                                 0.0, 0.052, :none, 0.5, 0.052, 0.0)
+                                 0.0, 0.052, :none, 0.5, 0.052, 0.0,
+                                 nothing, nothing, nothing)
 
 # Unified Params clone helper (fixes V3-BUG-012 so every Params field is
 # preserved identically by `_bind_params_time` and `_with_kH_params`).

@@ -165,6 +165,18 @@ function load_semquad_state(path::AbstractString)
         txy_prev === nothing || length(txy_prev) == ntheta ||
             throw(ArgumentError("checkpoint txy_prev Maxwell stress field has " *
                                 "$(length(txy_prev)) entries, the state has $ntheta"))
+        porosity = _optional_real_vector(f, "porosity", path)
+        porosity === nothing || length(porosity) == ntheta ||
+            throw(ArgumentError("checkpoint porosity field has $(length(porosity)) entries, the state has $ntheta"))
+        porosity_prev = _optional_real_vector(f, "porosity_prev", path)
+        porosity_prev === nothing || length(porosity_prev) == ntheta ||
+            throw(ArgumentError("checkpoint porosity_prev field has $(length(porosity_prev)) entries, the state has $ntheta"))
+        volatile = _optional_real_vector(f, "volatile", path)
+        volatile === nothing || length(volatile) == ntheta ||
+            throw(ArgumentError("checkpoint volatile field has $(length(volatile)) entries, the state has $ntheta"))
+        volatile_prev = _optional_real_vector(f, "volatile_prev", path)
+        volatile_prev === nothing || length(volatile_prev) == ntheta ||
+            throw(ArgumentError("checkpoint volatile_prev field has $(length(volatile_prev)) entries, the state has $ntheta"))
         tracers = nothing
         if haskey(f, "tracer_x")
             tx = _require_real_vector(f, "tracer_x", path)
@@ -371,6 +383,10 @@ function load_semquad_state(path::AbstractString)
          T_cmb = T_cmb_val,
          q_cmb_prev = q_cmb_prev_val,
          melt_extracted = melt_ext_val,
+         porosity = porosity,
+         porosity_prev = porosity_prev,
+         volatile = volatile,
+         volatile_prev = volatile_prev,
          cooldown = cool,
          velocity_stale = vstale,
          format_version = fmt_ver)

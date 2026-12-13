@@ -222,6 +222,7 @@ include("stokes/solve_var_fallback.jl")
 include("stokes/solve_var.jl")
 include("physics/two_phase_ops.jl")
 include("physics/two_phase_solve.jl")
+include("physics/two_phase_transient.jl")
 include("stokes/fssa.jl")
 include("stokes/operator_B.jl")
 include("stokes/operator_Pcm.jl")
@@ -356,6 +357,8 @@ export run_semquad_simulation, Params, PhaseTransition, TosiLaw,
        semquad_eval, transfer_semquad, semquad_strain_rate_field,
        semquad_strain_rate_at,
        solve_semquad_darcy_compaction, solve_semquad_two_phase_stokes,
+       TwoPhaseModel, solve_semquad_porosity_step,
+       solve_semquad_volatile_step, solitary_wave_profile,
        solve_semquad_adjoint_steady, solve_semquad_adjoint_transient,
        semquad_sensitivity_gradient
 
@@ -526,6 +529,8 @@ const API_TIERS = (
         :semquad_eval, :transfer_semquad, :semquad_strain_rate_field,
         :semquad_strain_rate_at,
         :solve_semquad_darcy_compaction, :solve_semquad_two_phase_stokes,
+        :TwoPhaseModel, :solve_semquad_porosity_step,
+        :solve_semquad_volatile_step, :solitary_wave_profile,
         :solve_semquad_adjoint_steady, :solve_semquad_adjoint_transient,
         :semquad_sensitivity_gradient,
     ),

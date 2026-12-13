@@ -2,6 +2,76 @@
 # AMR + projection, checkpoint persistence, and end-of-run finalization for
 # `_run_semquad_simulation`.
 
+# Advance porosity field over `dt` (with optional substeps, time-bound `gamma_fun`,
+# and Katz equilibrium melting rate coupling when `melting_model` is also active).
+# `@noinline` keeps the 15-kwarg `solve_semquad_porosity_step` call out of
+# `_run_semquad_simulation`'s LLVM compile unit (`V4-BUG-011`).
+@noinline function _driver_step_porosity(cfg::_SimConfig, st::_SimLoopState,
+                                         ux_mesh_step, uz_mesh_step, t_mid::Float64,
+                                         melt_gamma::Union{Nothing,Vector{Float64}}=nothing)
+    tp_m = cfg.tp_model::TwoPhaseModel
+    sp_pc = (tp_m.mode === :coupled && st.ss.sp isa SemQuad) ? (st.ss.sp::SemQuad) : nothing
+    gam_fn::Function = if tp_m.gamma_fun !== nothing && melt_gamma !== nothing
+        gf = tp_m.gamma_fun
+        sq_g = st.sq
+        lvs_g = Set(sq_g.leaves)
+        is_t = _is_time_fn(gf)
+        (x, y) -> (is_t ? Float64(gf(x, y, t_mid)) : Float64(gf(x, y))) +
+                  _semquad_eval_at(sq_g, melt_gamma, x, y, lvs_g)
+    elseif melt_gamma !== nothing
+        sq_g = st.sq
+        lvs_g = Set(sq_g.leaves)
+        (x, y) -> _semquad_eval_at(sq_g, melt_gamma, x, y, lvs_g)
+    elseif tp_m.gamma_fun !== nothing
+        gf = tp_m.gamma_fun
+        _is_time_fn(gf) ? ((x, y) -> Float64(gf(x, y, t_mid))) : gf
+    else
+        (x, y) -> 0.0
+    end
+    nsub = tp_m.substeps
+    dt_sub = st.dt / nsub
+    dt_p = st.dt_prev / nsub
+    phi_cur = st.porosity::Vector{Float64}
+    phi_prev = st.porosity_prev::Vector{Float64}
+    first_sub = (st.step == 0)
+    for k in 1:nsub
+        phi_next = solve_semquad_porosity_step(
+            st.sq, st.qt, phi_cur, phi_prev, st.ux, st.uz, st.p_c::Vector{Float64},
+            dt_sub, dt_p, first_sub && k == 1;
+            sp_pc=sp_pc, eta_s=tp_m.eta_s, xi_fun=tp_m.xi_fun,
+            phi_min=tp_m.phi_min, gamma_src=gam_fn,
+            scheme=tp_m.porosity_scheme, ev=tp_m.porosity_ev,
+            ev_cmax=tp_m.porosity_ev_cmax, kappa=tp_m.porosity_kappa,
+            advection=tp_m.porosity_advection,
+            clamp_bounds=tp_m.porosity_clamp,
+            ux_mesh=ux_mesh_step, uz_mesh=uz_mesh_step)
+        phi_prev = phi_cur
+        phi_cur = phi_next
+    end
+    return phi_cur
+end
+
+@noinline function _driver_tp_energy_vel(cfg::_SimConfig, st::_SimLoopState)
+    if cfg.tp_active && (cfg.tp_model::TwoPhaseModel).melt_heat_advection &&
+       st.ux_f !== nothing && st.porosity !== nothing
+        phi_h = cfg.maxpic > 1 ? (0.5 .* (st.porosity .+ st.porosity_iter)) : st.porosity
+        return (1.0 .- phi_h) .* st.ux .+ phi_h .* st.ux_f,
+               (1.0 .- phi_h) .* st.uz .+ phi_h .* st.uz_f
+    end
+    return st.ux, st.uz
+end
+
+@noinline function _driver_tp_picard_step!(cfg::_SimConfig, st::_SimLoopState,
+                                           ux_mesh_step, uz_mesh_step)::Float64
+    phi_target = _driver_step_porosity(cfg, st, ux_mesh_step, uz_mesh_step,
+                                       st.t + 0.5 * st.dt, st.melt_gamma_step)
+    phi_change = norm(phi_target .- st.porosity_iter) /
+                 max(norm(phi_target), 1.0e-30)
+    st.porosity_iter = (1.0 - st.pic_relax) .* st.porosity_iter .+
+                       st.pic_relax .* phi_target
+    return phi_change
+end
+
 @noinline function _driver_advance_post_step!(
         cfg::_SimConfig, st::_SimLoopState, cur_geom::G,
         ux_mesh_step, uz_mesh_step, melt_F_eq_step) where {G<:AbstractGeometry}
@@ -197,6 +267,42 @@
             st.comp_fields[m] = c_new
         end
     end
+    if cfg.tp_active
+        tp_m = cfg.tp_model::TwoPhaseModel
+        phi_old = st.porosity::Vector{Float64}
+        if cfg.maxpic > 1 && st.porosity_iter !== nothing
+            st.porosity_prev = phi_old
+            st.porosity = copy(st.porosity_iter)
+        else
+            phi_new = _driver_step_porosity(cfg, st, ux_mesh_step, uz_mesh_step,
+                                            st.t + 0.5 * dt, st.melt_gamma_step)
+            st.porosity_prev = phi_old
+            st.porosity = phi_new
+        end
+        if st.volatile !== nothing
+            X_old = st.volatile::Vector{Float64}
+            X_cur = X_old
+            X_prev = st.volatile_prev::Vector{Float64}
+            nsub = tp_m.substeps
+            dt_sub = dt / nsub
+            dt_p = st.dt_prev / nsub
+            for k in 1:nsub
+                X_next = solve_semquad_volatile_step(
+                    sq, qt, X_cur, X_prev, st.porosity::Vector{Float64},
+                    ux, uz, st.ux_f::Vector{Float64}, st.uz_f::Vector{Float64},
+                    dt_sub, dt_p, (st.step == 0 && k == 1);
+                    D_part=tp_m.volatile_D, scheme=tp_m.porosity_scheme,
+                    ev=tp_m.volatile_ev, ev_cmax=tp_m.porosity_ev_cmax,
+                    kappa=tp_m.volatile_kappa,
+                    advection=tp_m.porosity_advection,
+                    ux_mesh=ux_mesh_step, uz_mesh=uz_mesh_step)
+                X_prev = X_cur
+                X_cur = X_next
+            end
+            st.volatile_prev = X_old
+            st.volatile = X_cur
+        end
+    end
     return nothing
 end
 
@@ -204,7 +310,7 @@ end
         cfg::_SimConfig, st::_SimLoopState, cur_geom::G,
         tprof) where {G<:AbstractGeometry}
     if cfg.amr_every > 0 && st.step % cfg.amr_every == 0
-        sq_pre_amr = (st.dg_vec !== nothing || st.comp_ev_active) ? st.sq : nothing
+        sq_pre_amr = (st.dg_vec !== nothing || st.comp_ev_active || cfg.tp_active) ? st.sq : nothing
         amr = _amr_step!(st.ss, st.qt, st.theta, st.theta_prev;
                          diag=st.diag, sq=st.sq,
                          refine_frac=cfg.refine_frac,
@@ -275,6 +381,34 @@ end
         st.txy_prev = amr.txy_prev
         st.grain_d = amr.grain_size
         st.grain_d_prev = amr.grain_size_prev
+        if cfg.tp_active
+            tp_m_a = cfg.tp_model::TwoPhaseModel
+            st.porosity = transfer_semquad(sq_pre_amr, st.porosity, st.sq;
+                                           mode=cfg.transfer_mode,
+                                           zero_walls=false, qt_new=st.qt)
+            st.porosity_prev = transfer_semquad(sq_pre_amr, st.porosity_prev, st.sq;
+                                                mode=cfg.transfer_mode,
+                                                zero_walls=false, qt_new=st.qt)
+            if tp_m_a.porosity_clamp !== nothing
+                lo_p, hi_p = tp_m_a.porosity_clamp
+                st.porosity .= clamp.(st.porosity, lo_p, hi_p)
+                st.porosity_prev .= clamp.(st.porosity_prev, lo_p, hi_p)
+            end
+            st.porosity_iter = copy(st.porosity)
+            if st.volatile !== nothing
+                st.volatile = max.(transfer_semquad(sq_pre_amr, st.volatile, st.sq;
+                                                    mode=cfg.transfer_mode,
+                                                    zero_walls=false, qt_new=st.qt), 0.0)
+                st.volatile_prev = max.(transfer_semquad(sq_pre_amr, st.volatile_prev, st.sq;
+                                                         mode=cfg.transfer_mode,
+                                                         zero_walls=false, qt_new=st.qt), 0.0)
+            end
+            st.ux_f = zeros(Float64, st.sq.N)
+            st.uz_f = zeros(Float64, st.sq.N)
+            np_tp_a = tp_m_a.mode === :coupled ? _ss_pN(st.ss) : st.sq.N
+            st.p_c = zeros(Float64, np_tp_a)
+            st.p_f = zeros(Float64, np_tp_a)
+        end
         st.ux = amr.ux
         st.uz = amr.uz
         st.pv = amr.pv
@@ -348,48 +482,29 @@ end
                                            run_config::Dict{String,Any};
                                            velocity_stale::Union{Nothing,Bool}=nothing)
     fs_out = st.fs_geom_ref === nothing ? nothing : st.cur_geom
-    if velocity_stale === nothing
-        save_semquad_state(cfg.checkpoint_path, st.qt, st.theta, st.theta_prev,
-                           st.ux, st.uz, st.pv;
-                           t=st.t, dt=st.dt, dt_prev=st.dt_prev,
-                           step=st.step, p=st.p,
-                           config=run_config, meta=cfg.checkpoint_meta,
-                           ev=st.ev_field, weak=st.chi, weak_prev=st.chi_prev,
-                           txx=st.txx, tyy=st.tyy, txy=st.txy,
-                           txx_prev=st.txx_prev, tyy_prev=st.tyy_prev, txy_prev=st.txy_prev,
-                           tracers=st.swarm,
-                           free_surface=fs_out,
-                           dg_fields=st.dg_vec,
-                           comp_ev=(st.comp_ev_active ? st.comp_fields : nothing),
-                           comp_ev_prev=st.comp_ev_prev,
-                           grain_size=st.grain_d,
-                           grain_size_prev=st.grain_d_prev,
-                           T_cmb=(cfg.cc_active ? st.T_cmb_cur : nothing),
-                           q_cmb_prev=(cfg.cc_active ? st.q_cmb_prev : nothing),
-                           melt_extracted=(cfg.melt_active ? st.melt_extracted_total : nothing),
-                           cooldown=st.cooldown_state)
-    else
-        save_semquad_state(cfg.checkpoint_path, st.qt, st.theta, st.theta_prev,
-                           st.ux, st.uz, st.pv;
-                           t=st.t, dt=st.dt, dt_prev=st.dt_prev,
-                           step=st.step, p=st.p,
-                           config=run_config, meta=cfg.checkpoint_meta,
-                           ev=st.ev_field, weak=st.chi, weak_prev=st.chi_prev,
-                           txx=st.txx, tyy=st.tyy, txy=st.txy,
-                           txx_prev=st.txx_prev, tyy_prev=st.tyy_prev, txy_prev=st.txy_prev,
-                           tracers=st.swarm,
-                           free_surface=fs_out,
-                           dg_fields=st.dg_vec,
-                           comp_ev=(st.comp_ev_active ? st.comp_fields : nothing),
-                           comp_ev_prev=st.comp_ev_prev,
-                           grain_size=st.grain_d,
-                           grain_size_prev=st.grain_d_prev,
-                           T_cmb=(cfg.cc_active ? st.T_cmb_cur : nothing),
-                           q_cmb_prev=(cfg.cc_active ? st.q_cmb_prev : nothing),
-                           melt_extracted=(cfg.melt_active ? st.melt_extracted_total : nothing),
-                           cooldown=st.cooldown_state,
-                           velocity_stale=velocity_stale)
-    end
+    vs_flag = velocity_stale === nothing ? false : velocity_stale
+    save_semquad_state(cfg.checkpoint_path, st.qt, st.theta, st.theta_prev,
+                       st.ux, st.uz, st.pv;
+                       t=st.t, dt=st.dt, dt_prev=st.dt_prev,
+                       step=st.step, p=st.p,
+                       config=run_config, meta=cfg.checkpoint_meta,
+                       ev=st.ev_field, weak=st.chi, weak_prev=st.chi_prev,
+                       txx=st.txx, tyy=st.tyy, txy=st.txy,
+                       txx_prev=st.txx_prev, tyy_prev=st.tyy_prev, txy_prev=st.txy_prev,
+                       tracers=st.swarm,
+                       free_surface=fs_out,
+                       dg_fields=st.dg_vec,
+                       comp_ev=(st.comp_ev_active ? st.comp_fields : nothing),
+                       comp_ev_prev=st.comp_ev_prev,
+                       grain_size=st.grain_d,
+                       grain_size_prev=st.grain_d_prev,
+                       T_cmb=(cfg.cc_active ? st.T_cmb_cur : nothing),
+                       q_cmb_prev=(cfg.cc_active ? st.q_cmb_prev : nothing),
+                       melt_extracted=(cfg.melt_active ? st.melt_extracted_total : nothing),
+                       porosity=st.porosity, porosity_prev=st.porosity_prev,
+                       volatile=st.volatile, volatile_prev=st.volatile_prev,
+                       cooldown=st.cooldown_state,
+                       velocity_stale=vs_flag)
     return nothing
 end
 
@@ -449,5 +564,9 @@ end
             grain_size=st.grain_d,
             T_cmb=(cfg.cc_active ? st.T_cmb_cur : nothing),
             T_cmb_history=st.T_cmb_hist,
-            melt_extracted=st.melt_extracted_total)
+            melt_extracted=st.melt_extracted_total,
+            porosity=st.porosity,
+            volatile=st.volatile,
+            ux_f=st.ux_f, uz_f=st.uz_f,
+            p_c=st.p_c, p_f=st.p_f)
 end

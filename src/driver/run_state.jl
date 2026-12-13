@@ -140,6 +140,8 @@ struct _SimConfig
     melt_scales::Union{Nothing,MantleScales}
     melt_X_H2O::Float64
     melt_active::Bool
+    tp_model::Union{Nothing,TwoPhaseModel}
+    tp_active::Bool
     assemble_threads::Int
     tracer_threads::Int
     dg_threads::Int
@@ -221,6 +223,16 @@ mutable struct _SimLoopState
     T_cmb_cur::Float64
     q_cmb_prev::Union{Nothing,Float64}
     T_cmb_hist::Union{Nothing,Vector{Float64}}
+    porosity::Union{Nothing,Vector{Float64}}
+    porosity_prev::Union{Nothing,Vector{Float64}}
+    porosity_iter::Union{Nothing,Vector{Float64}}
+    volatile::Union{Nothing,Vector{Float64}}
+    volatile_prev::Union{Nothing,Vector{Float64}}
+    ux_f::Union{Nothing,Vector{Float64}}
+    uz_f::Union{Nothing,Vector{Float64}}
+    p_c::Union{Nothing,Vector{Float64}}
+    p_f::Union{Nothing,Vector{Float64}}
+    melt_gamma_step::Union{Nothing,Vector{Float64}}
     edot_field::Union{Nothing,Vector{Float64}}
     eta_for_energy::Any
     diss_for_energy::Union{Nothing,Function}

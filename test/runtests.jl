@@ -316,4 +316,9 @@ using QuaST
     # ALE ladder, Schmeling et al. 2008 Case 1 free subduction, Spiegelman et al. 2016 /
     # Kaus 2010 viscoplastic brick, and van Keken et al. 2008 Cases 1a & 2a) (G317)
     include("t_g317_modern_benchmarks.jl")
+    # Stage X3: Transient coupled two-phase Darcy-Stokes inside `run_semquad_simulation`
+    # (`TwoPhaseModel`), conservative porosity & equilibrium volatile (`X_H2O`) transport,
+    # melt heat advection, closed Katz (2003) melting loop, and Dannberg & Heister (2016) /
+    # Barcilon & Richter (1986) solitary porosity wave benchmark (G318)
+    include("t_g318_x3_two_phase_transient.jl")
 end

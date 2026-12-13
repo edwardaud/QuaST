@@ -270,21 +270,23 @@
                             restart.melt_extracted !== nothing) ?
                            Float64(restart.melt_extracted) : 0.0
     if cfg.melt_active
-        swarm !== nothing ||
-            throw(ArgumentError("melting_model requires a TracerSwarm with \"depletion\" and \"porosity\" channels"))
-        id_dep = findfirst(==("depletion"), swarm.names)
-        id_phi = findfirst(==("porosity"), swarm.names)
-        (id_dep !== nothing && id_phi !== nothing) ||
-            throw(ArgumentError("melting_model requires \"depletion\" and \"porosity\" channels in swarm.names (got $(swarm.names))"))
-        melt_idx_dep = id_dep::Int
-        melt_idx_phi = id_phi::Int
-        melt_idx_h2o = findfirst(==("water"), swarm.names)
-        mm_m = cfg.melt_model::KatzMeltingModel
-        sc_m = cfg.melt_scales::MantleScales
-        inv_r_a_dT = 1.0 / (sc_m.rho0 * sc_m.alpha * sc_m.dT)
-        comp_B_vec[melt_idx_phi] -= mm_m.drho_melt * inv_r_a_dT
-        comp_B_vec[melt_idx_dep] -= mm_m.drho_dep * inv_r_a_dT
-        comp_buoy_active = any(v -> v != 0.0, comp_B_vec)
+        if swarm !== nothing
+            id_dep = findfirst(==("depletion"), swarm.names)
+            id_phi = findfirst(==("porosity"), swarm.names)
+            (id_dep !== nothing && id_phi !== nothing) ||
+                throw(ArgumentError("melting_model requires \"depletion\" and \"porosity\" channels in swarm.names (got $(swarm.names))"))
+            melt_idx_dep = id_dep::Int
+            melt_idx_phi = id_phi::Int
+            melt_idx_h2o = findfirst(==("water"), swarm.names)
+            mm_m = cfg.melt_model::KatzMeltingModel
+            sc_m = cfg.melt_scales::MantleScales
+            inv_r_a_dT = 1.0 / (sc_m.rho0 * sc_m.alpha * sc_m.dT)
+            comp_B_vec[melt_idx_phi] -= mm_m.drho_melt * inv_r_a_dT
+            comp_B_vec[melt_idx_dep] -= mm_m.drho_dep * inv_r_a_dT
+            comp_buoy_active = any(v -> v != 0.0, comp_B_vec)
+        elseif !cfg.tp_active
+            throw(ArgumentError("melting_model requires a TracerSwarm with \"depletion\" and \"porosity\" channels, or two_phase::TwoPhaseModel"))
+        end
     end
     dg_vec = if restart !== nothing && hasproperty(restart, :dg_fields) &&
                 restart.dg_fields !== nothing
@@ -414,6 +416,59 @@
                                                  method=cfg.tracer_projection,
                                                  nthreads=cfg.tracer_threads)
     end
+    porosity = nothing
+    porosity_prev = nothing
+    porosity_iter = nothing
+    volatile = nothing
+    volatile_prev = nothing
+    ux_f = nothing
+    uz_f = nothing
+    p_c = nothing
+    p_f = nothing
+    if cfg.tp_active
+        tp_m = cfg.tp_model::TwoPhaseModel
+        if restart !== nothing && hasproperty(restart, :porosity) &&
+           restart.porosity !== nothing
+            length(restart.porosity) == sq.N ||
+                throw(ArgumentError("checkpoint porosity has $(length(restart.porosity)) entries, mesh needs $(sq.N)"))
+            porosity = copy(restart.porosity)
+            porosity_prev = (hasproperty(restart, :porosity_prev) &&
+                             restart.porosity_prev !== nothing) ?
+                            copy(restart.porosity_prev) : copy(porosity)
+            length(porosity_prev) == sq.N ||
+                throw(ArgumentError("checkpoint porosity_prev has $(length(porosity_prev)) entries, mesh needs $(sq.N)"))
+        elseif cfg.w5_hooks.porosity0 !== nothing
+            length(cfg.w5_hooks.porosity0) == sq.N ||
+                throw(ArgumentError("porosity0 has $(length(cfg.w5_hooks.porosity0)) entries, mesh needs $(sq.N)"))
+            porosity = copy(cfg.w5_hooks.porosity0)
+            porosity_prev = copy(porosity)
+        else
+            porosity = zeros(Float64, sq.N)
+            porosity_prev = zeros(Float64, sq.N)
+        end
+        porosity_iter = copy(porosity)
+        if restart !== nothing && hasproperty(restart, :volatile) &&
+           restart.volatile !== nothing
+            length(restart.volatile) == sq.N ||
+                throw(ArgumentError("checkpoint volatile has $(length(restart.volatile)) entries, mesh needs $(sq.N)"))
+            volatile = copy(restart.volatile)
+            volatile_prev = (hasproperty(restart, :volatile_prev) &&
+                             restart.volatile_prev !== nothing) ?
+                            copy(restart.volatile_prev) : copy(volatile)
+            length(volatile_prev) == sq.N ||
+                throw(ArgumentError("checkpoint volatile_prev has $(length(volatile_prev)) entries, mesh needs $(sq.N)"))
+        elseif cfg.w5_hooks.volatile0 !== nothing
+            length(cfg.w5_hooks.volatile0) == sq.N ||
+                throw(ArgumentError("volatile0 has $(length(cfg.w5_hooks.volatile0)) entries, mesh needs $(sq.N)"))
+            volatile = copy(cfg.w5_hooks.volatile0)
+            volatile_prev = copy(volatile)
+        end
+        ux_f = zeros(Float64, sq.N)
+        uz_f = zeros(Float64, sq.N)
+        np_tp = tp_m.mode === :coupled ? _ss_pN(ss) : sq.N
+        p_c = zeros(Float64, np_tp)
+        p_f = zeros(Float64, np_tp)
+    end
     cfg.run_ctx.step_profile[] = cfg.profile_steps ? Any[] : nothing
     cfg.run_ctx.pic_diag[] = cfg.pic_diag ? Any[] : nothing
     cfg.linear === :auto &&
@@ -433,6 +488,8 @@
         comp_B_vec, log_deta_C_vec, comp_buoy_active, comp_eta_active,
         melt_idx_dep, melt_idx_phi, melt_idx_h2o, melt_extracted_total,
         T_cmb_cur, q_cmb_prev, T_cmb_hist,
+        porosity, porosity_prev, porosity_iter,
+        volatile, volatile_prev, ux_f, uz_f, p_c, p_f, nothing,
         nothing, nothing, nothing,
         0.0, 0.0, 0.0,
         0, 0,

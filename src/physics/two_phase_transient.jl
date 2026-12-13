@@ -1,0 +1,606 @@
+# Stage X3 (Campaign V4): Transient two-phase Darcy-Stokes configuration,
+# conservative porosity & equilibrium volatile (X_H2O) transport, and the exact
+# Barcilon & Richter (1986) / Dannberg & Heister (2016) 1-D solitary porosity
+# wave benchmark.
+#
+# Governing conservation equations (Boussinesq two-phase, Dannberg & Heister 2016):
+#   1. Porosity (solid-frame conservative form, zero u_f blowup as phi -> 0):
+#        d(phi)/dt + div(phi * (u_s - u_mesh)) = -p_c / xi(phi) + Gamma
+#                                                + div((kappa_phi + nu_EV) grad(phi))
+#      Since div(phi*u_s) = u_s.grad(phi) + phi*div(u_s) and div(u_s) = -p_c/xi,
+#      this is algebraically identical to d(phi)/dt + u_s.grad(phi) = -(1-phi)p_c/xi + Gamma
+#      while conserving total porosity mass int(phi dV) to machine precision on
+#      closed/periodic domains when Gamma == 0 (because Row 3 enforces int(p_c/xi) = 0).
+#   2. Equilibrium volatile (X_H2O) transport with partition coefficient D = X_s / X_f > 0:
+#        u_eff_X = (phi * u_f + (1 - phi) * D * u_s) / (phi + (1 - phi) * D)
+#        dX/dt + div(X * (u_eff_X - u_mesh)) = div((kappa_X + nu_EV) grad(X))
+#   3. Solitary wave exact profile (Barcilon & Richter 1986; n = 3, m = 0):
+#        c / w_0 = 2*A + 1,  zeta = (y - y0 - c*t) / delta_c,  f = phi / phi_0 in (1, A],
+#        |zeta(f)| = sqrt((2A + 1)/2) * [2*sqrt(A - f) + (2/sqrt(A - 1))*atanh(sqrt((A - f)/(A - 1)))].
+
+"""
+    TwoPhaseModel(; mode=:coupled, k0=1.0, n_perm=3.0, eta_f=1.0, eta_s=1.0,
+                    xi_fun=nothing, phi_min=0.0, phi_max=0.5,
+                    drho_melt=0.0, alpha_melt=0.0,
+                    porosity_scheme=:cn, porosity_ev=0.25,
+                    porosity_ev_cmax=0.052, porosity_kappa=0.0,
+                    porosity_clamp=(0.0, 0.5), porosity_advection=:conservative,
+                    melt_heat_advection=true,
+                    volatile_D=0.01, volatile_ev=0.5, volatile_kappa=0.0,
+                    pc_dirichlet_walls=Symbol[], gamma_fun=nothing,
+                    substeps=1)
+
+Configuration for transient coupled two-phase Darcy-Stokes magma migration
+inside [`run_semquad_simulation`](@ref) (McKenzie 1984; Dannberg & Heister 2016).
+
+Fields:
+- `mode`: `:coupled` (full 3x3 `(u_s, p_t, p_c)` Taylor-Hood Darcy-Stokes solve
+  via [`solve_semquad_two_phase_stokes`](@ref)) or `:split` (standard Stokes
+  followed by [`solve_semquad_darcy_compaction`](@ref), compatible with
+  `linear=:mg` / `:auto`).
+- `k0`, `n_perm`, `eta_f`, `eta_s`, `xi_fun`, `phi_min`: permeability
+  `K_D(phi) = k0 * phi^n_perm / eta_f` and compaction viscosity `xi(phi)`
+  (defaults to `eta_s / max(phi, phi_min)` when `xi_fun === nothing`).
+- `drho_melt`: dimensionless melt buoyancy forcing `(rho_s - rho_f) * g * D^3 / (eta0 * kappa)`
+  (positive for buoyant melt rising along `-g_hat`).  In dynamic-pressure gauge,
+  adds `+drho_melt * phi` upward to momentum and sets Darcy fluid buoyancy to
+  `+drho_melt` upward.
+- `alpha_melt`: melt viscosity weakening exponent `exp(-alpha_melt * phi)` (`>= 0`).
+- `porosity_scheme`: `:cn` (Crank-Nicolson, default), `:bdf2`, or `:be`.
+- `porosity_ev`, `porosity_ev_cmax`, `porosity_kappa`, `porosity_clamp`,
+  `porosity_advection`: stabilization, diffusion, bounds, and weak advection
+  form (`:conservative`, `:galerkin`, or `:skew`) for [`solve_semquad_porosity_step`](@ref).
+- `melt_heat_advection`: when `true` (default), advects heat with the two-phase
+  volume-averaged velocity `u_heat = (1 - phi) * u_s + phi * u_f`.
+- `volatile_D`, `volatile_ev`, `volatile_kappa`: equilibrium melt/solid
+  partition coefficient `D = X_s / X_f > 0` and stabilization for optional
+  bulk volatile transport (`volatile0`).
+- `pc_dirichlet_walls`: optional boundary walls where `p_c = 0`.
+- `gamma_fun`: optional melt generation rate closure `(x, y) -> Float64` or
+  `(x, y, t) -> Float64` (added to porosity conservation RHS).
+- `substeps`: number of porosity/volatile substeps per outer driver step (`>= 1`).
+"""
+struct TwoPhaseModel
+    mode::Symbol
+    k0::Float64
+    n_perm::Float64
+    eta_f::Float64
+    eta_s::Float64
+    xi_fun::Union{Nothing,Function}
+    phi_min::Float64
+    phi_max::Float64
+    drho_melt::Float64
+    alpha_melt::Float64
+    porosity_scheme::Symbol
+    porosity_ev::Float64
+    porosity_ev_cmax::Float64
+    porosity_kappa::Float64
+    porosity_clamp::Union{Nothing,Tuple{Float64,Float64}}
+    porosity_advection::Symbol
+    melt_heat_advection::Bool
+    volatile_D::Float64
+    volatile_ev::Float64
+    volatile_kappa::Float64
+    pc_dirichlet_walls::Vector{Symbol}
+    gamma_fun::Union{Nothing,Function}
+    substeps::Int
+end
+
+function TwoPhaseModel(; mode::Symbol=:coupled,
+                       k0::Real=1.0,
+                       n_perm::Real=3.0,
+                       eta_f::Real=1.0,
+                       eta_s::Real=1.0,
+                       xi_fun::Union{Nothing,Function}=nothing,
+                       phi_min::Real=0.0,
+                       phi_max::Real=0.5,
+                       drho_melt::Real=0.0,
+                       alpha_melt::Real=0.0,
+                       porosity_scheme::Symbol=:cn,
+                       porosity_ev::Real=0.25,
+                       porosity_ev_cmax::Real=0.052,
+                       porosity_kappa::Real=0.0,
+                       porosity_clamp::Union{Nothing,Tuple{Real,Real}}=(0.0, Float64(phi_max)),
+                       porosity_advection::Symbol=:conservative,
+                       melt_heat_advection::Bool=true,
+                       volatile_D::Real=0.01,
+                       volatile_ev::Real=0.5,
+                       volatile_kappa::Real=0.0,
+                       pc_dirichlet_walls::AbstractVector{Symbol}=Symbol[],
+                       gamma_fun::Union{Nothing,Function}=nothing,
+                       substeps::Int=1)
+    mode in (:coupled, :split) ||
+        throw(ArgumentError("TwoPhaseModel: mode must be :coupled or :split, got :$mode"))
+    k0f = Float64(k0); npf = Float64(n_perm)
+    eff = Float64(eta_f); esf = Float64(eta_s)
+    pmi = Float64(phi_min); pma = Float64(phi_max)
+    drf = Float64(drho_melt); amf = Float64(alpha_melt)
+    pev = Float64(porosity_ev); pcm = Float64(porosity_ev_cmax); pkp = Float64(porosity_kappa)
+    vD = Float64(volatile_D); vev = Float64(volatile_ev); vkp = Float64(volatile_kappa)
+    (isfinite(k0f) && k0f >= 0.0) || throw(ArgumentError("TwoPhaseModel: k0 must be finite and >= 0"))
+    (isfinite(npf) && npf >= 1.0) || throw(ArgumentError("TwoPhaseModel: n_perm must be finite and >= 1"))
+    (isfinite(eff) && eff > 0.0) || throw(ArgumentError("TwoPhaseModel: eta_f must be finite and > 0"))
+    (isfinite(esf) && esf > 0.0) || throw(ArgumentError("TwoPhaseModel: eta_s must be finite and > 0"))
+    (isfinite(pmi) && pmi >= 0.0) || throw(ArgumentError("TwoPhaseModel: phi_min must be finite and >= 0"))
+    (isfinite(pma) && 0.0 < pma <= 1.0) || throw(ArgumentError("TwoPhaseModel: phi_max must be in (0, 1]"))
+    isfinite(drf) || throw(ArgumentError("TwoPhaseModel: drho_melt must be finite"))
+    (isfinite(amf) && amf >= 0.0) || throw(ArgumentError("TwoPhaseModel: alpha_melt must be finite and >= 0"))
+    porosity_scheme in (:cn, :bdf2, :be) ||
+        throw(ArgumentError("TwoPhaseModel: porosity_scheme must be :cn, :bdf2, or :be, got :$porosity_scheme"))
+    (isfinite(pev) && pev >= 0.0 && isfinite(pcm) && pcm >= 0.0 && isfinite(pkp) && pkp >= 0.0) ||
+        throw(ArgumentError("TwoPhaseModel: porosity_ev, porosity_ev_cmax, porosity_kappa must be finite and >= 0"))
+    porosity_advection in (:conservative, :galerkin, :skew) ||
+        throw(ArgumentError("TwoPhaseModel: porosity_advection must be :conservative, :galerkin, or :skew"))
+    (isfinite(vD) && vD > 0.0) || throw(ArgumentError("TwoPhaseModel: volatile_D must be finite and > 0"))
+    (isfinite(vev) && vev >= 0.0 && isfinite(vkp) && vkp >= 0.0) ||
+        throw(ArgumentError("TwoPhaseModel: volatile_ev and volatile_kappa must be finite and >= 0"))
+    substeps >= 1 || throw(ArgumentError("TwoPhaseModel: substeps must be >= 1"))
+    pcl = porosity_clamp === nothing ? nothing :
+          (Float64(porosity_clamp[1]), Float64(porosity_clamp[2]))
+    if pcl !== nothing
+        (isfinite(pcl[1]) && isfinite(pcl[2]) && pcl[1] <= pcl[2]) ||
+            throw(ArgumentError("TwoPhaseModel: invalid porosity_clamp $(pcl)"))
+    end
+    return TwoPhaseModel(mode, k0f, npf, eff, esf, xi_fun, pmi, pma,
+                         drf, amf, porosity_scheme, pev, pcm, pkp, pcl,
+                         porosity_advection, melt_heat_advection,
+                         vD, vev, vkp, Symbol[w for w in pc_dirichlet_walls],
+                         gamma_fun, substeps)
+end
+
+function _two_phase_config_str(tp::TwoPhaseModel)
+    return string("mode=", tp.mode, ",k0=", tp.k0, ",n=", tp.n_perm,
+                  ",ef=", tp.eta_f, ",es=", tp.eta_s,
+                  ",xi=", tp.xi_fun === nothing ? "default" : "custom",
+                  ",drho=", tp.drho_melt, ",am=", tp.alpha_melt,
+                  ",sch=", tp.porosity_scheme, ",adv=", tp.porosity_advection,
+                  ",mha=", tp.melt_heat_advection, ",vD=", tp.volatile_D,
+                  ",sub=", tp.substeps)
+end
+
+# Helper: assemble scalar M, K(kappa+nu_ev), C(u_rel) and optional source RHS on `sq`.
+function _tp_assemble_transport(sq::SemQuad, qt::Quadtree,
+                                ux_eff::Vector{Float64}, uz_eff::Vector{Float64},
+                                nu_ev::Vector{Float64}, kappa::Float64,
+                                advection::Symbol,
+                                src_fn::Union{Nothing,Function}=nothing)
+    g = sq.geom
+    N = sq.N
+    n = sq.p + 1
+    nv = n * n
+    fd = make_fedata(sq.p, max(sq.p - 1, 1))
+    IM = Int[]; JM = Int[]; VM = Float64[]
+    IK = Int[]; JK = Int[]; VK = Float64[]
+    IC = Int[]; JC = Int[]; VC = Float64[]
+    rhs_src = src_fn === nothing ? nothing : zeros(Float64, N)
+    phi_b = Vector{Float64}(undef, nv)
+    gx = Vector{Float64}(undef, nv)
+    gz = Vector{Float64}(undef, nv)
+    Me = zeros(Float64, nv, nv)
+    Ke = zeros(Float64, nv, nv)
+    Ce = zeros(Float64, nv, nv)
+    se = src_fn === nothing ? Float64[] : zeros(Float64, nv)
+
+    @inbounds for (li, lf) in enumerate(sq.leaves)
+        ids = sq.elem[lf]
+        lm = leaf_metric(g, sq, lf, fd)
+        k_eff = kappa + nu_ev[li]
+        for qy in 1:fd.nq, qx in 1:fd.nq
+            w = quad_measure(lm, fd, qx, qy)
+            uxq = 0.0; uzq = 0.0
+            for j in 1:n, i in 1:n
+                k = (j - 1) * n + i
+                phi_b[k] = fd.phi_v[i, qx] * fd.phi_v[j, qy]
+                gx[k], gz[k] = basis_grad(lm, fd, qx, qy, i, j)
+                gid = ids[k]
+                uxq += ux_eff[gid] * phi_b[k]
+                uzq += uz_eff[gid] * phi_b[k]
+            end
+            cK = w * k_eff
+            for l in 1:nv
+                pl = phi_b[l]
+                xl = gx[l]; zl = gz[l]
+                cx = uxq * xl + uzq * zl
+                for k in 1:nv
+                    pk = phi_b[k]
+                    Me[k, l] += w * pk * pl
+                    Ke[k, l] += cK * (gx[k] * xl + gz[k] * zl)
+                    Ce[k, l] += w * pk * cx
+                end
+            end
+            if src_fn !== nothing
+                xq, yq = quad_point(lm, sq, lf, fd, qx, qy)
+                sv = Float64(src_fn(lf, qx, qy, xq, yq, phi_b, ids))
+                wsv = w * sv
+                for k in 1:nv
+                    se[k] += wsv * phi_b[k]
+                end
+            end
+        end
+        for l in 1:nv, k in 1:nv
+            vm = Me[k, l]
+            vm != 0.0 && (push!(IM, ids[k]); push!(JM, ids[l]); push!(VM, vm))
+            vk = Ke[k, l]
+            vk != 0.0 && (push!(IK, ids[k]); push!(JK, ids[l]); push!(VK, vk))
+            vc = Ce[k, l]
+            vc != 0.0 && (push!(IC, ids[k]); push!(JC, ids[l]); push!(VC, vc))
+        end
+        if src_fn !== nothing
+            for k in 1:nv
+                rhs_src[ids[k]] += se[k]
+            end
+            fill!(se, 0.0)
+        end
+        fill!(Me, 0.0); fill!(Ke, 0.0); fill!(Ce, 0.0)
+    end
+    M = sparse(IM, JM, VM, N, N)
+    K = sparse(IK, JK, VK, N, N)
+    Cmat = sparse(IC, JC, VC, N, N)
+    if advection === :skew
+        Cmat = SparseMatrixCSC{Float64,Int}(0.5 * (Cmat - Cmat'))
+    elseif advection === :conservative
+        Cmat = SparseMatrixCSC{Float64,Int}(-Cmat')
+    end
+    return M, K, Cmat, rhs_src
+end
+
+# Helper: advance scalar linear system `(M, K, Cmat)` with optional source vector `rhs_src`
+# over `:cn`, `:bdf2`, or `:be` with hanging-node conformity.
+function _tp_time_step_solve(sq::SemQuad, qt::Quadtree,
+                             M::SparseMatrixCSC{Float64,Int},
+                             K::SparseMatrixCSC{Float64,Int},
+                             Cmat::SparseMatrixCSC{Float64,Int},
+                             y_n::Vector{Float64}, y_nm1::Vector{Float64},
+                             rhs_src::Union{Nothing,Vector{Float64}},
+                             dt::Float64, dt_prev::Float64,
+                             firststep::Bool, scheme::Symbol)
+    N = sq.N
+    cons = semquad_constraints(sq, qt)
+    u0, Cfree, _ = _affine_constraint(N, cons, Dict{Int,Float64}())
+    L = K + Cmat
+    if scheme === :cn
+        A = (1.0 / dt) * M + 0.5 * L
+        rhs = (1.0 / dt) * (M * y_n) - 0.5 * (L * y_n)
+    elseif scheme === :be || firststep
+        A = (1.0 / dt) * M + L
+        rhs = (1.0 / dt) * (M * y_n)
+    else
+        w = dt / dt_prev
+        a = (2.0 * w + 1.0) / (1.0 + w)
+        b = 1.0 + w
+        c = w * w / (1.0 + w)
+        A = (a / dt) * M + L
+        rhs = (b / dt) * (M * y_n) - (c / dt) * (M * y_nm1)
+    end
+    if rhs_src !== nothing
+        rhs .+= rhs_src
+    end
+    Ar = Cfree' * A * Cfree
+    br = Cfree' * (rhs - A * u0)
+    return u0 + Cfree * (lu(Ar) \ br)
+end
+
+"""
+    solve_semquad_porosity_step(sq, qt, phi_n, phi_nm1, ux_s, uz_s, p_c,
+                                dt, dt_prev, firststep;
+                                sp_pc=nothing, eta_s=1.0, xi_fun=nothing,
+                                phi_min=0.0, gamma_src=0.0,
+                                scheme=:cn, ev=0.25, ev_cmax=0.052, kappa=0.0,
+                                advection=:conservative,
+                                clamp_bounds=(0.0, 0.5),
+                                ux_mesh=nothing, uz_mesh=nothing) -> Vector{Float64}
+
+Advance the continuous `Q_p` porosity field `phi` over one time step `dt` using
+the solid-frame two-phase conservation equation (Dannberg & Heister 2016):
+
+    d(phi)/dt + div(phi * (u_s - u_mesh)) = -p_c / xi(phi) + gamma_src
+                                            + div((kappa + nu_EV) grad(phi))
+
+when `advection = :conservative` (conserving total porosity mass `int(phi dV)`
+to machine precision on closed/periodic domains when `gamma_src == 0`), or the
+algebraically equivalent non-conservative form
+`d(phi)/dt + (u_s - u_mesh).grad(phi) = -(1 - phi) * p_c / xi(phi) + gamma_src`
+when `advection` is `:galerkin` or `:skew`.
+
+`p_c` may live on `sq` (length `sq.N`) or on the pressure space `sp_pc`
+(length `sp_pc.N`, e.g. `ss.sp` from [`solve_semquad_two_phase_stokes`](@ref)).
+"""
+function solve_semquad_porosity_step(sq::SemQuad, qt::Quadtree,
+                                     phi_n::Vector{Float64},
+                                     phi_nm1::Vector{Float64},
+                                     ux_s::Vector{Float64},
+                                     uz_s::Vector{Float64},
+                                     p_c::Vector{Float64},
+                                     dt::Float64, dt_prev::Float64,
+                                     firststep::Bool;
+                                     sp_pc::Union{Nothing,SemQuad}=nothing,
+                                     eta_s::Real=1.0,
+                                     xi_fun::Union{Nothing,Function}=nothing,
+                                     phi_min::Real=0.0,
+                                     gamma_src::Union{Real,Function,Vector{Float64}}=0.0,
+                                     scheme::Symbol=:cn,
+                                     ev::Real=0.25,
+                                     ev_cmax::Real=0.052,
+                                     kappa::Real=0.0,
+                                     advection::Symbol=:conservative,
+                                     clamp_bounds::Union{Nothing,Tuple{Real,Real}}=(0.0, 0.5),
+                                     ux_mesh::Union{Nothing,Vector{Float64}}=nothing,
+                                     uz_mesh::Union{Nothing,Vector{Float64}}=nothing)
+    N = sq.N
+    length(phi_n) == N && length(phi_nm1) == N &&
+        length(ux_s) == N && length(uz_s) == N ||
+        throw(ArgumentError("solve_semquad_porosity_step: field lengths must match sq.N ($N)"))
+    scheme in (:cn, :bdf2, :be) ||
+        throw(ArgumentError("scheme must be :cn, :bdf2, or :be, got :$scheme"))
+    advection in (:conservative, :galerkin, :skew) ||
+        throw(ArgumentError("advection must be :conservative, :galerkin, or :skew"))
+    (isfinite(dt) && dt > 0.0) || throw(ArgumentError("dt must be finite and > 0"))
+    esf = Float64(eta_s); pmf = Float64(phi_min)
+    evf = Float64(ev); cmaxf = Float64(ev_cmax); kapf = Float64(kappa)
+
+    pc_on_sp = sp_pc !== nothing && sp_pc !== sq
+    if pc_on_sp
+        length(p_c) == sp_pc.N ||
+            throw(ArgumentError("p_c length ($(length(p_c))) != sp_pc.N ($(sp_pc.N))"))
+        fd_pc = make_fedata(sq.p, sp_pc.p)
+        np_loc = sp_pc.p + 1
+    else
+        length(p_c) == N ||
+            throw(ArgumentError("p_c length ($(length(p_c))) != sq.N ($N)"))
+        fd_pc = nothing
+        np_loc = 0
+    end
+    gam_is_vec = gamma_src isa Vector{Float64}
+    gam_is_vec && length(gamma_src) != N &&
+        throw(ArgumentError("gamma_src vector length ($(length(gamma_src))) != sq.N ($N)"))
+
+    ux_eff = ux_mesh === nothing ? ux_s : (ux_s .- ux_mesh)
+    uz_eff = uz_mesh === nothing ? uz_s : (uz_s .- uz_mesh)
+    nu_ev = _comp_ev_field(sq, phi_n, phi_nm1, ux_eff, uz_eff, dt_prev,
+                           evf, cmaxf, kapf, firststep)
+    is_cons = (advection === :conservative)
+
+    src_fn = (lf, qx, qy, xq, yq, phi_b, ids) -> begin
+        phiq = 0.0
+        @inbounds for k in eachindex(ids)
+            phiq += phi_n[ids[k]] * phi_b[k]
+        end
+        phiq_pos = max(phiq, 0.0)
+        pcq = 0.0
+        if pc_on_sp
+            pids = (sp_pc::SemQuad).elem[lf]
+            fdp = fd_pc::FEData
+            @inbounds for b in 1:np_loc, a in 1:np_loc
+                pcq += p_c[pids[(b - 1) * np_loc + a]] * fdp.phi_p[a, qx] * fdp.phi_p[b, qy]
+            end
+        else
+            @inbounds for k in eachindex(ids)
+                pcq += p_c[ids[k]] * phi_b[k]
+            end
+        end
+        ixi = _tp_inv_xi(phiq_pos, esf, xi_fun, xq, yq, pmf)
+        gamq = if gam_is_vec
+            s = 0.0
+            @inbounds for k in eachindex(ids)
+                s += (gamma_src::Vector{Float64})[ids[k]] * phi_b[k]
+            end
+            s
+        else
+            _tp_eval_scalar(gamma_src, xq, yq)
+        end
+        comp_term = is_cons ? (-pcq * ixi) : (-(1.0 - phiq_pos) * pcq * ixi)
+        return comp_term + gamq
+    end
+
+    M, K, Cmat, rhs_src = _tp_assemble_transport(sq, qt, ux_eff, uz_eff,
+                                                 nu_ev, kapf, advection, src_fn)
+    phi_new = _tp_time_step_solve(sq, qt, M, K, Cmat, phi_n, phi_nm1, rhs_src,
+                                  dt, dt_prev, firststep, scheme)
+    if clamp_bounds !== nothing
+        lo = Float64(clamp_bounds[1]); hi = Float64(clamp_bounds[2])
+        @inbounds for i in eachindex(phi_new)
+            phi_new[i] = clamp(phi_new[i], lo, hi)
+        end
+    end
+    return phi_new
+end
+
+"""
+    solve_semquad_volatile_step(sq, qt, X_n, X_nm1, phi, ux_s, uz_s, ux_f, uz_f,
+                                dt, dt_prev, firststep;
+                                D_part=0.01, scheme=:bdf2,
+                                ev=0.5, ev_cmax=0.052, kappa=0.0,
+                                advection=:conservative,
+                                clamp_bounds=(0.0, Inf),
+                                ux_mesh=nothing, uz_mesh=nothing) -> Vector{Float64}
+
+Advance a bulk equilibrium volatile concentration `X` (e.g. `X_H2O`) in
+two-phase flow with solid/melt partition coefficient `D_part = X_s / X_f > 0`:
+
+    u_eff = (phi * u_f + (1 - phi) * D_part * u_s) / (phi + (1 - phi) * D_part),
+    dX/dt + div(X * (u_eff - u_mesh)) = div((kappa + nu_EV) grad(X)).
+
+Smoothly reduces to solid advection `u_s` wherever `phi == 0` (no `0/0`
+singularity), tracks volume-averaged velocity `phi*u_f + (1-phi)*u_s` at
+`D_part = 1`, and tracks rapid buoyant melt transport `u_f` for incompatible
+volatiles (`D_part << phi`).
+"""
+function solve_semquad_volatile_step(sq::SemQuad, qt::Quadtree,
+                                     X_n::Vector{Float64},
+                                     X_nm1::Vector{Float64},
+                                     phi::Vector{Float64},
+                                     ux_s::Vector{Float64},
+                                     uz_s::Vector{Float64},
+                                     ux_f::Vector{Float64},
+                                     uz_f::Vector{Float64},
+                                     dt::Float64, dt_prev::Float64,
+                                     firststep::Bool;
+                                     D_part::Real=0.01,
+                                     scheme::Symbol=:bdf2,
+                                     ev::Real=0.5,
+                                     ev_cmax::Real=0.052,
+                                     kappa::Real=0.0,
+                                     advection::Symbol=:conservative,
+                                     clamp_bounds::Union{Nothing,Tuple{Real,Real}}=(0.0, Inf),
+                                     ux_mesh::Union{Nothing,Vector{Float64}}=nothing,
+                                     uz_mesh::Union{Nothing,Vector{Float64}}=nothing)
+    N = sq.N
+    (length(X_n) == N && length(X_nm1) == N && length(phi) == N &&
+     length(ux_s) == N && length(uz_s) == N &&
+     length(ux_f) == N && length(uz_f) == N) ||
+        throw(ArgumentError("solve_semquad_volatile_step: all field lengths must match sq.N ($N)"))
+    Df = Float64(D_part)
+    (isfinite(Df) && Df > 0.0) ||
+        throw(ArgumentError("D_part must be finite and > 0, got $D_part"))
+    scheme in (:cn, :bdf2, :be) ||
+        throw(ArgumentError("scheme must be :cn, :bdf2, or :be, got :$scheme"))
+    advection in (:conservative, :galerkin, :skew) ||
+        throw(ArgumentError("advection must be :conservative, :galerkin, or :skew"))
+    (isfinite(dt) && dt > 0.0) || throw(ArgumentError("dt must be finite and > 0"))
+
+    ux_eff = Vector{Float64}(undef, N)
+    uz_eff = Vector{Float64}(undef, N)
+    @inbounds for i in 1:N
+        ph = clamp(phi[i], 0.0, 1.0)
+        wm = ph
+        ws = (1.0 - ph) * Df
+        inv_den = 1.0 / (wm + ws)
+        vx = (wm * ux_f[i] + ws * ux_s[i]) * inv_den
+        vz = (wm * uz_f[i] + ws * uz_s[i]) * inv_den
+        if ux_mesh !== nothing
+            vx -= ux_mesh[i]
+            vz -= uz_mesh[i]
+        end
+        ux_eff[i] = vx
+        uz_eff[i] = vz
+    end
+    evf = Float64(ev); cmaxf = Float64(ev_cmax); kapf = Float64(kappa)
+    nu_ev = _comp_ev_field(sq, X_n, X_nm1, ux_eff, uz_eff, dt_prev,
+                           evf, cmaxf, kapf, firststep)
+    M, K, Cmat, _ = _tp_assemble_transport(sq, qt, ux_eff, uz_eff,
+                                           nu_ev, kapf, advection, nothing)
+    X_new = _tp_time_step_solve(sq, qt, M, K, Cmat, X_n, X_nm1, nothing,
+                                dt, dt_prev, firststep, scheme)
+    if clamp_bounds !== nothing
+        lo = Float64(clamp_bounds[1]); hi = Float64(clamp_bounds[2])
+        @inbounds for i in eachindex(X_new)
+            X_new[i] = clamp(X_new[i], lo, hi)
+        end
+    end
+    return X_new
+end
+
+"""
+    solitary_wave_profile(y, t; phi0, A, delta_c, w0, y0=0.5) -> Float64
+
+Exact closed-form 1-D Barcilon & Richter (1986) / Dannberg & Heister (2016)
+solitary porosity wave for permeability exponent `n = 3` and constant compaction
+viscosity (`m = 0`), propagating upward at exact dimensionless speed
+`c = w0 * (2 * A + 1)`:
+
+    |zeta(f)| = sqrt((2A + 1) / 2) *
+                [2*sqrt(A - f) + (2 / sqrt(A - 1)) * atanh(sqrt((A - f) / (A - 1)))],
+
+where `f = phi / phi0 in (1, A]` and `zeta = (y - y0 - c * t) / delta_c`.
+Inverted to machine precision (`< 1e-14`) by safeguarded Newton-bisection.
+"""
+function solitary_wave_profile(y::Real, t::Real;
+                               phi0::Real, A::Real,
+                               delta_c::Real, w0::Real,
+                               y0::Real=0.5)
+    p0 = Float64(phi0); Af = Float64(A)
+    dc = Float64(delta_c); w0f = Float64(w0)
+    (isfinite(p0) && p0 > 0.0) || throw(ArgumentError("phi0 must be > 0"))
+    (isfinite(Af) && Af > 1.0) || throw(ArgumentError("amplitude ratio A must be > 1"))
+    (isfinite(dc) && dc > 0.0) || throw(ArgumentError("delta_c must be > 0"))
+    isfinite(w0f) || throw(ArgumentError("w0 must be finite"))
+
+    c_wave = w0f * (2.0 * Af + 1.0)
+    z_abs = abs(Float64(y) - Float64(y0) - c_wave * Float64(t)) / dc
+    z_abs <= 1.0e-15 && return p0 * Af
+    pref = sqrt(0.5 * (2.0 * Af + 1.0))
+    am1 = Af - 1.0
+    inv_sq = 1.0 / sqrt(am1)
+    # Asymptotic tail: |zeta| -> pref * (2*sqrt(am1) + inv_sq * ln(4*am1 / (f - 1)))
+    if z_abs > 38.0 * pref * inv_sq
+        return p0
+    end
+    # Exact monotonic function g(f) = |zeta(f)| - z_abs, decreasing on (1, A]
+    # Parameterize u = sqrt((A - f) / (A - 1)) in (0, 1):
+    #   f = A - (A - 1) * u^2 = 1 + (A - 1) * (1 - u^2)
+    #   |zeta(u)| = 2 * pref * (sqrt(A - 1) * u + atanh(u) / sqrt(A - 1))
+    # Strictly increasing in u in [0, 1)!
+    sq = sqrt(am1)
+    target = 0.5 * z_abs / pref
+    lo = 0.0
+    hi = 1.0 - 1.0e-15
+    # Asymptotic initial guess for u in (0, 1)
+    u = tanh(clamp(target * sq, 0.0, 18.0))
+    u = clamp(u, 1.0e-12, hi)
+    for _ in 1:60
+        gu = sq * u + atanh(u) * inv_sq - target
+        if gu < 0.0
+            lo = u
+        else
+            hi = u
+        end
+        abs(gu) < 1.0e-14 && break
+        dgu = sq + inv_sq / (1.0 - u * u)
+        unew = u - gu / dgu
+        if !(lo < unew < hi)
+            unew = 0.5 * (lo + hi)
+        end
+        abs(unew - u) < 1.0e-15 && (u = unew; break)
+        u = unew
+    end
+    f_val = 1.0 + am1 * (1.0 - u * u)
+    return p0 * f_val
+end
+
+# Interpolate pressure vector `pv` from `ss.sp` (`SemQuad` or `SemDGP`) onto the
+# velocity/scalar space `ss.su` (used by operator-split two-phase Darcy-Stokes).
+function _tp_interp_p_to_su(ss::SemStokes, pv::Vector{Float64})
+    su = ss.su
+    sp = ss.sp
+    Nu = su.N
+    out = zeros(Float64, Nu)
+    cnt = zeros(Int, Nu)
+    n = su.p + 1
+    rule_u = gll_rule_cached(su.p)
+    if sp isa SemQuad
+        q = sp.p
+        nq = q + 1
+        rule_p = gll_rule_cached(q)
+        P1 = [lagrange_values(rule_p, rule_u.nodes[i]) for i in 1:n]
+        @inbounds for lf in su.leaves
+            uids = su.elem[lf]
+            pids = sp.elem[lf]
+            for j in 1:n, i in 1:n
+                s = 0.0
+                for b in 1:nq, a in 1:nq
+                    s += pv[pids[(b - 1) * nq + a]] * P1[i][a] * P1[j][b]
+                end
+                gid = uids[(j - 1) * n + i]
+                out[gid] += s
+                cnt[gid] += 1
+            end
+        end
+    else
+        sp_dg = sp::SemDGP
+        vals = Vector{Float64}(undef, sp_dg.nloc)
+        @inbounds for lf in su.leaves
+            li = sp_dg.leaf_index[lf]
+            uids = su.elem[lf]
+            for j in 1:n, i in 1:n
+                x, y = element_map(su.geom, su, lf, rule_u.nodes[i], rule_u.nodes[j])
+                gid = uids[(j - 1) * n + i]
+                out[gid] += _dgp_eval_leaf(sp_dg, pv, li, x, y, vals)
+                cnt[gid] += 1
+            end
+        end
+    end
+    @inbounds for i in 1:Nu
+        cnt[i] > 0 && (out[i] /= cnt[i])
+    end
+    return out
+end

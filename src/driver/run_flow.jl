@@ -3,6 +3,118 @@
 # Every quadrature closure extracts immutable concrete locals so no `Core.Box`
 # ever forms over mutable loop state (`V3-BUG-017`).
 
+# Concrete top-level two-phase helpers.  Typing `eta_fun::Function`,
+# `fx::Function`, `fz::Function` behind `@noinline` prevents Julia from
+# union-splitting `_driver_solve_flow!`'s 30-kwarg `solve_semquad_stokes_var`
+# call across two-phase closures (dropped cold JIT from 113.6s -> ~10s, V4-BUG-011).
+@noinline function _tp_buoyancy_closures(cur_geom::AbstractGeometry, sq::SemQuad,
+                                         phi_vec::Vector{Float64}, dr_m::Float64,
+                                         fx::Function, fz::Function,
+                                         leaves::Set{NTuple{3,Int}})
+    if dr_m == 0.0
+        z2 = (x, y) -> 0.0
+        return fx, fz, z2, z2
+    end
+    if cur_geom isa CartesianBox || cur_geom isa FreeSurfaceBox
+        fz_tp = (x, y) -> fz(x, y) + dr_m * clamp(_semquad_eval_at(sq, phi_vec, x, y, leaves), 0.0, 1.0)
+        return fx, fz_tp, (x, y) -> 0.0, (x, y) -> dr_m
+    end
+    fx_tp = (x, y) -> begin
+        gx_u, _ = gravity(cur_geom, x, y)
+        fx(x, y) - dr_m * gx_u * clamp(_semquad_eval_at(sq, phi_vec, x, y, leaves), 0.0, 1.0)
+    end
+    fz_tp = (x, y) -> begin
+        _, gy_u = gravity(cur_geom, x, y)
+        fz(x, y) - dr_m * gy_u * clamp(_semquad_eval_at(sq, phi_vec, x, y, leaves), 0.0, 1.0)
+    end
+    rf_gx = (x, y) -> -dr_m * gravity(cur_geom, x, y)[1]
+    rf_gy = (x, y) -> -dr_m * gravity(cur_geom, x, y)[2]
+    return fx_tp, fz_tp, rf_gx, rf_gy
+end
+
+@noinline function _driver_tp_flow_entry!(cfg::_SimConfig, st::_SimLoopState,
+                                          cur_geom::AbstractGeometry,
+                                          pr_loc::Params, eta_in::Function,
+                                          fx_in::Function, fz_in::Function,
+                                          elastic_stress, K_fs, eff_wall_tn,
+                                          stokes_scaling::Symbol, t_eval::Float64,
+                                          leaves::Set{NTuple{3,Int}})
+    tp_m = cfg.tp_model::TwoPhaseModel
+    sq = st.sq
+    phi_flow = (cfg.maxpic > 1 && st.porosity_iter !== nothing) ?
+               (0.5 .* (st.porosity .+ st.porosity_iter)) : (st.porosity::Vector{Float64})
+    eta_use::Function = eta_in
+    if tp_m.alpha_melt > 0.0
+        am_tp = tp_m.alpha_melt
+        eta_use = (x, y) -> eta_in(x, y) * exp(-am_tp * clamp(_semquad_eval_at(sq, phi_flow, x, y, leaves), 0.0, 1.0))
+        st.eta_for_energy = eta_use
+        st.eta_probe = eta_use
+    end
+    fx_tp, fz_tp, rf_gx, rf_gy = _tp_buoyancy_closures(
+        cur_geom, sq, phi_flow, tp_m.drho_melt, fx_in, fz_in, leaves)
+    if tp_m.mode === :coupled
+        tps = solve_semquad_two_phase_stokes(
+            st.ss, st.qt, eta_use, fx_tp, fz_tp, phi_flow;
+            k0=tp_m.k0, n_perm=tp_m.n_perm,
+            eta_f=tp_m.eta_f, eta_s=tp_m.eta_s,
+            xi_fun=tp_m.xi_fun, phi_min=tp_m.phi_min,
+            rho_f_gx=rf_gx, rho_f_gy=rf_gy, gamma_src=0.0,
+            t=t_eval, elastic_stress=elastic_stress, K_extra=K_fs,
+            bc=pr_loc.bc, wall_bc=pr_loc.wall_bc,
+            wall_u=pr_loc.wall_u, wall_un=pr_loc.wall_un,
+            wall_t=pr_loc.wall_t, wall_tn=eff_wall_tn,
+            deviatoric=pr_loc.deviatoric,
+            pc_dirichlet_walls=tp_m.pc_dirichlet_walls)
+        st.ux_f = tps.ux_f
+        st.uz_f = tps.uz_f
+        st.p_c = tps.p_c
+        st.p_f = tps.p_f
+        cfg.run_ctx.last_residual[] = 0.0
+        return vcat(tps.ux_s, tps.uz_s), tps.p_t, eta_use
+    end
+    z2 = (x, y) -> 0.0
+    u, pp, _, _, _ = solve_semquad_stokes_var(
+        st.ss, st.qt, eta_use, fx_tp, fz_tp, z2, z2;
+        mass_rho=mass_rho_fun(pr_loc),
+        mass_form=cfg.mass_form,
+        mass_drho=mass_drho_fun(pr_loc),
+        mass_rho_mult=pr_loc.rho_multiplier,
+        compress_block=compress_block_fun(st.ss, st.qt, pr_loc),
+        deviatoric=pr_loc.deviatoric,
+        elastic_stress=elastic_stress,
+        K_extra=K_fs,
+        bc=pr_loc.bc, linear=cfg.linear,
+        wall_bc=pr_loc.wall_bc, wall_u=pr_loc.wall_u,
+        wall_un=pr_loc.wall_un, wall_t=pr_loc.wall_t,
+        wall_tn=eff_wall_tn,
+        stokes_scaling=stokes_scaling,
+        auto_fallback_tol=cfg.stokes_tol,
+        stokes_accept_tol=cfg.stokes_tol,
+        schur_maxiter=cfg.schur_maxiter,
+        schur_precond=cfg.schur_precond,
+        mg_operator=cfg.mg_operator,
+        mg_vel_solver=cfg.mg_vel_solver,
+        mg_smoothing=cfg.mg_smoothing,
+        mg_omega=cfg.mg_omega,
+        mg_pressure_eta_tol=cfg.mg_pressure_eta_tol,
+        mg_threads=cfg.mg_threads,
+        assemble_threads=cfg.assemble_threads,
+        mg_tol=cfg.mg_tol)
+    p_su = _tp_interp_p_to_su(st.ss, pp)
+    dcs = solve_semquad_darcy_compaction(
+        sq, st.qt, u[1:sq.N], u[(sq.N + 1):end], p_su, phi_flow;
+        k0=tp_m.k0, n_perm=tp_m.n_perm,
+        eta_f=tp_m.eta_f, eta_s=tp_m.eta_s,
+        xi_fun=tp_m.xi_fun, phi_min=tp_m.phi_min,
+        rho_f_gx=rf_gx, rho_f_gy=rf_gy, gamma_src=0.0,
+        pc_dirichlet_walls=tp_m.pc_dirichlet_walls)
+    st.ux_f = dcs.ux_f
+    st.uz_f = dcs.uz_f
+    st.p_c = dcs.p_c
+    st.p_f = dcs.p_f
+    return u, pp, eta_use
+end
+
 @noinline function _driver_solve_flow!(cfg::_SimConfig, st::_SimLoopState,
                                        cur_geom::G;
                                        stokes_scaling::Symbol=:none,
@@ -292,36 +404,43 @@
     end
     st.eta_probe = eta_fun
     tp = cfg.profile_steps ? time_ns() : 0
-    u, pp, _, _, _ = solve_semquad_stokes_var(ss, qt, eta_fun,
-                                              fx, fz,
-                                              (x, y) -> 0.0, (x, y) -> 0.0;
-                                              mass_rho=mass_rho_fun(pr_loc),
-                                              mass_form=cfg.mass_form,
-                                              mass_drho=mass_drho_fun(pr_loc),
-                                              mass_rho_mult=pr_loc.rho_multiplier,
-                                              compress_block=compress_block_fun(ss, qt, pr_loc),
-                                              deviatoric=pr_loc.deviatoric,
-                                              elastic_stress=elastic_stress,
-                                              K_extra=K_fs,
-                                              bc=pr_loc.bc, linear=cfg.linear,
-                                              wall_bc=pr_loc.wall_bc,
-                                              wall_u=pr_loc.wall_u,
-                                              wall_un=pr_loc.wall_un,
-                                              wall_t=pr_loc.wall_t,
-                                              wall_tn=eff_wall_tn,
-                                              stokes_scaling=stokes_scaling,
-                                              auto_fallback_tol=cfg.stokes_tol,
-                                              stokes_accept_tol=cfg.stokes_tol,
-                                              schur_maxiter=cfg.schur_maxiter,
-                                              schur_precond=cfg.schur_precond,
-                                              mg_operator=cfg.mg_operator,
-                                              mg_vel_solver=cfg.mg_vel_solver,
-                                              mg_smoothing=cfg.mg_smoothing,
-                                              mg_omega=cfg.mg_omega,
-                                              mg_pressure_eta_tol=cfg.mg_pressure_eta_tol,
-                                              mg_threads=cfg.mg_threads,
-                                              assemble_threads=cfg.assemble_threads,
-                                              mg_tol=cfg.mg_tol)
+    if cfg.tp_active
+        u, pp, eta_work = _driver_tp_flow_entry!(
+            cfg, st, cur_geom, pr_loc, eta_fun, fx, fz,
+            elastic_stress, K_fs, eff_wall_tn, stokes_scaling, t_eval, leaves)
+    else
+        u, pp, _, _, _ = solve_semquad_stokes_var(ss, qt, eta_fun,
+                                                  fx, fz,
+                                                  (x, y) -> 0.0, (x, y) -> 0.0;
+                                                  mass_rho=mass_rho_fun(pr_loc),
+                                                  mass_form=cfg.mass_form,
+                                                  mass_drho=mass_drho_fun(pr_loc),
+                                                  mass_rho_mult=pr_loc.rho_multiplier,
+                                                  compress_block=compress_block_fun(ss, qt, pr_loc),
+                                                  deviatoric=pr_loc.deviatoric,
+                                                  elastic_stress=elastic_stress,
+                                                  K_extra=K_fs,
+                                                  bc=pr_loc.bc, linear=cfg.linear,
+                                                  wall_bc=pr_loc.wall_bc,
+                                                  wall_u=pr_loc.wall_u,
+                                                  wall_un=pr_loc.wall_un,
+                                                  wall_t=pr_loc.wall_t,
+                                                  wall_tn=eff_wall_tn,
+                                                  stokes_scaling=stokes_scaling,
+                                                  auto_fallback_tol=cfg.stokes_tol,
+                                                  stokes_accept_tol=cfg.stokes_tol,
+                                                  schur_maxiter=cfg.schur_maxiter,
+                                                  schur_precond=cfg.schur_precond,
+                                                  mg_operator=cfg.mg_operator,
+                                                  mg_vel_solver=cfg.mg_vel_solver,
+                                                  mg_smoothing=cfg.mg_smoothing,
+                                                  mg_omega=cfg.mg_omega,
+                                                  mg_pressure_eta_tol=cfg.mg_pressure_eta_tol,
+                                                  mg_threads=cfg.mg_threads,
+                                                  assemble_threads=cfg.assemble_threads,
+                                                  mg_tol=cfg.mg_tol)
+        eta_work = eta_fun
+    end
     cfg.profile_steps && (st.stokes_ns = time_ns() - tp)
     if cfg.pic_u_relax >= 1.0
         for g in 1:sq.N
@@ -360,7 +479,7 @@
                                cfg.eta_ref_scale)
     end
     tp = cfg.profile_steps ? time_ns() : 0
-    W_last, U_last = semquad_work_dissipation(sq, qt, pr_loc, th, ux, uz, eta_fun;
+    W_last, U_last = semquad_work_dissipation(sq, qt, pr_loc, th, ux, uz, eta_work;
                                               rho_multiplier=pr_loc.rho_multiplier,
                                               dissipation_fun=st.diss_for_energy)
     cfg.profile_steps && (st.work_ns = time_ns() - tp)

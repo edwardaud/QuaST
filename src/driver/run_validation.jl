@@ -62,7 +62,18 @@ end
                                 "with nonzero MaterialSpec.B: compositional density " *
                                 "contrasts are computed directly from the per-lithology ThermoTable(s)."))
     end
-    if !cfg.has_mm && !cfg.fs_active
+    if cfg.tp_active
+        tp_v = cfg.tp_model::TwoPhaseModel
+        if tp_v.mode === :coupled && cfg.pressure !== :continuous
+            throw(ArgumentError("TwoPhaseModel(mode=:coupled) requires pressure=:continuous (got :$(cfg.pressure))"))
+        end
+        if cfg.pic_mode === :newton
+            throw(ArgumentError("two_phase currently requires pic_mode=:picard (got :newton)"))
+        end
+    elseif cfg.w5_hooks.porosity0 !== nothing || cfg.w5_hooks.volatile0 !== nothing
+        throw(ArgumentError("porosity0 and volatile0 require two_phase::TwoPhaseModel"))
+    end
+    if !cfg.has_mm && !cfg.fs_active && !cfg.tp_active
         pr.eta_law in (:expT, :expTz, :arrhenius, :tosi, :composite) ||
             throw(ArgumentError("run_semquad_simulation requires eta_law=:expT, " *
                                 ":expTz, :arrhenius, :tosi or :composite"))
@@ -454,45 +465,49 @@ end
 
 @noinline function _run_config_from_cfg(cfg::_SimConfig, geom::AbstractGeometry)
     w5 = cfg.w5_hooks
-    return _run_config(cfg.pr;
-                       amr_every=cfg.amr_every, refine_frac=cfg.refine_frac,
-                       coarsen_frac=cfg.coarsen_frac, amr_passes=cfg.amr_passes,
-                       max_leaves=cfg.max_leaves, max_level=cfg.max_level,
-                       wall_min_level=cfg.wall_min_level,
-                       wall_strip=cfg.wall_strip, symmetry=cfg.symmetry,
-                       transfer_mode=cfg.transfer_mode,
-                       amr_hysteresis=cfg.amr_hysteresis,
-                       amr_coarsen_gate=cfg.amr_coarsen_gate,
-                       amr_cap_aware=cfg.amr_cap_aware,
-                       amr_indicator=cfg.amr_indicator,
-                       amr_weights=cfg.amr_weights,
-                       hotspot_weight=cfg.hotspot_weight,
-                       hotspot_frac=cfg.hotspot_frac,
-                       hotspot_min_level=cfg.hotspot_min_level,
-                       hotspot_mode=cfg.hotspot_mode,
-                       hotspot_zmin=cfg.hotspot_zmin,
-                       zero_side_eta=cfg.zero_side_eta,
-                       side_strip=cfg.side_strip,
-                       top_wall_level=cfg.top_wall_level,
-                       top_wall_frac=cfg.top_wall_frac,
-                       advection=cfg.advection, ev=cfg.ev, ev_cmax=cfg.ev_cmax,
-                       ev_alpha=cfg.ev_alpha, maxpic=cfg.maxpic,
-                       pic_tol=cfg.pic_tol, pic_relax=cfg.pic_relax_init,
-                       pic_mode=cfg.pic_mode, pic_reject=cfg.pic_reject,
-                       cfl=cfg.cfl, dtmax=cfg.dtmax, dtmin=cfg.dtmin,
-                       mass_form=cfg.mass_form,
-                       stokes_scaling=cfg.stokes_scaling,
-                       latent_scheme=cfg.latent_scheme, phases=cfg.phases,
-                       weak_chi0=cfg.weak_chi0,
-                       weak_ev=w5.weak_ev, weak_ev_cmax=w5.weak_ev_cmax,
-                       maxwell_advection=w5.maxwell_advection,
-                       maxwell_ev=w5.maxwell_ev,
-                       maxwell_ev_cmax=w5.maxwell_ev_cmax,
-                       maxwell_kappa=w5.maxwell_kappa,
-                       geom=geom, pressure=cfg.pressure,
-                       fs_ale_smoothing=cfg.fs_ale_sm_eff,
-                       fs_ale_stiff_wall=cfg.fs_ale_sw_eff,
-                       core_cooling=cfg.cc_model,
-                       melting_model=cfg.melt_model,
-                       melting_X_H2O=cfg.melt_X_H2O)
+    rc = _run_config(cfg.pr;
+                     amr_every=cfg.amr_every, refine_frac=cfg.refine_frac,
+                     coarsen_frac=cfg.coarsen_frac, amr_passes=cfg.amr_passes,
+                     max_leaves=cfg.max_leaves, max_level=cfg.max_level,
+                     wall_min_level=cfg.wall_min_level,
+                     wall_strip=cfg.wall_strip, symmetry=cfg.symmetry,
+                     transfer_mode=cfg.transfer_mode,
+                     amr_hysteresis=cfg.amr_hysteresis,
+                     amr_coarsen_gate=cfg.amr_coarsen_gate,
+                     amr_cap_aware=cfg.amr_cap_aware,
+                     amr_indicator=cfg.amr_indicator,
+                     amr_weights=cfg.amr_weights,
+                     hotspot_weight=cfg.hotspot_weight,
+                     hotspot_frac=cfg.hotspot_frac,
+                     hotspot_min_level=cfg.hotspot_min_level,
+                     hotspot_mode=cfg.hotspot_mode,
+                     hotspot_zmin=cfg.hotspot_zmin,
+                     zero_side_eta=cfg.zero_side_eta,
+                     side_strip=cfg.side_strip,
+                     top_wall_level=cfg.top_wall_level,
+                     top_wall_frac=cfg.top_wall_frac,
+                     advection=cfg.advection, ev=cfg.ev, ev_cmax=cfg.ev_cmax,
+                     ev_alpha=cfg.ev_alpha, maxpic=cfg.maxpic,
+                     pic_tol=cfg.pic_tol, pic_relax=cfg.pic_relax_init,
+                     pic_mode=cfg.pic_mode, pic_reject=cfg.pic_reject,
+                     cfl=cfg.cfl, dtmax=cfg.dtmax, dtmin=cfg.dtmin,
+                     mass_form=cfg.mass_form,
+                     stokes_scaling=cfg.stokes_scaling,
+                     latent_scheme=cfg.latent_scheme, phases=cfg.phases,
+                     weak_chi0=cfg.weak_chi0,
+                     weak_ev=w5.weak_ev, weak_ev_cmax=w5.weak_ev_cmax,
+                     maxwell_advection=w5.maxwell_advection,
+                     maxwell_ev=w5.maxwell_ev,
+                     maxwell_ev_cmax=w5.maxwell_ev_cmax,
+                     maxwell_kappa=w5.maxwell_kappa,
+                     geom=geom, pressure=cfg.pressure,
+                     fs_ale_smoothing=cfg.fs_ale_sm_eff,
+                     fs_ale_stiff_wall=cfg.fs_ale_sw_eff,
+                     core_cooling=cfg.cc_model,
+                     melting_model=cfg.melt_model,
+                     melting_X_H2O=cfg.melt_X_H2O)
+    if cfg.tp_active
+        rc["two_phase"] = _two_phase_config_str(cfg.tp_model::TwoPhaseModel)
+    end
+    return rc
 end
