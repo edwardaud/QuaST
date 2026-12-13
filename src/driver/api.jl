@@ -322,6 +322,12 @@ function run_semquad_simulation(qt::Quadtree, pr::Params,
                                 assemble_threads::Int=1,
                                 tracer_threads::Int=1,
                                 dg_threads::Int=1,
+                                weak_ev::Real=0.0,
+                                weak_ev_cmax::Real=0.052,
+                                maxwell_advection::Symbol=:none,
+                                maxwell_ev::Real=0.5,
+                                maxwell_ev_cmax::Real=0.052,
+                                maxwell_kappa::Real=0.0,
                                 context::Union{Nothing,SolverContext}=nothing,
                                 kwargs...)
     # The knob is resolved before the implementation body, which is dispatched
@@ -337,12 +343,19 @@ function run_semquad_simulation(qt::Quadtree, pr::Params,
                _NO_FS_HOOKS :
                _FSRunHooks(fs_load_top, fs_load_bot, fs_surface_process)
     xh2o = Float64(melting_X_H2O)
+    wev = Float64(weak_ev); wev_cm = Float64(weak_ev_cmax)
+    mev = Float64(maxwell_ev); mev_cm = Float64(maxwell_ev_cmax)
+    mkap = Float64(maxwell_kappa)
     w5_hooks = (core_cooling === nothing && melting_model === nothing &&
                 melting_scales === nothing && xh2o == 0.0 &&
-                assemble_threads == 1 && tracer_threads == 1 && dg_threads == 1) ?
+                assemble_threads == 1 && tracer_threads == 1 && dg_threads == 1 &&
+                wev == 0.0 && wev_cm == 0.052 &&
+                maxwell_advection === :none && mev == 0.5 &&
+                mev_cm == 0.052 && mkap == 0.0) ?
                _NO_W5_HOOKS :
                _W5RunHooks(core_cooling, melting_model, melting_scales,
-                           xh2o, assemble_threads, tracer_threads, dg_threads)
+                           xh2o, assemble_threads, tracer_threads, dg_threads,
+                           wev, wev_cm, maxwell_advection, mev, mev_cm, mkap)
     if context !== nothing
         return with_solver_context(context) do
             _run_semquad_simulation(qt, pr, theta0, g;

@@ -200,8 +200,9 @@ end
 @noinline function _fs_clamp_tracers!(swarm::TracerSwarm,
                                       g_next::FreeSurfaceBox,
                                       sq::SemQuad; nthreads::Int=1)
+    is_per = g_next.seam === :periodic_x
     @inbounds for k in eachindex(swarm.x)
-        xk = clamp(swarm.x[k], 0.0, g_next.Lx)
+        xk = is_per ? mod(swarm.x[k], g_next.Lx) : clamp(swarm.x[k], 0.0, g_next.Lx)
         swarm.x[k] = xk
         ylo = fs_bot_elevation(g_next, xk) + 1.0e-12
         yhi = 1.0 + fs_top_elevation(g_next, xk) - 1.0e-12

@@ -64,6 +64,7 @@ function _semquad_assemble_energy_block_mapped!(buf::SemQuadEnergyBuf,
     uz_mesh = cfg.uz_mesh
     rho_cp_fun = cfg.rho_cp_fun
     alpha_rho_fun = cfg.alpha_rho_fun
+    dissipation_fun = cfg.dissipation_fun
     var_k = k_fun !== nothing
     var_H = H_fun !== nothing
     has_ale_x = ux_mesh !== nothing
@@ -233,21 +234,26 @@ function _semquad_assemble_energy_block_mapped!(buf::SemQuadEnergyBuf,
                     duzdz += uz[ids[k]] * gz[k]
                 end
                 if heating_dissipation
-                    exz = 0.5 * (duxdz + duzdx)
-                    if g isa AxisymmetricShell
-                        ephi = uxq / x
-                        eed = duxdx^2 + duzdz^2 + ephi^2 + 2.0 * exz^2
-                        if pr.deviatoric
-                            eed -= (1.0 / 3.0) * (duxdx + duzdz + ephi)^2
+                    if dissipation_fun === nothing
+                        exz = 0.5 * (duxdz + duzdx)
+                        if g isa AxisymmetricShell
+                            ephi = uxq / x
+                            eed = duxdx^2 + duzdz^2 + ephi^2 + 2.0 * exz^2
+                            if pr.deviatoric
+                                eed -= (1.0 / 3.0) * (duxdx + duzdz + ephi)^2
+                            end
+                        else
+                            eed = duxdx^2 + duzdz^2 + 2.0 * exz^2
+                            if pr.deviatoric
+                                eed -= (1.0 / 3.0) * (duxdx + duzdz)^2
+                            end
                         end
+                        eta_q = (eta_fun === nothing ? 1.0 : eta_fun(x, y))::Float64
+                        src += (pr.Di / pr.Ra) * 2.0 * eta_q * eed
                     else
-                        eed = duxdx^2 + duzdz^2 + 2.0 * exz^2
-                        if pr.deviatoric
-                            eed -= (1.0 / 3.0) * (duxdx + duzdz)^2
-                        end
+                        phi_q = (dissipation_fun::Function)(x, y, duxdx, duxdz, duzdx, duzdz)::Float64
+                        src += (pr.Di / pr.Ra) * phi_q
                     end
-                    eta_q = (eta_fun === nothing ? 1.0 : eta_fun(x, y))::Float64
-                    src += (pr.Di / pr.Ra) * 2.0 * eta_q * eed
                 end
                 if heating_adiabatic
                     Tfull = theta === nothing ? semquad_base_T(pr, g, x, y) : Tq

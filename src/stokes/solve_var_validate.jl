@@ -51,7 +51,21 @@ function _validate_stokes_var_args(
         throw(ArgumentError("wall_bc entries must be :same, :free, :rigid or " *
                             ":open"))
     resolved_wall_bc = ntuple(i -> wall_bc[i] === :same ? bc : wall_bc[i], 4)
+    bs = boundaries(ss.su.geom)
     for i in 1:4
+        if bs[i].kind === :periodic
+            (wall_u[i] === nothing && wall_un[i] === nothing &&
+             wall_t[i] === nothing && wall_tn[i] === nothing) ||
+                throw(ArgumentError("wall boundary closure at slot $i " *
+                                    "(logical side :$(bs[i].side)) is not " *
+                                    "allowed on a periodic seam of " *
+                                    "$(geometry_name(ss.su.geom)): periodic " *
+                                    "sides are interior identifications, not " *
+                                    "boundary walls.  Leave wall_u[$i], " *
+                                    "wall_un[$i], wall_t[$i], and wall_tn[$i] " *
+                                    "as `nothing`."))
+            continue
+        end
         wbc = resolved_wall_bc[i]
         wall_u[i] === nothing || wbc === :rigid ||
             throw(ArgumentError("wall_u[$i] sets the tangential velocity of a " *
@@ -78,17 +92,16 @@ function _validate_stokes_var_args(
     end
     _semquad_validate_wall_traction(wall_t, resolved_wall_bc)
     _semquad_validate_wall_tnormal(wall_tn, resolved_wall_bc)
-    all(w -> w === :open, resolved_wall_bc) &&
-        throw(ArgumentError("all four walls are :open.  That is the pure " *
+    all(i -> bs[i].kind !== :wall || resolved_wall_bc[i] === :open, 1:4) &&
+        throw(ArgumentError("all physical walls are :open.  That is the pure " *
                             "traction problem: with the natural condition " *
                             "sigma.n = 0 on the whole boundary the velocity is " *
                             "determined only up to a rigid motion (and the data " *
                             "must satisfy zero net force and torque " *
                             "compatibility), the discrete saddle is singular and " *
                             "the pressure is not fixed by the boundary.  Leave " *
-                            "at least one x-wall (xminus/xplus) and one y-wall " *
-                            "(yminus/yplus) with a Dirichlet normal component " *
-                            "(wall_bc = :free or :rigid on those walls)."))
+                            "at least one physical wall with a Dirichlet normal " *
+                            "component (wall_bc = :free or :rigid)."))
     stokes_scaling in SEMSTOKES_SCALINGS ||
         throw(ArgumentError("stokes_scaling must be :none or :equilibrated"))
     (geo_u === nothing) == (geo_coef === nothing) ||
@@ -118,7 +131,7 @@ function _validate_stokes_var_args(
     linear in (:direct, :schur_cg, :mg, :lagged, :auto) ||
         throw(ArgumentError("linear must be :direct, :schur_cg, :mg, :lagged " *
                             "or :auto"))
-    if any(w -> w === :open, resolved_wall_bc) &&
+    if _has_open_wall(ss.su.geom, resolved_wall_bc) &&
        (linear === :schur_cg || linear === :lagged)
         throw(ArgumentError("linear=:$linear is not supported with an :open " *
                             "wall: the derived pressure gauge removes the nodal " *

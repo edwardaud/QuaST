@@ -170,12 +170,17 @@ column in the Newton Jacobian (a non-symmetric saddle block).
 function semquad_deta_dp(T::Float64, y::Float64, edot::Float64, p::Float64,
                          chi::Float64, pr::Params)
     mu = semquad_yield_friction(y, pr)
-    mu != 0.0 || return 0.0
-    f = weak_active(pr) ? semquad_weak_factor(chi, pr) : 1.0
+    (mu != 0.0 || isfinite(pr.yield_tensile)) || return 0.0
+    tau, branch = _semquad_yield_stress_and_branch(p, y, chi, pr)
+    (branch === :dp || branch === :tensile) || return 0.0
+    dtau_dp = if branch === :tensile
+        1.0
+    else
+        f = weak_active(pr) ? semquad_weak_factor(chi, pr) : 1.0
+        f * mu
+    end
+    dtau_dp != 0.0 || return 0.0
     eta_v, _ = eta_at(T, y, pr)
-    tau_raw = semquad_yield_cohesion(y, pr) * cos(pr.yield_phi) + p * mu
-    tau = f * tau_raw
-    tau < pr.yield_taumax || return 0.0
     ed = max(edot, pr.yield_eps_min)
     eta_pl = tau / (2.0 * ed)
     eta_pl < eta_v || return 0.0
@@ -183,7 +188,7 @@ function semquad_deta_dp(T::Float64, y::Float64, edot::Float64, p::Float64,
     _, clipped = _clip_eta(min(eta_v, eta_b), pr)
     clipped && return 0.0
     # the damper divides by D = 1 + eta_d/eta_v (eta_v does not depend on p)
-    return (f * mu / (2.0 * ed)) / (1.0 + pr.yield_damper / eta_v)
+    return (dtau_dp / (2.0 * ed)) / (1.0 + pr.yield_damper / eta_v)
 end
 
 semquad_deta_dp(T::Float64, y::Float64, edot::Float64, p::Float64,
@@ -205,11 +210,15 @@ negative (a strongly negative dynamic pressure), so the sign is not hard-wired.
 function semquad_deta_chi(T::Float64, y::Float64, edot::Float64, p::Float64,
                           chi::Float64, pr::Params)
     weak_active(pr) || return 0.0
-    tau_raw = semquad_yield_cohesion(y, pr) * cos(pr.yield_phi) +
-              p * semquad_yield_friction(y, pr)
-    f = semquad_weak_factor(chi, pr)
-    tau = f * tau_raw
-    tau < pr.yield_taumax || return 0.0
+    tau, branch = _semquad_yield_stress_and_branch(p, y, chi, pr)
+    (branch === :dp || branch === :tensile) || return 0.0
+    dtau_dchi = if branch === :tensile
+        -(1.0 - pr.weak_f) * pr.yield_tensile
+    else
+        tau_raw = semquad_yield_cohesion(y, pr) * cos(pr.yield_phi) +
+                  p * semquad_yield_friction(y, pr)
+        -(1.0 - pr.weak_f) * tau_raw
+    end
     eta_v, _ = eta_at(T, y, pr)
     ed = max(edot, pr.yield_eps_min)
     eta_pl = tau / (2.0 * ed)
@@ -217,8 +226,7 @@ function semquad_deta_chi(T::Float64, y::Float64, edot::Float64, p::Float64,
     eta_b = _damper_blend(eta_v, eta_pl, pr)
     _, clipped = _clip_eta(min(eta_v, eta_b), pr)
     clipped && return 0.0
-    return (-(1.0 - pr.weak_f) * tau_raw / (2.0 * ed)) /
-           (1.0 + pr.yield_damper / eta_v)
+    return (dtau_dchi / (2.0 * ed)) / (1.0 + pr.yield_damper / eta_v)
 end
 
 """

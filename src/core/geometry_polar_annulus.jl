@@ -194,7 +194,7 @@ The `PolarAnnulus` method of [`_geom_periodic`](@ref): `true` only for the ring
 (`seam = :periodic`, which the constructor restricts to `Phi = 2*pi`).  The
 wedge and the cut ring (`Phi = 2*pi`, `seam = :wall`) are bounded.
 """
-@inline _geom_periodic(g::PolarAnnulus) = g.seam === :periodic
+@inline _geom_periodic_y(g::PolarAnnulus) = g.seam === :periodic
 
 PolarAnnulus(R0::Real, R1::Real, Φ::Real; seam::Symbol=:wall) =
     PolarAnnulus(Float64(R0), Float64(R1), Float64(Φ), seam)

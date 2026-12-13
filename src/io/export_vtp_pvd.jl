@@ -318,9 +318,16 @@ function export_vtp_surface(path::AbstractString, sq::SemQuad,
             end
         end
     end
+    if _geom_periodic_x(g) && !isempty(xw)
+        push!(xw, sq.Lx)
+        push!(yw, yw[1])
+        for arr in values(mapped_fields)
+            push!(arr, arr[1])
+        end
+    end
     return export_vtp_surface(path, xw, yw;
                               fields=(isempty(mapped_fields) ? nothing : mapped_fields),
-                              closed=_geom_periodic(g),
+                              closed=_geom_periodic_y(g),
                               encoding=encoding)
 end
 

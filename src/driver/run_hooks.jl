@@ -27,9 +27,10 @@ struct _FSRunHooks
 end
 const _NO_FS_HOOKS = _FSRunHooks(nothing, nothing, nothing)
 
-# Stage W5: concrete non-parametric container for core cooling, Katz partial
-# melting, and deterministic multi-threading knobs (keeps `_run_semquad_simulation`
-# free of union-splitting / closure specialization bloat).
+# Stage W5 + X1.3: concrete non-parametric container for core cooling, Katz
+# partial melting, deterministic multi-threading, and X1.3 stress/weakening EV
+# knobs (keeps `_run_semquad_simulation` below Julia's keyword-sorter / LLVM
+# register-allocation cliff, `V3-BUG-020`).
 struct _W5RunHooks
     core_cooling::Union{Nothing,CoreCoolingModel}
     melting_model::Union{Nothing,KatzMeltingModel}
@@ -38,12 +39,21 @@ struct _W5RunHooks
     assemble_threads::Int
     tracer_threads::Int
     dg_threads::Int
+    weak_ev::Float64
+    weak_ev_cmax::Float64
+    maxwell_advection::Symbol
+    maxwell_ev::Float64
+    maxwell_ev_cmax::Float64
+    maxwell_kappa::Float64
 end
-const _NO_W5_HOOKS = _W5RunHooks(nothing, nothing, nothing, 0.0, 1, 1, 1)
+const _NO_W5_HOOKS = _W5RunHooks(nothing, nothing, nothing, 0.0, 1, 1, 1,
+                                 0.0, 0.052, :none, 0.5, 0.052, 0.0)
 
 # Unified Params clone helper (fixes V3-BUG-012 so every Params field is
 # preserved identically by `_bind_params_time` and `_with_kH_params`).
 function _copy_params(pr::Params;
+                      Ra=pr.Ra,
+                      H=pr.H,
                       eta_multiplier=pr.eta_multiplier,
                       rho_multiplier=pr.rho_multiplier,
                       wall_u=pr.wall_u,
@@ -55,7 +65,7 @@ function _copy_params(pr::Params;
                       H_fun=pr.H_fun,
                       G_fun=pr.G_fun)
     return Params(
-        pr.Ra, pr.H, pr.H_half_life, pr.eta_law,
+        Float64(Ra), Float64(H), pr.H_half_life, pr.eta_law,
         pr.deta_T, pr.eta_b, pr.eta_c, pr.eta_E, pr.eta_T0,
         pr.yield_c, pr.yield_phi, pr.yield_taumax,
         pr.yield_eps_min, pr.yield_damper, pr.eta_const,
@@ -85,7 +95,8 @@ function _copy_params(pr::Params;
         pr.peierls_sigma, pr.peierls_p, pr.peierls_q, pr.peierls_n,
         pr.maxwell_vep, pr.maxwell_corot_load,
         pr.grain_m, pr.grain_p, pr.grain_k, pr.grain_E, pr.grain_V,
-        pr.grain_recryst, pr.grain_min, pr.grain_max, pr.grain_d0)
+        pr.grain_recryst, pr.grain_min, pr.grain_max, pr.grain_d0,
+        pr.yield_tensile)
 end
 
 function _bind_params_time(pr::Params, t::Float64)

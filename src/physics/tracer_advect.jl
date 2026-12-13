@@ -4,7 +4,8 @@
 
 @inline function _wrap_clamp_particle(g::CartesianBox, sq::SemQuad,
                                       x::Float64, y::Float64)
-    return (clamp(x, 0.0, g.Lx), clamp(y, 0.0, 1.0))
+    xc = g.seam === :periodic_x ? mod(x, g.Lx) : clamp(x, 0.0, g.Lx)
+    return (xc, clamp(y, 0.0, 1.0))
 end
 
 @inline function _wrap_clamp_particle(g::PolarAnnulus, sq::SemQuad,
@@ -57,11 +58,19 @@ end
     return (r_c * cp, r_c * sp)
 end
 
+@inline function _wrap_clamp_particle(g::FreeSurfaceBox, sq::SemQuad,
+                                      x::Float64, y::Float64)
+    xc = g.seam === :periodic_x ? mod(x, g.Lx) : clamp(x, 0.0, g.Lx)
+    ylo = fs_bot_elevation(g, xc)
+    yhi = 1.0 + fs_top_elevation(g, xc)
+    return (xc, clamp(y, ylo, yhi))
+end
+
 @inline function _wrap_clamp_particle(g::AbstractGeometry, sq::SemQuad,
                                       x::Float64, y::Float64)
     S, T = element_inverse(g, sq, x, y)
-    Sc = clamp(S, 0.0, 1.0)
-    Tc = _geom_periodic(g) ? mod(T, 1.0) : clamp(T, 0.0, 1.0)
+    Sc = _geom_periodic_x(g) ? mod(S, 1.0) : clamp(S, 0.0, 1.0)
+    Tc = _geom_periodic_y(g) ? mod(T, 1.0) : clamp(T, 0.0, 1.0)
     if Sc == S && Tc == T
         return (x, y)
     end
@@ -74,8 +83,8 @@ end
                                       hint::NTuple{3,Int},
                                       x::Float64, y::Float64)
     S, T = element_inverse(g, sq, x, y)
-    S = clamp(S, 0.0, 1.0)
-    T = _geom_periodic(g) ? mod(T, 1.0) : clamp(T, 0.0, 1.0)
+    S = _geom_periodic_x(g) ? mod(S, 1.0) : clamp(S, 0.0, 1.0)
+    T = _geom_periodic_y(g) ? mod(T, 1.0) : clamp(T, 0.0, 1.0)
     if hint in leaves
         xi, eta = leaf_ref(sq, hint, S, T)
         if -1.0 - 1.0e-12 <= xi <= 1.0 + 1.0e-12 &&

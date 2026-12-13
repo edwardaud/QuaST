@@ -102,8 +102,11 @@ function _semquad_step_residual_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
                                     chi::Union{Nothing,Vector{Float64}}=nothing,
                                     chi_n::Union{Nothing,Vector{Float64}}=nothing,
                                     chi_nm1::Union{Nothing,Vector{Float64}}=nothing,
+                                    weak_ev::Float64=0.0,
+                                    weak_ev_cmax::Float64=0.052,
                                     elastic_stress::Union{Nothing,NTuple{3,Vector{Float64}}}=nothing,
                                     make_elastic::Union{Nothing,Function}=nothing,
+                                    make_dissipation::Union{Nothing,Function}=nothing,
                                     comp_buoy::Union{Nothing,Function}=nothing,
                                     make_buoy::Union{Nothing,Function}=nothing,
                                     rho_cp_fun::Union{Nothing,Function}=nothing,
@@ -138,6 +141,8 @@ function _semquad_step_residual_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
     dchi_fun = length(mk) >= 5 ? mk[5] : nothing
     el_stress_use = make_elastic === nothing ? elastic_stress :
                     make_elastic(theta, ufull, pfull, chi)
+    diss_fun = make_dissipation === nothing ? nothing :
+               make_dissipation(theta, ufull, pfull, chi)
     # Buoyancy load with the density hook (G248), optional TALA/ALA refstate,
     # mapped geometry, or compositional buoyancy: `CartesianBox` without
     # `comp_buoy`/`refstate` keeps the historical vertical closure verbatim.
@@ -244,6 +249,11 @@ function _semquad_step_residual_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
     end
     latent_implicit = semquad_latent_active(pr, phases) &&
                       latent_scheme === :implicit
+    ux_m_use = nothing
+    uz_m_use = nothing
+    if ale_hooks !== nothing
+        ux_m_use, uz_m_use = _eval_ale_vel(ale_hooks, ufull[1:N], ufull[(N + 1):(2N)])
+    end
     parts = if ale_hooks === nothing
         solve_semquad_energy(sq, qt, pr, theta_n, theta_nm1,
                              ufull[1:N], ufull[(N + 1):(2N)], dt, dt_prev,
@@ -251,6 +261,7 @@ function _semquad_step_residual_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
                              heating_scale=heating_scale, ev=ev,
                              ev_cmax=ev_cmax, ev_alpha=ev_alpha,
                              ev_timestep=ev_timestep, eta_fun=eta_fun,
+                             dissipation_fun=diss_fun,
                              phases=phases,
                              latent_theta=latent_implicit ? theta : nothing,
                              rho_cp_fun=rho_cp_fun,
@@ -258,13 +269,13 @@ function _semquad_step_residual_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
                              assemble_threads=assemble_threads,
                              return_parts=true)
     else
-        ux_m_use, uz_m_use = _eval_ale_vel(ale_hooks, ufull[1:N], ufull[(N + 1):(2N)])
         solve_semquad_energy(sq, qt, pr, theta_n, theta_nm1,
                              ufull[1:N], ufull[(N + 1):(2N)], dt, dt_prev,
                              firststep; advection=advection,
                              heating_scale=heating_scale, ev=ev,
                              ev_cmax=ev_cmax, ev_alpha=ev_alpha,
                              ev_timestep=ev_timestep, eta_fun=eta_fun,
+                             dissipation_fun=diss_fun,
                              phases=phases,
                              latent_theta=latent_implicit ? theta : nothing,
                              ux_mesh=ux_m_use, uz_mesh=uz_m_use,
@@ -345,6 +356,9 @@ function _semquad_step_residual_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
                                          ufull[(N + 1):(2N)], pfull, dt,
                                          dt_prev, firststep;
                                          advection=advection, chi_src=chi,
+                                         ux_mesh=ux_m_use, uz_mesh=uz_m_use,
+                                         weak_ev=weak_ev,
+                                         weak_ev_cmax=weak_ev_cmax,
                                          return_parts=true)
         rW = partsW.Cfree' * (partsW.A * chi - partsW.rhs)
         FArW = lu(partsW.Ar)
@@ -357,6 +371,7 @@ function _semquad_step_residual_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
     end
     return (sys=sys, parts=parts, eta_fun=eta_fun, deta_T_fun=deta_T_fun,
             deta_eps_fun=deta_eps_fun, dp_fun=dp_fun, dchi_fun=dchi_fun,
+            dissipation_fun=diss_fun, make_dissipation=make_dissipation,
             dbuoy_dth_fn=dbuoy_dth_fn,
             geo_data=geo_data, kp_data=kp_data, use_mg=use_mg,
             nf=nf, nfp=nfp, nt=nt, FAr=FAr,

@@ -56,28 +56,52 @@
                                        corotation=pr.maxwell_corotation,
                                        nthreads=cfg.tracer_threads)
             end
-        elseif cfg.vep_rm_active
-            lvs_vep = Set(sq.leaves)
-            ty_nodes, dm_nodes = _ss_vep_yield_nodes(sq, ss, pr_step, cur_geom,
-                                                     pv, st.chi_iter,
-                                                     cfg.material_model,
-                                                     st.comp_fields, cfg.mm_nmat,
-                                                     lvs_vep)
-            emin_vep, emax_vep = _vep_eta_bounds(pr_step, cfg.material_model)
-            G_arg_vep = G_nodes_step !== nothing ? G_nodes_step : pr.shear_modulus
-            band = _advance_maxwell_stress_vep!(
-                st.txx, st.tyy, st.txy, sq, ux, uz, dt, eta_nodes, G_arg_vep,
-                ty_nodes;
-                eta_damper=dm_nodes, eta_min=emin_vep, eta_max=emax_vep,
-                corotation=pr.maxwell_corotation)
-        elseif G_nodes_step !== nothing
-            band = _advance_maxwell_stress!(st.txx, st.tyy, st.txy, sq, ux, uz,
-                                            dt, eta_nodes, G_nodes_step;
-                                            corotation=pr.maxwell_corotation)
         else
-            band = _advance_maxwell_stress!(st.txx, st.tyy, st.txy, sq, ux, uz,
-                                            dt, eta_nodes, pr.shear_modulus;
-                                            corotation=pr.maxwell_corotation)
+            txx_old_adv = nothing; tyy_old_adv = nothing; txy_old_adv = nothing
+            if cfg.w5_hooks.maxwell_advection !== :none
+                txx_old_adv = copy(st.txx)
+                tyy_old_adv = copy(st.tyy)
+                txy_old_adv = copy(st.txy)
+                txx_a, tyy_a, txy_a = solve_semquad_maxwell_advect(
+                    sq, qt, st.txx, st.tyy, st.txy, ux, uz, dt;
+                    txx_nm1=st.txx_prev, tyy_nm1=st.tyy_prev, txy_nm1=st.txy_prev,
+                    dt_prev=st.dt_prev, firststep=(st.step == 0),
+                    scheme=cfg.w5_hooks.maxwell_advection, ev=cfg.w5_hooks.maxwell_ev,
+                    ev_cmax=cfg.w5_hooks.maxwell_ev_cmax, kappa=cfg.w5_hooks.maxwell_kappa,
+                    advection=cfg.advection,
+                    ux_mesh=ux_mesh_step, uz_mesh=uz_mesh_step)
+                copyto!(st.txx, txx_a)
+                copyto!(st.tyy, tyy_a)
+                copyto!(st.txy, txy_a)
+            end
+            if cfg.vep_rm_active
+                lvs_vep = Set(sq.leaves)
+                ty_nodes, dm_nodes = _ss_vep_yield_nodes(sq, ss, pr_step, cur_geom,
+                                                         pv, st.chi_iter,
+                                                         cfg.material_model,
+                                                         st.comp_fields, cfg.mm_nmat,
+                                                         lvs_vep)
+                emin_vep, emax_vep = _vep_eta_bounds(pr_step, cfg.material_model)
+                G_arg_vep = G_nodes_step !== nothing ? G_nodes_step : pr.shear_modulus
+                band = _advance_maxwell_stress_vep!(
+                    st.txx, st.tyy, st.txy, sq, ux, uz, dt, eta_nodes, G_arg_vep,
+                    ty_nodes;
+                    eta_damper=dm_nodes, eta_min=emin_vep, eta_max=emax_vep,
+                    corotation=pr.maxwell_corotation)
+            elseif G_nodes_step !== nothing
+                band = _advance_maxwell_stress!(st.txx, st.tyy, st.txy, sq, ux, uz,
+                                                dt, eta_nodes, G_nodes_step;
+                                                corotation=pr.maxwell_corotation)
+            else
+                band = _advance_maxwell_stress!(st.txx, st.tyy, st.txy, sq, ux, uz,
+                                                dt, eta_nodes, pr.shear_modulus;
+                                                corotation=pr.maxwell_corotation)
+            end
+            if txx_old_adv !== nothing
+                st.txx_prev = txx_old_adv
+                st.tyy_prev = tyy_old_adv
+                st.txy_prev = txy_old_adv
+            end
         end
         if cfg.regime_report
             if G_nodes_step !== nothing
@@ -214,6 +238,7 @@ end
                          fs_bot=(cfg.fs_active && cfg.fs_bot),
                          chi=st.chi, chi_prev=st.chi_prev, chi_iter=st.chi_iter,
                          txx=st.txx, tyy=st.tyy, txy=st.txy,
+                         txx_prev=st.txx_prev, tyy_prev=st.tyy_prev, txy_prev=st.txy_prev,
                          weak=cfg.weak, stress=(cfg.stress && !cfg.tracer_history_stress),
                          grain_size=st.grain_d, grain_size_prev=st.grain_d_prev,
                          grain_min=cfg.pr.grain_min, grain_max=cfg.pr.grain_max,
@@ -245,6 +270,9 @@ end
         st.txx = amr.txx
         st.tyy = amr.tyy
         st.txy = amr.txy
+        st.txx_prev = amr.txx_prev
+        st.tyy_prev = amr.tyy_prev
+        st.txy_prev = amr.txy_prev
         st.grain_d = amr.grain_size
         st.grain_d_prev = amr.grain_size_prev
         st.ux = amr.ux
@@ -328,6 +356,7 @@ end
                            config=run_config, meta=cfg.checkpoint_meta,
                            ev=st.ev_field, weak=st.chi, weak_prev=st.chi_prev,
                            txx=st.txx, tyy=st.tyy, txy=st.txy,
+                           txx_prev=st.txx_prev, tyy_prev=st.tyy_prev, txy_prev=st.txy_prev,
                            tracers=st.swarm,
                            free_surface=fs_out,
                            dg_fields=st.dg_vec,
@@ -347,6 +376,7 @@ end
                            config=run_config, meta=cfg.checkpoint_meta,
                            ev=st.ev_field, weak=st.chi, weak_prev=st.chi_prev,
                            txx=st.txx, tyy=st.tyy, txy=st.txy,
+                           txx_prev=st.txx_prev, tyy_prev=st.tyy_prev, txy_prev=st.txy_prev,
                            tracers=st.swarm,
                            free_surface=fs_out,
                            dg_fields=st.dg_vec,

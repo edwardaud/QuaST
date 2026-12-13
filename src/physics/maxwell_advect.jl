@@ -1,0 +1,213 @@
+# Eulerian CG-SEM advection of the deviatoric Maxwell stress tensor
+# `(txx, tyy, txy)` with shared scalar entropy viscosity (Stage X1.3).
+#
+# Solves the three scalar advection-diffusion equations
+#
+#     d(tau_ab)/dt + (u - u_mesh) . grad(tau_ab) = div((kappa + nu_EV) grad(tau_ab))
+#
+# with natural (homogeneous Neumann) boundary conditions on walls and conforming
+# periodic/hanging-node constraints (`semquad_constraints`), sharing ONE elementwise
+# entropy viscosity field
+#
+#     nu_EV[e] = max(nu_xx[e], nu_yy[e], nu_xy[e])
+#
+# so that the mass, advection, and EV stiffness matrices are assembled and factored
+# ONCE per step and reused across all three tensor components.
+
+"""
+    solve_semquad_maxwell_advect(sq, qt, txx_n, tyy_n, txy_n, ux, uz, dt;
+                                 txx_nm1=nothing, tyy_nm1=nothing, txy_nm1=nothing,
+                                 dt_prev=dt, firststep=true, scheme=:cn,
+                                 ev=0.5, ev_cmax=0.052, kappa=0.0,
+                                 advection=:galerkin,
+                                 ux_mesh=nothing, uz_mesh=nothing)
+        -> (txx_new, tyy_new, txy_new)
+
+Advance the three nodal deviatoric Maxwell stress components `(txx, tyy, txy)`
+over one Eulerian advection step of size `dt` on `CartesianBox` (bounded or
+horizontally periodic) or any mapped geometry, using Crank-Nicolson (`:cn`,
+default), variable-step BDF2 (`:bdf2`), or Backward Euler (`:be`) with shared
+Kronbichler et al. (2012) scalar entropy viscosity `nu_EV >= 0` and optional
+physical diffusivity `kappa >= 0`.
+
+When `ux_mesh`/`uz_mesh` are supplied (moving ALE mesh), the relative advection
+velocity `(u - u_mesh)` is used so uniform stress states are preserved identically.
+Because all three components share one linear operator `A`, the matrix is assembled
+and LU-factored only once per call.  Zero stress states return immediately without
+assembly.
+"""
+function solve_semquad_maxwell_advect(sq::SemQuad, qt::Quadtree,
+                                      txx_n::Vector{Float64},
+                                      tyy_n::Vector{Float64},
+                                      txy_n::Vector{Float64},
+                                      ux::Vector{Float64},
+                                      uz::Vector{Float64},
+                                      dt::Float64;
+                                      txx_nm1::Union{Nothing,Vector{Float64}}=nothing,
+                                      tyy_nm1::Union{Nothing,Vector{Float64}}=nothing,
+                                      txy_nm1::Union{Nothing,Vector{Float64}}=nothing,
+                                      dt_prev::Float64=dt,
+                                      firststep::Bool=true,
+                                      scheme::Symbol=:cn,
+                                      ev::Float64=0.5,
+                                      ev_cmax::Float64=0.052,
+                                      kappa::Float64=0.0,
+                                      advection::Symbol=:galerkin,
+                                      ux_mesh::Union{Nothing,Vector{Float64}}=nothing,
+                                      uz_mesh::Union{Nothing,Vector{Float64}}=nothing)
+    N = sq.N
+    (length(txx_n) == N && length(tyy_n) == N && length(txy_n) == N &&
+     length(ux) == N && length(uz) == N) ||
+        throw(ArgumentError("solve_semquad_maxwell_advect: field lengths must match sq.N ($N)"))
+    scheme in (:cn, :bdf2, :be) ||
+        throw(ArgumentError("scheme must be :cn, :bdf2, or :be (got :$scheme)"))
+    advection in (:galerkin, :skew, :conservative) ||
+        throw(ArgumentError("advection must be :galerkin, :skew, or :conservative (got :$advection)"))
+    isfinite(dt) && dt > 0.0 ||
+        throw(ArgumentError("dt must be finite and > 0 (got $dt)"))
+    isfinite(ev) && ev >= 0.0 ||
+        throw(ArgumentError("ev must be finite and >= 0 (got $ev)"))
+    isfinite(ev_cmax) && ev_cmax >= 0.0 ||
+        throw(ArgumentError("ev_cmax must be finite and >= 0 (got $ev_cmax)"))
+    isfinite(kappa) && kappa >= 0.0 ||
+        throw(ArgumentError("kappa must be finite and >= 0 (got $kappa)"))
+    has_nm1 = (txx_nm1 !== nothing && tyy_nm1 !== nothing && txy_nm1 !== nothing)
+    if (txx_nm1 !== nothing || tyy_nm1 !== nothing || txy_nm1 !== nothing) && !has_nm1
+        throw(ArgumentError("solve_semquad_maxwell_advect: txx_nm1, tyy_nm1, txy_nm1 must all be supplied or all nothing"))
+    end
+    if has_nm1
+        (length(txx_nm1) == N && length(tyy_nm1) == N && length(txy_nm1) == N) ||
+            throw(ArgumentError("solve_semquad_maxwell_advect: previous stress field lengths must match sq.N ($N)"))
+    end
+    if ux_mesh !== nothing && length(ux_mesh) != N
+        throw(ArgumentError("ux_mesh length ($(length(ux_mesh))) != sq.N ($N)"))
+    end
+    if uz_mesh !== nothing && length(uz_mesh) != N
+        throw(ArgumentError("uz_mesh length ($(length(uz_mesh))) != sq.N ($N)"))
+    end
+
+    # Fast exit when all stress components are identically zero.
+    use_bdf2 = (scheme === :bdf2) && !firststep && has_nm1
+    if all(iszero, txx_n) && all(iszero, tyy_n) && all(iszero, txy_n) &&
+       (!use_bdf2 || (all(iszero, txx_nm1) && all(iszero, tyy_nm1) && all(iszero, txy_nm1)))
+        return copy(txx_n), copy(tyy_n), copy(txy_n)
+    end
+
+    ux_eff = ux_mesh === nothing ? ux : (ux .- ux_mesh)
+    uz_eff = uz_mesh === nothing ? uz : (uz .- uz_mesh)
+
+    nl = length(sq.leaves)
+    if ev > 0.0 && ev_cmax > 0.0
+        ev_first = firststep || !has_nm1 || dt_prev <= 0.0
+        nu_xx = _comp_ev_field(sq, txx_n, has_nm1 ? txx_nm1 : txx_n,
+                               ux_eff, uz_eff, dt_prev, ev, ev_cmax, kappa, ev_first)
+        nu_yy = _comp_ev_field(sq, tyy_n, has_nm1 ? tyy_nm1 : tyy_n,
+                               ux_eff, uz_eff, dt_prev, ev, ev_cmax, kappa, ev_first)
+        nu_xy = _comp_ev_field(sq, txy_n, has_nm1 ? txy_nm1 : txy_n,
+                               ux_eff, uz_eff, dt_prev, ev, ev_cmax, kappa, ev_first)
+        nu_ev = Vector{Float64}(undef, nl)
+        @inbounds for li in 1:nl
+            nu_ev[li] = max(nu_xx[li], nu_yy[li], nu_xy[li])
+        end
+    else
+        nu_ev = zeros(Float64, nl)
+    end
+
+    g = sq.geom
+    n = sq.p + 1
+    nv = n * n
+    fd = make_fedata(sq.p, max(sq.p - 1, 1))
+    IM = Int[]; JM = Int[]; VM = Float64[]
+    IK = Int[]; JK = Int[]; VK = Float64[]
+    IC = Int[]; JC = Int[]; VC = Float64[]
+    phi = Vector{Float64}(undef, nv)
+    gx = Vector{Float64}(undef, nv)
+    gz = Vector{Float64}(undef, nv)
+    Me = zeros(Float64, nv, nv)
+    Ke = zeros(Float64, nv, nv)
+    Ce = zeros(Float64, nv, nv)
+
+    @inbounds for (li, lf) in enumerate(sq.leaves)
+        ids = sq.elem[lf]
+        lm = leaf_metric(g, sq, lf, fd)
+        k_eff = kappa + nu_ev[li]
+        for qy in 1:fd.nq, qx in 1:fd.nq
+            w = quad_measure(lm, fd, qx, qy)
+            uxq = 0.0; uzq = 0.0
+            for j in 1:n, i in 1:n
+                k = (j - 1) * n + i
+                phi[k] = fd.phi_v[i, qx] * fd.phi_v[j, qy]
+                gx[k], gz[k] = basis_grad(lm, fd, qx, qy, i, j)
+                gid = ids[k]
+                uxq += ux_eff[gid] * phi[k]
+                uzq += uz_eff[gid] * phi[k]
+            end
+            cK = w * k_eff
+            for l in 1:nv
+                pl = phi[l]
+                xl = gx[l]; zl = gz[l]
+                cx = uxq * xl + uzq * zl
+                for k in 1:nv
+                    pk = phi[k]
+                    Me[k, l] += w * pk * pl
+                    if cK != 0.0
+                        Ke[k, l] += cK * (gx[k] * xl + gz[k] * zl)
+                    end
+                    Ce[k, l] += w * pk * cx
+                end
+            end
+        end
+        for l in 1:nv, k in 1:nv
+            vm = Me[k, l]
+            vm != 0.0 && (push!(IM, ids[k]); push!(JM, ids[l]); push!(VM, vm))
+            vk = Ke[k, l]
+            vk != 0.0 && (push!(IK, ids[k]); push!(JK, ids[l]); push!(VK, vk))
+            vc = Ce[k, l]
+            vc != 0.0 && (push!(IC, ids[k]); push!(JC, ids[l]); push!(VC, vc))
+        end
+        fill!(Me, 0.0); fill!(Ke, 0.0); fill!(Ce, 0.0)
+    end
+
+    M = sparse(IM, JM, VM, N, N)
+    K = sparse(IK, JK, VK, N, N)
+    Cmat = sparse(IC, JC, VC, N, N)
+    if advection === :skew
+        Cmat = 0.5 * (Cmat - Cmat')
+    elseif advection === :conservative
+        Cmat = -Cmat'
+    end
+
+    cons = semquad_constraints(sq, qt)
+    u0, Cfree, _ = _affine_constraint(N, cons, Dict{Int,Float64}())
+
+    if scheme === :cn
+        KC = K + Cmat
+        A = (1.0 / dt) * M + 0.5 * KC
+        B = (1.0 / dt) * M - 0.5 * KC
+        r_xx = B * txx_n
+        r_yy = B * tyy_n
+        r_xy = B * txy_n
+    elseif use_bdf2
+        w = dt / dt_prev
+        a = (2.0 * w + 1.0) / (1.0 + w)
+        b = 1.0 + w
+        c = w * w / (1.0 + w)
+        A = (a / dt) * M + K + Cmat
+        r_xx = (b / dt) * (M * txx_n) - (c / dt) * (M * txx_nm1)
+        r_yy = (b / dt) * (M * tyy_n) - (c / dt) * (M * tyy_nm1)
+        r_xy = (b / dt) * (M * txy_n) - (c / dt) * (M * txy_nm1)
+    else
+        A = (1.0 / dt) * M + K + Cmat
+        r_xx = (1.0 / dt) * (M * txx_n)
+        r_yy = (1.0 / dt) * (M * tyy_n)
+        r_xy = (1.0 / dt) * (M * txy_n)
+    end
+
+    Ar = Cfree' * A * Cfree
+    F = lu(Ar)
+    Au0 = A * u0
+    txx_new = u0 + Cfree * (F \ (Cfree' * (r_xx - Au0)))
+    tyy_new = u0 + Cfree * (F \ (Cfree' * (r_yy - Au0)))
+    txy_new = u0 + Cfree * (F \ (Cfree' * (r_xy - Au0)))
+    return txx_new, tyy_new, txy_new
+end

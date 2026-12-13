@@ -20,7 +20,8 @@
 True when any Drucker-Prager parameter is set (all defaults are inert).
 """
 @inline function yield_active(pr::Params)
-    return isfinite(pr.yield_c) || isfinite(pr.yield_taumax) || pr.yield_phi > 0.0
+    return isfinite(pr.yield_c) || isfinite(pr.yield_taumax) ||
+           pr.yield_phi > 0.0 || isfinite(pr.yield_tensile)
 end
 
 """
@@ -70,26 +71,64 @@ Drucker-Prager cone) `mu(d) = sin(yield_phi) + yield_mu_grad*d`, `d = 1-y`.
     return sin(pr.yield_phi) + pr.yield_mu_grad * (1.0 - y)
 end
 
+# Internal helper returning `(tau_y, branch)` where `branch` is one of
+# `:dp`, `:taumax`, `:tensile`, or `:zero`, used by both `semquad_yield_stress`
+# and analytic Newton derivatives (`semquad_deta_dp`, `semquad_deta_chi`).
+# When `!isfinite(pr.yield_tensile)` (default), arithmetic matches the
+# historical Drucker-Prager formula bit for bit.
+@inline function _semquad_yield_stress_and_branch(p::Float64, y::Float64,
+                                                  chi::Float64, pr::Params)
+    tau_raw = semquad_yield_cohesion(y, pr) * cos(pr.yield_phi) +
+              p * semquad_yield_friction(y, pr)
+    f_w = weak_active(pr) ? semquad_weak_factor(chi, pr) : 1.0
+    tau_dp = weak_active(pr) ? (tau_raw * f_w) : tau_raw
+    if !isfinite(pr.yield_tensile)
+        if tau_dp < pr.yield_taumax
+            return tau_dp, :dp
+        else
+            return pr.yield_taumax, :taumax
+        end
+    end
+    # Rankine/Griffith tensile cutoff: sigma_1 = -p + tau_II <= f_w * sigma_T
+    # => tau_II <= max(p + f_w * sigma_T, 0).  Guard `isfinite(yield_tensile)`
+    # above prevents `0.0 * Inf == NaN` when `f_w == 0.0`.
+    tau_tens = p + f_w * pr.yield_tensile
+    if tau_tens <= 0.0 || tau_dp <= 0.0
+        return 0.0, :zero
+    end
+    if tau_tens <= tau_dp
+        if tau_tens < pr.yield_taumax
+            return tau_tens, :tensile
+        else
+            return pr.yield_taumax, :taumax
+        end
+    else
+        if tau_dp < pr.yield_taumax
+            return tau_dp, :dp
+        else
+            return pr.yield_taumax, :taumax
+        end
+    end
+end
+
 """
     semquad_yield_stress(p, y, chi, pr)
     semquad_yield_stress(p, y, pr)      # chi = 0, first weakening level
     semquad_yield_stress(p, pr)         # surface value (y = 1), chi = 0
 
-Drucker-Prager yield stress
+Drucker-Prager yield stress with optional Rankine/Griffith tensile cutoff
+(`pr.yield_tensile`):
 
-    tau_y = min( f(chi) * (c(d)*cos(phi) + mu(d)*p), tau_max ),   d = 1-y,
+    tau_y = min( f(chi) * (c(d)*cos(phi) + mu(d)*p),
+                 max(p + f(chi)*sigma_T, 0), tau_max ),   d = 1-y,
 
-in the nondimensional stress units of this solver.  The two lower-arity methods are
-convenience forms used by the steady solvers and the older gates: with zero
-depth gradients `semquad_yield_stress(p, y, pr)` does not depend on `y` and the
-2-argument form is exactly the historical constant-coefficient surface.
+in the nondimensional stress units of this solver.  When `yield_tensile = Inf`
+(the default), the tensile branch is inactive and the arithmetic matches the
+historical Drucker-Prager expression bit for bit.
 """
 @inline function semquad_yield_stress(p::Float64, y::Float64, chi::Float64,
                                       pr::Params)
-    tau = semquad_yield_cohesion(y, pr) * cos(pr.yield_phi) +
-          p * semquad_yield_friction(y, pr)
-    weak_active(pr) && (tau *= semquad_weak_factor(chi, pr))
-    return min(tau, pr.yield_taumax)
+    return _semquad_yield_stress_and_branch(p, y, chi, pr)[1]
 end
 
 @inline semquad_yield_stress(p::Float64, y::Float64, pr::Params) =

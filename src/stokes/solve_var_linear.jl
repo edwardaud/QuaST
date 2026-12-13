@@ -56,7 +56,7 @@ function _solve_stokes_var_mg(
         K_extra_red::Union{Nothing,SparseMatrixCSC{Float64,Int}},
         mg_tol::Float64, mg_maxit::Int, mg_restart::Int,
         mg_vel_solver::Symbol, mg_vel_tol::Float64, mg_vel_maxit::Int,
-        ctx)
+        allow_x_gauge::Bool, ctx)
     uniform = length(unique(lf[1] for lf in qt.leaves)) == 1
     smoother = mg_smoother === :auto ? :jacobi : mg_smoother
     coarse = mg_coarse === :auto ? (uniform ? :rediscretize : :galerkin) :
@@ -75,7 +75,8 @@ function _solve_stokes_var_mg(
                          fine_Cu=Cu, fine_free=free,
                          fine_mfop=mf_path ? mfop : nothing,
                          fine_mfeta=mf_path ? mfetav : nothing,
-                         K_extra_red=K_extra_red)
+                         K_extra_red=K_extra_red,
+                         allow_x_gauge=allow_x_gauge)
     Fp === nothing &&
         throw(ArgumentError("linear=:mg requires the pressure mass " *
                             "preconditioner (schur_precond=:mass)"))

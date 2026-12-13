@@ -8,7 +8,8 @@ function _semquad_mg_geometry(ss::SemStokes, qt::Quadtree, p::Int,
                               fine_Cu::Union{Nothing,SparseMatrixCSC{Float64,Int}}=nothing,
                               fine_free::Union{Nothing,Vector{Int}}=nothing,
                               fine_ss::Union{Nothing,SemStokes}=nothing,
-                              geom_assembly::Symbol=:minimal)
+                              geom_assembly::Symbol=:minimal,
+                              allow_x_gauge::Bool=true)
     coarse_direct_max >= 0 ||
         throw(ArgumentError("MG coarse_direct_max must be >= 0"))
     geom_assembly in (:minimal, :full) ||
@@ -21,8 +22,9 @@ function _semquad_mg_geometry(ss::SemStokes, qt::Quadtree, p::Int,
     # different topologies (cross-seam constraints/prolongation).
     gstamp = geometry_stamp(ss.su.geom)
     pkind = _pressure_kind(ss)
+    seam_key = allow_x_gauge ? qt.seam : :periodic_x_nogauge
     key = (p, qt.nx0, qt.ny0, qt.Lx, bc, deviatoric, wall_bc,
-           length(qt.leaves), hash(qt.leaves), gstamp, qt.seam, pkind,
+           length(qt.leaves), hash(qt.leaves), gstamp, seam_key, pkind,
            coarsen_layers, coarsen_factor, coarse_direct_max, geom_assembly)
     ctx = current_context()
     mg_cache = ctx.mg_cache
@@ -57,7 +59,7 @@ function _semquad_mg_geometry(ss::SemStokes, qt::Quadtree, p::Int,
         if cacheable && reuse
             lkey = SemQuadMGLevelKey(idx, nleaf, stamps[idx], p, q.nx0, q.ny0,
                                      q.Lx, bc, deviatoric, wall_bc, gstamp,
-                                     q.seam)
+                                     allow_x_gauge ? q.seam : :periodic_x_nogauge)
             got = get(mg_cache, lkey, nothing)
             if got isa SemQuadMGLevel
                 lv = got
@@ -83,7 +85,7 @@ function _semquad_mg_geometry(ss::SemStokes, qt::Quadtree, p::Int,
                           _mg_free_rows(fine_Cu, 2 * s.su.N) : fine_free)
             else
                 _semquad_mg_level_Cu(q, s, bc, deviatoric, geom_assembly;
-                                     wall_bc=wall_bc)
+                                     wall_bc=wall_bc, allow_x_gauge=allow_x_gauge)
             end
             lv = SemQuadMGLevel(idx, nleaf, stamps[idx], q, s, Cu,
                                 size(Cu, 2), free,
@@ -94,7 +96,7 @@ function _semquad_mg_geometry(ss::SemStokes, qt::Quadtree, p::Int,
                 reuse && _semquad_mg_level_cache_put!(
                     SemQuadMGLevelKey(idx, nleaf, stamps[idx], p, q.nx0, q.ny0,
                                       q.Lx, bc, deviatoric, wall_bc, gstamp,
-                                      q.seam), lv)
+                                      allow_x_gauge ? q.seam : :periodic_x_nogauge), lv)
             end
         end
         levels[idx] = lv
@@ -262,7 +264,8 @@ function make_semquad_mg(ss::SemStokes, qt::Quadtree, p::Int, bc::Symbol,
                          fine_mfop::Union{Nothing,AnySemQuadKOp}=nothing,
                          fine_mfeta::Union{Nothing,AbstractVector{Float64}}=nothing,
                          wall_bc::NTuple{4,Symbol}=(:same, :same, :same, :same),
-                         K_extra_red::Union{Nothing,SparseMatrixCSC{Float64,Int}}=nothing)
+                         K_extra_red::Union{Nothing,SparseMatrixCSC{Float64,Int}}=nothing,
+                         allow_x_gauge::Bool=true)
     smoother in (:jacobi, :sgs) ||
         throw(ArgumentError("MG smoother must be :jacobi or :sgs"))
     coarse_operator in (:rediscretize, :galerkin) ||
@@ -298,7 +301,8 @@ function make_semquad_mg(ss::SemStokes, qt::Quadtree, p::Int, bc::Symbol,
                                coarsen_factor=coarsen_factor,
                                coarse_direct_max=coarse_direct_max,
                                fine_Cu=fine_Cu, fine_free=fine_free,
-                               fine_ss=ss, geom_assembly=geom_assembly)
+                               fine_ss=ss, geom_assembly=geom_assembly,
+                               allow_x_gauge=allow_x_gauge)
     L = geo.L
     mfops = AnySemQuadKOp[]
     mfetas = SemQuadEtaLane[]

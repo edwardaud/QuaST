@@ -108,7 +108,11 @@ function _semquad_energy_dissipation_jvp(sq::SemQuad, pr::Params,
                                          dp_fun::Union{Nothing,Function}=nothing,
                                          dchi_fun::Union{Nothing,Function}=nothing,
                                          pfull::Union{Nothing,Vector{Float64}}=nothing,
-                                         sp::Union{Nothing,SemQuad,SemDGP}=nothing)
+                                         sp::Union{Nothing,SemQuad,SemDGP}=nothing,
+                                         dissipation_fun::Union{Nothing,Function}=nothing,
+                                         dissipation_fun_p::Union{Nothing,Function}=nothing,
+                                         dissipation_fun_m::Union{Nothing,Function}=nothing,
+                                         fd_eps::Float64=0.0)
     N = sq.N
     dF = zeros(Float64, N)
     (pr.Di > 0.0 && pr.heating_dissipation) || return dF
@@ -183,6 +187,33 @@ function _semquad_energy_dissipation_jvp(sq::SemQuad, pr::Params,
                 end
                 dth === nothing || (dthq += dth[gid] * phk)
                 dchi === nothing || (dchiq += dchi[gid] * phk)
+            end
+            if dissipation_fun !== nothing
+                df_p = dissipation_fun_p === nothing ? dissipation_fun : dissipation_fun_p
+                df_m = dissipation_fun_m === nothing ? dissipation_fun : dissipation_fun_m
+                eps_use = fd_eps > 0.0 ? fd_eps : begin
+                    gn_u = hypot(duxdx, duxdz, duzdx, duzdz)
+                    gn_du = hypot(ddxdx, ddxdz, ddzdx, ddzdz)
+                    gn_du == 0.0 ? 0.0 : (1.0e-7 * max(gn_u, 1.0) / gn_du)
+                end
+                if eps_use > 0.0
+                    phi_p = (df_p(x, y,
+                                  duxdx + eps_use * ddxdx,
+                                  duxdz + eps_use * ddxdz,
+                                  duzdx + eps_use * ddzdx,
+                                  duzdz + eps_use * ddzdz)::Float64)
+                    phi_m = (df_m(x, y,
+                                  duxdx - eps_use * ddxdx,
+                                  duxdz - eps_use * ddxdz,
+                                  duzdx - eps_use * ddzdx,
+                                  duzdz - eps_use * ddzdz)::Float64)
+                    dsrc = c_di * ((phi_p - phi_m) / (2.0 * eps_use)) * w
+                    dsrc == 0.0 && continue
+                    for k in 1:nv
+                        dF[ids[k]] += dsrc * phi[k]
+                    end
+                end
+                continue
             end
             exz = 0.5 * (duxdz + duzdx)
             dexz = 0.5 * (ddxdz + ddzdx)
@@ -400,16 +431,51 @@ function semquad_step_jvp(ctx, theta::Vector{Float64}, ufull::Vector{Float64},
         Fdu = Fdu .- F0
     end
     if pr.Di > 0.0 && pr.heating_dissipation
-        dF_diss = _semquad_energy_dissipation_jvp(
-            sq, pr, ufull, du, ctx.eta_fun;
-            dth=dth, dp=dp, dchi=dchi_jvp,
-            deta_T_fun=ctx.deta_T_fun,
-            deta_eps_fun=ctx.deta_eps_fun,
-            dp_fun=ctx.dp_fun,
-            dchi_fun=ctx.dchi_fun,
-            pfull=hasproperty(ctx, :pfull) ? ctx.pfull : nothing,
-            sp=hasproperty(ctx, :sp) ? ctx.sp : nothing)
-        Fdu = Fdu .+ dF_diss
+        diss_c = hasproperty(ctx, :dissipation_fun) ? ctx.dissipation_fun : nothing
+        if diss_c !== nothing
+            mk_d = hasproperty(ctx, :make_dissipation) ? ctx.make_dissipation : nothing
+            dp_use = hasproperty(ctx, :pfull) && ctx.pfull !== nothing ? (Cp * xp) : nothing
+            s_dir = max(norm(du), norm(dth),
+                        dp_use === nothing ? 0.0 : norm(dp_use),
+                        dchi_jvp === nothing ? 0.0 : norm(dchi_jvp))
+            if s_dir > 0.0
+                s_ref = max(norm(ufull), norm(theta), 1.0)
+                eps_fd = 1.0e-7 * s_ref / s_dir
+                if mk_d !== nothing
+                    pf_b = hasproperty(ctx, :pfull) ? ctx.pfull : nothing
+                    ch_b = ctx.weak ? ctx.chi : nothing
+                    df_p = mk_d(theta .+ eps_fd .* dth,
+                                ufull .+ eps_fd .* du,
+                                (pf_b === nothing || dp_use === nothing) ? pf_b : (pf_b .+ eps_fd .* dp_use),
+                                (ch_b === nothing || dchi_jvp === nothing) ? ch_b : (ch_b .+ eps_fd .* dchi_jvp))
+                    df_m = mk_d(theta .- eps_fd .* dth,
+                                ufull .- eps_fd .* du,
+                                (pf_b === nothing || dp_use === nothing) ? pf_b : (pf_b .- eps_fd .* dp_use),
+                                (ch_b === nothing || dchi_jvp === nothing) ? ch_b : (ch_b .- eps_fd .* dchi_jvp))
+                else
+                    df_p = diss_c
+                    df_m = diss_c
+                end
+                dF_diss = _semquad_energy_dissipation_jvp(
+                    sq, pr, ufull, du, ctx.eta_fun;
+                    dissipation_fun=diss_c,
+                    dissipation_fun_p=df_p,
+                    dissipation_fun_m=df_m,
+                    fd_eps=eps_fd)
+                Fdu = Fdu .+ dF_diss
+            end
+        else
+            dF_diss = _semquad_energy_dissipation_jvp(
+                sq, pr, ufull, du, ctx.eta_fun;
+                dth=dth, dp=dp, dchi=dchi_jvp,
+                deta_T_fun=ctx.deta_T_fun,
+                deta_eps_fun=ctx.deta_eps_fun,
+                dp_fun=ctx.dp_fun,
+                dchi_fun=ctx.dchi_fun,
+                pfull=hasproperty(ctx, :pfull) ? ctx.pfull : nothing,
+                sp=hasproperty(ctx, :sp) ? ctx.sp : nothing)
+            Fdu = Fdu .+ dF_diss
+        end
     end
     yE = Cfree' * (Cd * theta - Fdu) + Cfree' * (ctx.parts.A * dth)
     if ctx.latent_implicit && latent_tangent
@@ -432,10 +498,21 @@ function semquad_step_jvp(ctx, theta::Vector{Float64}, ufull::Vector{Float64},
         xw = x[(nf + nfp + ctx.nt + 1):end]
         dchi = dchi_jvp
         ctx.Kchi_red === nothing || (yS = yS .- ctx.Kchi_red * xw)
-        yW = ctx.partsW.Cfree' * (ctx.partsW.A * dchi) +
-             semquad_weakening_jvp(ctx.partsW, sq, ctx.qt, pr, du[1:N],
-                                   du[(N + 1):(2N)], ctx.chi;
-                                   advection=advection)
+        yW = if ale_hooks === nothing
+            ctx.partsW.Cfree' * (ctx.partsW.A * dchi) +
+            semquad_weakening_jvp(ctx.partsW, sq, ctx.qt, pr, du[1:N],
+                                  du[(N + 1):(2N)], ctx.chi;
+                                  advection=advection)
+        else
+            dux_mw, duz_mw = _eval_ale_vel_lin(ale_hooks, ufull[1:N],
+                                               ufull[(N + 1):(2N)],
+                                               du[1:N], du[(N + 1):(2N)])
+            ctx.partsW.Cfree' * (ctx.partsW.A * dchi) +
+            semquad_weakening_jvp(ctx.partsW, sq, ctx.qt, pr, du[1:N],
+                                  du[(N + 1):(2N)], ctx.chi;
+                                  advection=advection,
+                                  ux_mesh=dux_mw, uz_mesh=duz_mw)
+        end
         return vcat(yS, yC, yE, yW)
     end
     return vcat(yS, yC, yE)

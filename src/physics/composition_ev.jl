@@ -72,6 +72,46 @@ function _comp_ev_field(sq::SemQuad, C_n::Vector{Float64},
     return nu_ev
 end
 
+# Shared helper: assemble scalar isotropic stiffness `int (kappa + nu_ev[li]) grad(phi_i).grad(phi_j) dV`
+# on `CartesianBox` or any mapped geometry.
+function _assemble_semquad_ev_stiffness(sq::SemQuad, nu_ev::Vector{Float64};
+                                        kappa::Float64=0.0)
+    g = sq.geom
+    N = sq.N
+    n = sq.p + 1
+    nv = n * n
+    fd = make_fedata(sq.p, max(sq.p - 1, 1))
+    IK = Int[]; JK = Int[]; VK = Float64[]
+    gx = Vector{Float64}(undef, nv)
+    gz = Vector{Float64}(undef, nv)
+    Ke = zeros(Float64, nv, nv)
+    @inbounds for (li, lf) in enumerate(sq.leaves)
+        k_eff = kappa + nu_ev[li]
+        k_eff == 0.0 && continue
+        ids = sq.elem[lf]
+        lm = leaf_metric(g, sq, lf, fd)
+        for qy in 1:fd.nq, qx in 1:fd.nq
+            cK = quad_measure(lm, fd, qx, qy) * k_eff
+            for j in 1:n, i in 1:n
+                k = (j - 1) * n + i
+                gx[k], gz[k] = basis_grad(lm, fd, qx, qy, i, j)
+            end
+            for l in 1:nv
+                xl = gx[l]; zl = gz[l]
+                for k in 1:nv
+                    Ke[k, l] += cK * (gx[k] * xl + gz[k] * zl)
+                end
+            end
+        end
+        for l in 1:nv, k in 1:nv
+            vk = Ke[k, l]
+            vk != 0.0 && (push!(IK, ids[k]); push!(JK, ids[l]); push!(VK, vk))
+        end
+        fill!(Ke, 0.0)
+    end
+    return sparse(IK, JK, VK, N, N)
+end
+
 """
     solve_semquad_composition_ev(sq, qt, C_n, C_nm1, ux, uz, dt, dt_prev,
                                  firststep; ev=0.5, ev_cmax=0.052, kappa=0.0,

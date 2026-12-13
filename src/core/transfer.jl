@@ -44,7 +44,8 @@ function transfer_semquad(old::SemQuad, uold::Vector{Float64}, new::SemQuad;
         throw(ArgumentError("uold has $(length(uold)) entries, old mesh has $(old.N)"))
     old.Lx == new.Lx ||
         throw(ArgumentError("transfer_semquad needs equal box widths ($(old.Lx) vs $(new.Lx))"))
-    if old.geom isa CartesianBox && new.geom isa CartesianBox
+    if old.geom isa CartesianBox && new.geom isa CartesianBox &&
+       old.geom.seam === :none && new.geom.seam === :none
         return _transfer_semquad_box(old, uold, new; mode=mode,
                                      zero_walls=zero_walls, qt_new=qt_new)
     end

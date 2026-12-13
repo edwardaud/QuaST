@@ -79,7 +79,7 @@ const _RESTART_PHYSICS_KEYS = (
     "peierls_A", "peierls_E", "peierls_V", "peierls_sigma",
     "peierls_p", "peierls_q", "peierls_n",
     "yield_c", "yield_phi", "yield_taumax", "yield_eps_min", "yield_damper",
-    "yield_c_grad", "yield_mu_grad",
+    "yield_c_grad", "yield_mu_grad", "yield_tensile",
     "weak_f", "weak_eps_ref", "weak_heal_time", "weak_mode", "weak_chi0",
     "shear_modulus", "maxwell_corotation", "maxwell_vep", "maxwell_corot_load",
     "deviatoric",
@@ -153,6 +153,12 @@ function _run_config(pr::Params;
                      phases::Vector{PhaseTransition},
                      weak_chi0::Float64,
                      geom::AbstractGeometry,
+                     weak_ev::Float64=0.0,
+                     weak_ev_cmax::Float64=0.052,
+                     maxwell_advection::Symbol=:none,
+                     maxwell_ev::Float64=0.5,
+                     maxwell_ev_cmax::Float64=0.052,
+                     maxwell_kappa::Float64=0.0,
                      pressure::Symbol=:continuous,
                      fs_ale_smoothing::Symbol=:linear,
                      fs_ale_stiff_wall::Float64=0.0,
@@ -321,6 +327,7 @@ function _run_config(pr::Params;
     run_config["yield_damper"] = pr.yield_damper
     run_config["yield_c_grad"] = pr.yield_c_grad
     run_config["yield_mu_grad"] = pr.yield_mu_grad
+    run_config["yield_tensile"] = pr.yield_tensile
     # Strain-weakening parameters and the initial value
     # of the field.  A checkpoint also stores the field itself (`weak`), so a
     # restart continues the same weakening state; these keys guard the physics.
@@ -329,6 +336,12 @@ function _run_config(pr::Params;
     run_config["weak_heal_time"] = pr.weak_heal_time
     run_config["weak_mode"] = pr.weak_mode
     run_config["weak_chi0"] = weak_chi0
+    run_config["weak_ev"] = weak_ev
+    run_config["weak_ev_cmax"] = weak_ev_cmax
+    run_config["maxwell_advection"] = maxwell_advection
+    run_config["maxwell_ev"] = maxwell_ev
+    run_config["maxwell_ev_cmax"] = maxwell_ev_cmax
+    run_config["maxwell_kappa"] = maxwell_kappa
     # Latent heat (apparent heat capacity) and the phase list: both change the
     # trajectory, so a restart must not switch them silently.  The phase list is
     # stored as a canonical string; old checkpoints without these keys simply

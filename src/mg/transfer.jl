@@ -145,7 +145,7 @@ the coarse/fine logical nesting is unchanged — which is what keeps the coarse
 spaces nested and the V-cycle correct on a curved mesh.
 """
 function _mg_prolongation_full(fine::SemQuad, coarse::SemQuad, p::Int)
-    return fine.geom isa CartesianBox ?
+    return (fine.geom isa CartesianBox && fine.geom.seam === :none) ?
            _mg_prolongation_full_box(fine, coarse, p) :
            _mg_prolongation_full_mapped(fine.geom, fine, coarse, p)
 end

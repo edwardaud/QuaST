@@ -173,6 +173,7 @@ include("physics/dg_limiter.jl")
 include("physics/dg_transport.jl")
 include("physics/dg_amr.jl")
 include("physics/composition_ev.jl")
+include("physics/maxwell_advect.jl")
 include("physics/grain_size_kinetics.jl")
 include("physics/grain_size_transport.jl")
 include("physics/surface_processes.jl")
@@ -344,7 +345,8 @@ export run_semquad_simulation, Params, PhaseTransition, TosiLaw,
        refine_wall_to_min!, semquad_enforce_leaf_budget!,
        semquad_nu_walls, semquad_nu_cbf, semquad_nu_energy, semquad_vrms,
        semquad_mean_T, semquad_surface_velocity, semquad_heat_budget,
-       semquad_work_dissipation, semquad_exact_residual,
+       semquad_work_dissipation, semquad_vep_energy_partition,
+       semquad_exact_residual,
        semquad_max_divergence, semquad_local_mass_conservation,
        semquad_level_stats, semquad_cbf_theta_flux,
        semquad_cbf_normal_stress, semquad_dynamic_topography,
@@ -399,7 +401,8 @@ export AbstractGeometry, CartesianBox, AffineBox, CurvedBox, PolarAnnulus,
        maxwell_stress_step, maxwell_stress_exact, maxwell_force_stress,
        maxwell_stress_corotate, maxwell_stress_corotate_exact,
        maxwell_stress_exact_corotational,
-       vep_stress_invariant, vep_trial_stress, vep_return_map, vep_nodal_state,
+       vep_stress_invariant, vep_trial_stress, vep_return_map,
+       vep_dissipation, vep_nodal_state, solve_semquad_maxwell_advect,
        grain_active, grain_growth_rate, grain_equilibrium_size,
        grain_size_react_step, grain_dislocation_work, solve_semquad_grain_size,
        semquad_spin_component,
@@ -512,7 +515,8 @@ const API_TIERS = (
         :refine_wall_to_min!, :semquad_enforce_leaf_budget!,
         :semquad_nu_walls, :semquad_nu_cbf, :semquad_nu_energy, :semquad_vrms,
         :semquad_mean_T, :semquad_surface_velocity, :semquad_heat_budget,
-        :semquad_work_dissipation, :semquad_exact_residual,
+        :semquad_work_dissipation, :semquad_vep_energy_partition,
+        :semquad_exact_residual,
         :semquad_max_divergence, :semquad_local_mass_conservation,
         :semquad_level_stats, :semquad_cbf_theta_flux,
         :semquad_cbf_normal_stress, :semquad_dynamic_topography,
@@ -567,7 +571,8 @@ const API_TIERS = (
         :maxwell_stress_step, :maxwell_stress_exact, :maxwell_force_stress,
         :maxwell_stress_corotate, :maxwell_stress_corotate_exact,
         :maxwell_stress_exact_corotational,
-        :vep_stress_invariant, :vep_trial_stress, :vep_return_map, :vep_nodal_state,
+        :vep_stress_invariant, :vep_trial_stress, :vep_return_map,
+        :vep_dissipation, :vep_nodal_state, :solve_semquad_maxwell_advect,
         :grain_active, :grain_growth_rate, :grain_equilibrium_size,
         :grain_size_react_step, :grain_dislocation_work, :solve_semquad_grain_size,
         :semquad_spin_component,

@@ -77,6 +77,7 @@ function assemble_semquad_energy(sq::SemQuad, qt::Quadtree, pr::Params,
                                  uz_mesh::Union{Nothing,Vector{Float64}}=nothing,
                                  rho_cp_fun::Union{Nothing,Function}=nothing,
                                  alpha_rho_fun::Union{Nothing,Function}=nothing,
+                                 dissipation_fun::Union{Nothing,Function}=nothing,
                                  assemble_threads::Int=1)
     advection in (:galerkin, :skew, :conservative) ||
         throw(ArgumentError("advection must be galerkin, skew or conservative"))
@@ -151,7 +152,7 @@ function assemble_semquad_energy(sq::SemQuad, qt::Quadtree, pr::Params,
                            dt, ev_field, ev_out, heating_adiabatic,
                            heating_dissipation, eta_fun, rho_ref, phases,
                            heating_scale, k_fun, H_fun, uz_mesh,
-                           rho_cp_fun, alpha_rho_fun, ux_mesh)
+                           rho_cp_fun, alpha_rho_fun, ux_mesh, dissipation_fun)
     asm = if sq.geom isa CartesianBox
         # Box path: the historical body, reached by a *static* call (no
         # dispatch frame, 0 B extra; GEOM_DESIGN §5.8, the cut-2 lesson).

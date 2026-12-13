@@ -7,7 +7,7 @@ function Params(; Ra::Real=1.0e4, H::Real=0.0, H_half_life::Real=Inf,
                 eta_E::Real=0.0, eta_T0::Real=0.0,
                 yield_c::Real=Inf, yield_phi::Real=0.0,
                 yield_taumax::Real=Inf, yield_eps_min::Real=1.0e-30,
-                yield_damper::Real=0.0,
+                yield_damper::Real=0.0, yield_tensile::Real=Inf,
                 eta_const::Real=1.0,
                 eta_min::Real=-Inf, eta_max::Real=Inf,
                 bc::Symbol=:free, supg::Real=0.0, eta_soft::Real=0.0,
@@ -70,9 +70,10 @@ function Params(; Ra::Real=1.0e4, H::Real=0.0, H_half_life::Real=Inf,
     if eta_law === :tosi
         tosi isa TosiLaw ||
             throw(ArgumentError("eta_law=:tosi requires tosi=TosiLaw(...)"))
-        (isfinite(yield_c) || isfinite(yield_taumax) || yield_phi > 0.0) &&
+        (isfinite(yield_c) || isfinite(yield_taumax) || yield_phi > 0.0 ||
+         isfinite(yield_tensile)) &&
             throw(ArgumentError(":tosi already contains the plastic branch; " *
-                                "do not also set yield_c / yield_phi / yield_taumax"))
+                                "do not also set yield_c / yield_phi / yield_taumax / yield_tensile"))
     elseif tosi !== nothing
         throw(ArgumentError("tosi=... requires eta_law=:tosi"))
     end
@@ -267,7 +268,8 @@ function Params(; Ra::Real=1.0e4, H::Real=0.0, H_half_life::Real=Inf,
                                 "total strain rate)"))
         eta_T0 > 0 || throw(ArgumentError("eta_T0 must be > 0 for :composite " *
                                           "(T + eta_T0 must stay positive)"))
-        if isfinite(yield_c) || isfinite(yield_taumax) || yield_phi > 0.0
+        if isfinite(yield_c) || isfinite(yield_taumax) || yield_phi > 0.0 ||
+           isfinite(yield_tensile)
             throw(ArgumentError(":composite does not support the Drucker-Prager " *
                                 "plastic branch; use eta_law=:tosi or apply the " *
                                 "yield separately"))
@@ -290,6 +292,8 @@ function Params(; Ra::Real=1.0e4, H::Real=0.0, H_half_life::Real=Inf,
     yield_eps_min > 0 || throw(ArgumentError("yield_eps_min must be > 0"))
     yield_damper >= 0 ||
         throw(ArgumentError("yield_damper must be >= 0"))
+    (!isnan(Float64(yield_tensile)) && Float64(yield_tensile) >= 0.0) ||
+        throw(ArgumentError("yield_tensile must be >= 0 or Inf, got $yield_tensile"))
     0.0 <= yield_phi < 0.5 * pi ||
         throw(ArgumentError("yield_phi must be in [0, pi/2)"))
     # Depth-dependent yield: the linear profiles must stay physical over the
@@ -320,12 +324,14 @@ function Params(; Ra::Real=1.0e4, H::Real=0.0, H_half_life::Real=Inf,
     weak_mode in (:rate, :linear) ||
         throw(ArgumentError("weak_mode must be :rate or :linear"))
     if weak_eps_ref > 0.0 && weak_f < 1.0 &&
-       !(isfinite(yield_c) || isfinite(yield_taumax) || yield_phi > 0.0)
+       !(isfinite(yield_c) || isfinite(yield_taumax) || yield_phi > 0.0 ||
+         isfinite(yield_tensile))
         throw(ArgumentError("strain weakening scales the Drucker-Prager yield " *
                             "stress, so it needs an active yield surface " *
-                            "(yield_c / yield_phi / yield_taumax)"))
+                            "(yield_c / yield_phi / yield_taumax / yield_tensile)"))
     end
-    if isfinite(yield_c) || isfinite(yield_taumax) || yield_phi > 0.0
+    if isfinite(yield_c) || isfinite(yield_taumax) || yield_phi > 0.0 ||
+       isfinite(yield_tensile)
         # eta = min(eta_visc, tau_y/(2 eps)) can be driven to zero by a small
         # yield stress, so a finite floor is required for a meaningful plastic
         # branch.
@@ -445,6 +451,7 @@ function Params(; Ra::Real=1.0e4, H::Real=0.0, H_half_life::Real=Inf,
            maxwell_vep, maxwell_corot_load,
            Float64(grain_m), Float64(grain_p), Float64(grain_k),
            Float64(grain_E), Float64(grain_V), Float64(grain_recryst),
-           Float64(grain_min), Float64(grain_max), Float64(grain_d0))
+           Float64(grain_min), Float64(grain_max), Float64(grain_d0),
+           Float64(yield_tensile))
 end
 

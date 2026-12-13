@@ -17,12 +17,12 @@ wedge) cannot be detected (the tree stores no geometry); the box signature is
 documented as the logical-`y` claim for that case.
 """
 function semquad_level_stats(qt::Quadtree; strip::Float64=0.1)
-    qt.seam === :none ||
+    qt.seam === :periodic &&
         throw(ArgumentError("semquad_level_stats(qt) is the box-tree wall " *
                             "claim (the strips are the logical y rows, which " *
                             "are not physical walls on a mapped topology) and " *
-                            "a periodic-seam tree is not a box tree.  Use the " *
-                            "geometry-aware method: " *
+                            "a periodic-seam ring tree is not a box tree.  Use " *
+                            "the geometry-aware method: " *
                             "semquad_level_stats(g, qt; strip=$strip) " *
                             "(stage-0.5 audit defect B3)."))
     hist = Dict{Int,Int}()

@@ -18,7 +18,7 @@ function _semquad_interior_field_indicator(sq::SemQuad, qt::Quadtree,
     # Interior face normal-derivative jumps
     if g isa CartesianBox
         w = SemQuadJumpWork(n)
-        for pf in face_pairs(qt)
+        for pf in face_pairs(qt, g)
             L, R, dir = pf.leafL, pf.leafR, pf.dir
             wq, dL, dR = _semquad_subface_derivs!(w, sq, L, R, dir, u)
             J = 0.0
@@ -48,6 +48,10 @@ function _semquad_interior_field_indicator(sq::SemQuad, qt::Quadtree,
                     nL = leaf_nside_y(sq, L[1])
                     etaL < -1.0 && (etaL += 2.0 * nL)
                     etaL > 1.0 && (etaL -= 2.0 * nL)
+                elseif qt.seam === :periodic_x && (dir === :xplus || dir === :xminus)
+                    nL = leaf_nside_x(sq, L[1])
+                    xiL < -1.0 && (xiL += 2.0 * nL)
+                    xiL > 1.0 && (xiL -= 2.0 * nL)
                 end
                 dL = _mapped_normal_derivative(g, sq, u, L, xiL, etaL,
                                                fm.nx[q], fm.ny[q])
@@ -108,7 +112,7 @@ function _accumulate_dg_indicator!(eta::Dict{NTuple{3,Int},Float64},
     Lb = Vector{Float64}(undef, n)
     dLb = Vector{Float64}(undef, n)
     # 1. Interior face jumps (h_n / 2) * int_F [C]^2 ds
-    fps = g isa CartesianBox ? face_pairs(qt) : face_pairs(qt, g)
+    fps = face_pairs(qt, g)
     for pf in fps
         L, R, dir = pf.leafL, pf.leafR, pf.dir
         liL = f.leaf_index[L]
@@ -168,6 +172,10 @@ function _accumulate_dg_indicator!(eta::Dict{NTuple{3,Int},Float64},
                     nL = leaf_nside_y(sq, L[1])
                     etaL < -1.0 && (etaL += 2.0 * nL)
                     etaL > 1.0 && (etaL -= 2.0 * nL)
+                elseif qt.seam === :periodic_x && (dir === :xplus || dir === :xminus)
+                    nL = leaf_nside_x(sq, L[1])
+                    xiL < -1.0 && (xiL += 2.0 * nL)
+                    xiL > 1.0 && (xiL -= 2.0 * nL)
                 end
                 lagrange_eval!(Lx, dLb, rule, xiL)
                 lagrange_eval!(Ly, dLb, rule, etaL)

@@ -59,6 +59,9 @@ function save_semquad_state(path::AbstractString, qt::Quadtree,
                             txx::Union{Nothing,AbstractVector{<:Real}}=nothing,
                             tyy::Union{Nothing,AbstractVector{<:Real}}=nothing,
                             txy::Union{Nothing,AbstractVector{<:Real}}=nothing,
+                            txx_prev::Union{Nothing,AbstractVector{<:Real}}=nothing,
+                            tyy_prev::Union{Nothing,AbstractVector{<:Real}}=nothing,
+                            txy_prev::Union{Nothing,AbstractVector{<:Real}}=nothing,
                             tracers::Union{Nothing,TracerSwarm}=nothing,
                             free_surface::Union{Nothing,FreeSurfaceBox,FreeSurfaceAnnulus}=nothing,
                             dg_fields::Union{Nothing,Vector{DGField}}=nothing,
@@ -128,7 +131,9 @@ function save_semquad_state(path::AbstractString, qt::Quadtree,
     # The three Maxwell stress-history components (2b step 1) are optional and
     # live on the same scalar layout as `theta`; each is validated independently
     # (the driver passes all three or none).
-    for (name, val) in (("txx", txx), ("tyy", tyy), ("txy", txy))
+    for (name, val) in (("txx", txx), ("tyy", tyy), ("txy", txy),
+                        ("txx_prev", txx_prev), ("tyy_prev", tyy_prev),
+                        ("txy_prev", txy_prev))
         val === nothing && continue
         length(val) == ntheta ||
             throw(ArgumentError("$name Maxwell stress field has " *
@@ -159,6 +164,9 @@ function save_semquad_state(path::AbstractString, qt::Quadtree,
         txx !== nothing && (f["txx"] = collect(Float64, txx))
         tyy !== nothing && (f["tyy"] = collect(Float64, tyy))
         txy !== nothing && (f["txy"] = collect(Float64, txy))
+        txx_prev !== nothing && (f["txx_prev"] = collect(Float64, txx_prev))
+        tyy_prev !== nothing && (f["tyy_prev"] = collect(Float64, tyy_prev))
+        txy_prev !== nothing && (f["txy_prev"] = collect(Float64, txy_prev))
         if tracers !== nothing
             f["tracer_x"] = collect(Float64, tracers.x)
             f["tracer_y"] = collect(Float64, tracers.y)
@@ -281,6 +289,8 @@ function save_semquad_state(path::AbstractString, qt::Quadtree,
                 HDF5.attrs(f)["fs_R0"] = Float64(free_surface.R0)
                 HDF5.attrs(f)["fs_R1"] = Float64(free_surface.R1)
                 HDF5.attrs(f)["fs_Phi"] = Float64(free_surface.Φ)
+                HDF5.attrs(f)["fs_seam"] = String(free_surface.seam)
+            elseif free_surface isa FreeSurfaceBox && free_surface.seam === :periodic_x
                 HDF5.attrs(f)["fs_seam"] = String(free_surface.seam)
             end
             if free_surface.harmonic !== nothing

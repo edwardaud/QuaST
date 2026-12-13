@@ -20,8 +20,12 @@ function _fs_sample_wall_velocity(sq::SemQuad, ux::Vector{Float64},
     uz_b = Vector{Float64}(undef, m)
     j_edge = T_val > 0.5 ? n : 1
     row_off = (j_edge - 1) * n
+    is_per = _geom_periodic_x(sq.geom)
     @inbounds for k in 1:m
         S = clamp(xs[k] / Lx, 0.0, 1.0)
+        if is_per && k == m
+            S = 0.0
+        end
         lf = locate_leaf_logical(sq, S, T_val, leaves)
         xi, _ = leaf_ref(sq, lf, S, T_val)
         xi = clamp(xi, -1.0, 1.0)
@@ -37,6 +41,10 @@ function _fs_sample_wall_velocity(sq::SemQuad, ux::Vector{Float64},
         end
         ux_b[k] = vx
         uz_b[k] = vz
+    end
+    if is_per
+        ux_b[m] = ux_b[1]
+        uz_b[m] = uz_b[1]
     end
     return ux_b, uz_b
 end
@@ -94,8 +102,77 @@ function _fs_advance_profile(xs::Vector{Float64}, h::Vector{Float64},
                              inv_dx::Float64, spline_bc::Symbol,
                              ux_b::Vector{Float64}, uz_b::Vector{Float64},
                              dt::Float64, kappa_surf::Float64,
-                             scheme::Symbol)
+                             scheme::Symbol; periodic::Bool=false)
     m = length(xs)
+    if periodic
+        mu = m - 1
+        a = zeros(Float64, mu - 1)
+        b = ones(Float64, mu)
+        c = zeros(Float64, mu - 1)
+        a_wrap = 0.0
+        c_wrap = 0.0
+        rhs = Vector{Float64}(undef, mu)
+        if scheme === :kinematic || scheme === :euler
+            @inbounds for i in 1:mu
+                _, hp, _ = _fs_spline_eval(xs, h, hm, uniform, inv_dx, xs[i])
+                rhs[i] = h[i] + dt * (uz_b[i] - ux_b[i] * hp)
+            end
+        else
+            @inbounds for i in 1:mu
+                rhs[i] = h[i] + dt * uz_b[i]
+                u = ux_b[i]
+                if u > 0.0
+                    dxm = i > 1 ? (xs[i] - xs[i - 1]) : (xs[m] - xs[mu])
+                    coeff = dt * u / dxm
+                    b[i] += coeff
+                    if i > 1
+                        a[i - 1] -= coeff
+                    else
+                        a_wrap -= coeff
+                    end
+                elseif u < 0.0
+                    dxp = i < mu ? (xs[i + 1] - xs[i]) : (xs[m] - xs[mu])
+                    coeff = -dt * u / dxp
+                    b[i] += coeff
+                    if i < mu
+                        c[i] -= coeff
+                    else
+                        c_wrap -= coeff
+                    end
+                end
+            end
+        end
+        if kappa_surf > 0.0
+            w = Vector{Float64}(undef, mu)
+            dx_last = xs[m] - xs[mu]
+            @inbounds begin
+                w[1] = 0.5 * ((xs[2] - xs[1]) + dx_last)
+                for i in 2:mu
+                    w[i] = 0.5 * ((xs[i + 1] - xs[i]) + (xs[i] - xs[i - 1]))
+                end
+                for i in 1:(mu - 1)
+                    cf = dt * kappa_surf / (xs[i + 1] - xs[i])
+                    b[i] += cf / w[i]
+                    c[i] -= cf / w[i]
+                    b[i + 1] += cf / w[i + 1]
+                    a[i] -= cf / w[i + 1]
+                end
+                cf_w = dt * kappa_surf / dx_last
+                b[mu] += cf_w / w[mu]
+                c_wrap -= cf_w / w[mu]
+                b[1] += cf_w / w[1]
+                a_wrap -= cf_w / w[1]
+            end
+        end
+        h_u = ((scheme === :kinematic || scheme === :euler) && kappa_surf == 0.0) ?
+              rhs : _fs_cyclic_tridiag_solve(a, b, c, rhs, a_wrap, c_wrap)
+        h_out = Vector{Float64}(undef, m)
+        @inbounds for i in 1:mu
+            h_out[i] = h_u[i]
+        end
+        h_out[m] = h_u[1]
+        return h_out
+    end
     a = zeros(Float64, m - 1)
     b = ones(Float64, m)
     c = zeros(Float64, m - 1)
@@ -311,15 +388,16 @@ function advance_free_surface(g::FreeSurfaceBox, sq::SemQuad,
         throw(ArgumentError("advance_free_surface: velocity lengths ($(length(ux)), $(length(uz))) != sq.N ($(sq.N))"))
     ((!top && !bot) || dt == 0.0) && return g
 
+    is_per = g.seam === :periodic_x
     top_new = g.top_h
     if top
         ux_t, uz_t = _fs_sample_wall_velocity(sq, ux, uz, g.xs, 1.0)
         top_new = _fs_advance_profile(g.xs, g.top_h, g.top_m, g.uniform,
                                       g.inv_dx, g.spline_bc, ux_t, uz_t, dt,
-                                      kappa_surf, scheme)
+                                      kappa_surf, scheme; periodic=is_per)
         if surface_process !== nothing
             top_new = _apply_surface_process(surface_process, g.xs, top_new, dt;
-                                             periodic=false)
+                                             periodic=is_per)
         end
     end
     bot_new = g.bot_h
@@ -327,10 +405,10 @@ function advance_free_surface(g::FreeSurfaceBox, sq::SemQuad,
         ux_b, uz_b = _fs_sample_wall_velocity(sq, ux, uz, g.xs, 0.0)
         bot_new = _fs_advance_profile(g.xs, g.bot_h, g.bot_m, g.uniform,
                                       g.inv_dx, g.spline_bc, ux_b, uz_b, dt,
-                                      kappa_surf, scheme)
+                                      kappa_surf, scheme; periodic=is_per)
     end
     return FreeSurfaceBox(g.Lx, g.xs, top_new; bot_h=bot_new,
-                          spline_bc=g.spline_bc,
+                          seam=g.seam, spline_bc=g.spline_bc,
                           ale_smoothing=ale_smoothing,
                           ale_stiff_wall=ale_stiff_wall,
                           ny_h=ny_h)

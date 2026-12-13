@@ -6,7 +6,7 @@ docstrings by `julia --project=. scripts/check_api.jl --write` and verified by
 
 ## Stability tiers and compatibility
 
-All 404 historical exports remain exported across the `0.2.x` line
+All 407 historical exports remain exported across the `0.2.x` line
 so no existing caller breaks. Exports are partitioned into five explicit
 stability tiers in `QuaST.API_TIERS`, and 7 non-exported
 qualified-access bindings are listed in `QuaST.PUBLIC_QUALIFIED_SYMBOLS` and
@@ -21,8 +21,8 @@ semantic-versioning and 1-minor-release deprecation rules, and
 
 | Surface | Access | Count | Stability contract |
 |---|---|---:|---|
-| `:core` (Tier 1: Core) | `export` | 75 | Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` entry. |
-| `:geometry_physics` (Tier 2: Geometry and physics) | `export` | 211 | Stable in 0.2.x; geometry dispatch interface and physical constitutive closures. |
+| `:core` (Tier 1: Core) | `export` | 76 | Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` entry. |
+| `:geometry_physics` (Tier 2: Geometry and physics) | `export` | 213 | Stable in 0.2.x; geometry dispatch interface and physical constitutive closures. |
 | `:advanced` (Tier 3: Advanced) | `export` | 73 | Supported for library extensions and verification; lower-level assembly, KOp, AMR and cache helpers. |
 | `:diagnostics_state` (Tier 4: Diagnostics and state) | `export` | 38 | Constants, caches and process-global diagnostic `Ref`s (read-only after calls; not thread-safe across concurrent solves). |
 | `:legacy_deprecated` (Tier 5: Legacy and deprecated) | `export` | 7 | Kept exported across 0.2.x for backward compatibility; deprecated names follow a 1-minor-release removal window. |
@@ -49,10 +49,10 @@ after at least one minor release:
 | `QuaST.LAST_AMR_STATS` | state / Ref | Diagnostic `Ref` recording leaf counts from the most recent `semquad_amr_passes!` call as `(refined, coarsened, merged, leaves)`. |
 | `QuaST.PHYSICS_REVISION_LOG` | constant | Structured, dated record of every physics behaviour revision `1:PHYSICS_REVISION`. |
 | `QuaST.PUBLIC_QUALIFIED_SYMBOLS` | constant | Tuple of non-exported `QuaST` bindings that are part of the documented public qualified API (`QuaST.<name>`). |
-| `QuaST.check_seam_compat` | function | Refuse a tree/geometry pair whose seam topologies disagree. |
+| `QuaST.check_seam_compat` | function | Refuse a tree/geometry pair whose seam topologies disagree (`:none`, `:periodic` in logical `T` for closed rings, or `:periodic_x` in logical `S` for horizontally periodic boxes). |
 | `QuaST.quad_measure` | function | The fully weighted quadrature volume measure `\|det J\| * gl_w[qx] * gl_w[qy]` — the single quantity a volume quadrature loop sums. |
 
-## Tier 1: Core (`:core`, 75 exports)
+## Tier 1: Core (`:core`, 76 exports)
 
 Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` entry.
 
@@ -122,6 +122,7 @@ Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` ent
 | `semquad_strain_rate_field` | function | Nodal second invariant of the strain-rate tensor, `sqrt(0.5(exx^2+ezz^2+2exz^2))`, computed element-locally with each element's own derivative matrix. |
 | `semquad_surface_velocity` | function | RMS and maximum of the velocity magnitude along a horizontal wall, integrated with the wall-adjacent GLL rule (the same one `semquad_nu_walls` uses): |
 | `semquad_theta2_divu_integral` | function | Volume integral `int theta^2 div u`. |
+| `semquad_vep_energy_partition` | function | Volume-averaged mechanical power partition for a visco-elasto-plastic (VEP) step on `CartesianBox` or any mapped geometry, integrating `vep_dissipation` over all Gauss quadrature… |
 | `semquad_vrms` | function | Volume RMS velocity on the quadtree (Gauss quadrature, same as `vrms`). |
 | `semquad_work_dissipation` | function | Volume integrals of the buoyancy work and the viscous dissipation, |
 | `solve_semquad_adjoint_steady` | function | Solve the discrete coupled adjoint linear system `J' * lambda = dPhi_dx` at state `(theta, ux, uz, pv)` using upper block-triangular preconditioned GMRES (mirroring… |
@@ -134,7 +135,7 @@ Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` ent
 | `wall_graded_tree` | function | Uniform tree at `base`, then geometric wall refinement: a leaf at distance `d` from the nearest wall is refined while its level is below `min(wall_level, base +`… |
 | `with_solver_context` | function | Execute `f()` with `ctx` bound as the active `SolverContext` for the current task (restoring any outer context on return or exception). |
 
-## Tier 2: Geometry and physics (`:geometry_physics`, 211 exports)
+## Tier 2: Geometry and physics (`:geometry_physics`, 213 exports)
 
 Stable in 0.2.x; geometry dispatch interface and physical constitutive closures.
 
@@ -332,10 +333,11 @@ Stable in 0.2.x; geometry dispatch interface and physical constitutive closures.
 | `semquad_weakening_source_g` | function | Return the closure `g(x,y) = eps_pl(x,y)/weak_eps_ref` of the state `(theta, ux, uz, pv, chi)` at an arbitrary `(x,y)` (the yielding indicator uses `chi`, so the caller passes… |
 | `semquad_yield_cohesion` | function | Depth-dependent cohesion profile `c(d) = yield_c + yield_c_grad*d` with `d = 1-y` (depth measured down from the top wall, `y` is the height). |
 | `semquad_yield_friction` | function | Depth-dependent friction coefficient (the pressure coefficient of the Drucker-Prager cone) `mu(d) = sin(yield_phi) + yield_mu_grad*d`, `d = 1-y`. |
-| `semquad_yield_stress` | function | Drucker-Prager yield stress |
+| `semquad_yield_stress` | function | Drucker-Prager yield stress with optional Rankine/Griffith tensile cutoff (`pr.yield_tensile`): |
 | `si_to_mGal` | function | Convert SI gravity anomaly `[m/s^2]` to milligals `[mGal]` (`1 mGal = 1e-5 m/s^2`). |
 | `solve_semquad_composition_ev` | function | Advance a continuous `SemQuad` compositional field `C` over one implicit BDF2 (or backward-Euler when `firststep = true`) step solving |
 | `solve_semquad_grain_size` | function | Advance the nodal microphysical grain-size field `d` over one time step `dt` using positivity-preserving Strang splitting: |
+| `solve_semquad_maxwell_advect` | function | Advance the three nodal deviatoric Maxwell stress components `(txx, tyy, txy)` over one Eulerian advection step of size `dt` on `CartesianBox` (bounded or horizontally periodic)… |
 | `solve_semquad_weakening` | function | One implicit BDF2 step of the strain-weakening field: returns the clamped `chi` of the new time level, or the assembled parts when `return_parts=true` (the per-step Newton needs… |
 | `spd_factor` | function | Port of ASPECT `Utilities::compute_spd_factor`: returns alpha in (0,1] that scales the geometric Jacobian term so the effective viscous modulus stays SPD. `deta` is d eta / d… |
 | `thermo_eval` | function | Evaluate thermodynamic properties and density partial derivatives at SI temperature `T` (K) and pressure `P` (Pa) from `tbl`. |
@@ -344,6 +346,7 @@ Stable in 0.2.x; geometry dispatch interface and physical constitutive closures.
 | `transfer_dg_field` | function | Transfer a `DGField` from `(sq_old)` to an adapted mesh `(sq_new, qt_new)` with exact local and global mass conservation and exact `Q_p` polynomial reproduction: |
 | `update_melt_depletion!` | function | Irreversible batch/threshold-extraction melting update: |
 | `upward_velocity` | function | The velocity component along the physical height gradient `u . grad h` — the generalisation of the Cartesian `u_z` used by every directional physics term (base-state advection,… |
+| `vep_dissipation` | function | Compute the exact local thermodynamic energy partition of one visco-elasto-plastic (VEP) return-mapping step (Thielmann & Kaus 2012; Kaus & Podladchikov 2006; Gerya 2019),… |
 | `vep_nodal_state` | function | Evaluate `vep_return_map` at every node of `sq` from the velocity `(ux, uz)`, previous deviatoric stress `(txx, tyy, txy)`, purely viscous nodal viscosity `eta_v`, shear modulus… |
 | `vep_return_map` | function | True Visco-Elasto-Plastic (VEP) radial return mapping (Moresi et al. 2003; Gerya & Yuen 2007) onto the yield surface `\|\|tau\|\|_II <= tau_y` with optional Perzyna viscoplastic… |
 | `vep_stress_invariant` | function | Exact 3-D plane-strain second invariant of a traceless deviatoric stress tensor with in-plane components `(txx, tyy, txy)` and implied out-of-plane component `tzz = -(txx + tyy)`: |

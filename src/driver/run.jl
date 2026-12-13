@@ -165,7 +165,8 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         newton_ls, newton_geo_safety, linear, schur_maxiter, schur_precond,
         mg_operator, mg_vel_solver, mg_smoothing, mg_omega,
         mg_pressure_eta_tol, mg_threads, mg_tol, stokes_scaling, profile_steps,
-        mass_form, phases, latent_scheme, weak_chi0, nu_cbf, extdiag,
+        mass_form, phases, latent_scheme, weak_chi0,
+        nu_cbf, extdiag,
         nu_undefined, corotation_guard, regime_report, eta_ref_scale,
         stokes_tol, cfl_tol, tavg_start, steady_tol, steady_window,
         steady_vrms, tmin, restart_from, restart_physics, checkpoint_path,
@@ -186,41 +187,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
 
     _validate_run_inputs(cfg, qt, geom)
 
-    run_config = _run_config(pr;
-                             amr_every=amr_every, refine_frac=refine_frac,
-                             coarsen_frac=coarsen_frac, amr_passes=amr_passes,
-                             max_leaves=max_leaves, max_level=max_level,
-                             wall_min_level=wall_min_level,
-                             wall_strip=wall_strip, symmetry=symmetry,
-                             transfer_mode=transfer_mode,
-                             amr_hysteresis=amr_hysteresis,
-                             amr_coarsen_gate=amr_coarsen_gate,
-                             amr_cap_aware=amr_cap_aware,
-                             amr_indicator=amr_indicator,
-                             amr_weights=amr_weights,
-                             hotspot_weight=hotspot_weight,
-                             hotspot_frac=hotspot_frac,
-                             hotspot_min_level=hotspot_min_level,
-                             hotspot_mode=hotspot_mode,
-                             hotspot_zmin=hotspot_zmin,
-                             zero_side_eta=zero_side_eta,
-                             side_strip=side_strip,
-                             top_wall_level=top_wall_level,
-                             top_wall_frac=top_wall_frac,
-                             advection=advection, ev=ev, ev_cmax=ev_cmax,
-                             ev_alpha=ev_alpha, maxpic=maxpic,
-                             pic_tol=pic_tol, pic_relax=pic_relax,
-                             pic_mode=pic_mode, pic_reject=pic_reject,
-                             cfl=cfl, dtmax=dtmax, dtmin=dtmin,
-                             mass_form=mass_form,
-                             stokes_scaling=stokes_scaling,
-                             latent_scheme=latent_scheme, phases=phases,
-                             weak_chi0=weak_chi0, geom=geom, pressure=pressure,
-                             fs_ale_smoothing=fs_ale_sm_eff,
-                             fs_ale_stiff_wall=fs_ale_sw_eff,
-                             core_cooling=cc_model,
-                             melting_model=melt_model,
-                             melting_X_H2O=melt_X_H2O)
+    run_config = _run_config_from_cfg(cfg, geom)
 
     st = _init_simulation_state(cfg, qt, p, theta0, geom, run_config,
                                 theta_ic, tracers, dg_fields, comp_ev_fields,
@@ -330,31 +297,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                     _driver_make_newton_eta(cfg, st, cur_g, th_n, u_n, p_n, c_n)
                 step_G_cb = lvs -> _step_G_fun(cfg, st, lvs)
                 nrs, lvs_n = _driver_invoke_newton(
-                    st.ss, st.qt, st.sq, st.pr_step, cur_g,
-                    st.fs_geom_ref, cfg.fs_active,
-                    cfg.fs_top, cfg.fs_bot, cfg.fs_theta,
-                    cfg.fs_gamma_top, cfg.fs_gamma_bot,
-                    cfg.fs_kappa_surf, cfg.fs_scheme,
-                    cfg.fs_hooks, cfg.fs_ale_sm_eff, cfg.fs_ale_sw_eff,
-                    st.theta_prev, theta_iter, st.ux, st.uz, st.pv,
-                    mk_eta, mk_eta_law,
-                    cfg.vep_rm_active, cfg.has_G_fun, step_G_cb,
-                    st.txx, st.tyy, st.txy,
-                    cfg.has_mm, cfg.has_mm_table, cfg.material_model,
-                    st.comp_fields, cfg.mm_nmat, st.grain_d,
-                    st.comp_eta_active, st.log_deta_C_vec,
-                    st.comp_buoy_active, st.comp_B_vec,
-                    st.chi_iter, st.chi, st.chi_prev,
-                    st.dt, st.dt_prev, st.step, st.t,
-                    cfg.advection, cfg.ev, cfg.ev_cmax, cfg.ev_alpha,
-                    cfg.pic_tol, cfg.newton_maxit, cfg.newton_krylov,
-                    cfg.newton_restart, cfg.newton_ls, cfg.newton_geo_safety,
-                    cfg.phases, cfg.latent_scheme,
-                    cfg.mass_form, cfg.linear,
-                    cfg.mg_threads, cfg.assemble_threads,
-                    cfg.mg_vel_solver, cfg.mg_smoothing,
-                    cfg.mg_omega, cfg.mg_pressure_eta_tol, cfg.mg_tol,
-                    cfg.verbose)
+                    cfg, st, cur_g, theta_iter, mk_eta, mk_eta_law, step_G_cb)
                 snapshot!(st.diag)
                 newton_iters = nrs.iters
                 newton_res = nrs.res
@@ -398,12 +341,26 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                                            vcat(st.ux, st.uz),
                                                            st.pv, st.chi_iter)[1]
                         end
+                        if st.pr_step.heating_dissipation && st.pr_step.Di > 0.0
+                            G_diss_n = cfg.has_G_fun ? _step_G_fun(cfg, st, lvs_n) : st.pr_step.shear_modulus
+                            G_diss_n === nothing && (G_diss_n = st.pr_step.shear_modulus)
+                            st.diss_for_energy = _ss_make_vep_dissipation_fn(
+                                st.sq, st.ss, st.pr_step, cur_g, st.pv, st.chi_iter,
+                                st.txx, st.tyy, st.txy, st.dt, st.eta_base_probe, G_diss_n,
+                                cfg.vep_rm_active, cfg.material_model, st.comp_fields,
+                                cfg.mm_nmat, lvs_n)
+                        else
+                            st.diss_for_energy = nothing
+                        end
+                    else
+                        st.diss_for_energy = nothing
                     end
                     st.lat_theta_used = cfg.latent_scheme === :lagged ? nothing : theta_iter
                     st.W_last, st.U_last = semquad_work_dissipation(
                         st.sq, st.qt, st.pr_step, theta_iter, st.ux, st.uz,
                         st.eta_for_energy;
-                        rho_multiplier=st.pr_step.rho_multiplier)
+                        rho_multiplier=st.pr_step.rho_multiplier,
+                        dissipation_fun=st.diss_for_energy)
                     st.bal_last = (pr.Ra * st.W_last - st.U_last) /
                                   max(abs(pr.Ra * st.W_last), abs(st.U_last), 1.0e-300)
                     push!(pic_changes, nrs.change)
@@ -447,6 +404,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                              ev_timestep=st.step,
                                              ev_out=st.ev_field,
                                              eta_fun=st.eta_for_energy,
+                                             dissipation_fun=st.diss_for_energy,
                                              phases=cfg.phases,
                                              latent_theta=st.lat_theta_used,
                                              heating_scale=heat_scale,
@@ -462,7 +420,10 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                 chi_target = _ss_solve_weakening(
                     st.sq, st.ss, st.qt, pr, st.chi, st.chi_prev, theta_new,
                     st.ux, st.uz, st.pv, st.dt, st.dt_prev, st.step == 0;
-                    advection=cfg.advection, chi_src=st.chi_iter)
+                    advection=cfg.advection, chi_src=st.chi_iter,
+                    ux_mesh=ux_mesh_step, uz_mesh=uz_mesh_step,
+                    weak_ev=cfg.w5_hooks.weak_ev,
+                    weak_ev_cmax=cfg.w5_hooks.weak_ev_cmax)
                 chi_change = norm(chi_target - st.chi_iter) /
                              max(norm(chi_target), 1.0e-30)
                 st.chi_iter = (1.0 - st.pic_relax) .* st.chi_iter .+
@@ -553,7 +514,8 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                      st.W_last, st.U_last, st.bal_last;
                                      extdiag=cfg.extdiag, nu_cbf=cfg.nu_cbf,
                                      lat_theta_used=st.lat_theta_used,
-                                     nu_undefined=cfg.nu_undefined)
+                                     nu_undefined=cfg.nu_undefined,
+                                     diss_for_energy=st.diss_for_energy)
         Nut = stepdiag.Nut; Nub = stepdiag.Nub; Vr = stepdiag.Vr
         Ta = stepdiag.Ta; closure = stepdiag.closure
         push!(st.hist, stepdiag.row)

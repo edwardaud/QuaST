@@ -275,10 +275,16 @@ end
                                        dt::Float64, dt_prev::Float64,
                                        firststep::Bool;
                                        advection::Symbol=:galerkin,
-                                       chi_src::Union{Nothing,Vector{Float64}}=nothing)
+                                       chi_src::Union{Nothing,Vector{Float64}}=nothing,
+                                       ux_mesh::Union{Nothing,Vector{Float64}}=nothing,
+                                       uz_mesh::Union{Nothing,Vector{Float64}}=nothing,
+                                       weak_ev::Float64=0.0,
+                                       weak_ev_cmax::Float64=0.052)
     return solve_semquad_weakening(sq, ss.sp, qt, pr, chi, chi_prev, theta_new,
                                    ux, uz, pv, dt, dt_prev, firststep;
-                                   advection=advection, chi_src=chi_src)
+                                   advection=advection, chi_src=chi_src,
+                                   ux_mesh=ux_mesh, uz_mesh=uz_mesh,
+                                   weak_ev=weak_ev, weak_ev_cmax=weak_ev_cmax)
 end
 
 @noinline function _ss_advance_tracer_plastic!(swarm::TracerSwarm, sq::SemQuad,
@@ -343,4 +349,70 @@ end
                                            cf::Union{Nothing,Vector{Vector{Float64}}},
                                            nm::Int, lvs::Set{NTuple{3,Int}})
     return _vep_tracer_yield_fn(sq, ss.sp, pr, cur_geom, pv, chi_v, mm, cf, nm, lvs)
+end
+
+function _make_vep_dissipation_fn(sq::SemQuad, sp::Union{SemQuad,SemDGP},
+                                  pr::Params, cur_geom::AbstractGeometry,
+                                  pv::Vector{Float64},
+                                  chi_v::Union{Nothing,Vector{Float64}},
+                                  txx::Vector{Float64}, tyy::Vector{Float64},
+                                  txy::Vector{Float64}, dt::Float64,
+                                  eta_v_fn::Function, G_val,
+                                  vep_rm_active::Bool,
+                                  mm::Union{Nothing,MaterialModel},
+                                  cf::Union{Nothing,Vector{Vector{Float64}}},
+                                  nm::Int, lvs::Set{NTuple{3,Int}})
+    is_box = cur_geom isa CartesianBox
+    corot = pr.maxwell_corot_load
+    use_exact = pr.maxwell_corotation === :exact
+    function _vep_diss_fn(x::Float64, y::Float64,
+                          duxdx::Float64, duxdz::Float64,
+                          duzdx::Float64, duzdz::Float64)::Float64
+        ev = Float64(eta_v_fn(x, y))
+        Gq = G_val isa Function ? Float64(G_val(x, y)) : Float64(G_val)
+        tr = duxdx + duzdz
+        eh_xx = duxdx - tr / 3.0
+        eh_yy = duzdz - tr / 3.0
+        eh_xy = 0.5 * (duxdz + duzdx)
+        t_xx = _semquad_eval_at(sq, txx, x, y, lvs)
+        t_yy = _semquad_eval_at(sq, tyy, x, y, lvs)
+        t_xy = _semquad_eval_at(sq, txy, x, y, lvs)
+        if corot
+            wxy = 0.5 * (duxdz - duzdx)
+            t_xx, t_yy, t_xy = use_exact ?
+                maxwell_stress_corotate_exact(t_xx, t_yy, t_xy, wxy, dt) :
+                maxwell_stress_corotate(t_xx, t_yy, t_xy, wxy, dt)
+        end
+        if vep_rm_active
+            h = is_box ? y : height(cur_geom, x, y)
+            pq = _semquad_eval_at(sp, pv, x, y, lvs)
+            cv = chi_v === nothing ? 0.0 : _semquad_eval_at(sq, chi_v, x, y, lvs)
+            ty, dm = _vep_yield_at(pr, mm, sq, cf, nm, lvs, x, y, h, pq, cv)
+            return vep_dissipation(eh_xx, eh_yy, eh_xy, t_xx, t_yy, t_xy,
+                                   ev, Gq, dt, ty; eta_damper=dm).phi_irr
+        else
+            return vep_dissipation(eh_xx, eh_yy, eh_xy, t_xx, t_yy, t_xy,
+                                   ev, Gq, dt, Inf).phi_irr
+        end
+    end
+    return _vep_diss_fn
+end
+
+@noinline function _ss_make_vep_dissipation_fn(sq::SemQuad, ss::SemStokes,
+                                               pr::Params,
+                                               cur_geom::AbstractGeometry,
+                                               pv::Vector{Float64},
+                                               chi_v::Union{Nothing,Vector{Float64}},
+                                               txx::Vector{Float64},
+                                               tyy::Vector{Float64},
+                                               txy::Vector{Float64},
+                                               dt::Float64,
+                                               eta_v_fn::Function, G_val,
+                                               vep_rm_active::Bool,
+                                               mm::Union{Nothing,MaterialModel},
+                                               cf::Union{Nothing,Vector{Vector{Float64}}},
+                                               nm::Int, lvs::Set{NTuple{3,Int}})
+    return _make_vep_dissipation_fn(sq, ss.sp, pr, cur_geom, pv, chi_v,
+                                    txx, tyy, txy, dt, eta_v_fn, G_val,
+                                    vep_rm_active, mm, cf, nm, lvs)
 end

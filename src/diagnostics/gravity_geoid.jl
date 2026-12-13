@@ -134,7 +134,7 @@ function semquad_gravity_geoid(sq::SemQuad, qt::Quadtree,
         throw(ArgumentError("G_grav, g, D must be finite and > 0"))
 
     eff_basis = if basis === :auto
-        geom isa CartesianBox ? :cosine :
+        geom isa CartesianBox ? (_geom_periodic_x(geom) ? :fourier : :cosine) :
         ((geom isa PolarAnnulus || geom isa FreeSurfaceAnnulus) ? :cylindrical :
          throw(ArgumentError("semquad_gravity_geoid supports CartesianBox, PolarAnnulus, and FreeSurfaceAnnulus; got $(geometry_name(geom))")))
     else
@@ -254,7 +254,7 @@ function semquad_gravity_geoid(sq::SemQuad, qt::Quadtree,
     elseif geom isa PolarAnnulus || geom isa FreeSurfaceAnnulus
         eff_basis === :cylindrical ||
             throw(ArgumentError("$(geometry_name(geom)) requires basis=:cylindrical, got :$eff_basis"))
-        _geom_periodic(geom) ||
+        _geom_periodic_y(geom) ||
             throw(ArgumentError("$(geometry_name(geom)) cylindrical harmonic geoid requires a closed periodic ring (seam=:periodic, Phi=2*pi)"))
         R0 = geom.R0; R1 = geom.R1
         I_acc = zeros(ComplexF64, nm)

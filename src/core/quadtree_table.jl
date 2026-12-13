@@ -88,10 +88,16 @@ function _push_face_ids!(out::Vector{Int32}, tab::QuadFaceTable, qt::Quadtree,
     local jx::Int, jy::Int
     if d == 1                       # :xplus
         jx = ix + 1; jy = iy
-        jx < qt.nx0 * (1 << l) || return out
+        if jx >= qt.nx0 * (1 << l)
+            qt.seam === :periodic_x || return out
+            jx = 0                  # cross-seam: leftmost column
+        end
     elseif d == 2                   # :xminus
         jx = ix - 1; jy = iy
-        ix > 0 || return out
+        if ix == 0
+            qt.seam === :periodic_x || return out
+            jx = qt.nx0 * (1 << l) - 1     # cross-seam: rightmost column
+        end
     elseif d == 3                   # :yplus
         jx = ix; jy = iy + 1
         if jy >= qt.ny0 * (1 << l)

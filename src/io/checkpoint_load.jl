@@ -60,9 +60,9 @@ function load_semquad_state(path::AbstractString)
         # were all bounded, so an absent attribute is `:none`.
         seam = haskey(attrs, "seam") ?
                Symbol(_as_string_attr(attrs["seam"], "seam", path)) : :none
-        seam in (:none, :periodic) ||
+        seam in (:none, :periodic, :periodic_x) ||
             throw(ArgumentError("checkpoint $path stores seam = :$seam; only " *
-                                ":none and :periodic exist"))
+                                ":none, :periodic, and :periodic_x exist"))
         if has_nx0 && has_ny0
             nx0 = _as_int_attr(attrs["nx0"], "nx0", path)
             ny0 = _as_int_attr(attrs["ny0"], "ny0", path)
@@ -153,6 +153,18 @@ function load_semquad_state(path::AbstractString)
         txy === nothing || length(txy) == ntheta ||
             throw(ArgumentError("checkpoint txy Maxwell stress field has " *
                                 "$(length(txy)) entries, the state has $ntheta"))
+        txx_prev = _optional_real_vector(f, "txx_prev", path)
+        txx_prev === nothing || length(txx_prev) == ntheta ||
+            throw(ArgumentError("checkpoint txx_prev Maxwell stress field has " *
+                                "$(length(txx_prev)) entries, the state has $ntheta"))
+        tyy_prev = _optional_real_vector(f, "tyy_prev", path)
+        tyy_prev === nothing || length(tyy_prev) == ntheta ||
+            throw(ArgumentError("checkpoint tyy_prev Maxwell stress field has " *
+                                "$(length(tyy_prev)) entries, the state has $ntheta"))
+        txy_prev = _optional_real_vector(f, "txy_prev", path)
+        txy_prev === nothing || length(txy_prev) == ntheta ||
+            throw(ArgumentError("checkpoint txy_prev Maxwell stress field has " *
+                                "$(length(txy_prev)) entries, the state has $ntheta"))
         tracers = nothing
         if haskey(f, "tracer_x")
             tx = _require_real_vector(f, "tracer_x", path)
@@ -238,12 +250,16 @@ function load_semquad_state(path::AbstractString)
                                                   ale_stiff_wall=fs_ale_sw,
                                                   nr_h=fs_h_res)
             elseif fs_kind == "FreeSurfaceBox"
+                fs_seam = haskey(attrs, "fs_seam") ?
+                          Symbol(_as_string_attr(attrs["fs_seam"], "fs_seam", path)) :
+                          (qt.seam === :periodic_x ? :periodic_x : :none)
                 fs_bc = haskey(attrs, "fs_spline_bc") ?
                         Symbol(_as_string_attr(attrs["fs_spline_bc"], "fs_spline_bc", path)) :
-                        :clamped
+                        (fs_seam === :periodic_x ? :periodic : :clamped)
                 free_surface = FreeSurfaceBox(qt.Lx, collect(Float64, fs_xs),
                                               collect(Float64, fs_top);
-                                              bot_h=fs_bot_v, spline_bc=fs_bc,
+                                              bot_h=fs_bot_v, seam=fs_seam,
+                                              spline_bc=fs_bc,
                                               ale_smoothing=fs_ale_sm,
                                               ale_stiff_wall=fs_ale_sw,
                                               ny_h=fs_h_res)
@@ -342,6 +358,9 @@ function load_semquad_state(path::AbstractString)
          txx = txx,
          tyy = tyy,
          txy = txy,
+         txx_prev = txx_prev,
+         tyy_prev = tyy_prev,
+         txy_prev = txy_prev,
          tracers = tracers,
          free_surface = free_surface,
          dg_fields = dg_fields,

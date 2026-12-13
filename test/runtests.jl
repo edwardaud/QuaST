@@ -306,4 +306,9 @@ using QuaST
     # deterministic multi-threaded speedup, and discrete steady/transient
     # Stokes-energy adjoint solver (G315)
     include("t_g315_melting_core_threads_adjoint.jl")
+    # Stage X1: Horizontally periodic CartesianBox & FreeSurfaceBox (`seam=:periodic_x`),
+    # Eulerian Maxwell stress advection (`maxwell_advection`) & `weak_ev`,
+    # Rankine/Griffith tensile yield cutoff (`yield_tensile`), and exact VEP
+    # irreversible dissipation (`vep_dissipation`, `semquad_vep_energy_partition`) (G316)
+    include("t_g316_x1_periodic_vep_advect.jl")
 end

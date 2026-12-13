@@ -255,8 +255,22 @@ sparse signature as a free row — so `_mg_free_rows` would over-count the free
 dofs (G276 (c) pins the explicit list and the misfire it prevents)."""
 function _semquad_mg_level_Cu(q::Quadtree, s::SemStokes, bc::Symbol,
                               deviatoric::Bool, geom_assembly::Symbol;
-                              wall_bc::NTuple{4,Symbol}=(:same, :same, :same, :same))
+                              wall_bc::NTuple{4,Symbol}=(:same, :same, :same, :same),
+                              allow_x_gauge::Bool=true)
     z2 = (x, y) -> 0.0
+    if !allow_x_gauge
+        su = s.su
+        n = su.p + 1
+        nu = su.N
+        fd = make_fedata(su.p, s.q)
+        bmask = _semquad_boundary_face_mask(q, su)
+        resolved_wall_bc = ntuple(i -> wall_bc[i] === :same ? bc : wall_bc[i], 4)
+        w4 = (nothing, nothing, nothing, nothing)
+        _, _, _, Cu, free, _ = _semquad_velocity_boundary(
+            s, su.geom, su, q, bmask, resolved_wall_bc, w4, w4, z2, z2,
+            fd, n, nu, 2 * nu, false)
+        return SparseMatrixCSC{Float64,Int}(sparse(Cu)), copy(free)
+    end
     one1 = (x, y) -> 1.0
     if geom_assembly === :minimal
         # The hierarchy reads `Cu` only.  `assemble_only=:mg` is the reduced

@@ -40,15 +40,10 @@ function export_vtu(path::AbstractString, sq::SemQuad;
         fields=fields, vectors=vectors, cell_fields=cell_fields,
         p_field=p_field, sp=sp, include_leaf_level=include_leaf_level)
 
-    N = sq.N
+    pts, conn, pt_scalars, pt_vectors = _vtk_points_and_unwrap(
+        sq, resolved_mode, conn, pt_scalars, pt_vectors)
+    N = size(pts, 2)
     npc, ncells = size(conn)
-    pts = Matrix{Float64}(undef, 3, N)
-    @inbounds for i in 1:N
-        x, y = sq.coords[i]
-        pts[1, i] = x
-        pts[2, i] = y
-        pts[3, i] = 0.0
-    end
     offsets = Vector{Int32}(undef, ncells)
     types = fill(cell_type_code, ncells)
     @inbounds for c in 1:ncells
@@ -141,6 +136,8 @@ function export_vtu_dg(path::AbstractString, sq::SemQuad,
 
     # Build discontinuous node coordinates and connectivity
     pts = Matrix{Float64}(undef, 3, N_dg)
+    is_per_x = _geom_periodic_x(sq.geom)
+    Lx_dg = sq.Lx
     if resolved_mode === :biquadratic
         npc = 9
         ncells = nleaves
@@ -151,9 +148,11 @@ function export_vtu_dg(path::AbstractString, sq::SemQuad,
         @inbounds for (li, lf) in enumerate(sq.leaves)
             ids = sq.elem[lf]
             base = (li - 1) * nv
-            for k in 1:nv
+            on_r = is_per_x && (lf[2] == sq.nx0 * (1 << lf[1]) - 1)
+            for j in 1:n, i in 1:n
+                k = (j - 1) * n + i
                 x, y = sq.coords[ids[k]]
-                pts[1, base + k] = x
+                pts[1, base + k] = (on_r && i == n) ? Lx_dg : x
                 pts[2, base + k] = y
                 pts[3, base + k] = 0.0
             end
@@ -175,9 +174,11 @@ function export_vtu_dg(path::AbstractString, sq::SemQuad,
             ids = sq.elem[lf]
             base = (li - 1) * nv
             lvl = Int32(lf[1])
-            for k in 1:nv
+            on_r = is_per_x && (lf[2] == sq.nx0 * (1 << lf[1]) - 1)
+            for j in 1:n, i in 1:n
+                k = (j - 1) * n + i
                 x, y = sq.coords[ids[k]]
-                pts[1, base + k] = x
+                pts[1, base + k] = (on_r && i == n) ? Lx_dg : x
                 pts[2, base + k] = y
                 pts[3, base + k] = 0.0
             end

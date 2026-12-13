@@ -20,16 +20,27 @@
 # Deterministic 64-bit stamp hashing raw IEEE bit patterns of every shape parameter.
 function _fs_compute_stamp(Lx::Float64, xs::Vector{Float64},
                            top_h::Vector{Float64}, bot_h::Vector{Float64},
-                           spline_bc::Symbol)::UInt64
-    h = hash((UInt8(5), reinterpret(UInt64, Lx),
-              spline_bc === :clamped ? UInt8(1) : UInt8(2),
-              UInt64(length(xs))))
+                           spline_bc::Symbol, seam::Symbol=:none)::UInt64
+    bc_tag = spline_bc === :clamped ? UInt8(1) :
+             (spline_bc === :natural ? UInt8(2) : UInt8(3))
+    h = hash((UInt8(5), reinterpret(UInt64, Lx), bc_tag, UInt64(length(xs))))
+    if seam === :periodic_x
+        h = hash(UInt8(0x70), h)
+    end
     @inbounds for i in eachindex(xs)
         h = hash(reinterpret(UInt64, xs[i]), h)
         h = hash(reinterpret(UInt64, top_h[i]), h)
         h = hash(reinterpret(UInt64, bot_h[i]), h)
     end
     return UInt64(h)
+end
+
+@inline function _fs_normalize_seam(seam::Symbol)
+    seam === :none && return :none
+    seam === :wall && return :none
+    seam === :periodic_x && return :periodic_x
+    seam === :periodic && return :periodic_x
+    throw(ArgumentError("FreeSurfaceBox: seam must be :none (:wall) or :periodic_x (:periodic), got :$seam"))
 end
 
 # ---------------------------------------------------------------------------
@@ -70,6 +81,7 @@ struct FreeSurfaceBox <: AbstractGeometry
     bot_h::Vector{Float64}
     bot_m::Vector{Float64}
     spline_bc::Symbol
+    seam::Symbol
     uniform::Bool
     inv_dx::Float64
     harmonic::Union{Nothing,_HarmonicALEField}
@@ -78,20 +90,28 @@ struct FreeSurfaceBox <: AbstractGeometry
     function FreeSurfaceBox(Lx::Float64, xs_in::Vector{Float64},
                             top_in::Vector{Float64}, bot_in::Vector{Float64},
                             spline_bc::Symbol;
+                            seam::Symbol=:none,
                             ale_smoothing::Symbol=:linear,
                             ale_stiff_wall::Float64=0.0,
                             ny_h::Int=17)
         isfinite(Lx) && Lx > 0.0 ||
             throw(ArgumentError("FreeSurfaceBox: Lx must be positive and finite (got $Lx)"))
+        seam_norm = _fs_normalize_seam(seam)
         n = length(xs_in)
-        n >= 2 ||
-            throw(ArgumentError("FreeSurfaceBox: at least 2 surface knots are required (got $n)"))
+        min_n = seam_norm === :periodic_x ? 4 : 2
+        n >= min_n ||
+            throw(ArgumentError("FreeSurfaceBox: at least $min_n surface knots are required (got $n)"))
         length(top_in) == n ||
             throw(ArgumentError("FreeSurfaceBox: top_h length ($(length(top_in))) != xs length ($n)"))
         length(bot_in) == n ||
             throw(ArgumentError("FreeSurfaceBox: bot_h length ($(length(bot_in))) != xs length ($n)"))
-        spline_bc in (:clamped, :natural) ||
-            throw(ArgumentError("FreeSurfaceBox: spline_bc must be :clamped or :natural (got :$spline_bc)"))
+        if seam_norm === :periodic_x
+            spline_bc === :periodic ||
+                throw(ArgumentError("FreeSurfaceBox: periodic_x seam requires spline_bc = :periodic (got :$spline_bc)"))
+        else
+            spline_bc in (:clamped, :natural) ||
+                throw(ArgumentError("FreeSurfaceBox: spline_bc must be :clamped or :natural (got :$spline_bc)"))
+        end
         ale_smoothing in (:linear, :laplace, :weighted_laplace) ||
             throw(ArgumentError("FreeSurfaceBox: ale_smoothing must be :linear, :laplace, or :weighted_laplace (got :$ale_smoothing)"))
         isfinite(ale_stiff_wall) && ale_stiff_wall >= 0.0 ||
@@ -111,8 +131,16 @@ struct FreeSurfaceBox <: AbstractGeometry
             xs[i + 1] > xs[i] ||
                 throw(ArgumentError("FreeSurfaceBox: xs must be strictly increasing at index $i"))
         end
-        top_m = _fs_spline_build(xs, top_h; bc=spline_bc)
-        bot_m = _fs_spline_build(xs, bot_h; bc=spline_bc)
+        if seam_norm === :periodic_x
+            abs(top_h[n] - top_h[1]) <= 1.0e-10 * max(1.0, abs(top_h[1])) ||
+                throw(ArgumentError("FreeSurfaceBox: periodic top_h[end] ($(top_h[n])) must equal top_h[1] ($(top_h[1]))"))
+            abs(bot_h[n] - bot_h[1]) <= 1.0e-10 * max(1.0, abs(bot_h[1])) ||
+                throw(ArgumentError("FreeSurfaceBox: periodic bot_h[end] ($(bot_h[n])) must equal bot_h[1] ($(bot_h[1]))"))
+            top_h[n] = top_h[1]
+            bot_h[n] = bot_h[1]
+        end
+        top_m = _fs_spline_build_any(xs, top_h; bc=spline_bc)
+        bot_m = _fs_spline_build_any(xs, bot_h; bc=spline_bc)
         dx0 = xs[2] - xs[1]
         unif = true
         tol_u = 1.0e-12 * max(dx0, Lx / (n - 1))
@@ -142,7 +170,8 @@ struct FreeSurfaceBox <: AbstractGeometry
         else
             hfield = _solve_harmonic_box_field(Lx, xs, top_h, bot_h, spline_bc;
                                                ny_h=ny_h, mode=ale_smoothing,
-                                               stiff_wall=ale_stiff_wall)
+                                               stiff_wall=ale_stiff_wall,
+                                               seam=seam_norm)
             # Verify strictly positive dy/dT = 1 + D_T > 1e-6 everywhere on grid
             for T_c in range(0.0, 1.0; length=max(2 * ny_h - 1, 9)),
                 S_c in range(0.0, 1.0; length=max(2 * n - 1, 9))
@@ -154,24 +183,27 @@ struct FreeSurfaceBox <: AbstractGeometry
             end
             hfield
         end
-        st = _fs_compute_stamp(Lx, xs, top_h, bot_h, spline_bc)
+        st = _fs_compute_stamp(Lx, xs, top_h, bot_h, spline_bc, seam_norm)
         if hf !== nothing
             st = UInt64(hash(hf.stamp, st))
         end
-        return new(Lx, xs, top_h, top_m, bot_h, bot_m, spline_bc, unif, inv_dx, hf, st)
+        return new(Lx, xs, top_h, top_m, bot_h, bot_m, spline_bc, seam_norm,
+                   unif, inv_dx, hf, st)
     end
 end
 
 function FreeSurfaceBox(Lx::Real, xs::AbstractVector{<:Real},
                         top_h::AbstractVector{<:Real};
                         bot_h::AbstractVector{<:Real}=zeros(Float64, length(xs)),
-                        spline_bc::Symbol=:clamped,
+                        seam::Symbol=:none,
+                        spline_bc::Symbol=(seam in (:periodic, :periodic_x) ? :periodic : :clamped),
                         ale_smoothing::Symbol=:linear,
                         ale_stiff_wall::Real=0.0,
                         ny_h::Integer=17)
     return FreeSurfaceBox(Float64(Lx), Float64.(collect(xs)),
                           Float64.(collect(top_h)), Float64.(collect(bot_h)),
                           spline_bc;
+                          seam=seam,
                           ale_smoothing=ale_smoothing,
                           ale_stiff_wall=Float64(ale_stiff_wall),
                           ny_h=Int(ny_h))
@@ -179,7 +211,8 @@ end
 
 function FreeSurfaceBox(Lx::Real, top_h::AbstractVector{<:Real};
                         bot_h::AbstractVector{<:Real}=zeros(Float64, length(top_h)),
-                        spline_bc::Symbol=:clamped,
+                        seam::Symbol=:none,
+                        spline_bc::Symbol=(seam in (:periodic, :periodic_x) ? :periodic : :clamped),
                         ale_smoothing::Symbol=:linear,
                         ale_stiff_wall::Real=0.0,
                         ny_h::Integer=17)
@@ -189,6 +222,7 @@ function FreeSurfaceBox(Lx::Real, top_h::AbstractVector{<:Real};
     xs = collect(range(0.0, Lxf; length=n))
     return FreeSurfaceBox(Lxf, xs, Float64.(collect(top_h)),
                           Float64.(collect(bot_h)), spline_bc;
+                          seam=seam,
                           ale_smoothing=ale_smoothing,
                           ale_stiff_wall=Float64(ale_stiff_wall),
                           ny_h=Int(ny_h))
@@ -197,7 +231,8 @@ end
 function FreeSurfaceBox(; Lx::Real=1.0, nx::Integer=33,
                         top_fun::Union{Nothing,Function}=nothing,
                         bot_fun::Union{Nothing,Function}=nothing,
-                        spline_bc::Symbol=:clamped,
+                        seam::Symbol=:none,
+                        spline_bc::Symbol=(seam in (:periodic, :periodic_x) ? :periodic : :clamped),
                         ale_smoothing::Symbol=:linear,
                         ale_stiff_wall::Real=0.0,
                         ny_h::Integer=17)
@@ -209,6 +244,7 @@ function FreeSurfaceBox(; Lx::Real=1.0, nx::Integer=33,
     bot_h = bot_fun === nothing ? zeros(Float64, Int(nx)) :
             Float64[Float64(bot_fun(x)) for x in xs]
     return FreeSurfaceBox(Lxf, xs, top_h, bot_h, spline_bc;
+                          seam=seam,
                           ale_smoothing=ale_smoothing,
                           ale_stiff_wall=Float64(ale_stiff_wall),
                           ny_h=Int(ny_h))
@@ -218,19 +254,20 @@ function FreeSurfaceBox(qt::Quadtree;
                         nx::Integer=max(33, 4 * qt.nx0 * (1 << qt.maxlevel) + 1),
                         top_fun::Union{Nothing,Function}=nothing,
                         bot_fun::Union{Nothing,Function}=nothing,
-                        spline_bc::Symbol=:clamped,
+                        seam::Symbol=(qt.seam === :periodic_x ? :periodic_x : :none),
+                        spline_bc::Symbol=(seam in (:periodic, :periodic_x) ? :periodic : :clamped),
                         ale_smoothing::Symbol=:linear,
                         ale_stiff_wall::Real=0.0,
                         ny_h::Integer=17)
     return FreeSurfaceBox(; Lx=qt.Lx, nx=nx, top_fun=top_fun,
-                          bot_fun=bot_fun, spline_bc=spline_bc,
+                          bot_fun=bot_fun, seam=seam, spline_bc=spline_bc,
                           ale_smoothing=ale_smoothing,
                           ale_stiff_wall=ale_stiff_wall, ny_h=ny_h)
 end
 
 Base.:(==)(a::FreeSurfaceBox, b::FreeSurfaceBox) =
     a.stamp == b.stamp && a.Lx == b.Lx && a.spline_bc === b.spline_bc &&
-    a.xs == b.xs && a.top_h == b.top_h && a.bot_h == b.bot_h &&
+    a.seam === b.seam && a.xs == b.xs && a.top_h == b.top_h && a.bot_h == b.bot_h &&
     ((a.harmonic === nothing && b.harmonic === nothing) ||
      (a.harmonic !== nothing && b.harmonic !== nothing &&
       a.harmonic.stamp == b.harmonic.stamp))
@@ -241,6 +278,9 @@ Base.hash(g::FreeSurfaceBox, h::UInt) = hash(g.stamp, h)
 # 3. Free-surface elevation accessors
 # ---------------------------------------------------------------------------
 
+@inline _fs_wrap_x(g::FreeSurfaceBox, x::Float64) =
+    g.seam === :periodic_x ? mod(x, g.Lx) : x
+
 """
     fs_top_elevation(g::FreeSurfaceBox, x::Real) -> Float64
 
@@ -248,7 +288,8 @@ Evaluate the top free-surface elevation perturbation `h(x)` (relative to
 `y = 1`) at horizontal coordinate `x in [0, g.Lx]`.
 """
 @inline function fs_top_elevation(g::FreeSurfaceBox, x::Float64)
-    return _fs_spline_eval(g.xs, g.top_h, g.top_m, g.uniform, g.inv_dx, x)[1]
+    xw = _fs_wrap_x(g, x)
+    return _fs_spline_eval(g.xs, g.top_h, g.top_m, g.uniform, g.inv_dx, xw)[1]
 end
 @inline fs_top_elevation(g::FreeSurfaceBox, x::Real) =
     fs_top_elevation(g, Float64(x))
@@ -260,7 +301,8 @@ Evaluate the bottom free-surface elevation perturbation `b(x)` (relative to
 `y = 0`) at horizontal coordinate `x in [0, g.Lx]`.
 """
 @inline function fs_bot_elevation(g::FreeSurfaceBox, x::Float64)
-    return _fs_spline_eval(g.xs, g.bot_h, g.bot_m, g.uniform, g.inv_dx, x)[1]
+    xw = _fs_wrap_x(g, x)
+    return _fs_spline_eval(g.xs, g.bot_h, g.bot_m, g.uniform, g.inv_dx, xw)[1]
 end
 @inline fs_bot_elevation(g::FreeSurfaceBox, x::Real) =
     fs_bot_elevation(g, Float64(x))
@@ -292,9 +334,11 @@ geometry_name(::FreeSurfaceBox) = :FreeSurfaceBox
 # `(xs, top_h, bot_h)` so every metric, KOp, MG, and saddle cache tracks the
 # instantaneous free-surface shape with zero staleness.
 function geometry_identity(g::FreeSurfaceBox)
-    return string("FreeSurfaceBox(Lx=", _geom_number(g.Lx),
+    base = string("FreeSurfaceBox(Lx=", _geom_number(g.Lx),
                   ",nx=", length(g.xs),
-                  ",spline_bc=", String(g.spline_bc), ")")
+                  ",spline_bc=", String(g.spline_bc))
+    return g.seam === :periodic_x ? string(base, ",seam=:periodic_x)") :
+           string(base, ")")
 end
 
 @inline geometry_stamp(g::FreeSurfaceBox) = g.stamp
@@ -306,15 +350,17 @@ function logical_map(g::FreeSurfaceBox, S::Float64, T::Float64)
         d = _harmonic_eval(hf, S, T)[1]
         return (x, T + d)
     end
-    h = _fs_spline_eval(g.xs, g.top_h, g.top_m, g.uniform, g.inv_dx, x)[1]
-    b = _fs_spline_eval(g.xs, g.bot_h, g.bot_m, g.uniform, g.inv_dx, x)[1]
+    xw = _fs_wrap_x(g, x)
+    h = _fs_spline_eval(g.xs, g.top_h, g.top_m, g.uniform, g.inv_dx, xw)[1]
+    b = _fs_spline_eval(g.xs, g.bot_h, g.bot_m, g.uniform, g.inv_dx, xw)[1]
     return (x, b + T * (1.0 + h - b))
 end
 
 function element_inverse(g::FreeSurfaceBox, lay, x::Float64, y::Float64)
-    S = x / g.Lx
-    h = _fs_spline_eval(g.xs, g.top_h, g.top_m, g.uniform, g.inv_dx, x)[1]
-    b = _fs_spline_eval(g.xs, g.bot_h, g.bot_m, g.uniform, g.inv_dx, x)[1]
+    xw = _fs_wrap_x(g, x)
+    S = xw / g.Lx
+    h = _fs_spline_eval(g.xs, g.top_h, g.top_m, g.uniform, g.inv_dx, xw)[1]
+    b = _fs_spline_eval(g.xs, g.bot_h, g.bot_m, g.uniform, g.inv_dx, xw)[1]
     H = 1.0 + h - b
     T0 = (y - b) / H
     hf = g.harmonic
@@ -339,9 +385,9 @@ function element_jacobian(g::FreeSurfaceBox, lay, lf::NTuple{3,Int},
         d = (1.0 + dT) * dT_deta
         return ((a, 0.0, c, d), a * d)
     end
-    x = g.Lx * S
-    h, hp, _ = _fs_spline_eval(g.xs, g.top_h, g.top_m, g.uniform, g.inv_dx, x)
-    b, bp, _ = _fs_spline_eval(g.xs, g.bot_h, g.bot_m, g.uniform, g.inv_dx, x)
+    xw = _fs_wrap_x(g, g.Lx * S)
+    h, hp, _ = _fs_spline_eval(g.xs, g.top_h, g.top_m, g.uniform, g.inv_dx, xw)
+    b, bp, _ = _fs_spline_eval(g.xs, g.bot_h, g.bot_m, g.uniform, g.inv_dx, xw)
     H = 1.0 + h - b
     Hp = hp - bp
     a = dx_dxi
@@ -366,9 +412,9 @@ function element_hessian(g::FreeSurfaceBox, lay, lf::NTuple{3,Int},
         y22 = dTT * dT_deta * dT_deta
         return (0.0, 0.0, 0.0, y11, y12, y22)
     end
-    x = g.Lx * S
-    _, hp, hpp = _fs_spline_eval(g.xs, g.top_h, g.top_m, g.uniform, g.inv_dx, x)
-    _, bp, bpp = _fs_spline_eval(g.xs, g.bot_h, g.bot_m, g.uniform, g.inv_dx, x)
+    xw = _fs_wrap_x(g, g.Lx * S)
+    _, hp, hpp = _fs_spline_eval(g.xs, g.top_h, g.top_m, g.uniform, g.inv_dx, xw)
+    _, bp, bpp = _fs_spline_eval(g.xs, g.bot_h, g.bot_m, g.uniform, g.inv_dx, xw)
     Hp = hp - bp
     Hpp = hpp - bpp
     y11 = (bpp + T * Hpp) * dx_dxi * dx_dxi
@@ -377,12 +423,13 @@ function element_hessian(g::FreeSurfaceBox, lay, lf::NTuple{3,Int},
 end
 
 function height(g::FreeSurfaceBox, x::Float64, y::Float64)
-    h = _fs_spline_eval(g.xs, g.top_h, g.top_m, g.uniform, g.inv_dx, x)[1]
-    b = _fs_spline_eval(g.xs, g.bot_h, g.bot_m, g.uniform, g.inv_dx, x)[1]
+    xw = _fs_wrap_x(g, x)
+    h = _fs_spline_eval(g.xs, g.top_h, g.top_m, g.uniform, g.inv_dx, xw)[1]
+    b = _fs_spline_eval(g.xs, g.bot_h, g.bot_m, g.uniform, g.inv_dx, xw)[1]
     T0 = (y - b) / (1.0 + h - b)
     hf = g.harmonic
     if hf !== nothing
-        return _harmonic_invert_box_T(hf, x / g.Lx, y, T0)
+        return _harmonic_invert_box_T(hf, xw / g.Lx, y, T0)
     end
     return T0
 end
@@ -391,16 +438,17 @@ end
     1.0 - height(g, x, y)
 
 function grad_height(g::FreeSurfaceBox, x::Float64, y::Float64)
+    xw = _fs_wrap_x(g, x)
     hf = g.harmonic
     if hf !== nothing
-        S = x / g.Lx
-        T = height(g, x, y)
+        S = xw / g.Lx
+        T = height(g, xw, y)
         _, dS, dT, _, _, _ = _harmonic_eval(hf, S, T)
         inv_fy = 1.0 / (1.0 + dT)
         return (-dS * inv_fy / g.Lx, inv_fy)
     end
-    h, hp, _ = _fs_spline_eval(g.xs, g.top_h, g.top_m, g.uniform, g.inv_dx, x)
-    b, bp, _ = _fs_spline_eval(g.xs, g.bot_h, g.bot_m, g.uniform, g.inv_dx, x)
+    h, hp, _ = _fs_spline_eval(g.xs, g.top_h, g.top_m, g.uniform, g.inv_dx, xw)
+    b, bp, _ = _fs_spline_eval(g.xs, g.bot_h, g.bot_m, g.uniform, g.inv_dx, xw)
     H = 1.0 + h - b
     Hp = hp - bp
     T = (y - b) / H
@@ -408,10 +456,11 @@ function grad_height(g::FreeSurfaceBox, x::Float64, y::Float64)
 end
 
 function height_laplacian(g::FreeSurfaceBox, x::Float64, y::Float64)
+    xw = _fs_wrap_x(g, x)
     hf = g.harmonic
     if hf !== nothing
-        S = x / g.Lx
-        T = height(g, x, y)
+        S = xw / g.Lx
+        T = height(g, xw, y)
         _, dS, dT, dSS, dST, dTT = _harmonic_eval(hf, S, T)
         inv_Lx = 1.0 / g.Lx
         inv_fy = 1.0 / (1.0 + dT)
@@ -421,8 +470,8 @@ function height_laplacian(g::FreeSurfaceBox, x::Float64, y::Float64)
         Tyy = -(dTT * Ty * Ty) * inv_fy
         return Txx + Tyy
     end
-    h, hp, hpp = _fs_spline_eval(g.xs, g.top_h, g.top_m, g.uniform, g.inv_dx, x)
-    b, bp, bpp = _fs_spline_eval(g.xs, g.bot_h, g.bot_m, g.uniform, g.inv_dx, x)
+    h, hp, hpp = _fs_spline_eval(g.xs, g.top_h, g.top_m, g.uniform, g.inv_dx, xw)
+    b, bp, bpp = _fs_spline_eval(g.xs, g.bot_h, g.bot_m, g.uniform, g.inv_dx, xw)
     H = 1.0 + h - b
     Hp = hp - bp
     Hpp = hpp - bpp
@@ -435,11 +484,18 @@ end
 @inline gravity(::FreeSurfaceBox, x::Float64, y::Float64) = (0.0, -1.0)
 @inline gravity_magnitude(::FreeSurfaceBox, x::Float64, y::Float64) = 1.0
 
-function boundaries(::FreeSurfaceBox)
+function boundaries(g::FreeSurfaceBox)
+    if g.seam === :periodic_x
+        return (LogicalBoundary(:xminus, :periodic, :seam_lo),
+                LogicalBoundary(:xplus, :periodic, :seam_hi),
+                LogicalBoundary(:yminus, :wall, :bottom),
+                LogicalBoundary(:yplus, :wall, :top))
+    end
     return (LogicalBoundary(:xminus, :wall, :left),
             LogicalBoundary(:xplus, :wall, :right),
             LogicalBoundary(:yminus, :wall, :bottom),
             LogicalBoundary(:yplus, :wall, :top))
 end
 
+@inline _geom_periodic_x(g::FreeSurfaceBox) = g.seam === :periodic_x
 @inline nu_wall_sides(::FreeSurfaceBox) = (:yminus, :yplus)

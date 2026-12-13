@@ -77,6 +77,7 @@ function _amr_step!(ss::SemStokes, qt::Quadtree, theta::Vector{Float64},
                     diag::RunDiagnostics, sq::SemQuad,
                     chi, chi_prev, chi_iter, txx, tyy, txy,
                     weak::Bool, stress::Bool, linear::Symbol,
+                    txx_prev=nothing, tyy_prev=nothing, txy_prev=nothing,
                     grain_size=nothing, grain_size_prev=nothing,
                     grain_min::Float64=1.0e-3, grain_max::Float64=1.0e2,
                     tprof::Union{Nothing,Vector{Float64}},
@@ -136,6 +137,14 @@ function _amr_step!(ss::SemStokes, qt::Quadtree, theta::Vector{Float64},
                                zero_walls=false, qt_new=qt)
         txy = transfer_semquad(old_sq, txy, sq; mode=transfer_mode,
                                zero_walls=false, qt_new=qt)
+        if txx_prev !== nothing
+            txx_prev = transfer_semquad(old_sq, txx_prev, sq; mode=transfer_mode,
+                                        zero_walls=false, qt_new=qt)
+            tyy_prev = transfer_semquad(old_sq, tyy_prev, sq; mode=transfer_mode,
+                                        zero_walls=false, qt_new=qt)
+            txy_prev = transfer_semquad(old_sq, txy_prev, sq; mode=transfer_mode,
+                                        zero_walls=false, qt_new=qt)
+        end
     end
     # Stage W2: positivity-preserving log-space grain-size transfer across AMR.
     if grain_size !== nothing
@@ -182,6 +191,7 @@ function _amr_step!(ss::SemStokes, qt::Quadtree, theta::Vector{Float64},
     return (ss=ss, theta=theta, theta_prev=theta_prev, sq=sq,
             chi=chi, chi_prev=chi_prev, chi_iter=chi_iter,
             txx=txx, tyy=tyy, txy=txy,
+            txx_prev=txx_prev, tyy_prev=tyy_prev, txy_prev=txy_prev,
             grain_size=grain_size, grain_size_prev=grain_size_prev,
             ux=ux, uz=uz, pv=pv,
             edot_field=edot_field, ev_field=ev_field,

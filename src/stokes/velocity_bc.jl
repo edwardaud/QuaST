@@ -343,25 +343,53 @@ non-zero) and only scales a round-off-level threshold, never an operator.
 # method boundary keeps the box path's compiled body identical in shape to the
 # cut-2 code.  Both methods return the same concrete tuple
 # `(fixed, cons2, u0, Cu, wd)`; `wd` is `_SEMQUAD_NO_WALLS` for the box.
+@inline function _has_open_wall(geom::AbstractGeometry,
+                                resolved_wall_bc::NTuple{4,Symbol})::Bool
+    bs = boundaries(geom)
+    return (bs[1].kind === :wall && resolved_wall_bc[1] === :open) ||
+           (bs[2].kind === :wall && resolved_wall_bc[2] === :open) ||
+           (bs[3].kind === :wall && resolved_wall_bc[3] === :open) ||
+           (bs[4].kind === :wall && resolved_wall_bc[4] === :open)
+end
+
 function _semquad_velocity_boundary(ss::SemStokes, geom::CartesianBox,
                                     su::SemQuad, qt::Quadtree,
                                     bmask::Vector{UInt8}, resolved_wall_bc,
                                     wall_u, wall_un, uDx::Function,
                                     uDz::Function, fd::FEData, n::Int,
-                                    nu::Int, Nu2::Int)
+                                    nu::Int, Nu2::Int,
+                                    allow_x_gauge::Bool=true)
     fixed = Dict{Int,Float64}()
     _semquad_fill_fixed!(fixed, geom, su, bmask, resolved_wall_bc, wall_u,
                          wall_un, uDx, uDz)
-    # BC stage 3: is there an `:open` wall?  It decides the pressure gauge (pin
-    # only when *no* wall is open) and the well-posedness / net-flux checks.
-    if any(w -> w === :open, resolved_wall_bc)
+    wd_out = _SEMQUAD_NO_WALLS
+    if geom.seam === :periodic_x &&
+       resolved_wall_bc[3] !== :rigid && resolved_wall_bc[4] !== :rigid &&
+       allow_x_gauge
+        gd = _semquad_x_translation_pin(su)
+        fixed[gd] = 0.0
+        current_context().last_rotation_gauge[] = :x_translation
+        wd_out = SemQuadWallData(
+            Dict{Int,Float64}(),
+            Dict{Int,Tuple{Vector{Int},Vector{Float64}}}(),
+            Dict{Int,Float64}(),
+            (Dict{Int,Float64}(), Dict{Int,Float64}(),
+             Dict{Int,Float64}(), Dict{Int,Float64}()),
+            0.0, NTuple{3,Float64}[], :x_translation, gd)
+    end
+    # BC stage 3: is there an `:open` physical wall?  It decides the pressure
+    # gauge (pin only when *no* physical wall is open) and the well-posedness /
+    # net-flux checks.
+    if _has_open_wall(geom, resolved_wall_bc)
         # with an `:open` wall the Dirichlet set can shrink enough to leave a
         # rigid-body mode admissible; the numeric 3x3 Gram test runs on exactly
         # the dofs the solve will impose; the
         # all-`:open` pure-traction case was refused before the assembly).  With
         # every wall closed the historical normal Dirichlet data remove the
         # three modes, so the default path does not run this check.
-        _semquad_check_rigid_modes(ss, fixed, resolved_wall_bc)
+        if !(geom.seam === :periodic_x && !allow_x_gauge)
+            _semquad_check_rigid_modes(ss, fixed, resolved_wall_bc)
+        end
     else
     # Net-flux compatibility of the prescribed normal data (eq. 8).  When the
     # normal component is Dirichlet on
@@ -411,7 +439,7 @@ function _semquad_velocity_boundary(ss::SemStokes, geom::CartesianBox,
         cons2[nu + c] = (nu .+ ms, ws)
     end
     u0, Cu, free = _affine_constraint(Nu2, cons2, fixed)
-    return fixed, cons2, u0, Cu, free, _SEMQUAD_NO_WALLS
+    return fixed, cons2, u0, Cu, free, wd_out
 end
 
 function _semquad_velocity_boundary(ss::SemStokes, geom::AbstractGeometry,
@@ -419,7 +447,8 @@ function _semquad_velocity_boundary(ss::SemStokes, geom::AbstractGeometry,
                                     bmask::Vector{UInt8}, resolved_wall_bc,
                                     wall_u, wall_un, uDx::Function,
                                     uDz::Function, fd::FEData, n::Int,
-                                    nu::Int, Nu2::Int)
+                                    nu::Int, Nu2::Int,
+                                    allow_x_gauge::Bool=true)
     fixed = Dict{Int,Float64}()
     cons_hang = Dict{Int,Tuple{Vector{Int},Vector{Float64}}}()
     for (c, (ms, ws)) in semquad_constraints(su, qt)
@@ -427,14 +456,15 @@ function _semquad_velocity_boundary(ss::SemStokes, geom::AbstractGeometry,
         cons_hang[nu + c] = (nu .+ ms, ws)
     end
     wd = _semquad_mapped_wall_data(geom, su, bmask, resolved_wall_bc, wall_u,
-                                   wall_un, uDx, uDz, cons_hang)
+                                   wall_un, uDx, uDz, cons_hang;
+                                   allow_x_gauge=allow_x_gauge)
     for (k, v) in wd.fixed
         fixed[k] = v
     end
-    if wd.gauge === :rotation
-        current_context().last_rotation_gauge[] = :rotation
+    if wd.gauge === :rotation || wd.gauge === :x_translation
+        current_context().last_rotation_gauge[] = wd.gauge
     end
-    if any(w -> w === :open, resolved_wall_bc)
+    if _has_open_wall(geom, resolved_wall_bc)
         # The rigid-mode analysis ran inside the wall-row pass, which knows the
         # free-slip rows; the Cartesian-dof Gram test would false-refuse them.
     else

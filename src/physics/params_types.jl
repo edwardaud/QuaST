@@ -340,5 +340,10 @@ struct Params
     grain_min::Float64
     grain_max::Float64
     grain_d0::Float64
+    # Stage X1: Rankine/Griffith tensile yield cutoff `sigma_T >= 0` (`Inf` = off,
+    # historical Drucker-Prager path bit for bit).  When finite, enforces
+    # `sigma_1 = -p + tau_II <= f(chi) * sigma_T`, i.e.
+    # `tau_y = min(max(tau_dp, 0), max(p + f(chi)*sigma_T, 0), yield_taumax)`.
+    yield_tensile::Float64
 end
 

@@ -70,7 +70,8 @@ function semquad_exact_residual(sq::SemQuad, qt::Quadtree, pr::Params,
                                 advection::Symbol=:skew,
                                 phases::Vector{PhaseTransition}=PhaseTransition[],
                                 latent_theta::Union{Nothing,Vector{Float64}}=nothing,
-                                eta_fun::Union{Nothing,Function}=nothing)
+                                eta_fun::Union{Nothing,Function}=nothing,
+                                dissipation_fun::Union{Nothing,Function}=nothing)
     rho_ref = (pr.rho_ref_weight && pr.refstate !== nothing) ?
               (y -> semquad_rho(pr.refstate, y) * pr.refstate.cp) : nothing
     M, K, C, F = assemble_semquad_energy(sq, qt, pr, ux, uz;
@@ -82,7 +83,9 @@ function semquad_exact_residual(sq::SemQuad, qt::Quadtree, pr::Params,
                                          rho_cp=pr.rho_cp,
                                          heating_adiabatic=pr.heating_adiabatic,
                                          heating_dissipation=pr.heating_dissipation,
-                                         eta_fun=eta_fun, rho_ref=rho_ref,
+                                         eta_fun=eta_fun,
+                                         dissipation_fun=dissipation_fun,
+                                         rho_ref=rho_ref,
                                          ev=0.0, ev_field=ev_field)
     # The BDF2 mass coefficients of the step that produced `theta` (the first
     # step is backward Euler, cc == 0).
@@ -97,7 +100,7 @@ function semquad_exact_residual(sq::SemQuad, qt::Quadtree, pr::Params,
     dHdt = sum(M * (ca .* theta .- cb .* theta_n .+ cc .* theta_nm1))
     sumC = sum(C * theta)
     bud = semquad_heat_budget(sq, qt, pr, theta; phases=phases, ux=ux, uz=uz,
-                              eta_fun=eta_fun)
+                              eta_fun=eta_fun, dissipation_fun=dissipation_fun)
     Ibase = semquad_base_advection_integral(sq, qt, pr, ux, uz)
     latent_src = bud.latent_src === nothing ? 0.0 : bud.latent_src
     rhs = dHdt + sumC + Ibase + latent_src

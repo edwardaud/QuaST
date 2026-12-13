@@ -70,13 +70,19 @@ height is 1 (`core/quadtree.jl`).
 """
 struct CartesianBox <: AbstractGeometry
     Lx::Float64
-    function CartesianBox(Lx::Float64)
+    seam::Symbol
+    function CartesianBox(Lx::Float64, seam::Symbol=:none)
         isfinite(Lx) && Lx > 0.0 ||
             throw(ArgumentError("CartesianBox: Lx must be positive and finite (got $Lx)"))
-        return new(Lx)
+        s = seam === :periodic ? :periodic_x : (seam === :wall ? :none : seam)
+        s in (:none, :periodic_x) ||
+            throw(ArgumentError("CartesianBox: seam must be :none or :periodic_x (got :$seam)"))
+        return new(Lx, s)
     end
 end
-CartesianBox(qt::Quadtree) = CartesianBox(qt.Lx)
+CartesianBox(Lx::Real; seam::Symbol=:none) = CartesianBox(Float64(Lx), seam)
+CartesianBox(qt::Quadtree) =
+    CartesianBox(qt.Lx, qt.seam === :periodic_x ? :periodic_x : :none)
 
 """
     AffineBox(A, b, Lx)
@@ -171,7 +177,8 @@ records (key `"geometry"`) and what the restart guard compares; it is also the
 natural hash key for any geometry-dependent cache added by later cuts.
 """
 function geometry_identity(g::CartesianBox)
-    return string("CartesianBox(Lx=", _geom_number(g.Lx), ")")
+    g.seam === :none && return string("CartesianBox(Lx=", _geom_number(g.Lx), ")")
+    return string("CartesianBox(Lx=", _geom_number(g.Lx), ",seam=:", g.seam, ")")
 end
 function geometry_identity(g::AffineBox)
     A = g.A

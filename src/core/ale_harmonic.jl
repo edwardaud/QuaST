@@ -195,30 +195,35 @@ end
 # ---------------------------------------------------------------------------
 
 # Solve `(1/Lx^2) d_S(w(T) d_S D) + d_T(w(T) d_T D) = 0` on `(S, T) in [0, 1]^2`
-# with `D(S, 0) = bot_h`, `D(S, 1) = top_h`, and homogeneous Neumann `d_S D = 0`
-# on `S = 0, 1`.  Returns `_HarmonicALEField` with exact boundary reproduction.
+# with `D(S, 0) = bot_h`, `D(S, 1) = top_h`, and either homogeneous Neumann
+# `d_S D = 0` on `S = 0, 1` (`seam = :none`) or horizontal periodicity in `S`
+# (`seam = :periodic_x`).  Returns `_HarmonicALEField` with exact boundary
+# reproduction.
 function _solve_harmonic_box_field(Lx::Float64, xs::Vector{Float64},
                                    top_h::Vector{Float64},
                                    bot_h::Vector{Float64},
                                    spline_bc::Symbol;
                                    ny_h::Int=17, mode::Symbol=:laplace,
-                                   stiff_wall::Float64=0.0)
+                                   stiff_wall::Float64=0.0,
+                                   seam::Symbol=:none)
     mode in (:laplace, :weighted_laplace) ||
         throw(ArgumentError("ale_smoothing must be :linear, :laplace, or :weighted_laplace (got :$mode)"))
     ny_h >= 5 || throw(ArgumentError("harmonic ALE ny_h must be >= 5 (got $ny_h)"))
     ns = length(xs)
     nt = ny_h
+    is_per = seam === :periodic_x
+    ns_unk = is_per ? (ns - 1) : ns
     s_knots = xs ./ Lx
     t_knots = collect(range(0.0, 1.0; length=nt))
     inv_Lx2 = 1.0 / (Lx * Lx)
-    Ntot = ns * nt
+    Ntot = ns_unk * nt
     I_i = Int[]; J_i = Int[]; V_i = Float64[]
     sizehint!(I_i, 5 * Ntot); sizehint!(J_i, 5 * Ntot); sizehint!(V_i, 5 * Ntot)
     rhs = zeros(Float64, Ntot)
-    idx(i, j) = (j - 1) * ns + i
+    idx(i, j) = (j - 1) * ns_unk + i
     @inbounds for j in 1:nt
         Tj = t_knots[j]
-        for i in 1:ns
+        for i in 1:ns_unk
             row = idx(i, j)
             if j == 1
                 push!(I_i, row); push!(J_i, row); push!(V_i, 1.0)
@@ -241,30 +246,44 @@ function _solve_harmonic_box_field(Lx::Float64, xs::Vector{Float64},
                 # as `sqrt(w(T)) / k`, pushing compression into the soft interior
                 # and preventing boundary-layer folding under steep relief.
                 ws_c = inv_Lx2
-                ds_m = i > 1 ? (s_knots[i] - s_knots[i - 1]) : 0.0
-                ds_p = i < ns ? (s_knots[i + 1] - s_knots[i]) : 0.0
-                hs_c = i == 1 ? (0.5 * ds_p) : (i == ns ? (0.5 * ds_m) : 0.5 * (ds_m + ds_p))
-                cs_m = i > 1 ? (ws_c / (ds_m * hs_c)) : 0.0
-                cs_p = i < ns ? (ws_c / (ds_p * hs_c)) : 0.0
+                im = i > 1 ? (i - 1) : (is_per ? ns_unk : 0)
+                ip = i < ns_unk ? (i + 1) : (is_per ? 1 : 0)
+                ds_m = i > 1 ? (s_knots[i] - s_knots[i - 1]) :
+                       (is_per ? (s_knots[ns] - s_knots[ns_unk]) : 0.0)
+                ds_p = i < ns_unk ? (s_knots[i + 1] - s_knots[i]) :
+                       (is_per ? (s_knots[ns] - s_knots[ns_unk]) : 0.0)
+                hs_c = (im > 0 && ip > 0) ? 0.5 * (ds_m + ds_p) :
+                       (im == 0 ? 0.5 * ds_p : 0.5 * ds_m)
+                cs_m = im > 0 ? (ws_c / (ds_m * hs_c)) : 0.0
+                cs_p = ip > 0 ? (ws_c / (ds_p * hs_c)) : 0.0
 
                 diag = ct_m + ct_p + cs_m + cs_p
                 push!(I_i, row); push!(J_i, row); push!(V_i, diag)
                 push!(I_i, row); push!(J_i, idx(i, j - 1)); push!(V_i, -ct_m)
                 push!(I_i, row); push!(J_i, idx(i, j + 1)); push!(V_i, -ct_p)
-                if i > 1
-                    push!(I_i, row); push!(J_i, idx(i - 1, j)); push!(V_i, -cs_m)
+                if im > 0
+                    push!(I_i, row); push!(J_i, idx(im, j)); push!(V_i, -cs_m)
                 end
-                if i < ns
-                    push!(I_i, row); push!(J_i, idx(i + 1, j)); push!(V_i, -cs_p)
+                if ip > 0
+                    push!(I_i, row); push!(J_i, idx(ip, j)); push!(V_i, -cs_p)
                 end
             end
         end
     end
     A = sparse(I_i, J_i, V_i, Ntot, Ntot)
     sol = A \ rhs
-    F = reshape(sol, ns, nt)
+    F = Matrix{Float64}(undef, ns, nt)
+    @inbounds for j in 1:nt, i in 1:ns_unk
+        F[i, j] = sol[idx(i, j)]
+    end
+    if is_per
+        @inbounds for j in 1:nt
+            F[ns, j] = F[1, j]
+        end
+    end
+    bc_s = is_per ? :periodic : spline_bc
     return _build_bicubic_field(s_knots, t_knots, F;
-                                bc_s=spline_bc, bc_t=:natural,
+                                bc_s=bc_s, bc_t=:natural,
                                 mode=mode, stiff_wall=stiff_wall)
 end
 

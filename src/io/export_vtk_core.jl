@@ -140,9 +140,10 @@ function _interp_pressure_to_su(pv::AbstractVector{<:Real}, sp::SemDGP, sq::SemQ
         li == 0 && throw(ArgumentError(
             "leaf $lf present in sq is missing from pressure space sp"))
         uids = sq.elem[lf]
-        for k in 1:(nu * nu)
+        for j in 1:nu, i in 1:nu
+            k = (j - 1) * nu + i
             gid = uids[k]
-            xg, yg = sq.coords[gid]
+            xg, yg = element_map(sq.geom, sq, lf, sq.xi[i], sq.xi[j])
             acc[gid] += _dgp_eval_leaf(sp, pv, li, xg, yg, vals)
             cnt[gid] += 1
         end
@@ -197,6 +198,99 @@ function _vtk_build_connectivity(sq::SemQuad, resolved_mode::Symbol)
         end
         return conn, leaf_of_cell, leaf_level, _VTK_QUAD_TYPE, "Quadrilateral"
     end
+end
+
+# Build VTK/XDMF 3 x Npts point coordinates, unwrapping periodic-x seam nodes
+# on rightmost leaves (`x = 0` -> duplicated at `x = Lx`) so ParaView cells
+# never fold backward across the domain with negative Jacobian.
+function _vtk_points_and_unwrap(sq::SemQuad, resolved_mode::Symbol,
+                                conn::Matrix{Int32},
+                                pt_scalars::Vector{Pair{String,Vector{Float64}}},
+                                pt_vectors::Vector{Pair{String,Matrix{Float64}}})
+    N = sq.N
+    if !_geom_periodic_x(sq.geom)
+        pts = Matrix{Float64}(undef, 3, N)
+        @inbounds for i in 1:N
+            x, y = sq.coords[i]
+            pts[1, i] = x; pts[2, i] = y; pts[3, i] = 0.0
+        end
+        return pts, conn, pt_scalars, pt_vectors
+    end
+    p = sq.p
+    n = p + 1
+    Lx = sq.Lx
+    dup_map = Dict{Int,Int}()
+    dup_src = Int[]
+    conn_u = copy(conn)
+    c = 0
+    for (li, lf) in enumerate(sq.leaves)
+        on_right = (lf[2] == sq.nx0 * (1 << lf[1]) - 1)
+        ids = sq.elem[lf]
+        if resolved_mode === :biquadratic
+            if on_right
+                # Biquadratic perm positions 2, 3, 6 correspond to local i == 3
+                # (local indices 3, 9, 6 -> _BIQUAD_PERM[2], [3], [6]).
+                for pk in (2, 3, 6)
+                    gid = ids[_BIQUAD_PERM[pk]]
+                    ngid = get!(dup_map, gid) do
+                        push!(dup_src, gid)
+                        return N + length(dup_src)
+                    end
+                    conn_u[pk, li] = Int32(ngid - 1)
+                end
+            end
+        else
+            for j in 1:p, i in 1:p
+                c += 1
+                if on_right && i == p
+                    gid_b = ids[(j - 1) * n + n]
+                    gid_t = ids[j * n + n]
+                    ng_b = get!(dup_map, gid_b) do
+                        push!(dup_src, gid_b)
+                        return N + length(dup_src)
+                    end
+                    ng_t = get!(dup_map, gid_t) do
+                        push!(dup_src, gid_t)
+                        return N + length(dup_src)
+                    end
+                    conn_u[2, c] = Int32(ng_b - 1)
+                    conn_u[3, c] = Int32(ng_t - 1)
+                end
+            end
+        end
+    end
+    N_tot = N + length(dup_src)
+    pts = Matrix{Float64}(undef, 3, N_tot)
+    @inbounds for i in 1:N
+        x, y = sq.coords[i]
+        pts[1, i] = x; pts[2, i] = y; pts[3, i] = 0.0
+    end
+    @inbounds for (k, gid) in enumerate(dup_src)
+        pts[1, N + k] = Lx
+        pts[2, N + k] = sq.coords[gid][2]
+        pts[3, N + k] = 0.0
+    end
+    sc_u = Vector{Pair{String,Vector{Float64}}}(undef, length(pt_scalars))
+    for (idx, (name, arr)) in enumerate(pt_scalars)
+        v = Vector{Float64}(undef, N_tot)
+        copyto!(v, 1, arr, 1, N)
+        @inbounds for (k, gid) in enumerate(dup_src)
+            v[N + k] = arr[gid]
+        end
+        sc_u[idx] = name => v
+    end
+    vec_u = Vector{Pair{String,Matrix{Float64}}}(undef, length(pt_vectors))
+    for (idx, (name, mat)) in enumerate(pt_vectors)
+        m = Matrix{Float64}(undef, 3, N_tot)
+        copyto!(m, 1, mat, 1, 3 * N)
+        @inbounds for (k, gid) in enumerate(dup_src)
+            m[1, N + k] = mat[1, gid]
+            m[2, N + k] = mat[2, gid]
+            m[3, N + k] = mat[3, gid]
+        end
+        vec_u[idx] = name => m
+    end
+    return pts, conn_u, sc_u, vec_u
 end
 
 # Normalize a field collection (Dict, NamedTuple, Vector{Pair}, etc.) into a

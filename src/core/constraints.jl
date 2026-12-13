@@ -18,7 +18,8 @@ function semquad_constraints(sq::SemQuad, qt::Quadtree;
 end
 
 # Historical box body, verbatim (GEOM_DESIGN E2/E3/E8/E11): do not rewrite it.
-function _semquad_constraints(::CartesianBox, sq::SemQuad, qt::Quadtree)
+function _semquad_constraints(g::CartesianBox, sq::SemQuad, qt::Quadtree)
+    g.seam === :periodic_x && return _semquad_constraints_logical(g, sq, qt)
     p = sq.p
     n = p + 1
     rule = gll_rule(p)
@@ -66,7 +67,10 @@ end
 # The coarse GLL nodes that coincide with a fine node are skipped (they are the
 # shared nodes, not constraints), exactly as in the box body; multi-level
 # masters are resolved afterwards by `resolve_constraints`.
-function _semquad_constraints(g::AbstractGeometry, sq::SemQuad, qt::Quadtree)
+_semquad_constraints(g::AbstractGeometry, sq::SemQuad, qt::Quadtree) =
+    _semquad_constraints_logical(g, sq, qt)
+
+function _semquad_constraints_logical(g::AbstractGeometry, sq::SemQuad, qt::Quadtree)
     p = sq.p
     n = p + 1
     rule = gll_rule(p)

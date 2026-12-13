@@ -11,10 +11,10 @@ function solve_semquad_stokes(ss::SemStokes, qt::Quadtree,
     # (GEOM_DESIGN §1.6 item 2).  A mapped geometry must not silently take that
     # shortcut: refuse instead (cut 2 routes the variable-viscosity assembly
     # through the metric).
-    ss.su.geom isa CartesianBox ||
-        throw(ArgumentError("solve_semquad_stokes is the box-only " *
-                            "reference-matrix path; a mapped geometry needs " *
-                            "the metric-based assembly (GEOM_DESIGN cut 2)"))
+    (ss.su.geom isa CartesianBox && ss.su.geom.seam === :none) ||
+        throw(ArgumentError("solve_semquad_stokes is the bounded-box-only " *
+                            "reference-matrix path; a mapped or periodic " *
+                            "geometry needs solve_semquad_stokes_var"))
     linear in (:direct, :schur_cg) ||
         throw(ArgumentError("linear must be :direct or :schur_cg"))
     schur_precond in (:none, :mass) ||

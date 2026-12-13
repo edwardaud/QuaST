@@ -29,14 +29,13 @@ therefore go through [`face_pairs`](@ref)`(qt, geom)` /
 serving an incomplete list.
 """
 function face_pairs(qt::Quadtree)
-    qt.seam === :periodic &&
+    qt.seam === :none ||
         throw(ArgumentError("face_pairs(qt) is the bounded-box pair list and " *
-                            "cannot describe a periodic seam: the cross-seam " *
-                            "pair of a seam = :periodic tree is one logical " *
-                            "period apart, so the physical-interval test would " *
-                            "drop it.  Use face_pairs(qt, geom) (the mapped " *
-                            "list, face_pairs_logical) on a periodic tree; a " *
-                            "periodic tree only pairs with a periodic geometry."))
+                            "cannot describe a periodic seam (qt.seam = :$(qt.seam)): " *
+                            "a cross-seam pair is one logical period apart, so the " *
+                            "physical-interval test would drop it.  Use " *
+                            "face_pairs(qt, geom) (or face_pairs_logical(qt)) " *
+                            "on a periodic tree."))
     cached = qt.faces.pairs
     cached === nothing || return cached
     out = FacePair[]
@@ -170,7 +169,8 @@ function face_pairs_logical(qt::Quadtree)
 end
 
 function _build_face_pairs_logical(qt::Quadtree)
-    periodic = qt.seam === :periodic
+    periodic_y = qt.seam === :periodic
+    periodic_x = qt.seam === :periodic_x
     out = FacePair[]
     seen = Set{NTuple{7,Int}}()
     for leaf in sort(collect(qt.leaves)), d in 1:4
@@ -191,18 +191,27 @@ function _build_face_pairs_logical(qt::Quadtree)
             # The direction must agree with the leaf *intervals*: compare the
             # coarse interval (scaled to the fine leaf's index units) with the
             # fine one.  Same level is the sh == 0 case.  No floating point.
-            # On a periodic tree the y tests are circular (see the docstring).
+            # On a periodic tree the closed direction tests are circular.
             la = a[1]
             lb = b[1]
             sh = lb - la
             sh >= 0 || continue
-            if ddir === :xplus
-                (b[2] == (a[2] + 1) << sh) || continue
+            if ddir === :xplus || ddir === :xminus
+                if periodic_x
+                    nside_x = qt.nx0 * (1 << lb)
+                    if ddir === :xplus
+                        (b[2] == mod((a[2] + 1) << sh, nside_x)) || continue
+                    else
+                        (mod(b[2] + 1 - mod(a[2] << sh, nside_x), nside_x) == 0) ||
+                            continue
+                    end
+                elseif ddir === :xplus
+                    (b[2] == (a[2] + 1) << sh) || continue
+                else
+                    ((b[2] + 1) == (a[2] << sh)) || continue
+                end
                 b[3] >= (a[3] << sh) && b[3] + 1 <= ((a[3] + 1) << sh) || continue
-            elseif ddir === :xminus
-                ((b[2] + 1) == (a[2] << sh)) || continue
-                b[3] >= (a[3] << sh) && b[3] + 1 <= ((a[3] + 1) << sh) || continue
-            elseif periodic
+            elseif periodic_y
                 nside_r = qt.ny0 * (1 << lb)
                 # cross-face test: circular in the closed y direction
                 if ddir === :yplus

@@ -200,6 +200,9 @@ mutable struct _SimLoopState
     txx::Union{Nothing,Vector{Float64}}
     tyy::Union{Nothing,Vector{Float64}}
     txy::Union{Nothing,Vector{Float64}}
+    txx_prev::Union{Nothing,Vector{Float64}}
+    tyy_prev::Union{Nothing,Vector{Float64}}
+    txy_prev::Union{Nothing,Vector{Float64}}
     grain_d::Union{Nothing,Vector{Float64}}
     grain_d_prev::Union{Nothing,Vector{Float64}}
     swarm::Union{Nothing,TracerSwarm}
@@ -220,6 +223,7 @@ mutable struct _SimLoopState
     T_cmb_hist::Union{Nothing,Vector{Float64}}
     edot_field::Union{Nothing,Vector{Float64}}
     eta_for_energy::Any
+    diss_for_energy::Union{Nothing,Function}
     W_last::Float64
     U_last::Float64
     bal_last::Float64

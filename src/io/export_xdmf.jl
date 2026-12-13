@@ -92,15 +92,10 @@ function export_xdmf(h5_path::AbstractString, xdmf_path::AbstractString,
         fields=fields, vectors=vectors, cell_fields=cell_fields,
         p_field=p_field, sp=sp, include_leaf_level=include_leaf_level)
 
-    N = sq.N
+    pts, conn, pt_scalars, pt_vectors = _vtk_points_and_unwrap(
+        sq, resolved_mode, conn, pt_scalars, pt_vectors)
+    N = size(pts, 2)
     npc, ncells = size(conn)
-    pts = Matrix{Float64}(undef, 3, N)
-    @inbounds for i in 1:N
-        x, y = sq.coords[i]
-        pts[1, i] = x
-        pts[2, i] = y
-        pts[3, i] = 0.0
-    end
 
     pt_scalar_names = String[p[1] for p in pt_scalars]
     pt_vector_names = String[p[1] for p in pt_vectors]

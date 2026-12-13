@@ -261,6 +261,7 @@ function params_from_si(sc::MantleScales;
                         yield_c_SI::Real=Inf,
                         yield_phi_deg::Real=0.0,
                         yield_taumax_SI::Real=Inf,
+                        yield_tensile_SI::Real=Inf,
                         eta_min_SI::Real=-Inf,
                         eta_max_SI::Real=Inf,
                         eta_law::Symbol=:expT,
@@ -289,6 +290,7 @@ function params_from_si(sc::MantleScales;
     G_nd = Float64(G_SI) / sig0
     yc_nd = isfinite(yield_c_SI) ? Float64(yield_c_SI) / sig0 : Inf
     yt_nd = isfinite(yield_taumax_SI) ? Float64(yield_taumax_SI) / sig0 : Inf
+    ytens_nd = isfinite(yield_tensile_SI) ? Float64(yield_tensile_SI) / sig0 : Inf
     yphi = Float64(yield_phi_deg) * (pi / 180.0)
     emin_nd = isfinite(eta_min_SI) ? Float64(eta_min_SI) / sc.eta0 : -Inf
     emax_nd = isfinite(eta_max_SI) ? Float64(eta_max_SI) / sc.eta0 : Inf
@@ -313,6 +315,7 @@ function params_from_si(sc::MantleScales;
         :Ra => Ra_v, :H => H_nd, :Di => Di_v, :eta_law => eta_law,
         :shear_modulus => G_nd,
         :yield_c => yc_nd, :yield_phi => yphi, :yield_taumax => yt_nd,
+        :yield_tensile => ytens_nd,
         :eta_min => emin_nd, :eta_max => emax_nd,
         :eta_T0 => T0_nd,
         :comp_Ad => c_Ad, :comp_Ed => c_Ed, :comp_Vd => c_Vd,

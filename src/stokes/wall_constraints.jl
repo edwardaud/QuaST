@@ -201,7 +201,8 @@ function _semquad_mapped_wall_data(g::AbstractGeometry, su::SemQuad,
                                    bmask::Vector{UInt8}, resolved_wall_bc,
                                    wall_u, wall_un,
                                    uDx::Function, uDz::Function,
-                                   cons_hang::Dict{Int,Tuple{Vector{Int},Vector{Float64}}})
+                                   cons_hang::Dict{Int,Tuple{Vector{Int},Vector{Float64}}};
+                                   allow_x_gauge::Bool=true)
     n = su.p + 1
     nu = su.N
     conds = _semquad_wall_frames(g, su, bmask)
@@ -376,8 +377,24 @@ function _semquad_mapped_wall_data(g::AbstractGeometry, su::SemQuad,
         end
     end
 
-    gauge, gauge_dof = _semquad_wall_nullspace(g, rows, cand)
-    if gauge === :rotation
+    x_pin = 0
+    if _geom_periodic_x(g)
+        cand_pin = _semquad_x_translation_pin(su)
+        if !haskey(fixed, cand_pin) && !haskey(cons, cand_pin)
+            x_pin = cand_pin
+        else
+            for c in cand
+                if c[1] <= nu
+                    x_pin = c[1]
+                    break
+                end
+            end
+        end
+    end
+    gauge, gauge_dof = _semquad_wall_nullspace(g, rows, cand;
+                                               x_pin=x_pin,
+                                               allow_x_gauge=allow_x_gauge)
+    if gauge === :rotation || gauge === :x_translation
         fixed[gauge_dof] = 0.0
     end
     return SemQuadWallData(fixed, cons, offs, un, umax, rows, gauge, gauge_dof)
@@ -389,7 +406,8 @@ end
 # and are strictly penalized by the axisymmetric viscous stiffness K.
 function _semquad_wall_nullspace(::AxisymmetricShell,
                                  rows::Vector{NTuple{3,Float64}},
-                                 cand::Vector{Tuple{Int,Float64}})
+                                 cand::Vector{Tuple{Int,Float64}};
+                                 x_pin::Int=0, allow_x_gauge::Bool=true)
     az = 0.0
     for r in rows
         az += r[2] * r[2]
@@ -401,10 +419,13 @@ function _semquad_wall_nullspace(::AxisymmetricShell,
     return (:none, 0)
 end
 
-_semquad_wall_nullspace(::AbstractGeometry,
+_semquad_wall_nullspace(g::AbstractGeometry,
                         rows::Vector{NTuple{3,Float64}},
-                        cand::Vector{Tuple{Int,Float64}}) =
-    _semquad_wall_nullspace(rows, cand)
+                        cand::Vector{Tuple{Int,Float64}};
+                        x_pin::Int=0, allow_x_gauge::Bool=true) =
+    _semquad_wall_nullspace(rows, cand;
+                            periodic_x=_geom_periodic_x(g),
+                            x_pin=x_pin, allow_x_gauge=allow_x_gauge)
 
 """
     _semquad_wall_nullspace(rows, cand) -> (gauge, gauge_dof)
@@ -413,10 +434,14 @@ Rigid-mode admissibility analysis of the wall rows (the header's "Rigid-mode
 analysis").  Returns `(:none, 0)` when the rows exclude all three rigid modes,
 `(:rotation, dof)` when the only admissible mode is the solid-body rotation (the
 free velocity dof with the largest `|rotation mode|` is returned as the gauge
-pin), and throws an actionable `ArgumentError` for any other nullspace.
+pin), `(:x_translation, x_pin)` when the geometry is horizontally periodic and
+the only admissible mode is pure x-translation (unless `allow_x_gauge=false`),
+and throws an actionable `ArgumentError` for any other nullspace.
 """
 function _semquad_wall_nullspace(rows::Vector{NTuple{3,Float64}},
-                                 cand::Vector{Tuple{Int,Float64}})
+                                 cand::Vector{Tuple{Int,Float64}};
+                                 periodic_x::Bool=false,
+                                 x_pin::Int=0, allow_x_gauge::Bool=true)
     A = zeros(Float64, 3, 3)
     for r in rows
         A[1, 1] += r[1] * r[1]
@@ -453,6 +478,13 @@ function _semquad_wall_nullspace(rows::Vector{NTuple{3,Float64}},
                 c[2] > best[2] && (best = c)
             end
             return (:rotation, best[1])
+        end
+        if periodic_x && abs(v[2]) <= 1.0e-6 && abs(v[3]) <= 1.0e-6
+            allow_x_gauge || return (:none, 0)
+            x_pin > 0 || throw(ArgumentError("the periodic-x boundary data " *
+                "admit a rigid x-translation but no free u_x dof was found to " *
+                "pin it; this is a bug in the wall-row pass, please report it."))
+            return (:x_translation, x_pin)
         end
         imax = argmax(abs.(v))
         motion = join([string(round(v[k]; digits=4)) * " * " * names[k]

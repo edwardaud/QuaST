@@ -73,6 +73,7 @@ function save_toml_card(path::AbstractString, pr::Params;
     gd = Dict{String,Any}("type" => String(geometry_name(geom)))
     if geom isa CartesianBox
         gd["Lx"] = geom.Lx
+        geom.seam === :periodic_x && (gd["seam"] = "periodic_x")
     elseif geom isa AffineBox
         gd["A"] = Float64[geom.A...]
         gd["b"] = Float64[geom.b...]
@@ -92,6 +93,7 @@ function save_toml_card(path::AbstractString, pr::Params;
         gd["phi_max"] = geom.phi_max
     elseif geom isa FreeSurfaceBox
         gd["Lx"] = geom.Lx
+        geom.seam === :periodic_x && (gd["seam"] = "periodic_x")
         gd["xs"] = copy(geom.xs)
         gd["top_h"] = copy(geom.top_h)
         gd["bot_h"] = copy(geom.bot_h)
@@ -244,6 +246,7 @@ function save_toml_card(path::AbstractString, pr::Params;
                 "yield_taumax" => spec.yield_taumax, "yield_eps_min" => spec.yield_eps_min,
                 "yield_damper" => spec.yield_damper,
                 "yield_c_grad" => spec.yield_c_grad, "yield_mu_grad" => spec.yield_mu_grad,
+                "yield_tensile" => spec.yield_tensile,
                 "weak_f" => spec.weak_f, "weak_eps_ref" => spec.weak_eps_ref,
                 "weak_heal_time" => spec.weak_heal_time, "weak_mode" => String(spec.weak_mode),
                 "shear_modulus" => spec.shear_modulus,

@@ -492,6 +492,12 @@ function semquad_adjoint_jtvp(ctx, theta::Vector{Float64},
     ctx.latent_implicit && throw(ArgumentError(
         "semquad_adjoint_jtvp does not support latent_scheme=:implicit; " *
         "build ctx with latent_scheme=:lagged"))
+    if hasproperty(ctx, :dissipation_fun) && ctx.dissipation_fun !== nothing &&
+       pr.Di > 0.0 && pr.heating_dissipation
+        throw(ArgumentError(
+            "semquad_adjoint_jtvp does not support custom VEP dissipation_fun " *
+            "with heating_dissipation=true"))
+    end
     nf, nfp, nt = ctx.nf, ctx.nfp, ctx.nt
     Cu, Cp, Cfree = ctx.sys.Cu, ctx.sys.Cp, ctx.parts.Cfree
     Kred_jac = Kred === nothing ? ctx.sys.Kred : Kred

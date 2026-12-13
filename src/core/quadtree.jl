@@ -164,6 +164,11 @@ struct Quadtree
                                 "in the closed direction (a single base cell " *
                                 "would be its own cross-seam neighbour), got " *
                                 "cells_y = $ny0"))
+        seam === :periodic_x && nx0 < 2 &&
+            throw(ArgumentError("a periodic_x seam needs at least two base cells " *
+                                "in the closed x direction (a single base cell " *
+                                "would be its own cross-seam neighbour), got " *
+                                "cells_x = $nx0"))
         return new(maxlevel, Lx, nx0, ny0, leaves, QuadFaceCache(), seam)
     end
 end
@@ -187,8 +192,8 @@ function Quadtree(maxlevel::Int; Lx::Union{Nothing,Float64}=nothing,
     maxlevel >= 0 || throw(ArgumentError("maxlevel must be >= 0"))
     cells_x >= 1 || throw(ArgumentError("cells_x must be >= 1"))
     cells_y >= 1 || throw(ArgumentError("cells_y must be >= 1"))
-    seam in (:none, :periodic) ||
-        throw(ArgumentError("a Quadtree seam must be :none or :periodic " *
+    seam in (:none, :periodic, :periodic_x) ||
+        throw(ArgumentError("a Quadtree seam must be :none, :periodic, or :periodic_x " *
                             "(got :$seam)"))
     Lxb = Lx === nothing ? cells_x / cells_y : Float64(Lx)
     Lxb > 0.0 || throw(ArgumentError("Lx must be > 0"))
@@ -246,7 +251,7 @@ tree stores no geometry — so callers of that form must pass their geometry and
 use `total_measure`; the refusal cannot detect it.
 """
 function total_area(qt::Quadtree)
-    qt.seam === :none ||
+    qt.seam === :periodic &&
         throw(ArgumentError("total_area(qt) is the logical box-tree measure " *
                             "(E13 sum of leaf_hx*leaf_hy) and a periodic-seam " *
                             "tree is not a box tree: this would return " *
@@ -357,6 +362,12 @@ function _neighbors_scan(qt::Quadtree, leaf::NTuple{3,Int}, dir::Symbol)
     # Periodic seam: a face on the closing coordinate is the *other* side of the
     # sector, so the scan coordinate wraps by one logical period.
     xp = x0 + h
+    xm = x0
+    if qt.seam === :periodic_x
+        xspan = qt.nx0 / qt.ny0
+        xp >= xspan - 1.0e-12 && (xp = 0.0)
+        x0 <= 1.0e-12 && (xm = xspan)
+    end
     yp = y0 + h
     if qt.seam === :periodic
         yp >= 1.0 && (yp = 0.0)
@@ -369,7 +380,7 @@ function _neighbors_scan(qt::Quadtree, leaf::NTuple{3,Int}, dir::Symbol)
         if dir === :xplus
             _collect_face!(out, qt, 0, bx, by, true, xp, y0, y0 + h)
         elseif dir === :xminus
-            _collect_face!(out, qt, 0, bx, by, true, x0, y0, y0 + h)
+            _collect_face!(out, qt, 0, bx, by, true, xm, y0, y0 + h)
         elseif dir === :yplus
             _collect_face!(out, qt, 0, bx, by, false, yp, x0, x0 + h)
         else

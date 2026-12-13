@@ -54,9 +54,10 @@ struct MaterialSpec
     H::Float64
     B::Float64
     table::Union{Nothing,ThermoTable}
+    yield_tensile::Float64
 end
 
-# Legacy 20-argument positional constructor (table = nothing)
+# Legacy 20-argument positional constructor (table = nothing, yield_tensile = Inf)
 MaterialSpec(name::String, visc_pr::Params, eta_min::Float64, eta_max::Float64,
              eta_soft::Float64, yield_c::Float64, yield_phi::Float64,
              yield_taumax::Float64, yield_eps_min::Float64, yield_damper::Float64,
@@ -66,7 +67,20 @@ MaterialSpec(name::String, visc_pr::Params, eta_min::Float64, eta_max::Float64,
     MaterialSpec(name, visc_pr, eta_min, eta_max, eta_soft, yield_c, yield_phi,
                  yield_taumax, yield_eps_min, yield_damper, yield_c_grad,
                  yield_mu_grad, weak_f, weak_eps_ref, weak_heal_time, weak_mode,
-                 shear_modulus, k, H, B, nothing)
+                 shear_modulus, k, H, B, nothing, Inf)
+
+# Legacy 21-argument positional constructor (yield_tensile = Inf)
+MaterialSpec(name::String, visc_pr::Params, eta_min::Float64, eta_max::Float64,
+             eta_soft::Float64, yield_c::Float64, yield_phi::Float64,
+             yield_taumax::Float64, yield_eps_min::Float64, yield_damper::Float64,
+             yield_c_grad::Float64, yield_mu_grad::Float64, weak_f::Float64,
+             weak_eps_ref::Float64, weak_heal_time::Float64, weak_mode::Symbol,
+             shear_modulus::Float64, k::Float64, H::Float64, B::Float64,
+             table::Union{Nothing,ThermoTable}) =
+    MaterialSpec(name, visc_pr, eta_min, eta_max, eta_soft, yield_c, yield_phi,
+                 yield_taumax, yield_eps_min, yield_damper, yield_c_grad,
+                 yield_mu_grad, weak_f, weak_eps_ref, weak_heal_time, weak_mode,
+                 shear_modulus, k, H, B, table, Inf)
 
 function MaterialSpec(; name::AbstractString="mantle",
                       eta_law::Symbol=:const,
@@ -85,7 +99,7 @@ function MaterialSpec(; name::AbstractString="mantle",
                       eta_min::Real=-Inf, eta_max::Real=Inf, eta_soft::Real=0.0,
                       yield_c::Real=Inf, yield_phi::Real=0.0,
                       yield_taumax::Real=Inf, yield_eps_min::Real=1.0e-30,
-                      yield_damper::Real=0.0,
+                      yield_damper::Real=0.0, yield_tensile::Real=Inf,
                       yield_c_grad::Real=0.0, yield_mu_grad::Real=0.0,
                       weak_f::Real=1.0, weak_eps_ref::Real=0.0,
                       weak_heal_time::Real=Inf, weak_mode::Symbol=:rate,
@@ -113,6 +127,8 @@ function MaterialSpec(; name::AbstractString="mantle",
         throw(ArgumentError("MaterialSpec yield_eps_min must be > 0, got $yield_eps_min"))
     (isfinite(yield_damper) && yield_damper >= 0.0) ||
         throw(ArgumentError("MaterialSpec yield_damper must be >= 0, got $yield_damper"))
+    (!isnan(Float64(yield_tensile)) && Float64(yield_tensile) >= 0.0) ||
+        throw(ArgumentError("MaterialSpec yield_tensile must be >= 0 or Inf, got $yield_tensile"))
     (0.0 <= weak_f <= 1.0) ||
         throw(ArgumentError("MaterialSpec weak_f must be in [0, 1], got $weak_f"))
     (isfinite(weak_eps_ref) && weak_eps_ref >= 0.0) ||
@@ -121,7 +137,7 @@ function MaterialSpec(; name::AbstractString="mantle",
         throw(ArgumentError("MaterialSpec weak_heal_time must be > 0 or Inf, got $weak_heal_time"))
     weak_mode in (:rate, :linear) ||
         throw(ArgumentError("MaterialSpec weak_mode must be :rate or :linear, got :$weak_mode"))
-    if isfinite(yield_c) || isfinite(yield_taumax)
+    if isfinite(yield_c) || isfinite(yield_taumax) || isfinite(yield_tensile)
         isfinite(eta_min) ||
             throw(ArgumentError("MaterialSpec with yielding requires a finite eta_min"))
     end
@@ -147,7 +163,8 @@ function MaterialSpec(; name::AbstractString="mantle",
                         Float64(yield_mu_grad), Float64(weak_f),
                         Float64(weak_eps_ref), Float64(weak_heal_time),
                         weak_mode, Float64(shear_modulus),
-                        Float64(k), Float64(H), Float64(B), table)
+                        Float64(k), Float64(H), Float64(B), table,
+                        Float64(yield_tensile))
 end
 
 """
@@ -250,7 +267,8 @@ end
 end
 
 @inline _spec_yield_active(spec::MaterialSpec) =
-    isfinite(spec.yield_c) || isfinite(spec.yield_taumax)
+    isfinite(spec.yield_c) || isfinite(spec.yield_taumax) ||
+    isfinite(spec.yield_tensile)
 
 @inline _spec_weak_active(spec::MaterialSpec) =
     _spec_yield_active(spec) && spec.weak_f < 1.0 && spec.weak_eps_ref > 0.0
@@ -262,6 +280,11 @@ end
     mu_d = sin(spec.yield_phi) + spec.yield_mu_grad * d
     f_w = _spec_weak_active(spec) ?
           (1.0 - (1.0 - spec.weak_f) * clamp(chi, 0.0, 1.0)) : 1.0
+    if isfinite(spec.yield_tensile)
+        tau_dp = f_w * (c_d * cos(spec.yield_phi) + p * mu_d)
+        tau_tens = max(p + f_w * spec.yield_tensile, 0.0)
+        return min(max(tau_dp, 0.0), tau_tens, spec.yield_taumax)
+    end
     tau = f_w * (c_d * cos(spec.yield_phi) + max(p, 0.0) * mu_d)
     return min(max(tau, 0.0), spec.yield_taumax)
 end

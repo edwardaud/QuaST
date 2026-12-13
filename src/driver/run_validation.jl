@@ -158,6 +158,24 @@ end
         throw(ArgumentError("latent_scheme must be :implicit or :lagged"))
     0.0 <= cfg.weak_chi0 <= 1.0 ||
         throw(ArgumentError("weak_chi0 must be in [0, 1]"))
+    w5 = cfg.w5_hooks
+    (isfinite(w5.weak_ev) && w5.weak_ev >= 0.0) ||
+        throw(ArgumentError("weak_ev must be finite and >= 0, got $(w5.weak_ev)"))
+    (isfinite(w5.weak_ev_cmax) && w5.weak_ev_cmax >= 0.0) ||
+        throw(ArgumentError("weak_ev_cmax must be finite and >= 0, got $(w5.weak_ev_cmax)"))
+    w5.maxwell_advection in (:none, :cn, :bdf2, :be) ||
+        throw(ArgumentError("maxwell_advection must be :none, :cn, :bdf2, or :be, got :$(w5.maxwell_advection)"))
+    (isfinite(w5.maxwell_ev) && w5.maxwell_ev >= 0.0) ||
+        throw(ArgumentError("maxwell_ev must be finite and >= 0, got $(w5.maxwell_ev)"))
+    (isfinite(w5.maxwell_ev_cmax) && w5.maxwell_ev_cmax >= 0.0) ||
+        throw(ArgumentError("maxwell_ev_cmax must be finite and >= 0, got $(w5.maxwell_ev_cmax)"))
+    (isfinite(w5.maxwell_kappa) && w5.maxwell_kappa >= 0.0) ||
+        throw(ArgumentError("maxwell_kappa must be finite and >= 0, got $(w5.maxwell_kappa)"))
+    if cfg.tracer_history_stress && w5.maxwell_advection !== :none
+        throw(ArgumentError("tracer_history_stress=true cannot be combined with " *
+                            "maxwell_advection=:$(w5.maxwell_advection): tracers already " *
+                            "advect particle-borne stress"))
+    end
     cfg.pic_reject_max >= 0 ||
         throw(ArgumentError("pic_reject_max must be >= 0"))
     0.0 <= cfg.pic_reject_clamp < 1.0 ||
@@ -226,6 +244,12 @@ end
                                 "top_wall_level=0, hotspot_weight=0.0, " *
                                 "hotspot_min_level=0 and zero_side_eta=false."))
     end
+    if _geom_periodic(geom) && pr.side_thermal !== :insulating
+        throw(ArgumentError("a periodic geometry ($(geometry_name(geom))) does " *
+                            "not support side_thermal=:fixed: the periodic seam " *
+                            "is an interior identification, not a boundary wall.  " *
+                            "Keep side_thermal=:insulating on a periodic domain."))
+    end
     if geom isa PolarAnnulus || geom isa FreeSurfaceAnnulus
         abs((geom.R1 - geom.R0) - 1.0) <= 1.0e-12 ||
             throw(ArgumentError("the annulus physics requires R1 - R0 = 1: the " *
@@ -237,13 +261,6 @@ end
                                 "$(geom.R0), R1 = $(geom.R1); build the card with " *
                                 "gap-1 radii (the published benchmark is " *
                                 "R0 = 1.22, R1 = 2.22)."))
-        if _geom_periodic(geom) && pr.side_thermal !== :insulating
-            throw(ArgumentError("a periodic annulus ring does not support " *
-                                "side_thermal=:fixed: the periodic seam is an " *
-                                "interior identification, not a boundary wall.  " *
-                                "Keep side_thermal=:insulating on a ring (or " *
-                                "use a bounded wedge with seam=:wall)."))
-        end
     elseif geom isa AxisymmetricShell
         abs((geom.R1 - geom.R0) - 1.0) <= 1.0e-12 ||
             throw(ArgumentError("the axisymmetric spherical shell physics requires " *
@@ -433,4 +450,49 @@ end
         (cfg.linear === :mg || cfg.linear === :auto) && _semquad_mg_drop_tree_entries!()
     end
     return ss, theta
+end
+
+@noinline function _run_config_from_cfg(cfg::_SimConfig, geom::AbstractGeometry)
+    w5 = cfg.w5_hooks
+    return _run_config(cfg.pr;
+                       amr_every=cfg.amr_every, refine_frac=cfg.refine_frac,
+                       coarsen_frac=cfg.coarsen_frac, amr_passes=cfg.amr_passes,
+                       max_leaves=cfg.max_leaves, max_level=cfg.max_level,
+                       wall_min_level=cfg.wall_min_level,
+                       wall_strip=cfg.wall_strip, symmetry=cfg.symmetry,
+                       transfer_mode=cfg.transfer_mode,
+                       amr_hysteresis=cfg.amr_hysteresis,
+                       amr_coarsen_gate=cfg.amr_coarsen_gate,
+                       amr_cap_aware=cfg.amr_cap_aware,
+                       amr_indicator=cfg.amr_indicator,
+                       amr_weights=cfg.amr_weights,
+                       hotspot_weight=cfg.hotspot_weight,
+                       hotspot_frac=cfg.hotspot_frac,
+                       hotspot_min_level=cfg.hotspot_min_level,
+                       hotspot_mode=cfg.hotspot_mode,
+                       hotspot_zmin=cfg.hotspot_zmin,
+                       zero_side_eta=cfg.zero_side_eta,
+                       side_strip=cfg.side_strip,
+                       top_wall_level=cfg.top_wall_level,
+                       top_wall_frac=cfg.top_wall_frac,
+                       advection=cfg.advection, ev=cfg.ev, ev_cmax=cfg.ev_cmax,
+                       ev_alpha=cfg.ev_alpha, maxpic=cfg.maxpic,
+                       pic_tol=cfg.pic_tol, pic_relax=cfg.pic_relax_init,
+                       pic_mode=cfg.pic_mode, pic_reject=cfg.pic_reject,
+                       cfl=cfg.cfl, dtmax=cfg.dtmax, dtmin=cfg.dtmin,
+                       mass_form=cfg.mass_form,
+                       stokes_scaling=cfg.stokes_scaling,
+                       latent_scheme=cfg.latent_scheme, phases=cfg.phases,
+                       weak_chi0=cfg.weak_chi0,
+                       weak_ev=w5.weak_ev, weak_ev_cmax=w5.weak_ev_cmax,
+                       maxwell_advection=w5.maxwell_advection,
+                       maxwell_ev=w5.maxwell_ev,
+                       maxwell_ev_cmax=w5.maxwell_ev_cmax,
+                       maxwell_kappa=w5.maxwell_kappa,
+                       geom=geom, pressure=cfg.pressure,
+                       fs_ale_smoothing=cfg.fs_ale_sm_eff,
+                       fs_ale_stiff_wall=cfg.fs_ale_sw_eff,
+                       core_cooling=cfg.cc_model,
+                       melting_model=cfg.melt_model,
+                       melting_X_H2O=cfg.melt_X_H2O)
 end

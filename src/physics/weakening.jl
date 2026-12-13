@@ -97,9 +97,17 @@ function semquad_weakening_parts(sq::SemQuad, sp::Union{SemQuad,SemDGP}, qt::Qua
                                  dt::Float64, dt_prev::Float64,
                                  firststep::Bool;
                                  advection::Symbol=:galerkin,
-                                 chi_src::Vector{Float64}=chi_n)
+                                 chi_src::Vector{Float64}=chi_n,
+                                 ux_mesh::Union{Nothing,Vector{Float64}}=nothing,
+                                 uz_mesh::Union{Nothing,Vector{Float64}}=nothing,
+                                 weak_ev::Float64=0.0,
+                                 weak_ev_cmax::Float64=0.052)
     weak_active(pr) ||
         throw(ArgumentError("semquad_weakening_parts called with weakening off"))
+    (isfinite(weak_ev) && weak_ev >= 0.0) ||
+        throw(ArgumentError("weak_ev must be finite and >= 0 (got $weak_ev)"))
+    (isfinite(weak_ev_cmax) && weak_ev_cmax >= 0.0) ||
+        throw(ArgumentError("weak_ev_cmax must be finite and >= 0 (got $weak_ev_cmax)"))
     N = sq.N
     # Mass and advection of the current velocity.  The energy assembly is the
     # same scalar advection operator the temperature uses; the heating/EV/latent
@@ -108,7 +116,8 @@ function semquad_weakening_parts(sq::SemQuad, sp::Union{SemQuad,SemDGP}, qt::Qua
                                          advection=advection, theta=chi_n,
                                          rho_heating=false, rho_cp=false,
                                          heating_adiabatic=false,
-                                         heating_dissipation=false)
+                                         heating_dissipation=false,
+                                         ux_mesh=ux_mesh, uz_mesh=uz_mesh)
     g = semquad_weakening_source_g(sq, sp, qt, pr, theta, ux, uz, pv, chi_src)
     # Same quadrature as `M`: p+2 Gauss points (the pressure-mass default).
     Mg = assemble_semquad_pressure_mass(sq; weight=g, nq=sq.p + 2)
@@ -131,6 +140,13 @@ function semquad_weakening_parts(sq::SemQuad, sp::Union{SemQuad,SemDGP}, qt::Qua
         A = (ca + heal) * M + C + Mg
     else
         A = ca * M + C
+    end
+    if weak_ev > 0.0 && weak_ev_cmax > 0.0
+        ux_eff = ux_mesh === nothing ? ux : (ux .- ux_mesh)
+        uz_eff = uz_mesh === nothing ? uz : (uz .- uz_mesh)
+        nu_ev = _comp_ev_field(sq, chi_n, chi_nm1, ux_eff, uz_eff,
+                               dt_prev, weak_ev, weak_ev_cmax, 0.0, firststep)
+        A = A + _assemble_semquad_ev_stiffness(sq, nu_ev)
     end
     rhs = cb * (M * chi_n) - cc * (M * chi_nm1) + Mg * one
     cons = semquad_constraints(sq, qt)
@@ -160,10 +176,16 @@ function solve_semquad_weakening(sq::SemQuad, sp::Union{SemQuad,SemDGP}, qt::Qua
                                  firststep::Bool;
                                  advection::Symbol=:galerkin,
                                  chi_src::Vector{Float64}=chi_n,
+                                 ux_mesh::Union{Nothing,Vector{Float64}}=nothing,
+                                 uz_mesh::Union{Nothing,Vector{Float64}}=nothing,
+                                 weak_ev::Float64=0.0,
+                                 weak_ev_cmax::Float64=0.052,
                                  return_parts::Bool=false)
     parts = semquad_weakening_parts(sq, sp, qt, pr, chi_n, chi_nm1, theta, ux,
                                     uz, pv, dt, dt_prev, firststep;
-                                    advection=advection, chi_src=chi_src)
+                                    advection=advection, chi_src=chi_src,
+                                    ux_mesh=ux_mesh, uz_mesh=uz_mesh,
+                                    weak_ev=weak_ev, weak_ev_cmax=weak_ev_cmax)
     return_parts && return parts
     br = parts.Cfree' * (parts.rhs - parts.A * parts.u0)
     ur = parts.Ar \ br
@@ -190,12 +212,15 @@ lagged yielding indicator of `g`).
 function semquad_weakening_jvp(parts, sq::SemQuad, qt::Quadtree, pr::Params,
                                dux::Vector{Float64}, duz::Vector{Float64},
                                chi::Vector{Float64};
-                               advection::Symbol=:galerkin)
+                               advection::Symbol=:galerkin,
+                               ux_mesh::Union{Nothing,Vector{Float64}}=nothing,
+                               uz_mesh::Union{Nothing,Vector{Float64}}=nothing)
     _, _, Cd, _ = assemble_semquad_energy(sq, qt, pr, dux, duz;
                                           advection=advection, theta=chi,
                                           rho_heating=false, rho_cp=false,
                                           heating_adiabatic=false,
-                                          heating_dissipation=false)
+                                          heating_dissipation=false,
+                                          ux_mesh=ux_mesh, uz_mesh=uz_mesh)
     return parts.Cfree' * (Cd * chi)
 end
 

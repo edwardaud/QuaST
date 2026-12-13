@@ -255,3 +255,223 @@ end
     end
     return fv
 end
+
+# ---------------------------------------------------------------------------
+# Stage X1.4: Horizontal x-translation gauge for horizontally periodic boxes
+# (`CartesianBox` and `FreeSurfaceBox` with `seam = :periodic_x`).
+# ---------------------------------------------------------------------------
+
+# Canonical x-translation pin DOF: global `u_x` DOF of the unique leaf corner
+# at logical `(S = 0, T = 0)` (`lf[2] == 0 && lf[3] == 0`, local node `(1, 1)`).
+# Always non-hanging, always free when neither y-wall is `:rigid`, and
+# identical across every multigrid coarse level.
+function _semquad_x_translation_pin(su::SemQuad)::Int
+    for lf in su.leaves
+        if lf[2] == 0 && lf[3] == 0
+            return su.elem[lf][1]
+        end
+    end
+    throw(ArgumentError("_semquad_x_translation_pin: no leaf covers logical corner (S=0, T=0)"))
+end
+
+# Zero-allocation quadratic form `e_x' * A * e_x` on a `2*nu x 2*nu` sparse matrix.
+function _sparse_xx_ones_quad(A::SparseMatrixCSC{Float64,Int}, nu::Int)::Float64
+    s = 0.0
+    rv = rowvals(A)
+    nz = nonzeros(A)
+    @inbounds for col in 1:nu
+        for ptr in nzrange(A, col)
+            rv[ptr] <= nu && (s += nz[ptr])
+        end
+    end
+    return s
+end
+
+# Zero-allocation sum of absolute diagonal entries of a sparse matrix.
+function _sparse_abs_diag_sum(A::SparseMatrixCSC{Float64,Int})::Float64
+    s = 0.0
+    n = min(size(A, 1), size(A, 2))
+    rv = rowvals(A)
+    nz = nonzeros(A)
+    @inbounds for col in 1:n
+        for ptr in nzrange(A, col)
+            if rv[ptr] == col
+                s += abs(nz[ptr])
+                break
+            end
+        end
+    end
+    return s
+end
+
+"""
+    _semquad_project_x_translation!(u, g, sq) -> ux_mean
+
+Remove the rigid horizontal translation mode `(1, 0)` from the velocity field `u`
+in place (`u_x -= ux_mean`), leaving the zero-net-horizontal-momentum
+representative `int u_x dA = 0` to round-off.  Returns `ux_mean`.
+"""
+function _semquad_project_x_translation!(u::Vector{Float64},
+                                         g::AbstractGeometry, sq::SemQuad)
+    p = sq.p
+    n = p + 1
+    nu = sq.N
+    fd = make_fedata(p, max(p - 1, 1))
+    Ix = 0.0
+    A = 0.0
+    if g isa CartesianBox
+        @inbounds for lf in sq.leaves
+            hx = leaf_hx(sq, lf[1])
+            hy = leaf_hy(sq, lf[1])
+            ids = sq.elem[lf]
+            for qy in 1:fd.nq, qx in 1:fd.nq
+                w = 0.25 * hx * hy * fd.gl_w[qx] * fd.gl_w[qy]
+                uxq = 0.0
+                for j in 1:n, i in 1:n
+                    k = (j - 1) * n + i
+                    uxq += u[ids[k]] * fd.phi_v[i, qx] * fd.phi_v[j, qy]
+                end
+                Ix += w * uxq
+                A += w
+            end
+        end
+    else
+        @inbounds for lf in sq.leaves
+            m = leaf_metric(g, sq, lf, fd)
+            ids = sq.elem[lf]
+            for qy in 1:fd.nq, qx in 1:fd.nq
+                w = quad_measure(m, fd, qx, qy)
+                uxq = 0.0
+                for j in 1:n, i in 1:n
+                    k = (j - 1) * n + i
+                    uxq += u[ids[k]] * fd.phi_v[i, qx] * fd.phi_v[j, qy]
+                end
+                Ix += w * uxq
+                A += w
+            end
+        end
+    end
+    ux_mean = Ix / A
+    @inbounds for gid in 1:nu
+        u[gid] -= ux_mean
+    end
+    return ux_mean
+end
+
+"""
+    _semquad_check_x_translation_load(su, fv, gauge)
+
+Solvability check of an x-translation-gauge configuration: on a horizontally
+periodic domain with no rigid horizontal-traction wall, the assembled load must
+have zero net horizontal force `int f_x dA + int t_x dS = sum(fv[1:nu]) = 0`.
+"""
+function _semquad_check_x_translation_load(su::SemQuad, fv::Vector{Float64},
+                                           gauge::Symbol)
+    gauge === :x_translation || return nothing
+    nu = su.N
+    fx_sum = 0.0
+    nf2 = 0.0
+    @inbounds for gid in 1:nu
+        fx = fv[gid]
+        fy = fv[nu + gid]
+        fx_sum += fx
+        nf2 += fx * fx + fy * fy
+    end
+    tol = 1.0e-6 * sqrt(Float64(nu)) * sqrt(nf2)
+    abs(fx_sum) <= tol && return nothing
+    throw(ArgumentError("the horizontally periodic boundary configuration " *
+        "admits a rigid x-translation (1, 0) (neither top nor bottom wall is " *
+        ":rigid; the solver removes it with the zero-net-horizontal-momentum " *
+        "gauge int u_x dA = 0), but the assembled load has a net horizontal " *
+        "force of $fx_sum (threshold $tol = 1e-6 * sqrt(N) * |f|).  A rigid " *
+        "translation has zero strain rate and zero divergence, so a net " *
+        "horizontal force cannot be balanced by a steady Stokes solution.  " *
+        "Either make the horizontal load zero-mean (pure buoyancy is) or set " *
+        "at least one horizontal wall to :rigid."))
+end
+
+# Project out only the O(h^p) discrete quadrature horizontal-force defect of
+# internal Maxwell elastic stress and periodic free-surface restoring normal
+# tractions `t_n(h) * n` (whose continuum horizontal integral vanishes
+# identically on a periodic FreeSurfaceBox).
+@noinline function _semquad_project_x_translation_load_defect!(
+        fv::Vector{Float64}, geom::AbstractGeometry, su::SemQuad,
+        bmask::Vector{UInt8}, fd::FEData, nu::Int, Nu2::Int,
+        elastic_stress::Union{Nothing,NTuple{3,Vector{Float64}}},
+        wall_tn::NTuple{4,Union{Nothing,Function}},
+        resolved_wall_bc::NTuple{4,Symbol}, gauge::Symbol)
+    fv_proj = zeros(Float64, Nu2)
+    if elastic_stress !== nothing && !(geom isa CartesianBox)
+        fv_proj .+= _semquad_elastic_load_mapped(geom, su, fd, elastic_stress)
+    end
+    if geom isa FreeSurfaceBox && any(f -> f !== nothing, wall_tn)
+        _semquad_boundary_traction!(fv_proj, geom, su, bmask, fd,
+                                    (nothing, nothing, nothing, nothing),
+                                    wall_tn, resolved_wall_bc)
+    end
+    _semquad_check_x_translation_load(su, fv .- fv_proj, gauge)
+    fx_p = 0.0
+    nf_p2 = 0.0
+    @inbounds for gid in 1:nu
+        fx_i = fv_proj[gid]
+        fy_i = fv_proj[nu + gid]
+        fx_p += fx_i
+        nf_p2 += fx_i * fx_i + fy_i * fy_i
+    end
+    if elastic_stress === nothing && nf_p2 > 0.0 &&
+       abs(fx_p) > 1.0e-2 * sqrt(Float64(nu)) * sqrt(nf_p2)
+        _semquad_check_x_translation_load(su, fv, gauge)
+    end
+    shift = fx_p / Float64(nu)
+    @inbounds for gid in 1:nu
+        fv[gid] -= shift
+    end
+    return fv
+end
+
+@noinline function _semquad_eff_allow_x_gauge(geom::AbstractGeometry,
+                                              K_extra::Union{Nothing,SparseMatrixCSC{Float64,Int}},
+                                              nu::Int,
+                                              allow_x_gauge::Bool)::Bool
+    (allow_x_gauge && K_extra !== nothing && _geom_periodic_x(geom)) || return allow_x_gauge
+    ex_k_ex = _sparse_xx_ones_quad(K_extra, nu)
+    k_scale = max(1.0, _sparse_abs_diag_sum(K_extra))
+    return !(ex_k_ex > 1.0e-8 * k_scale)
+end
+
+@noinline function _semquad_project_gauge_load_defect!(
+        fv::Vector{Float64}, geom::AbstractGeometry, su::SemQuad,
+        bmask::Vector{UInt8}, fd::FEData, nu::Int, Nu2::Int,
+        elastic_stress::Union{Nothing,NTuple{3,Vector{Float64}}},
+        wall_tn::NTuple{4,Union{Nothing,Function}},
+        resolved_wall_bc::NTuple{4,Symbol}, gauge::Symbol)
+    if gauge === :rotation &&
+       (elastic_stress !== nothing ||
+        (geom isa FreeSurfaceAnnulus && _semquad_has_wall_tn(wall_tn)))
+        _semquad_project_rotation_load_defect!(
+            fv, geom, su, bmask, fd, nu, Nu2, elastic_stress, wall_tn,
+            resolved_wall_bc, gauge)
+    elseif gauge === :x_translation &&
+           (elastic_stress !== nothing ||
+            (geom isa FreeSurfaceBox && _semquad_has_wall_tn(wall_tn)))
+        _semquad_project_x_translation_load_defect!(
+            fv, geom, su, bmask, fd, nu, Nu2, elastic_stress, wall_tn,
+            resolved_wall_bc, gauge)
+    end
+    return fv
+end
+
+@noinline function _semquad_check_gauge_load(su::SemQuad, fv::Vector{Float64},
+                                             gauge::Symbol)
+    gauge === :rotation && return _semquad_check_rotation_load(su, fv, gauge)
+    gauge === :x_translation && return _semquad_check_x_translation_load(su, fv, gauge)
+    return nothing
+end
+
+@noinline function _semquad_project_gauge!(u::Vector{Float64},
+                                           geom::AbstractGeometry,
+                                           su::SemQuad, gauge::Symbol)::Float64
+    gauge === :rotation && return _semquad_project_rotation!(u, geom, su)
+    gauge === :x_translation && return _semquad_project_x_translation!(u, geom, su)
+    return 0.0
+end

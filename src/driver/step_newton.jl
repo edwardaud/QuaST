@@ -114,8 +114,11 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
                              chi::Union{Nothing,Vector{Float64}}=nothing,
                              chi_n::Union{Nothing,Vector{Float64}}=nothing,
                              chi_nm1::Union{Nothing,Vector{Float64}}=nothing,
+                             weak_ev::Float64=0.0,
+                             weak_ev_cmax::Float64=0.052,
                              elastic_stress::Union{Nothing,NTuple{3,Vector{Float64}}}=nothing,
                              make_elastic::Union{Nothing,Function}=nothing,
+                             make_dissipation::Union{Nothing,Function}=nothing,
                              comp_buoy::Union{Nothing,Function}=nothing,
                              make_buoy::Union{Nothing,Function}=nothing,
                              rho_cp_fun::Union{Nothing,Function}=nothing,
@@ -190,7 +193,9 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
         ev_cmax=ev_cmax, ev_alpha=ev_alpha, ev_timestep=ev_timestep,
         geo_spd_safety=geo_spd_safety, phases=phases,
         latent_scheme=latent_scheme, chi=cv, chi_n=chi_n, chi_nm1=chi_nm1,
+        weak_ev=weak_ev, weak_ev_cmax=weak_ev_cmax,
         elastic_stress=elastic_stress, make_elastic=make_elastic,
+        make_dissipation=make_dissipation,
         comp_buoy=comp_buoy,
         make_buoy=make_buoy, rho_cp_fun=rho_cp_fun,
         alpha_rho_fun=alpha_rho_fun,
@@ -230,6 +235,15 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
                 (xi, yi) = sq.coords[i]
                 u_for_proj[i] += c_rot * yi
                 u_for_proj[N + i] -= c_rot * xi
+            end
+        end
+    elseif c.sys.gauge === :x_translation && c.sys.gauge_dof > 0
+        gd = c.sys.gauge_dof
+        if ufull[gd] != 0.0
+            c_shift = ufull[gd]
+            u_for_proj = copy(ufull)
+            for i in 1:N
+                u_for_proj[i] -= c_shift
             end
         end
     end
@@ -283,11 +297,21 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
         Bs = c.sys.Bs
         bS0 = vcat(c.rS, c.rC)
         # weakening row of a velocity direction: the advection of chi by `du`
-        weak_coupling(du) = c.weak ?
+        weak_coupling(du) = if !c.weak
+            zeros(Float64, nw)
+        elseif ale_hooks === nothing
             semquad_weakening_jvp(c.partsW, sq, qt, pr, du[1:N],
                                   du[(N + 1):(2N)], c.chi;
-                                  advection=advection) :
-            zeros(Float64, nw)
+                                  advection=advection)
+        else
+            dux_mw, duz_mw = _eval_ale_vel_lin(ale_hooks, ufull[1:N],
+                                               ufull[(N + 1):(2N)],
+                                               du[1:N], du[(N + 1):(2N)])
+            semquad_weakening_jvp(c.partsW, sq, qt, pr, du[1:N],
+                                  du[(N + 1):(2N)], c.chi;
+                                  advection=advection,
+                                  ux_mesh=dux_mw, uz_mesh=duz_mw)
+        end
         # UPG-022 / V2-BUG-005: precompute the du=0 base-curvature offset once
         # per Newton iteration when refstate is active (box or mapped) or
         # H != 0 on curved/affine maps so `F(du) - F(0)` is strictly linear.
@@ -348,7 +372,8 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
             if pr.Di > 0.0 && pr.heating_dissipation
                 Fdu = Fdu .+ _semquad_energy_dissipation_jvp(
                     sq, pr, ufull, du, c.eta_fun;
-                    deta_eps_fun=c.deta_eps_fun)
+                    deta_eps_fun=c.deta_eps_fun,
+                    dissipation_fun=c.dissipation_fun)
             end
             Cfree' * (Cd * theta - Fdu)
         end
@@ -381,7 +406,10 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
                                       fine_free=c.sys.free,
                                       fine_mfop=c.sys.mfop,
                                       fine_mfeta=c.sys.mfetav,
-                                      K_extra_red=c.sys.K_extra_red)
+                                      K_extra_red=c.sys.K_extra_red,
+                                      allow_x_gauge=!(c.sys.gauge === :none &&
+                                                      c.sys.K_extra !== nothing &&
+                                                      _geom_periodic_x(g)))
             nonsym_tag = (c.sys.Bc !== c.sys.Bm || Pcm !== nothing ||
                           c.sys.K_extra !== nothing || ss.sp isa SemDGP) ?
                          hash((c.sys.Bc !== c.sys.Bm, Pcm !== nothing, ss.sp isa SemDGP,
@@ -598,6 +626,8 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
     end
     if c.sys.gauge === :rotation
         _semquad_project_rotation!(ufull, g, sq)
+    elseif c.sys.gauge === :x_translation
+        _semquad_project_x_translation!(ufull, g, sq)
     end
     return (theta=theta, ux=ufull[1:N], uz=ufull[(N + 1):(2N)], pv=pfull,
             chi=chi_v,

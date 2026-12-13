@@ -85,6 +85,8 @@ tree takes the historical body bit for bit.
     Tnum = (2.0 * lf[3] + (rule.nodes[j] + 1.0)) * scale
     if qt.seam === :periodic && Tnum == _logical_den_y(qt)
         Tnum = 0.0
+    elseif qt.seam === :periodic_x && Snum == _logical_den_x(qt)
+        Snum = 0.0
     end
     return (Snum, Tnum)
 end

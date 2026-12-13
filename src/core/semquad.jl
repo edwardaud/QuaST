@@ -126,6 +126,9 @@ function _make_semquad_space(qt::Quadtree, p::Int;
             if gid == 0
                 if mapped
                     push!(coords, logical_map(geom, Snum / dx, Tnum / dy))
+                elseif geom.seam === :periodic_x && Snum == 0.0
+                    _, yc = element_map(geom, qt, lf, rule.nodes[i], rule.nodes[j])
+                    push!(coords, (0.0, yc))
                 else
                     push!(coords, element_map(geom, qt, lf, rule.nodes[i],
                                               rule.nodes[j]))

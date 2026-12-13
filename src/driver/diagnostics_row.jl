@@ -66,7 +66,8 @@ function _step_diagnostics(sq::SemQuad, qt::Quadtree, pr::Params,
                            t::Float64, ev_field, phases, advection::Symbol,
                            eta_for_energy, W_last::Float64, U_last::Float64,
                            bal_last::Float64; extdiag::Bool, nu_cbf::Bool,
-                           lat_theta_used, nu_undefined::Symbol=:refuse)
+                           lat_theta_used, nu_undefined::Symbol=:refuse,
+                           diss_for_energy=nothing)
     Nut, Nub = _nu_pair_or_nan(sq, qt, theta, pr, nu_undefined)
     Vr = semquad_vrms(sq, qt, ux, uz)
     Ta = semquad_mean_T(sq, qt, theta, pr)
@@ -133,7 +134,8 @@ function _step_diagnostics(sq::SemQuad, qt::Quadtree, pr::Params,
         closure = closure_nolatent
         if semquad_latent_active(pr, phases)
             lb = semquad_heat_budget(sq, qt, pr, theta; phases=phases,
-                                     ux=ux, uz=uz, eta_fun=eta_for_energy)
+                                     ux=ux, uz=uz, eta_fun=eta_for_energy,
+                                     dissipation_fun=diss_for_energy)
             # `latent_dgdt` is a Float64 here: the velocity is always supplied.
             # The Nusselt-unit normalisation is the box's `total_area(qt)` (bit
             # for bit); a mapped geometry uses the physical measure below.
@@ -145,7 +147,8 @@ function _step_diagnostics(sq::SemQuad, qt::Quadtree, pr::Params,
         # and the mapped base-advection / latent terms (its own quadrature), so
         # the column cannot drift from the budget it claims to report.
         lbm = semquad_heat_budget(sq, qt, pr, theta; phases=phases,
-                                  ux=ux, uz=uz, eta_fun=eta_for_energy)
+                                  ux=ux, uz=uz, eta_fun=eta_for_energy,
+                                  dissipation_fun=diss_for_energy)
         Aphys = total_measure(g, sq)
         base_curv = pr.refstate === nothing ? 0.0 :
                     _semquad_base_curvature_integral(g, sq, pr)
@@ -167,7 +170,8 @@ function _step_diagnostics(sq::SemQuad, qt::Quadtree, pr::Params,
                                     step == 1, ev_field;
                                     advection=advection, phases=phases,
                                     latent_theta=lat_theta_used,
-                                    eta_fun=eta_for_energy)
+                                    eta_fun=eta_for_energy,
+                                    dissipation_fun=diss_for_energy)
         resid_A = ex.R_over_A
     end
     usrms_surf, umax_surf = semquad_surface_velocity(sq, qt, ux, uz; wall=:top)
@@ -200,6 +204,7 @@ function _step_diagnostics(sq::SemQuad, qt::Quadtree, pr::Params,
                                       heating_adiabatic=pr.heating_adiabatic,
                                       heating_dissipation=pr.heating_dissipation,
                                       eta_fun=eta_for_energy,
+                                      dissipation_fun=diss_for_energy,
                                       rho_ref=rho_ref_cbf,
                                       phases=phases)
         end

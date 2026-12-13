@@ -28,7 +28,13 @@ The logical boundary registry, in `(:xminus, :xplus, :yminus, :yplus)` order.
 All three stage-0 geometries are four-walled boxes (the affine/curved images of
 the box); the annulus will register circles and seam sides instead.
 """
-function boundaries(::CartesianBox)
+function boundaries(g::CartesianBox)
+    if g.seam === :periodic_x
+        return (LogicalBoundary(:xminus, :periodic, :seam_lo),
+                LogicalBoundary(:xplus, :periodic, :seam_hi),
+                LogicalBoundary(:yminus, :wall, :bottom),
+                LogicalBoundary(:yplus, :wall, :top))
+    end
     return (LogicalBoundary(:xminus, :wall, :left),
             LogicalBoundary(:xplus, :wall, :right),
             LogicalBoundary(:yminus, :wall, :bottom),
@@ -53,7 +59,8 @@ end
 Analytic perimeter `2*(Lx + 1)` of the box (GEOM_DESIGN E12).  The box path must
 return the historical expression.
 """
-@inline perimeter(g::CartesianBox) = 2.0 * (g.Lx + 1.0)
+@inline perimeter(g::CartesianBox) =
+    g.seam === :periodic_x ? 2.0 * g.Lx : 2.0 * (g.Lx + 1.0)
 
 """
     perimeter(g::AbstractGeometry, lay, bmask) -> Float64
@@ -100,62 +107,53 @@ historical `face_pairs(qt)` (unchanged; cut 1 keeps the box body); every mapped
 geometry by `face_pairs_logical(qt)`, which is built from the flat neighbour
 table with index arithmetic and never tests a physical interval.
 """
-face_pairs(qt::Quadtree, ::CartesianBox) = face_pairs(qt)
+face_pairs(qt::Quadtree, g::CartesianBox) =
+    g.seam === :periodic_x ? face_pairs_logical(qt) : face_pairs(qt)
 face_pairs(qt::Quadtree, ::AbstractGeometry) = face_pairs_logical(qt)
 
 # ---------------------------------------------------------------------------
-# 9b. The tree/geometry seam agreement (stage 0.5c1)
+# 9b. The tree/geometry seam agreement (stage 0.5c1 + stage X1.4)
 # ---------------------------------------------------------------------------
 
-"""
-    _geom_periodic(g::AbstractGeometry) -> Bool
-
-Whether the geometry closes the logical `T` direction into a ring.  Only the
-polar annulus can (`seam = :periodic`, and then `Phi = 2*pi` by construction);
-every box-like geometry is bounded, and so is the annulus *wedge* (`seam =
-:wall`, `Phi < 2*pi`, or even the cut ring `Phi = 2*pi` whose two seam images
-coincide but are not glued).  The generic answer is `false`; the `PolarAnnulus`
-method is in section 10 with the type.
-"""
-@inline _geom_periodic(::AbstractGeometry) = false
+@inline _geom_periodic_x(::AbstractGeometry) = false
+@inline _geom_periodic_x(g::CartesianBox) = g.seam === :periodic_x
+@inline _geom_periodic_y(::AbstractGeometry) = false
+@inline _geom_periodic(g::AbstractGeometry) =
+    _geom_periodic_x(g) || _geom_periodic_y(g)
+@inline _geom_tree_seam(g::AbstractGeometry) =
+    _geom_periodic_x(g) ? :periodic_x :
+    (_geom_periodic_y(g) ? :periodic : :none)
 
 """
     check_seam_compat(qt::Quadtree, g::AbstractGeometry)
 
-Refuse a tree/geometry pair whose seam topologies disagree.  The periodic seam
-is a **tree** feature (`Quadtree(...; seam = :periodic)`) while the map that
-closes it is a **geometry** feature (`PolarAnnulus(...; seam = :periodic)`); one
-without the other is not a ring and would silently run a half-glued topology:
-
-  * a periodic tree with a bounded geometry would identify `T = 0`/`T = 1` nodes
-    of a domain whose two sides are *not* the same curve (a wedge, a box);
-  * a bounded tree with a periodic geometry would run the ring map with a cut:
-    the seam faces are walls (free-slip would pin `u.n = 0` on a radial cut of
-    what should be the same point), which is the silent non-periodic failure the
-    stage-0.5a record warned about.
-
-Called by [`make_semquad`](@ref) (so every space construction, including the MG
-coarse levels, is checked) and by the driver before setup.
+Refuse a tree/geometry pair whose seam topologies disagree (`:none`,
+`:periodic` in logical `T` for closed rings, or `:periodic_x` in logical `S`
+for horizontally periodic boxes).  Called by [`make_semquad`](@ref) and by the
+driver before setup.
 """
 function check_seam_compat(qt::Quadtree, g::AbstractGeometry)
-    tree_periodic = qt.seam === :periodic
-    geom_periodic = _geom_periodic(g)
-    tree_periodic == geom_periodic && return nothing
-    if tree_periodic
-        throw(ArgumentError("the tree has seam = :periodic but the geometry " *
-                            "($(geometry_name(g))) does not close: a periodic " *
-                            "seam identifies the T = 0 and T = 1 logical sides, " *
-                            "which is only a physical identification under a map " *
-                            "that closes (PolarAnnulus with Phi = 2*pi and " *
-                            "seam = :periodic).  Build the tree with " *
-                            "Quadtree(...; seam = :none) for a wedge/box, or " *
-                            "the geometry with seam = :periodic for a ring."))
+    gseam = _geom_tree_seam(g)
+    qt.seam === gseam && return nothing
+    if qt.seam === :periodic
+        throw(ArgumentError("the tree has seam = :periodic (closed logical T) " *
+                            "but the geometry ($(geometry_name(g))) expects " *
+                            "seam = :$gseam.  Build the tree with " *
+                            "Quadtree(...; seam = :$gseam), or use a closed " *
+                            "annulus ring (PolarAnnulus / FreeSurfaceAnnulus " *
+                            "with Phi = 2*pi and seam = :periodic)."))
+    elseif qt.seam === :periodic_x
+        throw(ArgumentError("the tree has seam = :periodic_x (closed logical S) " *
+                            "but the geometry ($(geometry_name(g))) expects " *
+                            "seam = :$gseam.  Build the tree with " *
+                            "Quadtree(...; seam = :$gseam), or build the box " *
+                            "with seam = :periodic_x."))
+    else
+        throw(ArgumentError("the geometry ($(geometry_name(g))) requires " *
+                            "seam = :$gseam, but the tree has seam = :none: " *
+                            "the seam faces would be treated as walls instead " *
+                            "of periodic identifications.  Build the tree with " *
+                            "Quadtree(...; seam = :$gseam)."))
     end
-    throw(ArgumentError("the geometry ($(geometry_name(g))) closes its angular " *
-                        "direction (seam = :periodic) but the tree has " *
-                        "seam = :none: the seam faces would be treated as walls " *
-                        "(a bounded tree does not identify T = 0 with T = 1), so " *
-                        "the solve would silently be non-periodic.  Build the " *
-                        "tree with Quadtree(...; seam = :periodic)."))
 end
 

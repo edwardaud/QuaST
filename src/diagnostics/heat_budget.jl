@@ -53,11 +53,13 @@ function semquad_heat_budget(sq::SemQuad, qt::Quadtree, pr::Params,
                              phases::Vector{PhaseTransition}=PhaseTransition[],
                              ux::Union{Nothing,Vector{Float64}}=nothing,
                              uz::Union{Nothing,Vector{Float64}}=nothing,
-                             eta_fun::Union{Nothing,Function}=nothing)
+                             eta_fun::Union{Nothing,Function}=nothing,
+                             dissipation_fun::Union{Nothing,Function}=nothing)
     g = sq.geom
     g isa CartesianBox ||
         return _semquad_heat_budget_mapped(g, sq, qt, pr, theta; phases=phases,
-                                           ux=ux, uz=uz, eta_fun=eta_fun)
+                                           ux=ux, uz=uz, eta_fun=eta_fun,
+                                           dissipation_fun=dissipation_fun)
     p = sq.p
     n = p + 1
     fd = make_fedata(p, p - 1)
@@ -82,8 +84,8 @@ function semquad_heat_budget(sq::SemQuad, qt::Quadtree, pr::Params,
     need_u && (ux === nothing || uz === nothing) &&
         throw(ArgumentError("semquad_heat_budget needs ux and uz for the " *
                             "adiabatic heating / base advection"))
-    if pr.heating_dissipation && eta_fun === nothing
-        throw(ArgumentError("semquad_heat_budget needs eta_fun when " *
+    if pr.heating_dissipation && eta_fun === nothing && dissipation_fun === nothing
+        throw(ArgumentError("semquad_heat_budget needs eta_fun (or dissipation_fun) when " *
                             "heating_dissipation is on"))
     end
     for lf in sq.leaves
@@ -168,20 +170,25 @@ function semquad_heat_budget(sq::SemQuad, qt::Quadtree, pr::Params,
                     heating += w * (-pr.Di * rho_ad * T * uzq)
                 end
                 if pr.heating_dissipation
-                    exz = 0.5 * (dux_dy + duz_dx)
-                    if g isa AxisymmetricShell
-                        ephi = uxq / x
-                        eed = dux_dx^2 + duz_dy^2 + ephi^2 + 2.0 * exz^2
-                        if pr.deviatoric
-                            eed -= (1.0 / 3.0) * (dux_dx + duz_dy + ephi)^2
+                    if dissipation_fun === nothing
+                        exz = 0.5 * (dux_dy + duz_dx)
+                        if g isa AxisymmetricShell
+                            ephi = uxq / x
+                            eed = dux_dx^2 + duz_dy^2 + ephi^2 + 2.0 * exz^2
+                            if pr.deviatoric
+                                eed -= (1.0 / 3.0) * (dux_dx + duz_dy + ephi)^2
+                            end
+                        else
+                            eed = dux_dx^2 + duz_dy^2 + 2.0 * exz^2
+                            if pr.deviatoric
+                                eed -= (1.0 / 3.0) * (dux_dx + duz_dy)^2
+                            end
                         end
+                        heating += w * (pr.Di / pr.Ra) * 2.0 * eta_fun(x, y) * eed
                     else
-                        eed = dux_dx^2 + duz_dy^2 + 2.0 * exz^2
-                        if pr.deviatoric
-                            eed -= (1.0 / 3.0) * (dux_dx + duz_dy)^2
-                        end
+                        heating += w * (pr.Di / pr.Ra) *
+                                   (dissipation_fun(x, y, dux_dx, dux_dy, duz_dx, duz_dy)::Float64)
                     end
-                    heating += w * (pr.Di / pr.Ra) * 2.0 * eta_fun(x, y) * eed
                 end
             end
             if need_u
@@ -232,7 +239,8 @@ function _semquad_heat_budget_mapped(g::AbstractGeometry, sq::SemQuad,
                                      phases::Vector{PhaseTransition}=PhaseTransition[],
                                      ux::Union{Nothing,Vector{Float64}}=nothing,
                                      uz::Union{Nothing,Vector{Float64}}=nothing,
-                                     eta_fun::Union{Nothing,Function}=nothing)
+                                     eta_fun::Union{Nothing,Function}=nothing,
+                                     dissipation_fun::Union{Nothing,Function}=nothing)
     p = sq.p
     n = p + 1
     fd = make_fedata(p, p - 1)
@@ -252,8 +260,8 @@ function _semquad_heat_budget_mapped(g::AbstractGeometry, sq::SemQuad,
     need_u && (ux === nothing || uz === nothing) &&
         throw(ArgumentError("semquad_heat_budget needs ux and uz for the " *
                             "adiabatic heating / base advection"))
-    if pr.heating_dissipation && eta_fun === nothing
-        throw(ArgumentError("semquad_heat_budget needs eta_fun when " *
+    if pr.heating_dissipation && eta_fun === nothing && dissipation_fun === nothing
+        throw(ArgumentError("semquad_heat_budget needs eta_fun (or dissipation_fun) when " *
                             "heating_dissipation is on"))
     end
     for lf in sq.leaves
@@ -343,20 +351,25 @@ function _semquad_heat_budget_mapped(g::AbstractGeometry, sq::SemQuad,
                     heating += w * (-pr.Di * rho_ad * T * ugh)
                 end
                 if pr.heating_dissipation
-                    exz = 0.5 * (dux_dy + duz_dx)
-                    if g isa AxisymmetricShell
-                        ephi = uxq / x
-                        eed = dux_dx^2 + duz_dy^2 + ephi^2 + 2.0 * exz^2
-                        if pr.deviatoric
-                            eed -= (1.0 / 3.0) * (dux_dx + duz_dy + ephi)^2
+                    if dissipation_fun === nothing
+                        exz = 0.5 * (dux_dy + duz_dx)
+                        if g isa AxisymmetricShell
+                            ephi = uxq / x
+                            eed = dux_dx^2 + duz_dy^2 + ephi^2 + 2.0 * exz^2
+                            if pr.deviatoric
+                                eed -= (1.0 / 3.0) * (dux_dx + duz_dy + ephi)^2
+                            end
+                        else
+                            eed = dux_dx^2 + duz_dy^2 + 2.0 * exz^2
+                            if pr.deviatoric
+                                eed -= (1.0 / 3.0) * (dux_dx + duz_dy)^2
+                            end
                         end
+                        heating += w * (pr.Di / pr.Ra) * 2.0 * eta_fun(x, y) * eed
                     else
-                        eed = dux_dx^2 + duz_dy^2 + 2.0 * exz^2
-                        if pr.deviatoric
-                            eed -= (1.0 / 3.0) * (dux_dx + duz_dy)^2
-                        end
+                        heating += w * (pr.Di / pr.Ra) *
+                                   (dissipation_fun(x, y, dux_dx, dux_dy, duz_dx, duz_dy)::Float64)
                     end
-                    heating += w * (pr.Di / pr.Ra) * 2.0 * eta_fun(x, y) * eed
                 end
             end
             if need_u

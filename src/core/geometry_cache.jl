@@ -61,7 +61,8 @@ allocate on a cache lookup; a 64-bit collision is the same accepted risk as
 every other Julia hash key in this code base.
 """
 function geometry_stamp(g::CartesianBox)
-    return hash((UInt8(1), reinterpret(UInt64, g.Lx)))
+    g.seam === :none && return hash((UInt8(1), reinterpret(UInt64, g.Lx)))
+    return hash((UInt8(1), reinterpret(UInt64, g.Lx), UInt8(2)))
 end
 function geometry_stamp(g::AffineBox)
     A = g.A

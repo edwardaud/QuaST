@@ -1,41 +1,48 @@
 @noinline function _driver_invoke_newton(
-        ss::SemStokes, qt::Quadtree, sq::SemQuad,
-        pr_step::Params, geom::AbstractGeometry,
-        fs_geom_ref, fs_active::Bool,
-        fs_top::Bool, fs_bot::Bool, fs_theta::Float64,
-        fs_gamma_top::Float64, fs_gamma_bot::Float64,
-        fs_kappa_surf::Float64, fs_scheme::Symbol,
-        fs_hooks::_FSRunHooks, fs_ale_sm_eff::Symbol, fs_ale_sw_eff::Float64,
-        theta_prev::Vector{Float64}, theta_iter::Vector{Float64},
-        ux::Vector{Float64}, uz::Vector{Float64}, pv::Vector{Float64},
-        newton_make_eta, newton_make_eta_law,
-        vep_rm_active::Bool, has_G_fun::Bool, _step_G_fun,
-        txx, tyy, txy,
-        has_mm::Bool, has_mm_table::Bool, material_model,
-        comp_fields, mm_nmat::Int, grain_d,
-        comp_eta_active::Bool, log_deta_C_vec,
-        comp_buoy_active::Bool, comp_B_vec,
-        chi_iter, chi, chi_prev,
-        dt::Float64, dt_prev::Float64, step::Int, t::Float64,
-        advection::Symbol, ev::Float64, ev_cmax::Float64, ev_alpha::Int,
-        pic_tol::Float64, newton_maxit::Int, newton_krylov::Int,
-        newton_restart::Int, newton_ls::Int, newton_geo_safety::Float64,
-        phases::Vector{PhaseTransition}, latent_scheme::Symbol,
-        mass_form::Symbol, linear::Symbol,
-        mg_threads::Int, assemble_threads::Int,
-        mg_vel_solver::Symbol, mg_smoothing::Symbol,
-        mg_omega, mg_pressure_eta_tol::Float64, mg_tol::Float64,
-        verbose::Bool)
+        cfg::_SimConfig, st::_SimLoopState, geom::AbstractGeometry,
+        theta_iter::Vector{Float64},
+        newton_make_eta, newton_make_eta_law, _step_G_fun)
+    ss = st.ss; qt = st.qt; sq = st.sq
+    pr_step = st.pr_step
+    fs_geom_ref = st.fs_geom_ref
+    fs_top = cfg.fs_top; fs_bot = cfg.fs_bot; fs_theta = cfg.fs_theta
+    fs_gamma_top = cfg.fs_gamma_top; fs_gamma_bot = cfg.fs_gamma_bot
+    fs_kappa_surf = cfg.fs_kappa_surf; fs_scheme = cfg.fs_scheme
+    fs_hooks = cfg.fs_hooks
+    fs_ale_sm_eff = cfg.fs_ale_sm_eff; fs_ale_sw_eff = cfg.fs_ale_sw_eff
+    theta_prev = st.theta_prev
+    ux = st.ux; uz = st.uz; pv = st.pv
+    vep_rm_active = cfg.vep_rm_active; has_G_fun = cfg.has_G_fun
+    txx = st.txx; tyy = st.tyy; txy = st.txy
+    has_mm = cfg.has_mm; has_mm_table = cfg.has_mm_table
+    material_model = cfg.material_model
+    comp_fields = st.comp_fields; mm_nmat = cfg.mm_nmat; grain_d = st.grain_d
+    comp_eta_active = st.comp_eta_active; log_deta_C_vec = st.log_deta_C_vec
+    comp_buoy_active = st.comp_buoy_active; comp_B_vec = st.comp_B_vec
+    chi_iter = st.chi_iter; chi = st.chi; chi_prev = st.chi_prev
+    weak_ev = cfg.w5_hooks.weak_ev; weak_ev_cmax = cfg.w5_hooks.weak_ev_cmax
+    dt = st.dt; dt_prev = st.dt_prev; step = st.step; t = st.t
+    advection = cfg.advection; ev = cfg.ev; ev_cmax = cfg.ev_cmax; ev_alpha = cfg.ev_alpha
+    pic_tol = cfg.pic_tol; newton_maxit = cfg.newton_maxit
+    newton_krylov = cfg.newton_krylov; newton_restart = cfg.newton_restart
+    newton_ls = cfg.newton_ls; newton_geo_safety = cfg.newton_geo_safety
+    phases = cfg.phases; latent_scheme = cfg.latent_scheme
+    mass_form = cfg.mass_form; linear = cfg.linear
+    mg_threads = cfg.mg_threads; assemble_threads = cfg.assemble_threads
+    mg_vel_solver = cfg.mg_vel_solver; mg_smoothing = cfg.mg_smoothing
+    mg_omega = cfg.mg_omega; mg_pressure_eta_tol = cfg.mg_pressure_eta_tol
+    mg_tol = cfg.mg_tol; verbose = cfg.verbose
     lvs_n = Set(sq.leaves)
     G_fun_n = has_G_fun ? _step_G_fun(lvs_n) : nothing
     newton_eta_cb = newton_make_eta
     newton_make_el = nothing
+    newton_make_diss = nothing
     ve_elastic = nothing
+    cur_g_n_base = fs_geom_ref === nothing ? geom : fs_geom_ref[]
     if vep_rm_active
-        cur_g_vep = fs_geom_ref === nothing ? geom : fs_geom_ref[]
         G_vep_n = G_fun_n !== nothing ? G_fun_n : pr_step.shear_modulus
         newton_eta_cb, newton_make_el = _ss_vep_newton_factories(
-            sq, ss, pr_step, cur_g_vep, txx, tyy, txy, dt,
+            sq, ss, pr_step, cur_g_n_base, txx, tyy, txy, dt,
             G_vep_n, material_model, comp_fields, mm_nmat,
             grain_d, comp_eta_active, log_deta_C_vec, lvs_n)
     elseif G_fun_n !== nothing
@@ -61,6 +68,27 @@
             maxwell_force_stress(txx, tyy, txy,
                                  _nodal_eta(eta_mat, sq), dt,
                                  pr_step.shear_modulus)
+    end
+    if (vep_rm_active || G_fun_n !== nothing || pr_step.shear_modulus > 0.0) &&
+       pr_step.heating_dissipation && pr_step.Di > 0.0
+        G_diss_cb = G_fun_n !== nothing ? G_fun_n : pr_step.shear_modulus
+        N_d = sq.N
+        newton_make_diss = (th_d, uf_d, pf_d, cv_d) -> begin
+            pv_d = pf_d === nothing ? zeros(Float64, _ss_pN(ss)) : pf_d
+            eta_v_d = if vep_rm_active
+                _vep_pure_viscous_fn(sq, pr_step, cur_g_n_base, th_d,
+                                     uf_d[1:N_d], uf_d[(N_d + 1):(2N_d)],
+                                     material_model, comp_fields, mm_nmat,
+                                     grain_d, comp_eta_active, log_deta_C_vec,
+                                     lvs_n)
+            else
+                newton_make_eta_law(th_d, uf_d, pf_d, cv_d)[1]
+            end
+            _ss_make_vep_dissipation_fn(
+                sq, ss, pr_step, cur_g_n_base, pv_d, cv_d,
+                txx, tyy, txy, dt, eta_v_d, G_diss_cb,
+                vep_rm_active, material_model, comp_fields, mm_nmat, lvs_n)
+        end
     end
     newton_comp_buoy = nothing
     mm_B_n = has_mm && _model_has_B(material_model)
@@ -137,12 +165,15 @@
                               latent_scheme=latent_scheme,
                               elastic_stress=ve_elastic,
                               make_elastic=newton_make_el,
+                              make_dissipation=newton_make_diss,
                               comp_buoy=newton_comp_buoy,
                               make_buoy=newton_make_buoy,
                               rho_cp_fun=rcp_n,
                               alpha_rho_fun=ar_n,
                               chi=chi_iter, chi_n=chi,
                               chi_nm1=chi_prev,
+                              weak_ev=weak_ev,
+                              weak_ev_cmax=weak_ev_cmax,
                               mass_form=mass_form,
                               K_extra=K_fs_n,
                               ale_hooks=ale_hooks_n,

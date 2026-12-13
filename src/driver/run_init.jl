@@ -145,6 +145,9 @@
     txx = nothing
     tyy = nothing
     txy = nothing
+    txx_prev = nothing
+    tyy_prev = nothing
+    txy_prev = nothing
     if cfg.stress
         any_stress = restart !== nothing &&
                      (restart.txx !== nothing || restart.tyy !== nothing ||
@@ -173,6 +176,23 @@
             txx = zeros(Float64, sq.N)
             tyy = zeros(Float64, sq.N)
             txy = zeros(Float64, sq.N)
+        end
+        if cfg.w5_hooks.maxwell_advection !== :none
+            has_sp = restart !== nothing && hasproperty(restart, :txx_prev) &&
+                     restart.txx_prev !== nothing && restart.tyy_prev !== nothing &&
+                     restart.txy_prev !== nothing
+            if has_sp
+                (length(restart.txx_prev) == sq.N && length(restart.tyy_prev) == sq.N &&
+                 length(restart.txy_prev) == sq.N) ||
+                    throw(ArgumentError("checkpoint previous Maxwell stress fields must match mesh N=$(sq.N)"))
+                txx_prev = copy(restart.txx_prev)
+                tyy_prev = copy(restart.tyy_prev)
+                txy_prev = copy(restart.txy_prev)
+            else
+                txx_prev = copy(txx)
+                tyy_prev = copy(tyy)
+                txy_prev = copy(txy)
+            end
         end
     end
     grain_d = nothing
@@ -407,13 +427,13 @@
         0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
         0, NaN, NaN,
         chi, chi_prev, chi_iter,
-        txx, tyy, txy,
+        txx, tyy, txy, txx_prev, tyy_prev, txy_prev,
         grain_d, grain_d_prev,
         swarm, dg_vec, comp_ev_active, comp_ev_prev, comp_fields,
         comp_B_vec, log_deta_C_vec, comp_buoy_active, comp_eta_active,
         melt_idx_dep, melt_idx_phi, melt_idx_h2o, melt_extracted_total,
         T_cmb_cur, q_cmb_prev, T_cmb_hist,
-        nothing, nothing,
+        nothing, nothing, nothing,
         0.0, 0.0, 0.0,
         0, 0,
         nothing, nothing,

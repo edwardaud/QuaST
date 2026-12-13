@@ -34,6 +34,12 @@ function _semquad_energy_fixed_box!(fixed::Dict{Int,Float64}, sq::SemQuad,
                                     flux_top::Union{Nothing,Float64},
                                     flux_bot::Union{Nothing,Float64},
                                     side_fixed::Bool)
+    if side_fixed && sq.geom.seam === :periodic_x
+        throw(ArgumentError("side_thermal=:fixed is not defined on a periodic " *
+                            "geometry (CartesianBox): the periodic seam is an " *
+                            "interior identification, not a boundary wall.  " *
+                            "Keep side_thermal=:insulating on a periodic box."))
+    end
     for g in 1:sq.N
         x = sq.coords[g][1]
         y = sq.coords[g][2]

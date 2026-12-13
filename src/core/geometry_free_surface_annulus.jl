@@ -333,7 +333,7 @@ function geometry_identity(g::FreeSurfaceAnnulus)
 end
 
 @inline geometry_stamp(g::FreeSurfaceAnnulus) = g.stamp
-@inline _geom_periodic(g::FreeSurfaceAnnulus) = g.seam === :periodic
+@inline _geom_periodic_y(g::FreeSurfaceAnnulus) = g.seam === :periodic
 
 function _fsa_r_and_derivs(g::FreeSurfaceAnnulus, S::Float64, T::Float64)
     dR = g.R1 - g.R0

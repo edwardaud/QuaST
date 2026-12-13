@@ -339,6 +339,16 @@
         pv[g] = pp[g]
     end
     st.velocity_stale = false
+    if cfg.stress && pr_loc.heating_dissipation && pr_loc.Di > 0.0
+        G_diss = G_fun_loc !== nothing ? G_fun_loc : pr_loc.shear_modulus
+        st.diss_for_energy = _ss_make_vep_dissipation_fn(
+            sq, ss, pr_loc, cur_geom, pv, st.chi_iter,
+            st.txx, st.tyy, st.txy, dt_loc, st.eta_base_probe, G_diss,
+            cfg.vep_rm_active, cfg.material_model, st.comp_fields,
+            cfg.mm_nmat, leaves)
+    else
+        st.diss_for_energy = nothing
+    end
     if pr.eta_ref != 1.0 && !st.eta_ref_reported
         st.eta_ref_reported = true
         calls_before = cfg.run_ctx.eta_calls[]
@@ -351,7 +361,8 @@
     end
     tp = cfg.profile_steps ? time_ns() : 0
     W_last, U_last = semquad_work_dissipation(sq, qt, pr_loc, th, ux, uz, eta_fun;
-                                              rho_multiplier=pr_loc.rho_multiplier)
+                                              rho_multiplier=pr_loc.rho_multiplier,
+                                              dissipation_fun=st.diss_for_energy)
     cfg.profile_steps && (st.work_ns = time_ns() - tp)
     st.W_last = W_last
     st.U_last = U_last

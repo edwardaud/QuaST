@@ -36,6 +36,7 @@ function _semquad_assemble_energy_block!(buf::SemQuadEnergyBuf,
     H_fun = cfg.H_fun
     rho_cp_fun = cfg.rho_cp_fun
     alpha_rho_fun = cfg.alpha_rho_fun
+    dissipation_fun = cfg.dissipation_fun
     var_k = k_fun !== nothing
     var_H = H_fun !== nothing
     has_rcp_fun = rho_cp_fun !== nothing
@@ -192,16 +193,21 @@ function _semquad_assemble_energy_block!(buf::SemQuadEnergyBuf,
                     duzdz += uz[ids[k]] * gz[k]
                 end
                 if heating_dissipation
-                    exz = 0.5 * (duxdz + duzdx)
-                    eed = duxdx^2 + duzdz^2 + 2.0 * exz^2      # edot:edot
-                    if pr.deviatoric
-                        # ASPECT embeds the 2-D flow in 3-D and uses the 1/3
-                        # deviatoric projection (manual, "Two-dimensional
-                        # models"), so eps_d:eps_d = eps:eps - (1/3) div(u)^2.
-                        eed -= (1.0 / 3.0) * (duxdx + duzdz)^2
+                    if dissipation_fun === nothing
+                        exz = 0.5 * (duxdz + duzdx)
+                        eed = duxdx^2 + duzdz^2 + 2.0 * exz^2      # edot:edot
+                        if pr.deviatoric
+                            # ASPECT embeds the 2-D flow in 3-D and uses the 1/3
+                            # deviatoric projection (manual, "Two-dimensional
+                            # models"), so eps_d:eps_d = eps:eps - (1/3) div(u)^2.
+                            eed -= (1.0 / 3.0) * (duxdx + duzdz)^2
+                        end
+                        eta_q = (eta_fun === nothing ? 1.0 : eta_fun(x, y))::Float64
+                        src += (pr.Di / pr.Ra) * 2.0 * eta_q * eed
+                    else
+                        phi_q = (dissipation_fun::Function)(x, y, duxdx, duxdz, duzdx, duzdz)::Float64
+                        src += (pr.Di / pr.Ra) * phi_q
                     end
-                    eta_q = (eta_fun === nothing ? 1.0 : eta_fun(x, y))::Float64
-                    src += (pr.Di / pr.Ra) * 2.0 * eta_q * eed
                 end
                 if heating_adiabatic
                     # Tq already contains Tbar + theta (it is computed above when

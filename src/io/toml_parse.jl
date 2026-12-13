@@ -3,12 +3,13 @@ function _toml_parse_geometry(tbl)
     _toml_check_keys(tbl, _TOML_GEOM_KEYS, "geometry")
     gtype = String(get(tbl, "type", "CartesianBox"))
     if gtype == "CartesianBox"
-        for bad in ("A", "b", "a", "R0", "R1", "Phi", "seam", "phi_min", "phi_max", "xs", "phis", "top_h", "bot_h", "nx", "nphi", "spline_bc", "ale_smoothing", "ale_stiff_wall")
+        for bad in ("A", "b", "a", "R0", "R1", "Phi", "phi_min", "phi_max", "xs", "phis", "top_h", "bot_h", "nx", "nphi", "spline_bc", "ale_smoothing", "ale_stiff_wall")
             haskey(tbl, bad) && throw(ArgumentError(
                 "geometry key \"$bad\" is not valid for CartesianBox"))
         end
         Lx = _toml_as_float(get(tbl, "Lx", 1.0), "geometry.Lx")
-        return CartesianBox(Lx)
+        seam = _toml_as_symbol(get(tbl, "seam", "none"), "geometry.seam")
+        return CartesianBox(Lx; seam=seam)
     elseif gtype == "AffineBox"
         for bad in ("a", "R0", "R1", "Phi", "seam", "phi_min", "phi_max", "xs", "phis", "top_h", "bot_h", "nx", "nphi", "spline_bc", "ale_smoothing", "ale_stiff_wall")
             haskey(tbl, bad) && throw(ArgumentError(
@@ -53,12 +54,15 @@ function _toml_parse_geometry(tbl)
         phi_max = _toml_as_float(get(tbl, "phi_max", 0.5 * pi), "geometry.phi_max")
         return AxisymmetricShell(R0, R1; phi_min=phi_min, phi_max=phi_max)
     elseif gtype == "FreeSurfaceBox"
-        for bad in ("A", "b", "a", "R0", "R1", "Phi", "seam", "phi_min", "phi_max", "phis", "nphi")
+        for bad in ("A", "b", "a", "R0", "R1", "Phi", "phi_min", "phi_max", "phis", "nphi")
             haskey(tbl, bad) && throw(ArgumentError(
                 "geometry key \"$bad\" is not valid for FreeSurfaceBox"))
         end
         Lx = _toml_as_float(get(tbl, "Lx", 1.0), "geometry.Lx")
-        sbc = _toml_as_symbol(get(tbl, "spline_bc", "clamped"), "geometry.spline_bc")
+        seam = _toml_as_symbol(get(tbl, "seam", "none"), "geometry.seam")
+        is_per = seam in (:periodic, :periodic_x)
+        sbc = _toml_as_symbol(get(tbl, "spline_bc", is_per ? "periodic" : "clamped"),
+                              "geometry.spline_bc")
         ale_sm = _toml_as_symbol(get(tbl, "ale_smoothing", "linear"), "geometry.ale_smoothing")
         ale_sw = _toml_as_float(get(tbl, "ale_stiff_wall", 0.0), "geometry.ale_stiff_wall")
         if haskey(tbl, "top_h")
@@ -76,14 +80,14 @@ function _toml_parse_geometry(tbl)
                 xs_raw = tbl["xs"]
                 xs_raw isa AbstractVector || throw(ArgumentError("geometry.xs must be a numeric array"))
                 xs = Float64[_toml_as_float(v, "geometry.xs") for v in xs_raw]
-                return FreeSurfaceBox(Lx, xs, th; bot_h=bh, spline_bc=sbc,
+                return FreeSurfaceBox(Lx, xs, th; bot_h=bh, seam=seam, spline_bc=sbc,
                                       ale_smoothing=ale_sm, ale_stiff_wall=ale_sw)
             end
-            return FreeSurfaceBox(Lx, th; bot_h=bh, spline_bc=sbc,
+            return FreeSurfaceBox(Lx, th; bot_h=bh, seam=seam, spline_bc=sbc,
                                   ale_smoothing=ale_sm, ale_stiff_wall=ale_sw)
         else
             nx = _toml_as_int(get(tbl, "nx", 33), "geometry.nx")
-            return FreeSurfaceBox(; Lx=Lx, nx=nx, spline_bc=sbc,
+            return FreeSurfaceBox(; Lx=Lx, nx=nx, seam=seam, spline_bc=sbc,
                                   ale_smoothing=ale_sm, ale_stiff_wall=ale_sw)
         end
     elseif gtype == "FreeSurfaceAnnulus"
@@ -135,7 +139,7 @@ function _toml_parse_geometry(tbl)
 end
 
 function _toml_parse_mesh(tbl, geom::AbstractGeometry)
-    default_seam = _geom_periodic(geom) ? :periodic : :none
+    default_seam = _geom_tree_seam(geom)
     if tbl === nothing
         return (p=2, pressure=:continuous, maxlevel=4, cells_x=1, cells_y=1,
                 uniform_level=0, seam=default_seam)
@@ -156,8 +160,8 @@ function _toml_parse_mesh(tbl, geom::AbstractGeometry)
     (0 <= uniform_level <= maxlevel) || throw(ArgumentError(
         "mesh.uniform_level ($uniform_level) must lie in 0:mesh.maxlevel ($maxlevel)"))
     seam = haskey(tbl, "seam") ? _toml_as_symbol(tbl["seam"], "mesh.seam") : default_seam
-    seam in (:none, :periodic) || throw(ArgumentError(
-        "mesh.seam must be \"none\" or \"periodic\" (got :$seam)"))
+    seam in (:none, :periodic, :periodic_x) || throw(ArgumentError(
+        "mesh.seam must be \"none\", \"periodic\", or \"periodic_x\" (got :$seam)"))
     return (p=p, pressure=pressure, maxlevel=maxlevel, cells_x=cells_x,
             cells_y=cells_y, uniform_level=uniform_level, seam=seam)
 end

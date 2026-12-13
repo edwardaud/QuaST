@@ -69,7 +69,7 @@ returns the purely viscous limit (`eta_ve = eta_v`, `a_ve = 0.0`).
     if G > 0.0
         Gdt = G * dt
         eta_ve = 1.0 / (1.0 / eta_v + 1.0 / Gdt)
-        a_ve = eta_v / (eta_v + Gdt)
+        a_ve = isfinite(eta_v) ? eta_v / (eta_v + Gdt) : 1.0
     else
         eta_ve = eta_v
         a_ve = 0.0
@@ -139,6 +139,67 @@ Stokes viscosity `eta_vep`.
             el_yy=el_fac * tau_yy,
             el_xy=el_fac * tau_xy,
             edot_pl=edot_pl, yielding=true, tau_II_tr=tII)
+end
+
+"""
+    vep_dissipation(ehat_xx, ehat_yy, ehat_xy, tau_xx, tau_yy, tau_xy,
+                    eta_v, G, dt, tau_y=Inf; eta_damper=0.0) -> NamedTuple
+
+Compute the exact local thermodynamic energy partition of one visco-elasto-plastic
+(VEP) return-mapping step (Thielmann & Kaus 2012; Kaus & Podladchikov 2006;
+Gerya 2019), separating irreversible viscous + plastic shear heating from
+reversible elastic strain-energy storage:
+
+    p_mech = tau_new : ehat = phi_irr + dW_el,
+    phi_irr = phi_visc + phi_pl = ||tau_new||_II^2 / eta_v + 2 ||tau_new||_II edot_pl >= 0,
+    dW_el   = tau_new : (tau_new - tau_old) / (2 G dt).
+
+Evaluating `phi_irr = phi_visc + phi_pl` directly avoids catastrophic cancellation
+at large Deborah number (`eta_v / (G dt) >> 1`), guarantees non-negativity,
+recovers `2 eta_v (ehat : ehat)` identically in the viscous limit (`G -> 0` or
+`G -> Inf`), gives zero heating in the pure elastic limit (`eta_v -> Inf`), and
+captures pure stress-relaxation dissipation (`ehat = 0`, `tau_old != 0`).
+
+For `:split` Maxwell viscoelasticity (where `eta_vp` already includes the
+viscoplastic branch), call with `eta_v = eta_vp` and `tau_y = Inf`.
+
+Returns `(phi_irr, phi_visc, phi_pl, dW_el, p_mech, tau_II, yielding)`.
+"""
+@inline function vep_dissipation(ehat_xx::Float64, ehat_yy::Float64,
+                                 ehat_xy::Float64,
+                                 tau_xx::Float64, tau_yy::Float64,
+                                 tau_xy::Float64,
+                                 eta_v::Float64, G::Float64, dt::Float64,
+                                 tau_y::Float64=Inf;
+                                 eta_damper::Float64=0.0)
+    rm = vep_return_map(ehat_xx, ehat_yy, ehat_xy,
+                        tau_xx, tau_yy, tau_xy,
+                        eta_v, G, dt, tau_y;
+                        eta_damper=eta_damper,
+                        eta_min=-Inf, eta_max=Inf)
+    txx1 = rm.tau_xx
+    tyy1 = rm.tau_yy
+    txy1 = rm.tau_xy
+    tII_sq = txx1 * txx1 + tyy1 * tyy1 + txx1 * tyy1 + txy1 * txy1
+    tII = tII_sq > 0.0 ? sqrt(tII_sq) : 0.0
+    phi_visc = (eta_v > 0.0 && isfinite(eta_v)) ? (tII_sq / eta_v) : 0.0
+    phi_pl = 2.0 * tII * rm.edot_pl
+    phi_irr = phi_visc + phi_pl
+    # 3-D plane-strain double contraction A : B with A_zz = -(A_xx + A_yy):
+    # A:B = 2 A_xx B_xx + 2 A_yy B_yy + A_xx B_yy + A_yy B_xx + 2 A_xy B_xy.
+    p_mech = 2.0 * txx1 * ehat_xx + 2.0 * tyy1 * ehat_yy +
+             txx1 * ehat_yy + tyy1 * ehat_xx + 2.0 * txy1 * ehat_xy
+    dW_el = if G > 0.0 && dt > 0.0
+        dxx = txx1 - tau_xx
+        dyy = tyy1 - tau_yy
+        dxy = txy1 - tau_xy
+        (2.0 * txx1 * dxx + 2.0 * tyy1 * dyy +
+         txx1 * dyy + tyy1 * dxx + 2.0 * txy1 * dxy) / (2.0 * G * dt)
+    else
+        0.0
+    end
+    return (phi_irr=phi_irr, phi_visc=phi_visc, phi_pl=phi_pl,
+            dW_el=dW_el, p_mech=p_mech, tau_II=tII, yielding=rm.yielding)
 end
 
 @inline _vep_val_at(x::Float64, ::Int) = x

@@ -349,20 +349,19 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
     # typed method boundary keeps the box path's codegen and allocation at the
     # cut-2 values (the A/B measured +208 B per assembly when the branches were
     # in the core body).
+    eff_allow_x_gauge = _semquad_eff_allow_x_gauge(geom, K_extra, nu, true)
     fixed, cons2, u0, Cu, free, wd = _semquad_velocity_boundary(
         ss, geom, su, qt, bmask, resolved_wall_bc, wall_u, wall_un, uDx, uDz,
-        fd, n, nu, Nu2)
-    if wd.gauge === :rotation &&
-       (elastic_stress !== nothing ||
-        (geom isa FreeSurfaceAnnulus && any(f -> f !== nothing, wall_tn)))
-        _semquad_project_rotation_load_defect!(
+        fd, n, nu, Nu2, eff_allow_x_gauge)
+    if wd.gauge !== :none
+        _semquad_project_gauge_load_defect!(
             fv, geom, su, bmask, fd, nu, Nu2, elastic_stress, wall_tn,
             resolved_wall_bc, wd.gauge)
     end
-    # BC stage 3: is there an `:open` wall?  It decides the pressure gauge (pin
-    # only when *no* wall is open; the net-flux/well-posedness checks ran in the
-    # boundary preparation above).
-    any_open = any(w -> w === :open, resolved_wall_bc)
+    # BC stage 3: is there an `:open` physical wall?  It decides the pressure
+    # gauge (pin only when *no* physical wall is open; the net-flux/
+    # well-posedness checks ran in the boundary preparation above).
+    any_open = _has_open_wall(geom, resolved_wall_bc)
     cons_p = semquad_constraints(sp, qt)
     # BC stage 3: the pressure gauge is **derived**, not unconditional.  The nodal
     # pin (one pressure dof fixed to zero, its continuity equation dropped) is
@@ -462,8 +461,8 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
     # free-slip curved wall with an `:open` wall can exert one, and the
     # projected velocity would not satisfy the momentum equation.  Refuse the
     # card with the measured torque instead of returning a wrong field.
-    if wd.gauge === :rotation
-        _semquad_check_rotation_load(su, fv, wd.gauge)
+    if wd.gauge !== :none
+        _semquad_check_gauge_load(su, fv, wd.gauge)
     end
     Kred = if mf_path
         nothing
@@ -573,7 +572,7 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
             mg_coarse_direct_max, mg_smoothing, mg_pre, mg_post, mg_omega,
             mg_threads, mg_diag, mf_path, mfop, mfetav, mfapplyK,
             K_extra_red, mg_tol, mg_maxit, mg_restart, mg_vel_solver,
-            mg_vel_tol, mg_vel_maxit, ctx)
+            mg_vel_tol, mg_vel_maxit, eff_allow_x_gauge, ctx)
     elseif linear === :lagged
         ufree, pfree, nit = _solve_stokes_var_lagged(
             Kred, Bs, Bt, fr, gr, qt, geom, ss.su.p, bc, sp isa SemDGP,
@@ -610,9 +609,9 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
     # unchanged (a rigid rotation has zero strain rate and zero divergence) and
     # the momentum residual is unchanged provided the load had no net torque,
     # which `_semquad_check_rotation_load` verified above.
-    if wd.gauge === :rotation
+    if wd.gauge !== :none
         ctx.last_rotation_shift[] =
-            _semquad_project_rotation!(u, geom, su)
+            _semquad_project_gauge!(u, geom, su, wd.gauge)
     end
     return u, pv, fixed, cons2, cons_p
 end

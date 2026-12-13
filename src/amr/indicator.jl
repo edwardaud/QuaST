@@ -287,7 +287,7 @@ end
 # corrected on 2026-11-25.  G217/G266 carry gate-local copies of this arithmetic
 # and G278 is the independent oracle.  The nine-hash process dump does not pin
 # the indicator (its AMR cycle is inert).
-function _semquad_gradient_jump(::CartesianBox, sq::SemQuad, qt::Quadtree,
+function _semquad_gradient_jump(g::CartesianBox, sq::SemQuad, qt::Quadtree,
                                u::Vector{Float64})
     n = sq.p + 1
     eta = Dict{NTuple{3,Int},Float64}()
@@ -298,7 +298,7 @@ function _semquad_gradient_jump(::CartesianBox, sq::SemQuad, qt::Quadtree,
         eta[lf] = 0.0
     end
     w = SemQuadJumpWork(n)
-    for pf in face_pairs(qt)
+    for pf in face_pairs(qt, g)
         L, R, dir = pf.leafL, pf.leafR, pf.dir
         wq, dL, dR = _semquad_subface_derivs!(w, sq, L, R, dir, u)
         J = 0.0
@@ -405,6 +405,10 @@ function _semquad_gradient_jump(g::AbstractGeometry, sq::SemQuad,
                 nL = leaf_nside_y(sq, L[1])
                 etaL < -1.0 && (etaL += 2.0 * nL)
                 etaL > 1.0 && (etaL -= 2.0 * nL)
+            elseif qt.seam === :periodic_x && (dir === :xplus || dir === :xminus)
+                nL = leaf_nside_x(sq, L[1])
+                xiL < -1.0 && (xiL += 2.0 * nL)
+                xiL > 1.0 && (xiL -= 2.0 * nL)
             end
             dL = _mapped_normal_derivative(g, sq, u, L, xiL, etaL,
                                            fm.nx[q], fm.ny[q])
