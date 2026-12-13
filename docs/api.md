@@ -6,7 +6,7 @@ docstrings by `julia --project=. scripts/check_api.jl --write` and verified by
 
 ## Stability tiers and compatibility
 
-All 411 historical exports remain exported across the `0.2.x` line
+All 421 historical exports remain exported across the `0.2.x` line
 so no existing caller breaks. Exports are partitioned into five explicit
 stability tiers in `QuaST.API_TIERS`, and 7 non-exported
 qualified-access bindings are listed in `QuaST.PUBLIC_QUALIFIED_SYMBOLS` and
@@ -21,7 +21,7 @@ semantic-versioning and 1-minor-release deprecation rules, and
 
 | Surface | Access | Count | Stability contract |
 |---|---|---:|---|
-| `:core` (Tier 1: Core) | `export` | 80 | Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` entry. |
+| `:core` (Tier 1: Core) | `export` | 90 | Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` entry. |
 | `:geometry_physics` (Tier 2: Geometry and physics) | `export` | 213 | Stable in 0.2.x; geometry dispatch interface and physical constitutive closures. |
 | `:advanced` (Tier 3: Advanced) | `export` | 73 | Supported for library extensions and verification; lower-level assembly, KOp, AMR and cache helpers. |
 | `:diagnostics_state` (Tier 4: Diagnostics and state) | `export` | 38 | Constants, caches and process-global diagnostic `Ref`s (read-only after calls; not thread-safe across concurrent solves). |
@@ -52,16 +52,20 @@ after at least one minor release:
 | `QuaST.check_seam_compat` | function | Refuse a tree/geometry pair whose seam topologies disagree (`:none`, `:periodic` in logical `T` for closed rings, or `:periodic_x` in logical `S` for horizontally periodic boxes). |
 | `QuaST.quad_measure` | function | The fully weighted quadrature volume measure `\|det J\| * gl_w[qx] * gl_w[qy]` — the single quantity a volume quadrature loop sums. |
 
-## Tier 1: Core (`:core`, 80 exports)
+## Tier 1: Core (`:core`, 90 exports)
 
 Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` entry.
 
 | Symbol | Kind | Summary |
 |---|---|---|
+| `AbstractMathExpr` | type | Abstract supertype for compiled, safe TOML mathematical expressions (`MathExpr2` and `MathExpr3`) produced by `parse_math_expr`. |
 | `AmrCooldown` | type | Hysteresis state of `amr_cycle_balanced!`: two cooldown dicts, `no_refine` (leaves produced by a merge; not refined again for a few cycles) and `no_coarsen` (leaves produced by a… |
 | `CHECKPOINT_FORMAT_VERSION` | constant | Integer schema version of the HDF5 checkpoint container written by `save_semquad_state` and read by `load_semquad_state`. |
+| `MathExpr2` | type | Compiled safe 2-argument mathematical expression callable as `f(x, y)::Float64` (with `z` accepted as an alias for `y` in the source string). Construct via `parse_math_expr`. |
+| `MathExpr3` | type | Compiled safe 3-argument time-dependent mathematical expression callable as `f(x, y, t)::Float64` (with `z` accepted as an alias for `y` in the source string). |
 | `Params` | type | Viscosity laws and their parameter semantics (the two families do not share a meaning; mixing them up silently changes the viscosity by orders of magnitude): |
 | `PhaseTransition` | type | Depth-based phase transition following ASPECT's `PhaseFunction`: |
+| `PostprocessConfig` | type | Declarative postprocessing schedule for `make_postprocess_callback`, `run_toml_card`, and the `[postprocess]` TOML section. |
 | `Quadtree` | type | `cells_x × cells_y` base cells over `[0,Lx]×[0,1]`, `Lx` defaulting to `cells_x/cells_y`. |
 | `SemDGP` | type | Locally conservative discontinuous pressure space `P_{-(p-1)}` on a `Quadtree` (Arnold–Boffi–Falk 2002 / ASPECT `FE_DGP`). |
 | `SemQuad` | type | Continuous `Q_p` spectral-element scalar space defined on the leaves of a `Quadtree`. |
@@ -89,20 +93,24 @@ Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` ent
 | `load_semquad_state` | function | Read a checkpoint written by `save_semquad_state` and rebuild the quadtree from its leaf list. |
 | `load_toml_card` | function | Read a TOML parameter card file from `path` and parse it via `parse_toml_card`, resolving any relative `table_path` entries against `dirname(abspath(path))`. |
 | `make_card_mesh` | function | Construct the initial `Quadtree` (uniformly refined to `card.mesh.uniform_level` and checked for seam compatibility with `card.geom`) and `SemQuad` space described by a parsed… |
+| `make_postprocess_callback` | function | Create a stateful declarative postprocessor `(callback, finalize)` driven by `cfg::PostprocessConfig`. |
 | `make_semdgp` | function | Construct the locally conservative discontinuous pressure space `P_{-q}` on the leaves of `qt` and geometry `geom` (`q >= 0`; typically `q = p - 1` for the `Q_p / P_{-(p-1)}`… |
 | `make_semquad` | function | Build the continuous Q_p space on the quadtree leaves. The node coordinates are the geometry map applied to the reference nodes: |
 | `make_semstokes` | function | Velocity `Q_p` and pressure spaces on the same tree and geometry: |
+| `parse_math_expr` | function | Compile a safe, zero-dependency mathematical expression string into a callable `MathExpr2` (`(x, y) -> Float64`) or `MathExpr3` (`(x, y, t) -> Float64`) without invoking… |
 | `parse_toml_card` | function | Parse and strictly validate a QuaST TOML parameter card string (using Julia's standard-library `TOML` parser). |
 | `refine!` | function | Split one leaf into four children. Returns false at `maxlevel`. |
 | `refine_wall_to_min!` | function | Refine leaves whose centers lie within `strip` of the bottom/top walls until they reach at least `min_level`, then balance. |
 | `reset_solver_context!` | function | Clear all cached geometry, face-pair, multigrid, pressure, energy-buffer, lagged-saddle, matrix-free `KOp`, and FGMRES workspaces owned by `ctx`, and reset its cumulative… |
 | `run_semquad_simulation` | function | Run the 2-D Boussinesq convection loop on a quadtree. `theta0` is the perturbation on the conductive base `Tbar` and must vanish on the top/bottom walls (the energy solve imposes… |
+| `run_toml_card` | function | Load (or accept a parsed) TOML parameter card, construct its mesh, initial conditions (`[initial_condition]`), optional physics models (`[core_cooling]`, `[melting]`,… |
 | `save_semquad_state` | function | Write a schema-versioned (`format_version = CHECKPOINT_FORMAT_VERSION`) HDF5 checkpoint of the quadtree SEM state. |
 | `save_toml_card` | function | Serialize a QuaST parameter card to a deterministic TOML v1.0 file that round-trips cleanly through `load_toml_card`. |
 | `semquad_amr_passes!` | function | Run `passes` consecutive AMR cycles on the same time level. |
 | `semquad_base_advection_integral` | function | Volume integral `int u_z dTbar/dz`. |
 | `semquad_cbf_normal_stress` | function | Compute the variationally consistent boundary traction and outward normal stress `sigma_nn = n . sigma . n` (with compression negative, `sigma = 2 eta eps - p I`) along `wall`… |
 | `semquad_cbf_theta_flux` | function | Wall flux of the perturbation temperature, `int_wall dtheta/dn ds` (n is the outward normal), from the residual of the energy operator assembled with the same options as the run… |
+| `semquad_depth_profile` | function | Compute quadrature-weighted horizontal/radial depth profiles of one or more nodal fields binned into `nz` uniform layers spanning the physical height coordinate `h =`… |
 | `semquad_dynamic_topography` | function | Compute the CBF dynamic topography along `wall` (`:top` or `:bottom`) from the normal stress returned by `semquad_cbf_normal_stress`: |
 | `semquad_enforce_leaf_budget!` | function | Enforce a hard leaf budget by merging the lowest-error complete sibling quartets until the tree has at most `max_leaves` leaves (or no mergeable quartet is left), re-balancing… |
 | `semquad_eval` | function | Evaluate a quadtree SEM field at (x,y). |
@@ -138,6 +146,8 @@ Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` ent
 | `transfer_semquad` | function | Move a continuous quadtree SEM field from mesh `old` onto mesh `new`. |
 | `wall_graded_tree` | function | Uniform tree at `base`, then geometric wall refinement: a leaf at distance `d` from the nearest wall is refined while its level is below `min(wall_level, base +`… |
 | `with_solver_context` | function | Execute `f()` with `ctx` bound as the active `SolverContext` for the current task (restoring any outer context on return or exception). |
+| `write_depth_profile_csv` | function | Write a horizontal/radial depth profile produced by `semquad_depth_profile` to a deterministic comma-separated table at `path`. Returns `String(path)`. |
+| `write_history_csv` | function | Write the step-by-step time-series history returned by `run_semquad_simulation` (`res.history`, either `Vector{Vector{Float64}}` or a `nsteps x ncols` matrix) with column headers… |
 
 ## Tier 2: Geometry and physics (`:geometry_physics`, 213 exports)
 

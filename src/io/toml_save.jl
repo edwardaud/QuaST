@@ -34,20 +34,25 @@ function save_toml_card(path::AbstractString, pr::Params;
                         scales::Union{Nothing,MantleScales}=nothing,
                         material_model::Union{Nothing,MaterialModel}=nothing,
                         dg_fields=NamedTuple(),
+                        initial_condition=NamedTuple(),
+                        core_cooling::Union{Nothing,CoreCoolingModel}=nothing,
+                        melting=nothing,
+                        two_phase::Union{Nothing,TwoPhaseModel}=nothing,
+                        postprocess::Union{Nothing,PostprocessConfig}=nothing,
                         meta=NamedTuple(),
                         ignore_closures::Bool=false)
     if !ignore_closures
         bad = String[]
         pr.eta_custom !== nothing && push!(bad, "eta_custom")
-        pr.eta_multiplier !== nothing && push!(bad, "eta_multiplier")
-        pr.rho_multiplier !== nothing && push!(bad, "rho_multiplier")
-        pr.k_fun !== nothing && push!(bad, "k_fun")
-        pr.H_fun !== nothing && push!(bad, "H_fun")
-        pr.G_fun !== nothing && push!(bad, "G_fun")
-        any(!isnothing, pr.wall_u) && push!(bad, "wall_u")
-        any(!isnothing, pr.wall_un) && push!(bad, "wall_un")
-        any(!isnothing, pr.wall_t) && push!(bad, "wall_t")
-        any(!isnothing, pr.wall_tn) && push!(bad, "wall_tn")
+        _is_opaque_closure(pr.eta_multiplier) && push!(bad, "eta_multiplier")
+        _is_opaque_closure(pr.rho_multiplier) && push!(bad, "rho_multiplier")
+        _is_opaque_closure(pr.k_fun) && push!(bad, "k_fun")
+        _is_opaque_closure(pr.H_fun) && push!(bad, "H_fun")
+        _is_opaque_closure(pr.G_fun) && push!(bad, "G_fun")
+        any(_is_opaque_closure, pr.wall_u) && push!(bad, "wall_u")
+        any(_is_opaque_closure, pr.wall_un) && push!(bad, "wall_un")
+        any(_is_opaque_closure, pr.wall_t) && push!(bad, "wall_t")
+        any(_is_opaque_closure, pr.wall_tn) && push!(bad, "wall_tn")
         pr.refstate !== nothing && pr.refstate.rho_fun !== nothing &&
             push!(bad, "refstate.rho_fun")
         isempty(bad) || throw(ArgumentError(
@@ -151,6 +156,7 @@ function save_toml_card(path::AbstractString, pr::Params;
     for k in sort(collect(_TOML_PHYSICS_KEYS))
         phys_d[k] = _toml_encode_val(getfield(pr, Symbol(k)))
     end
+    _toml_encode_physics_exprs!(phys_d, pr)
     root["physics"] = phys_d
 
     rheo_d = Dict{String,Any}()
@@ -324,6 +330,14 @@ function save_toml_card(path::AbstractString, pr::Params;
     isempty(dg_d) || (root["dg_fields"] = dg_d)
     isempty(cev_d) || (root["comp_ev"] = cev_d)
 
+    _toml_encode_x4_sections!(root;
+                              initial_condition=initial_condition,
+                              core_cooling=core_cooling,
+                              melting=melting,
+                              two_phase=two_phase,
+                              postprocess=postprocess,
+                              ignore_closures=ignore_closures)
+
     dir = dirname(abspath(path))
     isdir(dir) || mkpath(dir)
     open(path, "w") do io
@@ -343,6 +357,11 @@ function save_toml_card(path::AbstractString, card::NamedTuple;
                           scales=hasproperty(card, :scales) ? card.scales : nothing,
                           material_model=hasproperty(card, :material_model) ? card.material_model : nothing,
                           dg_fields=hasproperty(card, :dg_fields) ? card.dg_fields : NamedTuple(),
+                          initial_condition=hasproperty(card, :initial_condition) ? card.initial_condition : NamedTuple(),
+                          core_cooling=hasproperty(card, :core_cooling) ? card.core_cooling : nothing,
+                          melting=hasproperty(card, :melting) ? card.melting : nothing,
+                          two_phase=hasproperty(card, :two_phase) ? card.two_phase : nothing,
+                          postprocess=hasproperty(card, :postprocess) ? card.postprocess : nothing,
                           meta=card.meta,
                           ignore_closures=ignore_closures)
 end

@@ -303,9 +303,13 @@ include("io/export_vtk_core.jl")
 include("io/export_vtu.jl")
 include("io/export_vtp_pvd.jl")
 include("io/export_xdmf.jl")
+include("io/expr_eval.jl")
+include("io/expr_parse.jl")
 include("io/toml_schema.jl")
+include("io/toml_parse_ext.jl")
 include("io/toml_parse.jl")
 include("io/toml_save.jl")
+include("io/toml_run.jl")
 include("diagnostics/nusselt.jl")
 include("diagnostics/flow.jl")
 include("diagnostics/work_dissipation.jl")
@@ -318,6 +322,7 @@ include("diagnostics/dynamic_topography.jl")
 include("diagnostics/gravity_geoid.jl")
 include("diagnostics/plate_kinematics.jl")
 include("diagnostics/seismic.jl")
+include("diagnostics/postprocess.jl")
 
 # ---------------------------------------------------------------------------
 # Public API surface, organised by stability tier (see `docs/api.md` and
@@ -339,6 +344,9 @@ export run_semquad_simulation, Params, PhaseTransition, TosiLaw,
        export_pvd, export_xdmf, export_xdmf_series,
        TOML_CARD_SCHEMA_VERSION, parse_toml_card, load_toml_card,
        save_toml_card, make_card_mesh,
+       AbstractMathExpr, MathExpr2, MathExpr3, parse_math_expr,
+       PostprocessConfig, semquad_depth_profile, write_depth_profile_csv,
+       write_history_csv, make_postprocess_callback, run_toml_card,
        SolverContext, with_solver_context, current_context,
        reset_solver_context!,
        solve_semquad_stokes_var, solve_semquad_energy,
@@ -511,6 +519,9 @@ const API_TIERS = (
         :export_pvd, :export_xdmf, :export_xdmf_series,
         :TOML_CARD_SCHEMA_VERSION, :parse_toml_card, :load_toml_card,
         :save_toml_card, :make_card_mesh,
+        :AbstractMathExpr, :MathExpr2, :MathExpr3, :parse_math_expr,
+        :PostprocessConfig, :semquad_depth_profile, :write_depth_profile_csv,
+        :write_history_csv, :make_postprocess_callback, :run_toml_card,
         :SolverContext, :with_solver_context, :current_context,
         :reset_solver_context!,
         :solve_semquad_stokes_var, :solve_semquad_energy,

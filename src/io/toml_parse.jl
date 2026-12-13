@@ -369,8 +369,15 @@ standard-library `TOML` parser).
 Allowed top-level sections: `[meta]`, `[geometry]`, `[mesh]`, `[scales]`,
 `[physics]`, `[rheology]`, `[tosi]`, `[refstate]`, `[[phases]]`,
 `[material_model]`, `[[materials]]`, `[free_surface]`, `[driver]`, `[amr]`,
-`[tracers]`, `[dg_fields]`, and `[comp_ev]`. Any unknown section or key raises
-an `ArgumentError`.
+`[tracers]`, `[dg_fields]`, `[comp_ev]`, `[initial_condition]`,
+`[core_cooling]`, `[melting]`, `[two_phase]`, and `[postprocess]`. Any unknown
+section or key raises an `ArgumentError`.
+
+Spatial and time-dependent mathematical expression strings in `[physics]`
+(`eta_multiplier`, `rho_multiplier`, `k_fun`, `H_fun`, `G_fun`, `wall_u`,
+`wall_un`, `wall_t`, `wall_tn`), `[initial_condition]`, and `[two_phase]`
+(`gamma_fun`) are compiled safely via [`parse_math_expr`](@ref) without
+`Meta.parse` or `eval`.
 
 Relative `table_path` entries in `[refstate]` or `[[materials]]` are resolved
 against `base_dir` (set automatically to `dirname(abspath(path))` by
@@ -393,6 +400,16 @@ Returns a `NamedTuple` with fields:
   when `[[materials]]` is present,
 - `dg_fields::NamedTuple`: DG-SEM initialisation settings (`names`, `bounds`)
   when `[dg_fields]` is present,
+- `initial_condition::NamedTuple`: compiled [`MathExpr2`](@ref) initial fields
+  when `[initial_condition]` is present (empty `NamedTuple()` otherwise),
+- `core_cooling::Union{Nothing,CoreCoolingModel}`: 1-D CMB core cooling model
+  when `[core_cooling]` is present,
+- `melting::Union{Nothing,NamedTuple}`: `(model::KatzMeltingModel, X_H2O::Float64)`
+  when `[melting]` is present,
+- `two_phase::Union{Nothing,TwoPhaseModel}`: transient Darcy-Stokes configuration
+  when `[two_phase]` is present,
+- `postprocess::Union{Nothing,PostprocessConfig}`: declarative postprocessing
+  configuration when `[postprocess]` is present,
 - `meta::NamedTuple`: `(name, description, schema_version)`,
 - `raw::Dict{String,Any}`: raw parsed TOML dictionary.
 """
@@ -435,10 +452,17 @@ function parse_toml_card(text::AbstractString; base_dir::AbstractString="")
     pkw = Dict{Symbol,Any}()
     phys_tbl = _toml_get_table(raw, "physics")
     if phys_tbl !== nothing
-        _toml_check_keys(phys_tbl, _TOML_PHYSICS_KEYS, "physics")
+        _toml_check_keys(phys_tbl, _TOML_PHYSICS_ALL_KEYS, "physics")
         for (k, v) in phys_tbl
             ks = String(k)
-            pkw[Symbol(ks)] = _toml_parse_value(ks, v, "physics")
+            if ks in _TOML_PHYSICS_EXPR_SCALAR_KEYS
+                vars_mode = (ks == "k_fun" || ks == "G_fun") ? :xy : :auto
+                pkw[Symbol(ks)] = _toml_parse_expr_scalar(v, "physics.$ks"; vars=vars_mode)
+            elseif ks in _TOML_PHYSICS_EXPR_WALL_KEYS
+                pkw[Symbol(ks)] = _toml_parse_wall_expr_tuple(v, "physics.$ks")
+            else
+                pkw[Symbol(ks)] = _toml_parse_value(ks, v, "physics")
+            end
         end
     end
     rheo_tbl = _toml_get_table(raw, "rheology")
@@ -519,10 +543,17 @@ function parse_toml_card(text::AbstractString; base_dir::AbstractString="")
     driver_nt = NamedTuple(dkw)
     tracers_nt = NamedTuple(tr_init_pairs)
     dg_nt = NamedTuple(dg_init_pairs)
+    ic_nt = _toml_parse_initial_condition(_toml_get_table(raw, "initial_condition"))
+    cc_mod = _toml_parse_core_cooling(_toml_get_table(raw, "core_cooling"))
+    melt_nt = _toml_parse_melting(_toml_get_table(raw, "melting"))
+    tp_mod = _toml_parse_two_phase(_toml_get_table(raw, "two_phase"))
+    pp_cfg = _toml_parse_postprocess(_toml_get_table(raw, "postprocess"))
 
     return (params=params, geom=geom, phases=phases, mesh=mesh,
             driver=driver_nt, tracers=tracers_nt,
             scales=scales, material_model=material_model, dg_fields=dg_nt,
+            initial_condition=ic_nt, core_cooling=cc_mod, melting=melt_nt,
+            two_phase=tp_mod, postprocess=pp_cfg,
             meta=meta, raw=raw)
 end
 

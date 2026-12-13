@@ -321,4 +321,10 @@ using QuaST
     # melt heat advection, closed Katz (2003) melting loop, and Dannberg & Heister (2016) /
     # Barcilon & Richter (1986) solitary porosity wave benchmark (G318)
     include("t_g318_x3_two_phase_transient.jl")
+    # Stage X4: Safe zero-dependency TOML math expression compiler (`MathExpr2`/
+    # `MathExpr3`), TOML v2 sections (`[initial_condition]`, `[core_cooling]`,
+    # `[melting]`, `[two_phase]`, `[postprocess]`), quadrature-weighted depth
+    # profiles, declarative postprocessors (`run_toml_card`), and unified CLI
+    # `scripts/quast.jl` (G319)
+    include("t_g319_x4_toml_cli_postprocess.jl")
 end

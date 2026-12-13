@@ -24,6 +24,7 @@ const _TOML_ALLOWED_SECTIONS = Set([
     "meta", "geometry", "mesh", "scales", "physics", "rheology",
     "tosi", "refstate", "phases", "material_model", "materials",
     "free_surface", "driver", "amr", "tracers", "dg_fields", "comp_ev",
+    "initial_condition", "core_cooling", "melting", "two_phase", "postprocess",
 ])
 
 const _TOML_META_KEYS = Set(["name", "description", "schema_version"])
@@ -51,6 +52,17 @@ const _TOML_PHYSICS_KEYS = Set([
     "shear_modulus", "maxwell_corotation", "maxwell_vep", "maxwell_corot_load",
     "comp_B", "deta_C", "supg", "div_penalty",
 ])
+
+const _TOML_PHYSICS_EXPR_SCALAR_KEYS = Set([
+    "eta_multiplier", "rho_multiplier", "k_fun", "H_fun", "G_fun",
+])
+
+const _TOML_PHYSICS_EXPR_WALL_KEYS = Set([
+    "wall_u", "wall_un", "wall_t", "wall_tn",
+])
+
+const _TOML_PHYSICS_ALL_KEYS = union(
+    _TOML_PHYSICS_KEYS, _TOML_PHYSICS_EXPR_SCALAR_KEYS, _TOML_PHYSICS_EXPR_WALL_KEYS)
 
 const _TOML_RHEOLOGY_KEYS = Set([
     "eta_law", "deta_T", "eta_b", "eta_c", "eta_E", "eta_T0",
@@ -153,6 +165,40 @@ const _TOML_COMP_EV_KEYS = Set([
     "comp_ev_c", "comp_ev_cmax", "comp_kappa", "comp_ev_clamp",
 ])
 
+const _TOML_INITIAL_CONDITION_KEYS = Set([
+    "theta_expr", "T_expr", "porosity_expr", "volatile_expr",
+    "grain_d0_expr", "tracer_exprs", "dg_exprs", "comp_ev_exprs",
+])
+
+const _TOML_CORE_COOLING_KEYS = Set([
+    "C_core", "T_cmb0", "T_cmb_min", "Q_rad0", "half_life",
+    "T_ic_start", "C_ic_scale", "ic_power", "geom_factor",
+])
+
+const _TOML_MELTING_KEYS = Set([
+    "A1", "A2", "A3", "B1", "B2", "B3", "C1", "C2", "C3",
+    "r1", "r2", "M_cpx", "beta1", "beta2",
+    "K_H2O", "gamma_H2O", "D_H2O", "chi1", "chi2", "lam_H2O",
+    "L_melt", "alpha_melt", "phi_cap", "drho_melt", "drho_dep",
+    "phi_max", "smooth_eps", "X_H2O",
+])
+
+const _TOML_TWO_PHASE_KEYS = Set([
+    "mode", "k0", "n_perm", "eta_f", "eta_s", "phi_min", "phi_max",
+    "drho_melt", "alpha_melt", "porosity_scheme", "porosity_ev",
+    "porosity_ev_cmax", "porosity_kappa", "porosity_clamp",
+    "porosity_advection", "melt_heat_advection",
+    "volatile_D", "volatile_ev", "volatile_kappa",
+    "pc_dirichlet_walls", "gamma_fun", "substeps",
+])
+
+const _TOML_POSTPROCESS_KEYS = Set([
+    "output_dir", "vtu_every", "vtu_mode", "vtu_encoding",
+    "xdmf_every", "pvd", "csv_history",
+    "depth_profile_every", "depth_profile_nz",
+    "geodynamics_every", "write_final",
+])
+
 const _TOML_SYMBOL_KEYS = Set([
     "eta_law", "bc", "side_thermal", "top_thermal", "bot_thermal",
     "latent_mode", "comp_rule", "weak_mode",
@@ -167,7 +213,89 @@ const _TOML_SYMBOL_KEYS = Set([
     "fs_scheme", "fs_ale_smoothing", "ale_smoothing",
     "eta_averaging", "k_averaging", "G_averaging", "H_averaging", "B_averaging",
     "table_interp", "table_format",
+    "mode", "porosity_scheme", "porosity_advection", "vtu_mode", "vtu_encoding",
 ])
+
+"""
+    PostprocessConfig(; output_dir="output", vtu_every=0, vtu_mode=:auto,
+                        vtu_encoding=:binary, xdmf_every=0, pvd=true,
+                        csv_history=true, depth_profile_every=0,
+                        depth_profile_nz=32, geodynamics_every=0,
+                        write_final=true)
+
+Declarative postprocessing schedule for [`make_postprocess_callback`](@ref),
+[`run_toml_card`](@ref), and the `[postprocess]` TOML section.
+
+- `output_dir`: directory receiving generated VTU/PVD/XDMF/CSV artifacts.
+- `vtu_every`: write a `.vtu` snapshot every `N` steps (`0` disables periodic VTU).
+- `vtu_mode`: `:auto`, `:biquadratic`, or `:subquad` (passed to [`export_vtu`](@ref)).
+- `vtu_encoding`: `:binary` or `:ascii`.
+- `xdmf_every`: write an HDF5+XDMF snapshot every `N` steps (`0` disables).
+- `pvd`: maintain a ParaView collection `solution.pvd` for written `.vtu` steps.
+- `csv_history`: write `history.csv` on completion.
+- `depth_profile_every`: write quadrature-weighted horizontal/radial depth
+  profiles (`profiles/profile_NNNNNN.csv`) every `N` steps (`0` disables).
+- `depth_profile_nz`: number of vertical/radial bins (`>= 1`, default `32`).
+- `geodynamics_every`: append surface/plate/topography diagnostics to
+  `geodynamics.csv` every `N` steps (`0` disables).
+- `write_final`: emit final snapshot/profile/history on completion even when the
+  final step is not a multiple of the cadence.
+"""
+struct PostprocessConfig
+    output_dir::String
+    vtu_every::Int
+    vtu_mode::Symbol
+    vtu_encoding::Symbol
+    xdmf_every::Int
+    pvd::Bool
+    csv_history::Bool
+    depth_profile_every::Int
+    depth_profile_nz::Int
+    geodynamics_every::Int
+    write_final::Bool
+    function PostprocessConfig(; output_dir::AbstractString="output",
+                               vtu_every::Integer=0,
+                               vtu_mode::Symbol=:auto,
+                               vtu_encoding::Symbol=:binary,
+                               xdmf_every::Integer=0,
+                               pvd::Bool=true,
+                               csv_history::Bool=true,
+                               depth_profile_every::Integer=0,
+                               depth_profile_nz::Integer=32,
+                               geodynamics_every::Integer=0,
+                               write_final::Bool=true)
+        od = String(output_dir)
+        isempty(strip(od)) && throw(ArgumentError(
+            "PostprocessConfig: output_dir must be a non-empty string"))
+        ve = Int(vtu_every); xe = Int(xdmf_every)
+        de = Int(depth_profile_every); dnz = Int(depth_profile_nz)
+        ge = Int(geodynamics_every)
+        ve >= 0 || throw(ArgumentError("PostprocessConfig: vtu_every must be >= 0 (got $ve)"))
+        xe >= 0 || throw(ArgumentError("PostprocessConfig: xdmf_every must be >= 0 (got $xe)"))
+        de >= 0 || throw(ArgumentError("PostprocessConfig: depth_profile_every must be >= 0 (got $de)"))
+        dnz >= 1 || throw(ArgumentError("PostprocessConfig: depth_profile_nz must be >= 1 (got $dnz)"))
+        ge >= 0 || throw(ArgumentError("PostprocessConfig: geodynamics_every must be >= 0 (got $ge)"))
+        vtu_mode in (:auto, :biquadratic, :subquad) || throw(ArgumentError(
+            "PostprocessConfig: vtu_mode must be :auto, :biquadratic, or :subquad (got :$vtu_mode)"))
+        vtu_encoding in (:binary, :ascii) || throw(ArgumentError(
+            "PostprocessConfig: vtu_encoding must be :binary or :ascii (got :$vtu_encoding)"))
+        return new(od, ve, vtu_mode, vtu_encoding, xe, pvd, csv_history,
+                   de, dnz, ge, write_final)
+    end
+end
+
+Base.:(==)(a::PostprocessConfig, b::PostprocessConfig) =
+    a.output_dir == b.output_dir &&
+    a.vtu_every == b.vtu_every &&
+    a.vtu_mode === b.vtu_mode &&
+    a.vtu_encoding === b.vtu_encoding &&
+    a.xdmf_every == b.xdmf_every &&
+    a.pvd == b.pvd &&
+    a.csv_history == b.csv_history &&
+    a.depth_profile_every == b.depth_profile_every &&
+    a.depth_profile_nz == b.depth_profile_nz &&
+    a.geodynamics_every == b.geodynamics_every &&
+    a.write_final == b.write_final
 
 function _toml_check_keys(tbl::AbstractDict, allowed::Set{String}, section::String)
     for k in keys(tbl)
