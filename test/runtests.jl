@@ -311,4 +311,9 @@ using QuaST
     # Rankine/Griffith tensile yield cutoff (`yield_tensile`), and exact VEP
     # irreversible dissipation (`vep_dissipation`, `semquad_vep_energy_partition`) (G316)
     include("t_g316_x1_periodic_vep_advect.jl")
+    # Stage X2: Five modern community geodynamics benchmarks (Hager & O'Connell 1981 /
+    # Richards & Hager 1984 response kernels, Crameri et al. 2012 Case 2 rising plume
+    # ALE ladder, Schmeling et al. 2008 Case 1 free subduction, Spiegelman et al. 2016 /
+    # Kaus 2010 viscoplastic brick, and van Keken et al. 2008 Cases 1a & 2a) (G317)
+    include("t_g317_modern_benchmarks.jl")
 end

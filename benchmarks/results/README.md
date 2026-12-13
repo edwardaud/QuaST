@@ -102,6 +102,7 @@ lists every one with its byte size and SHA-256.
 
 | Date | Record | Quantity | Status |
 |---|---|---|---|
+| 2026-12-13 | `quast-modern-benchmarks_x2.md` | Hager & O'Connell (1981) / Richards & Hager (1984) kernels, Crameri et al. (2012) Case 2 ALE ladder, Schmeling et al. (2008) Case 1 subduction, Spiegelman et al. (2016) brick, and van Keken et al. (2008) Cases 1a & 2a | verified |
 | 2026-11-30 | `quast-external-benchmarks_u4.md` | King et al. (2010) TALA/ALA (`Ra=1e4, Di=0.25/0.50`), Davies et al. (2022) Case 2.3 (`8x96`, `16x192`, `eta=1000^-T`), and van Keken et al. (1997) Cases 1a & 1b PIC RTI | verified |
 | 2026-11-26 | `annulus_linear-paths_8x96-16x192.md` | same periodic-annulus state solved with `linear=:direct`, `:mg` and `:auto` at 8 x 96 and 16 x 192; equal printed scalars, `:auto` resolves to matrix-free MG | verified |
 | 2026-11-26 | `blankenbach2b_nu-L3toL4_steady.md` | QuaST Blankenbach 2b rows (L3, L3+walls4, L4+walls5) re-traced to their runs; the finest has no closing summary (OOM) | recorded (archived from the 2026-11-14/15 campaign) |
