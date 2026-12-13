@@ -27,6 +27,7 @@
 | Blankenbach 2b（3 级） | `julia --project=. --threads=8 examples/benchmark_cases.jl 2b 3 0.2` | 20 530 s（~5.7 h） | `Nu_top = 7.248805`，顶底 `Nu` 相差 ≤ 0.03% |
 | 二维圆环基准（32×384） | `ANN_CFL=0 ANN_DT0=1e3 ANN_MAXPIC=25 ANN_PIC_RELAX=0.5 ANN_TMIN=0 ANN_WINDOW=3 ANN_TSTOP=1e12 ANN_CKPT_DIR=out_julia/ann_ckpt julia --project=. --threads=8 examples/annulus_benchmark.jl 32x384` | 求解器 193 s；端到端 ~4 min | `steady=1`，`Nu_T = 9.89994` |
 | 外部文献基准（King / Davies 2.3 / van Keken） | `julia --project=. --threads=4 examples/benchmark_external.jl king`（可选 `davies`、`vankeken`、`all`） | 单组 ~1–4 min | King ALA `Di=0.25`：`Nu_cbf = 4.4149`，`Vrms = 39.957` |
+| 现代社区基准（Hager / Crameri / Schmeling / Spiegelman / van Keken 2008） | `julia --project=. --threads=4 examples/benchmark_modern.jl all`（可选 `hager`、`crameri`、`schmeling`、`spiegelman`、`vankeken`） | 4 线程全套 ~230 s | Hager `G(m=1, 30x) = +0.12586`；Crameri `h_peak = 615.3 m`；van Keken 2a `||T_wedge|| = 1003.23 C` |
 | 自适应热羽流回归 | `julia --project=. --threads=8 examples/run_blob_kelly_1024.jl` | 141 s；含启动 ~2.5 min | `Tmax25 = 1.264329738` 及两组 SHA-256 |
 | 区域槽流（Poiseuille） | `julia --project=. --threads=8 examples/channel_flow_2d.jl` | 求解 0.04 s；冷启动 ~1 min | `err_u = 1.832e-14`，`err_p = 4.567e-13` |
 | 区域俯冲（`validate`） | `julia --project=. --threads=8 examples/subduction_2d.jl validate` | 热运行 15 s | 13 / 13 项解析校验全部通过 |
@@ -108,6 +109,32 @@ ANNULUS_DEV NuT_vs_aspect=3.6860% ... Vrms_vs_aspect=-0.0582% ... dNu_rel=-0.442
 | `king` | King et al. (2010) 可压缩对流（`Ra = 1e4`，`Di = 0.25, 0.50`，TALA 与 ALA） | 16×16（`L4`），CBF | ALA `Di = 0.25`：`Nu_cbf = 4.4149`、`Vrms = 39.957`；TALA `Di = 0.25`：`4.4248` / `40.048`；ALA `Di = 0.50`：`3.8227` / `35.938` |
 | `davies` | Davies et al. (2022) Case 2.3（`Ra = 1e3`， $\eta = 1000^{-T}$ ） | 8×96 与 16×192，阻尼稳态松弛，CBF | 16×192：`Nu_T = 5.1149`、`Nu_B = 5.1079`、`Vrms = 79.314`、`<T> = 0.5793` |
 | `vankeken` | van Keken et al. (1997) Rayleigh–Taylor 1a & 1b（`Lx = 0.9142`，PIC 示踪粒子） | 32×32（`L5`，脚本默认）/ 16×16（`L4`），每单元 25 粒子 | 1a（`L5`，`deta_C = 1`）：`Vrms_peak = 0.003122`（`t_peak = 218.8`）；1b（`deta_C = 0.1`）：`L4` 为 `0.009579`（`t_peak = 77.0`），`L5` `:lumped` 为 `0.008964`（`t_peak = 74.0`） |
+
+---
+
+## 现代地球动力学社区基准套件（`examples/benchmark_modern.jl`）
+
+- **调用格式：** `julia --project=. --threads=4 examples/benchmark_modern.jl [hager|crameri|schmeling|spiegelman|vankeken|all]`
+- **全套实测耗时：** 4 线程 229.8 s（Julia 1.12.7，含冷启动 JIT）；完整结果档案见 [quast-modern-benchmarks_x2.md](../../benchmarks/results/quast-modern-benchmarks_x2.md)，由门禁 `G317` 自动断言。
+
+| 参数 | 对应文献基准 | 分辨率与数值方法 | 预期核对值 |
+|---|---|---|---|
+| `hager` | Hager & O'Connell (1981) / Richards & Hager (1984) 地形与大地水准面响应核 | `24×12` `:periodic_x` 方盒（`Q2/Q1`），波数 `m = 1, 2, 4` | 等黏度 `max_err_G = 7.95e-5`；30 倍分层 `G(m=1) = +0.12586`（解析 `+0.12597`）、`G(m=2) = +0.02230`、`G(m=4) = -0.00199` |
+| `crameri` | Crameri et al. (2012) Case 2 地幔羽流顶托（`0–20 Myr`） | `28×7` + 顶壁加密（448 单元），ALE `FreeSurfaceBox` + FSSA + 每单元 25 粒子 | `dt = 0.5 Myr` 时 `h_peak = 615.3 m`（`15 Myr`）；`dt = 1.0 Myr` 时 `603.7 m`（差异 `-1.9%`，FSSA 稳定） |
+| `schmeling` | Schmeling et al. (2008) Case 1 自发自由俯冲（`0–15 Myr`） | `30×7`（210 单元），ALE `FreeSurfaceBox` + FSSA + PIC 粒子 | 15 Myr 板片尖端深度 `z_tip`：`:harmonic` `580.7 km`、`:geometric` `264.8 km`、`:arithmetic` `215.2 km`；海沟深度 `-6.64` 至 `-4.42 km` |
+| `spiegelman` | Spiegelman et al. (2016) / Kaus (2010) 黏塑性剪切带（`40×10 km`） | `24×6`（144 单元），顶壁 `:open`，调和黏塑性 + Rankine 拉伸截断 | 挤压 `phi=0/30` 倾角 `44.55 / 33.23 deg`；拉张 `phi=30` 加 `yield_tensile=10 MPa`：`p_min = -10.3 MPa`，顶壁最大应力下降 `31%` |
+| `vankeken` | van Keken et al. (2008) Cases 1a & 2a 俯冲带热结构 | `1 469` 单元 AMR 温度网格 + `160` 贴体地幔楔 Stokes 网格 | Case 1a Stokes：`371.6 / 498.8 / 857.5 C`；Case 2a 橄榄石扩散蠕变：`544.6 / 597.5 / 1003.2 C`（地幔楔范数偏差 `+0.003%`） |
+
+---
+
+## 统一 TOML 与检查点命令行工具（`scripts/quast.jl`）
+
+| 子命令 | 启动命令 | 作用 |
+|---|---|---|
+| `validate` | `julia --project=. scripts/quast.jl validate card.toml` | 校验 TOML 字段白名单、编译数学表达式、构造网格并打印几何与自由度摘要。 |
+| `run` | `julia --project=. --threads=4 scripts/quast.jl run card.toml --out out_julia/run1` | 调用 `run_toml_card` 一键运行参数卡并自动挂载 `[initial_condition]` 与 `[postprocess]` 回调（支持 `--maxsteps`、`--tstop`、`--verbose`、`--quiet`）。 |
+| `inspect` | `julia --project=. scripts/quast.jl inspect state.h5` | 查看 HDF5 检查点格式版本、时刻/步数、自由度、启用物理场及配置记录（也接受 `.toml`）。 |
+| `export` | `julia --project=. scripts/quast.jl export state.h5 out.vtu --mode biquadratic` | 将 HDF5 检查点直接导出为 VTU 或 HDF5+XDMF（支持 `--card`、`--mode`、`--ascii`）。 |
 
 ---
 

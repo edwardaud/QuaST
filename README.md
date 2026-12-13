@@ -7,9 +7,9 @@
 
 <p align="right"><a href="README.zh.md">中文</a></p>
 
-QuaST solves incompressible Boussinesq and compressible anelastic (TALA/ALA) Stokes–energy equations for 2-D thermochemical mantle and lithosphere dynamics. It runs one spectral-element discretization (`Q_p / Q_{p-1}` Taylor–Hood or locally conservative discontinuous-pressure `Q_p / P_{-(p-1)}` on Gauss–Legendre–Lobatto nodes, BDF2 energy) across Cartesian boxes, 2-D polar annuli, 2-D axisymmetric spherical shells, and deforming ALE free surfaces with implicit FSSA stabilization.
+QuaST solves incompressible Boussinesq and compressible anelastic (TALA/ALA) Stokes–energy equations for 2-D thermochemical mantle and lithosphere dynamics. It runs one spectral-element discretization (`Q_p / Q_{p-1}` Taylor–Hood or locally conservative discontinuous-pressure `Q_p / P_{-(p-1)}` on Gauss–Legendre–Lobatto nodes, BDF2 energy) across Cartesian boxes (closed or horizontally periodic), 2-D polar annuli, 2-D axisymmetric spherical shells, and deforming ALE free surfaces with implicit FSSA stabilization, plus coupled transient two-phase Darcy–Stokes magma migration.
 
-Nonlinear steps use Picard iteration or matrix-free Newton–Krylov preconditioned by geometric multigrid; `linear = :auto` chooses between sparse direct factorization and matrix-free MG from problem size and viscosity contrast.
+Nonlinear steps use Picard iteration or matrix-free Newton–Krylov preconditioned by geometric multigrid (with Jacobi, SGS, and overlapping/coupled Vanka patch smoothers); `linear = :auto` chooses between sparse direct factorization and matrix-free MG from problem size and viscosity contrast. Workflows run either from Julia scripts or directly from declarative TOML cards with compiled math expressions via `scripts/quast.jl`.
 
 ![The same realistic case run by QuaST and by ASPECT](docs/assets/quast_vs_aspect_realistic.gif)
 
@@ -44,10 +44,10 @@ The smoke run advances 10 adaptive steps (~2 min cold including JIT; ~48 s warm)
 | What you want to do | Go here | Type |
 |---|---|---|
 | Run your first simulation and export a ParaView VTU file | [Quickstart tutorial](docs/en/quickstart.md) | Tutorial |
-| Configure annuli, custom BCs, AMR, checkpoints, TOML cards, and sweeps | [Essential workflows](docs/en/howto-essentials.md) | How-to |
-| Model thermochemical composition (PIC / DG / EV), `ThermoTable`, Peierls, VEP, or grain size | [Lithosphere, composition & rheology](docs/en/howto-lithosphere-composition.md) | How-to |
-| Run ALE free surfaces, axisymmetric shells, `SemDGP`, partial melting, two-phase flow, or core cooling | [Free surfaces, shells & planetary physics](docs/en/howto-freesurface-planetary.md) | How-to |
-| Tune Newton–MG, compute adjoint gradients, diagnose topography/geoid/seismic `Vp`/`Vs`, or compare with ASPECT | [Solvers, adjoints, diagnostics & benchmarks](docs/en/howto-solvers-adjoints-benchmarks.md) | How-to |
+| Configure annuli, periodic boxes, BCs, AMR, checkpoints, TOML/CLI, and sweeps | [Essential workflows](docs/en/howto-essentials.md) | How-to |
+| Model composition (PIC / DG / EV), `ThermoTable`, Peierls, VEP + tensile cutoff, or grain size | [Lithosphere, composition & rheology](docs/en/howto-lithosphere-composition.md) | How-to |
+| Run ALE free surfaces, axisymmetric shells, `SemDGP`, melting, transient two-phase flow, or core cooling | [Free surfaces, shells & planetary physics](docs/en/howto-freesurface-planetary.md) | How-to |
+| Tune Newton–MG / Vanka, run Revolve adjoints & L-BFGS inversion, diagnose observables, or run benchmarks | [Solvers, adjoints, diagnostics & benchmarks](docs/en/howto-solvers-adjoints-benchmarks.md) | How-to |
 | Look up exact PDEs, sign conventions, constitutive laws, and diagnostics | [Governing equations](docs/en/reference-equations.md) | Reference |
 | Look up `Params`, driver keywords, refusals, HDF5/TOML schemas, and outputs | [Configuration, schemas & outputs](docs/en/reference-config.md) | Reference |
 | Browse all shipped CLI scripts, modes, wall clocks, and checks | [Shipped examples](docs/en/examples.md) | Reference |
@@ -67,7 +67,7 @@ See [docs/README.md](docs/README.md) for the full documentation map (including [
 | ASPECT realistic state imported | `Nu_top` **0.000%**, `Nu_bot` **+0.003%** | [Cross-code comparisons](docs/en/validation.md#cross-code-comparisons) |
 | Exact BC tests (Couette, Poiseuille, regional) | Couette `u` **7.6e-15**, Poiseuille `u` **9.9e-15**, **13/13** regional | [Boundary conditions](docs/en/validation.md#boundary-conditions) |
 
-External benchmarks (King 2010 TALA/ALA, Davies 2.3, van Keken 1997) and explicit solver limits (no 3-D, no MPI) are documented in [Validation evidence & scope](docs/en/validation.md#scope-and-limits). Automated gate totals live in [test/README.md](test/README.md).
+External and modern community benchmarks (King 2010 TALA/ALA, Davies 2.3, van Keken 1997 & 2008, Hager 1981, Crameri 2012, Schmeling 2008, Spiegelman 2016) and explicit solver limits (no 3-D, no MPI) are documented in [Validation evidence & scope](docs/en/validation.md#scope-and-limits). Automated gate totals live in [test/README.md](test/README.md).
 
 ---
 

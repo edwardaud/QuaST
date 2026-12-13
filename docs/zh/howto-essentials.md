@@ -41,6 +41,7 @@ steps=5 leaves=768 Nu_T=1.322297 Nu_B=0.739827 Vrms=4.244236
 
 **常见调整：**
 - 若只需扇形圆环（而非整环），将 `Phi` 改为如 `pi / 2` 并把树与几何的 `seam` 均改为 `:wall`。
+- 若需要水平周期直角盒（`x` 方向首尾相连，顶底保留物理壁面），构造 `Quadtree(2; Lx=1.0, cells_x=4, cells_y=4, seam=:periodic_x)` 并配对 `CartesianBox(1.0; seam=:periodic_x)`。
 - `R1 - R0` 必须严格等于 `1.0`（无量纲厚度基准）。
 - 圆环开启较强内热导致内壁背景热通量变号时，传入 `nu_undefined = :nan`（详见[配置参考拒绝清单](reference-config.md#参数校验与显式拒绝清单)）。
 
@@ -182,6 +183,86 @@ toml_leaves=64 sweep=Ra=1e+04:Vrms=12.9323 | Ra=2e+04:Vrms=32.9805 | Ra=5e+04:Vr
 ```
 
 并发调用 `Threads.@spawn` 时务必为每个任务创建独立 `SolverContext()`，隔离多重网格缓存、几何度量缓存及内部计数器。
+
+---
+
+## 用内嵌数学表达式的 TOML 卡、深度剖面与统一 CLI 一键运行
+
+TOML 参数卡可在 `[physics]` 与 `[initial_condition]` 中直接书写安全编译数学表达式（全程无 `Meta.parse` / `eval`），并通过 `[postprocess]` 声明周期性输出，再由 `run_toml_card` 一键完成网格构建、模拟与落盘：
+
+```julia
+using QuaST, Printf
+
+toml_str = """
+[meta]
+name = "expr_post_demo"
+schema_version = 1
+
+[geometry]
+type = "CartesianBox"
+Lx = 1.0
+seam = "periodic_x"
+
+[mesh]
+p = 2
+maxlevel = 2
+cells_x = 4
+cells_y = 4
+seam = "periodic_x"
+
+[physics]
+Ra = 1.0e4
+eta_multiplier = "1.0 + 0.25 * sin(pi * y)"
+bc = "free"
+
+[rheology]
+eta_law = "expT"
+deta_T = 10.0
+
+[initial_condition]
+theta_expr = "0.05 * cos(2 * pi * x) * sin(pi * y)"
+
+[driver]
+maxsteps = 4
+tstop = inf
+dt0 = 1.0e-4
+dtmax = 1.0e-4
+linear = "direct"
+
+[postprocess]
+output_dir = "/tmp/quast_toml_pp"
+vtu_every = 2
+pvd = true
+csv_history = true
+depth_profile_every = 2
+depth_profile_nz = 8
+"""
+
+card = parse_toml_card(toml_str)
+res = run_toml_card(card; verbose=false).result
+prof = semquad_depth_profile(res.ss.su, res.qt,
+                             (theta=res.theta, speed=(res.ux, res.uz)); nz=8)
+@printf("steps=%d Nu_top=%.6f Vrms=%.6f mid_theta=%.6f pvd=%s\n",
+        res.steps, res.history[end][3], res.history[end][5],
+        prof.stats["theta"].mean[4], string(isfile("/tmp/quast_toml_pp/solution.pvd")))
+```
+
+**预期输出：**
+
+```text
+steps=4 Nu_top=1.002705 Vrms=13.475688 mid_theta=0.000085 pvd=true
+```
+
+**直接通过统一命令行工具运行（`scripts/quast.jl`）：**
+
+```bash
+julia --project=. scripts/quast.jl validate card.toml
+julia --project=. --threads=4 scripts/quast.jl run card.toml --out out_julia/run1
+julia --project=. scripts/quast.jl inspect out_julia/run1/ckpt.h5
+julia --project=. scripts/quast.jl export out_julia/run1/ckpt.h5 out_julia/run1/final.vtu
+```
+
+全部允许的表达式函数与 `[postprocess]` 键名见[配置参考](reference-config.md#toml-参数卡结构toml_card_schema_version--1)。
 
 ---
 

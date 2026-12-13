@@ -42,6 +42,7 @@ $$
 - **Deviatoric projection (`Params.deviatoric`):** `false` (default, Boussinesq) uses $\boldsymbol\varepsilon' = \boldsymbol\varepsilon$; `true` (compressible anelastic) uses the 3-D deviatoric projection $\boldsymbol\varepsilon' = \boldsymbol\varepsilon - \frac{1}{3}(\nabla\cdot\mathbf u)\mathbf I$.
 - **Mass conservation (`mass_form`):** `:boussinesq` (default when `refstate === nothing`, or TALA) sets $\bar\rho = 1$; `:anelastic` (ALA with `refstate`) assembles the full Galerkin form $\int q\,(\bar\rho\,\nabla\cdot\mathbf u + \mathbf u\cdot\nabla\bar\rho)\,\mathrm dV = 0$ (multiplied by `rho_multiplier` when present).
 - **Anelastic pressure compressibility (`Params.compress_p = true`):** adds $-\bar\rho\,\mathrm{Di}\,\gamma\,p\,\nabla h$ to the upward body force with $\gamma = \texttt{compress\_gamma}$.
+- **Horizontally periodic Cartesian domains (`seam = :periodic_x`):** available on `CartesianBox` and `FreeSurfaceBox`. Left and right faces wrap periodically; when both horizontal walls are `:free` (or `:open`), the uniform horizontal translation nullspace $(1, 0)$ is removed by the `:x_translation` velocity gauge and any nonzero net horizontal body force is refused.
 - **Axisymmetric spherical shell (`AxisymmetricShell`):** uses exact cylindrical coordinates $(r\_c, z\_c)$ with volume weight $2\pi r\_c\,\mathrm dA$, hoop strain $\varepsilon\_{\phi\phi} = u\_r / r\_c$, and divergence $\nabla\cdot\mathbf u = \partial u\_r/\partial r\_c + u\_r/r\_c + \partial u\_z/\partial z\_c$.
 
 ### Body force
@@ -74,7 +75,8 @@ $$
   - Radiogenic decay (`H_half_life`): scales volumetric heating by $2^{-(t+\Delta t)/t\_{1/2}}$ while keeping $\bar T$ fixed at initial $H$.
   - Density-weighted heating (`rho_heating`): adds $-T\,H$.
   - Adiabatic heating (`Di > 0`, `heating_adiabatic`): adds $-\mathrm{Di}\,\bar\rho\bar\alpha\,T\,u\_h$.
-  - Viscous dissipation (`Di > 0`, `heating_dissipation`): adds $(\mathrm{Di}/\mathrm{Ra})\,2\eta\,\boldsymbol\varepsilon':\boldsymbol\varepsilon'$.
+  - Viscous / VEP dissipation (`Di > 0`, `heating_dissipation`): adds $(\mathrm{Di}/\mathrm{Ra})\,\Phi\_{\mathrm{irr}}$, equal to $2\eta\,\boldsymbol\varepsilon':\boldsymbol\varepsilon'$ for viscous/viscoplastic flow and $\Phi\_{\mathrm{visc}} + \Phi\_{\mathrm{pl}}$ (excluding reversible elastic power $\dot W\_{\mathrm{el}}$) under active Maxwell/VEP flow.
+  - Melt heat advection (`two_phase` with `melt_heat_advection = true`): replaces solid velocity $\mathbf u$ in the energy advection term by the volume-averaged velocity $\mathbf u\_{\mathrm{heat}} = (1 - \phi)\mathbf u\_s + \phi\mathbf u\_f$.
   - Latent heat (`phases`, `latent_mode`): multiplies advection/time-derivative by apparent capacity $1 + \sum\_i \lambda\_i\,\partial\Gamma\_i/\partial T$ and adds $-\sum\_i \lambda\_i\,(\partial\Gamma\_i/\partial h)\,u\_h$.
   - Entropy viscosity ($\nu\_{\mathrm{ev}}$): elementwise $\nu\_e = \min(c\_{\mathrm{ev}} h\_e^2 R\_e / \sigma,\ c\_{\max}|\mathbf u| h\_e)$ with $h\_e = \sqrt{2}\,h$ (zero on Dirichlet wall rows).
 
@@ -118,17 +120,23 @@ $$
 
 Under `comp_rule = :isostress` (default), all active branches share stress $\tau$ and sum strain rates $\dot\varepsilon\_{\mathrm{diff}} + \dot\varepsilon\_{\mathrm{disl}} + \dot\varepsilon\_P = \dot\varepsilon\_{\mathrm{II}}$, solved to `COMP_ISO_TOL = 1e-15`; `:isostrain` takes the harmonic mean at total $\dot\varepsilon\_{\mathrm{II}}$.
 
-### Drucker–Prager yielding and strain weakening
+### Drucker–Prager yielding, tensile cutoff, and strain weakening
 
 $$
-\tau_y = \min\Bigl(f(\chi)\bigl[(c_0 + c_{\mathrm{grad}}\,d)\cos\phi + (\sin\phi + \mu_{\mathrm{grad}}\,d)\,p\bigr],\ \tau_{\max}\Bigr),
+\tau_{\mathrm{DP}} = f(\chi)\bigl[(c_0 + c_{\mathrm{grad}}\,d)\cos\phi + (\sin\phi + \mu_{\mathrm{grad}}\,d)\,p\bigr],
 \qquad
 f(\chi) = 1 - (1 - f_{\mathrm{weak}})\,\chi
 $$
 
-The split viscoplastic viscosity is $\eta\_{\mathrm{pl}} = \tau\_y / (2\max(\dot\varepsilon\_{\mathrm{II}}, \dot\varepsilon\_{\min})) + \eta\_{\mathrm{damper}}$, taking $\min(\eta\_{\mathrm{visc}}, \eta\_{\mathrm{pl}})$. Strain weakening $\chi \in [0, 1]$ evolves via BDF2 advection-source-healing (`weak_mode = :rate | :linear`, `weak_heal_time`).
+When `yield_tensile` ($\sigma\_T < \infty$) is set on `Params` or `MaterialSpec`, a Rankine/Griffith tensile cutoff caps the maximum tensile principal stress $\sigma\_1 = -p + \tau\_{\mathrm{II}} \le f(\chi)\sigma\_T$:
 
-### Maxwell viscoelasticity and VEP return mapping
+$$
+\tau_y = \min\Bigl(\tau_{\mathrm{DP}},\ \max\bigl(p + f(\chi)\,\sigma_T,\ 0\bigr),\ \tau_{\max}\Bigr)
+$$
+
+The split viscoplastic viscosity is $\eta\_{\mathrm{pl}} = \tau\_y / (2\max(\dot\varepsilon\_{\mathrm{II}}, \dot\varepsilon\_{\min})) + \eta\_{\mathrm{damper}}$, taking $\min(\eta\_{\mathrm{visc}}, \eta\_{\mathrm{pl}})$. Strain weakening $\chi \in [0, 1]$ evolves via BDF2 advection-source-healing (`weak_mode = :rate | :linear`, `weak_heal_time`) with optional entropy viscosity stabilization (`weak_ev`, `weak_ev_cmax`).
+
+### Maxwell viscoelasticity, stress advection, and VEP return mapping
 
 With shear modulus $G$ (`shear_modulus` or `G_fun`) and Maxwell time $\tau\_M = \eta / G$:
 
@@ -137,11 +145,13 @@ $$
 \qquad
 a = \frac{\eta}{\eta + G\,\Delta t},
 \qquad
-\boldsymbol\tau^{n+1} = \frac{\mathcal R(\boldsymbol\tau^n) + 2 G\,\Delta t\,\hat{\boldsymbol\varepsilon}^{\,n+1}}{1 + \Delta t / \tau_M}
+\boldsymbol\tau^{n+1} = \frac{\mathcal R(\tilde{\boldsymbol\tau}^n) + 2 G\,\Delta t\,\hat{\boldsymbol\varepsilon}^{\,n+1}}{1 + \Delta t / \tau_M}
 $$
 
-- **Objective rotation $\mathcal R(\boldsymbol\tau^n)$:** `maxwell_corotation = :linear` uses linearized Jaumann $1 + \Delta t\,\mathrm{ad}\_{\mathbf W}$ (valid for $2|\mathbf W|\min(\Delta t, \tau\_M) \le 0.1$); `:exact` integrates the exact 2×2 matrix exponential `maxwell_stress_corotate_exact` with zero norm/trace drift.
-- **True VEP return mapping (`maxwell_vep = :return_mapping`):** forms the viscoelastic trial stress $\boldsymbol\tau\_{\mathrm{tr}} = 2\eta\_{\mathrm{ve}}\hat{\boldsymbol\varepsilon} + a\,\mathcal R(\boldsymbol\tau^n)$ and radially projects $|\boldsymbol\tau\_{\mathrm{tr}}|\_{\mathrm{II}} > \tau\_y$ onto $\tau\_y$ (plus optional viscous damper $\eta\_d$), supplying both the consistent tangent viscosity and elastic load.
+- **Eulerian stress advection (`maxwell_advection = :cn | :be`):** before the pointwise rotation/update, `advect_semquad_maxwell_stress` advances $(\tau\_{xx}, \tau\_{yy}, \tau\_{xy})$ by $\partial\boldsymbol\tau/\partial t + (\mathbf u - \mathbf u\_{\mathrm{mesh}})\cdot\nabla\boldsymbol\tau = \nabla\cdot((\kappa\_\tau + \nu\_{\mathrm{ev}})\nabla\boldsymbol\tau)$ to produce $\tilde{\boldsymbol\tau}^n$ while preserving deviatoric symmetry. With `:none` (default), $\tilde{\boldsymbol\tau}^n = \boldsymbol\tau^n$.
+- **Objective rotation $\mathcal R(\tilde{\boldsymbol\tau}^n)$:** `maxwell_corotation = :linear` uses linearized Jaumann $1 + \Delta t\,\mathrm{ad}\_{\mathbf W}$ (valid for $2|\mathbf W|\min(\Delta t, \tau\_M) \le 0.1$); `:exact` integrates the exact 2×2 matrix exponential `maxwell_stress_corotate_exact` with zero norm/trace drift.
+- **True VEP return mapping (`maxwell_vep = :return_mapping`):** forms the viscoelastic trial stress $\boldsymbol\tau\_{\mathrm{tr}} = 2\eta\_{\mathrm{ve}}\hat{\boldsymbol\varepsilon} + a\,\mathcal R(\tilde{\boldsymbol\tau}^n)$ and radially projects $|\boldsymbol\tau\_{\mathrm{tr}}|\_{\mathrm{II}} > \tau\_y$ onto $\tau\_y$ (plus optional viscous damper $\eta\_d$), supplying both the consistent tangent viscosity and elastic load.
+- **Exact VEP energy partition (`vep_dissipation`, `semquad_vep_energy_partition`):** splits mechanical power $P\_{\mathrm{mech}} = \boldsymbol\tau^{n+1} : \hat{\boldsymbol\varepsilon}$ into irreversible dissipation $\Phi\_{\mathrm{irr}} = \Phi\_{\mathrm{visc}} + \Phi\_{\mathrm{pl}} = (\tau\_{\mathrm{II}}^{n+1})^2 / \eta\_v + 2\tau\_{\mathrm{II}}^{n+1}\dot\varepsilon\_{\mathrm{pl}}$ and reversible elastic storage rate $\dot W\_{\mathrm{el}} = \boldsymbol\tau^{n+1} : (\boldsymbol\tau^{n+1} - \mathcal R(\tilde{\boldsymbol\tau}^n)) / (2 G\,\Delta t)$, satisfying $P\_{\mathrm{mech}} = \Phi\_{\mathrm{irr}} + \dot W\_{\mathrm{el}}$ identically.
 
 ### Paleowattmeter grain-size evolution
 
@@ -191,6 +201,20 @@ $$
 
 Reduces identically to incompressible Taylor–Hood Stokes ($p\_c = 0$) wherever $\phi = 0$.
 
+Inside `run_semquad_simulation` (`two_phase = TwoPhaseModel(...)`), porosity $\phi$ and optional equilibrium bulk volatiles $X$ advance in solid-frame conservative form (avoiding $1/\phi$ fluid-velocity blowup as $\phi \to 0$):
+
+$$
+\frac{\partial\phi}{\partial t} + \nabla\cdot\bigl(\phi(\mathbf u_s - \mathbf u_{\mathrm{mesh}})\bigr) = -\frac{p_c}{\xi(\phi)} + \Gamma_{\mathrm{src}} + \nabla\cdot\bigl((\kappa_\phi + \nu_{\mathrm{ev}})\nabla\phi\bigr)
+$$
+
+$$
+\mathbf u_{\mathrm{eff},X} = \frac{\phi\,\mathbf u_f + (1 - \phi)\,D\,\mathbf u_s}{\phi + (1 - \phi)\,D},
+\qquad
+\frac{\partial X}{\partial t} + \nabla\cdot\bigl(X(\mathbf u_{\mathrm{eff},X} - \mathbf u_{\mathrm{mesh}})\bigr) = \nabla\cdot\bigl((\kappa_X + \nu_{\mathrm{ev}})\nabla X\bigr)
+$$
+
+where $D = X\_s / X\_f > 0$ (`volatile_D`) is the solid/melt partition coefficient. When `melting = KatzMeltingModel(...)` is also supplied without tracers, the Eulerian equilibrium melt increment feeds $\Gamma\_{\mathrm{src}}$ and latent cooling directly. The exact 1-D Barcilon & Richter (1986) solitary porosity wave ($n = 3$, $m = 0$, amplitude $A = \phi\_{\max}/\phi\_0$, wave speed $c / w\_0 = 2A + 1$) is provided by `solitary_wave_profile`.
+
 ### 1-D parameterized core cooling
 
 `CoreCoolingModel` updates the nondimensional core–mantle boundary temperature $T\_{\mathrm{cmb}}$ from the mean CMB heat flux $q\_{\mathrm{cmb}}$:
@@ -235,7 +259,7 @@ Steady-state energy balance on the unit-depth box satisfies $\mathrm{Nu}\_{\math
 - **Gravity & geoid (`semquad_gravity_geoid`):** 2-D Cartesian cosine/Fourier or cylindrical harmonic potential $U\_k$ combining internal density anomalies and top/bottom boundary deflections, yielding geoid height $N = U / g$, free-air gravity anomaly $\delta g$, and admittance $Z\_k = \delta g\_k / h\_k$.
 - **Plate kinematics (`semquad_plate_diagnostics`):** Tackley (2000) plateness $P\_{80} = 1 - f\_{80}/0.8$, $L^2$ localization (`plateness_l2`), mobility $M = u\_{\mathrm{rms,surf}} / V\_{\mathrm{rms}}$, and trench/ridge detection from surface tangential divergence $\partial u\_t/\partial s$.
 
-### Discrete Stokes–energy adjoint
+### Discrete Stokes–energy adjoint and PDE-constrained inversion
 
 For a scalar objective $\Phi(\mathbf x, m)$ and coupled residual $\mathbf R(\mathbf x, m) = \mathbf 0$ with state $\mathbf x = (\mathbf u, p, \theta)$:
 
@@ -245,7 +269,15 @@ $$
 \frac{\mathrm d\Phi}{\mathrm dm} = \frac{\partial\Phi}{\partial m} - \sum_n \boldsymbol\lambda_n^{\mathsf T}\frac{\partial\mathbf R_n}{\partial m}
 $$
 
-Implemented for steady (`solve_semquad_adjoint_steady`) and checkpointed BDF2 transient (`solve_semquad_adjoint_transient`) trajectories via `semquad_adjoint_jtvp` and `semquad_sensitivity_gradient`.
+Implemented for steady (`solve_semquad_adjoint_steady`), full-storage BDF2 transient (`solve_semquad_adjoint_transient`), and memory-bounded Griewank & Walther (2000) Revolve binomial checkpointing (`revolve_beta`, `revolve_actions`, `solve_semquad_adjoint_revolve`, advancing up to $\beta(s, r) = \binom{s + r}{s}$ steps with $s$ checkpoints and repetition count $r$) via `semquad_adjoint_jtvp` and `semquad_sensitivity_gradient`.
+
+For initial-condition recovery (`invert_semquad_initial_condition`), the regularized objective combines $L^2$ terminal misfit with Tikhonov $L^2$ and Sobolev $H^1$ penalties and is minimized by two-loop L-BFGS (`lbfgs_minimize`) with Riesz preconditioner $(M\_{\mathrm{red}} + \alpha\_1 K\_{H^1})^{-1}$:
+
+$$
+\mathcal J(\theta_0) = \frac{1}{2}\bigl(\theta(T) - \theta_{\mathrm{obs}}\bigr)^{\mathsf T} M \bigl(\theta(T) - \theta_{\mathrm{obs}}\bigr) + \frac{\alpha_0}{2}\,\theta_0^{\mathsf T} M \theta_0 + \frac{\alpha_1}{2}\,\theta_0^{\mathsf T} K_{H^1}\theta_0
+$$
+
+Parameter inversion (`invert_semquad_parameters`) minimizes $\frac{1}{2}(\theta(T) - \theta\_{\mathrm{obs}})^{\mathsf T} M (\theta(T) - \theta\_{\mathrm{obs}})$ over any subset of scalar controls (`:Ra`, `:H`, `:Twall_bot`).
 
 ---
 

@@ -92,8 +92,10 @@ function _validate_stokes_var_args(
     end
     _semquad_validate_wall_traction(wall_t, resolved_wall_bc)
     _semquad_validate_wall_tnormal(wall_tn, resolved_wall_bc)
-    all(i -> bs[i].kind !== :wall || resolved_wall_bc[i] === :open, 1:4) &&
-        throw(ArgumentError("all physical walls are :open.  That is the pure " *
+    if all(i -> bs[i].kind !== :wall || resolved_wall_bc[i] === :open, 1:4)
+        _wall_label = count(i -> bs[i].kind === :wall, 1:4) == 4 ?
+            "all four walls" : "all physical walls"
+        throw(ArgumentError("$_wall_label are :open.  That is the pure " *
                             "traction problem: with the natural condition " *
                             "sigma.n = 0 on the whole boundary the velocity is " *
                             "determined only up to a rigid motion (and the data " *
@@ -102,6 +104,7 @@ function _validate_stokes_var_args(
                             "the pressure is not fixed by the boundary.  Leave " *
                             "at least one physical wall with a Dirichlet normal " *
                             "component (wall_bc = :free or :rigid)."))
+    end
     stokes_scaling in SEMSTOKES_SCALINGS ||
         throw(ArgumentError("stokes_scaling must be :none or :equilibrated"))
     (geo_u === nothing) == (geo_coef === nothing) ||

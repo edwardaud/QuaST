@@ -41,6 +41,7 @@ h_init=0.020000 h_end=0.010973 decay_ratio=0.5486
 ```
 
 **Options:**
+- For a horizontally periodic deforming top surface (e.g., periodic ridge/plume domains), construct both `Quadtree(...; seam=:periodic_x)` and `FreeSurfaceBox(...; seam=:periodic_x)`.
 - For coupled subaerial fluvial incision and marine pelagic sedimentation, substitute `FluvialPelagicProcess(K_sp=..., y_sea=0.0, S_pelagic=...)`.
 - For time-dependent ice/water surface loads (glacial isostatic adjustment), pass a closure `(x, t) -> load_traction` to `fs_load_top`.
 - `pic_mode = :newton` supports full Newton–FSSA coupling on deforming free surfaces.
@@ -181,3 +182,37 @@ max_us=4.990480e-03 max_pc=1.393578e+00 max_uf=1.914711e-01
 ```
 
 Wherever porosity $\phi = 0$, the compaction block automatically locks free ($p\_c = 0$) and recovers standard incompressible Taylor–Hood Stokes identically.
+
+### Transient coupled magma migration (`TwoPhaseModel`)
+
+To evolve porosity $\phi$ and optional equilibrium bulk volatiles $X\_{\mathrm{H\_2O}}$ directly inside `run_semquad_simulation` (with conservative solid-frame porosity transport and melt heat advection), pass `two_phase = TwoPhaseModel(...)`, `porosity0`, and `volatile0`:
+
+```julia
+using QuaST, Printf
+
+qt = Quadtree(2; Lx=1.0, cells_x=4, cells_y=4)
+sq = make_semquad(qt, 2)
+pr = Params(Ra=1.0e3, H=0.0, eta_law=:expT, deta_T=1.0, bc=:free, deviatoric=true)
+th0 = [0.02 * cospi(x) * sinpi(y) for (x, y) in sq.coords]
+phi0 = [0.02 + 0.03 * exp(-((x - 0.5)^2 + (y - 0.4)^2) / 0.04) for (x, y) in sq.coords]
+vol0 = [0.002 for _ in sq.coords]
+tpm = TwoPhaseModel(; mode=:coupled, k0=1.0, n_perm=3.0, eta_f=1.0, eta_s=1.0,
+                    drho_melt=5.0, melt_heat_advection=true, volatile_D=0.05)
+
+res = run_semquad_simulation(qt, pr, th0; p=2, tstop=Inf, maxsteps=4,
+                             dt0=5.0e-4, dtmax=5.0e-4, linear=:direct,
+                             two_phase=tpm, porosity0=phi0, volatile0=vol0)
+M = semquad_mass(res.ss.su)
+m0 = sum(M * phi0); m1 = sum(M * res.porosity)
+@printf("steps=%d max_phi=%.6f max_uf=%.6e mass_rel=%.2e\n",
+        res.steps, maximum(res.porosity), maximum(hypot.(res.ux_f, res.uz_f)),
+        abs(m1 - m0) / m0)
+```
+
+**Expected output:**
+
+```text
+steps=4 max_phi=0.049491 max_uf=5.134764e-01 mass_rel=0.00e+00
+```
+
+Set `mode = :split` on `TwoPhaseModel` when running large meshes with matrix-free `linear = :mg` / `:auto`, or combine `two_phase` with `melting_model = KatzMeltingModel(...)` and `melting_scales` for closed Eulerian partial melting without tracers.

@@ -2,27 +2,30 @@
 
 Geometric multigrid for the velocity block and the preconditioned saddle solve
 behind `linear=:mg`: coarsen the quadtree level by level, assemble each level,
-smooth with Jacobi and solve the coarsest level directly, precondition the
-pressure block, and wrap the result as a right preconditioner for flexible
-GMRES on the reduced saddle. The Stokes spaces and operators come from
-`stokes/`; this folder holds solver machinery only: no physics, and no direct
-factorisation of the fine saddle.
+smooth with Jacobi, symmetric Gauss–Seidel, or overlapping element-patch Vanka
+(`mg_smoother = :jacobi | :sgs | :vanka`), solve the coarsest level directly,
+precondition the pressure block, and wrap the result as a right preconditioner
+for flexible GMRES on the reduced saddle. A coupled element-patch `(u, p)` Vanka
+smoother (`SemQuadCoupledVanka`) is also provided for direct saddle smoothing.
+The Stokes spaces and operators come from `stokes/`; this folder holds solver
+machinery only: no physics, and no direct factorisation of the fine saddle.
 
 ## Files
 
 | File | Lines | Responsibility |
 |---|---:|---|
 | `bfbt.jl` | 473 | Leaf-local exact BFBT pressure diagonal and the weighted mass diagonal it needs, with per-block scratch. |
-| `build.jl` | 501 | `make_semquad_mg`: geometry-aware hierarchy cache key, per-level operator assembly (including Galerkin-restricted FSSA), and coarsest factorisation. |
-| `hierarchy.jl` | 238 | Hierarchy data model (`SemQuadMG`, `SemQuadMGGeom`), per-tree cache, and smoothing/V-cycle configuration. |
-| `levelcache.jl` | 282 | Topology-only per-level cache that survives an AMR cycle, its statistics, and tree-entry drop. |
+| `build.jl` | 519 | `make_semquad_mg`: geometry-aware hierarchy cache key, per-level operator assembly (including Galerkin-restricted FSSA and Vanka patches), and coarsest factorisation. |
+| `hierarchy.jl` | 245 | Hierarchy data model (`SemQuadMG`, `SemQuadMGGeom`), per-tree cache, and smoothing/V-cycle configuration (`mg_smoother`). |
+| `levelcache.jl` | 296 | Topology-only per-level cache that survives an AMR cycle, its statistics, and tree-entry drop. |
 | `pressure.jl` | 529 | Cached w-BFBT and element-local `SemDGP` pressure-block approximate inverse: mode/eta-tolerance selection, builders, and pressure-block applies. |
 | `s1solve.jl` | 68 | Inner `S1` solver dispatcher (`_semquad_make_s1_solver`, `_semquad_s1_solve!`) across exact Cholesky, level-scheduled triangular, and CG/IC paths. |
 | `s1solve_cg.jl` | 217 | `SemQuadS1CG`: diagonal- and IC(0)-preconditioned CG inner `S1` solver with deterministic dot products. |
 | `s1solve_level.jl` | 305 | `SemQuadS1Level`: level-scheduled parallel forward/backward triangular solves for sparse Cholesky `S1` factors. |
 | `saddle.jl` | 185 | CG on the SPD velocity block and flexible outer GMRES on the reduced saddle. |
 | `transfer.jl` | 227 | Coarse-tree construction, level trees, free rows, and box/mapped prolongation matrices. |
-| `vcycle.jl` | 443 | Threaded element-wise V-cycle (smoothing, residual, restriction, prolongation) and per-level apply. |
+| `vanka.jl` | 525 | Overlapping chromatic-scaled SPD Additive Schwarz velocity-patch smoother (`SemQuadVankaLevel`, `mg_smoother = :vanka`) and coupled `(u_K, p_K)` saddle smoother (`SemQuadCoupledVanka`, `make_semquad_vanka`, `semquad_vanka_smooth!`). |
+| `vcycle.jl` | 450 | Threaded element-wise V-cycle (Jacobi/SGS/Vanka smoothing, residual, restriction, prolongation) and per-level apply. |
 
 ## Notes
 

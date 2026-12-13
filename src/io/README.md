@@ -6,8 +6,9 @@ write and read the complete quadtree state as one deterministic file so a run
 resumes bit-identically. `export_vtu`, `export_vtu_tracers`, `export_vtp_surface`,
 `export_vtu_dg`, `export_pvd`, `export_xdmf`, and `export_xdmf_series` export
 meshes, fields, surfaces, DG fields, and PIC tracer swarms directly for
-ParaView/VisIt/PyVista. `parse_toml_card`/`load_toml_card`/`save_toml_card`/
-`make_card_mesh` handle strictly validated TOML parameter cards.
+ParaView/VisIt/PyVista. `parse_toml_card`/`load_toml_card`/`save_toml_card`/`make_card_mesh`/
+`run_toml_card` handle strictly validated TOML parameter cards with safe
+compiled math expressions (`parse_math_expr`).
 
 ## Files
 
@@ -15,17 +16,21 @@ ParaView/VisIt/PyVista. `parse_toml_card`/`load_toml_card`/`save_toml_card`/
 |---|---:|---|
 | `checkpoint_config.jl` | 24 | Canonical `key=value` spelling of run settings and parser of the stored `config` string. |
 | `checkpoint_cooldown.jl` | 63 | Deterministic (sorted `4 x n` Int64 matrix) datasets for the balanced-cycle cooldown and validating reader. |
-| `checkpoint_load.jl` | 359 | `load_semquad_state`: backward-compatible v1/v2 validating HDF5 reader restoring mesh, fields, tracers, ALE, DG/CG-EV, grain size, core cooling, and melt state. |
-| `checkpoint_save.jl` | 302 | `save_semquad_state`: deterministic schema-versioned HDF5 state writer preserving byte-identical layout when optional features are inactive. |
+| `checkpoint_load.jl` | 394 | `load_semquad_state`: backward-compatible v1/v2 validating HDF5 reader restoring mesh, fields, tracers, ALE, DG/CG-EV, grain size, core cooling, melt, stress, porosity, and volatile state. |
+| `checkpoint_save.jl` | 322 | `save_semquad_state`: deterministic schema-versioned HDF5 state writer preserving byte-identical layout when optional features are inactive. |
 | `checkpoint_schema.jl` | 150 | `CHECKPOINT_FORMAT_VERSION`, `CHECKPOINT_RESERVED_ATTRS`, and typed HDF5 attribute/dataset validators. |
 | `checkpoint_tree.jl` | 58 | Validates the stored leaf table and rebuilds the `Quadtree` a checkpoint describes. |
-| `export_vtk_core.jl` | 376 | XML escaping, resolution/encoding validation, `SemQuad`/`SemDGP` pressure interpolation, VTK connectivity builder, and binary/ASCII `DataArray` writers. |
-| `export_vtp_pvd.jl` | 360 | `export_vtu_tracers`, `export_vtp_tracers`, `export_vtp_surface`, and `export_pvd` time-series collection writers. |
-| `export_vtu.jl` | 350 | `export_vtu`, `export_vtu_dg`, `geodynamic_export_fields`, and `export_vtu_geodynamics` unstructured-grid writers. |
-| `export_xdmf.jl` | 244 | Paired HDF5 + XDMF v2.0 single-snapshot (`export_xdmf`) and time-series (`export_xdmf_series`) writers. |
-| `toml_parse.jl` | 563 | `parse_toml_card`, `load_toml_card`, `make_card_mesh`, and section parsers (geometry, physics, materials, solver, AMR, tracers, ALE, melting, core cooling). |
-| `toml_save.jl` | 345 | `save_toml_card` and TOML serialization helpers for round-trip reproducible cards. |
-| `toml_schema.jl` | 209 | `TOML_CARD_SCHEMA_VERSION = 1`, allowed section/key allowlists, and strict key/type validators. |
+| `export_vtk_core.jl` | 470 | XML escaping, resolution/encoding validation, `SemQuad`/`SemDGP` pressure interpolation, VTK connectivity builder, and binary/ASCII `DataArray` writers. |
+| `export_vtp_pvd.jl` | 367 | `export_vtu_tracers`, `export_vtp_tracers`, `export_vtp_surface`, and `export_pvd` time-series collection writers. |
+| `export_vtu.jl` | 351 | `export_vtu`, `export_vtu_dg`, `geodynamic_export_fields`, and `export_vtu_geodynamics` unstructured-grid writers. |
+| `export_xdmf.jl` | 239 | Paired HDF5 + XDMF v2.0 single-snapshot (`export_xdmf`) and time-series (`export_xdmf_series`) writers. |
+| `expr_eval.jl` | 315 | Safe flat-bytecode math expression evaluators (`AbstractMathExpr`, `MathExpr2`, `MathExpr3`), pure-Julia `< 2e-15` `erf`/`erfc`, and thread-safe zero-allocation evaluation. |
+| `expr_parse.jl` | 449 | Zero-dependency recursive-descent tokenizer, parser, and AST-to-bytecode compiler (`parse_math_expr`, never invokes `Meta.parse` or `eval`). |
+| `toml_parse.jl` | 598 | `parse_toml_card`, `load_toml_card`, `make_card_mesh`, and core section parsers (geometry, physics with math expressions, materials, solver, AMR, tracers, ALE). |
+| `toml_parse_ext.jl` | 272 | Extended TOML section parsers (`[initial_condition]`, `[core_cooling]`, `[melting]`, `[two_phase]`, `[postprocess]`). |
+| `toml_run.jl` | 151 | `run_toml_card`: one-call driver runner executing a parsed or on-disk TOML card with compiled initial conditions and declarative postprocessors. |
+| `toml_save.jl` | 367 | `save_toml_card` and lossless TOML serialization helpers (preserving expression source strings) for round-trip reproducible cards. |
+| `toml_schema.jl` | 340 | `TOML_CARD_SCHEMA_VERSION = 1`, allowed section/key allowlists across all 22 sections, and strict key/type validators. |
 
 ## Schema versioning and migration policy
 

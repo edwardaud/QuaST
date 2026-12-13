@@ -42,6 +42,7 @@ $$
 - **三维偏应变率投影（`Params.deviatoric`）：** 默认 `false`（Boussinesq）取 $\boldsymbol\varepsilon' = \boldsymbol\varepsilon$ ；设为 `true`（可压缩非弹性近似）取 $\boldsymbol\varepsilon' = \boldsymbol\varepsilon - \frac{1}{3}(\nabla\cdot\mathbf u)\mathbf I$ 。
 - **质量守恒形式（`mass_form`）：** `:boussinesq`（`refstate === nothing` 时的默认值，或 TALA 模式）取 $\bar\rho = 1$ ；`:anelastic`（配合 `refstate` 的 ALA 模式）在弱形式中完整组装 $\int q\,(\bar\rho\,\nabla\cdot\mathbf u + \mathbf u\cdot\nabla\bar\rho)\,\mathrm dV = 0$ （开启 `rho_multiplier` 时同步乘入密度）。
 - **非弹性压力可压缩项（`Params.compress_p = true`）：** 在向上体积力中附加 $-\bar\rho\,\mathrm{Di}\,\gamma\,p\,\nabla h$ ，其中 $\gamma = \texttt{compress\_gamma}$ 。
+- **水平周期直角区域（`seam = :periodic_x`）：** 支持 `CartesianBox` 与 `FreeSurfaceBox`。左右边界首尾相连；当顶底两壁均为 `:free`（或 `:open`）时，求解器启用 `:x_translation` 速度规范消除水平刚体平移零空间 $(1, 0)$ ，并拒绝净水平体积力非零的不相容载荷。
 - **二维轴对称球壳（`AxisymmetricShell`）：** 采用精确柱坐标 $(r\_c, z\_c)$ 、体积元 $2\pi r\_c\,\mathrm dA$ 、环向应变率 $\varepsilon\_{\phi\phi} = u\_r / r\_c$ 及散度 $\nabla\cdot\mathbf u = \partial u\_r/\partial r\_c + u\_r/r\_c + \partial u\_z/\partial z\_c$ 。
 
 ### 浮力项
@@ -74,7 +75,8 @@ $$
   - 放射性衰变（`H_half_life`）：热源按 $2^{-(t+\Delta t)/t\_{1/2}}$ 衰减，背景态 $\bar T$ 维持初始 $H$ 保持扰动定义精确。
   - 密度加权内热（`rho_heating`）：附加 $-T\,H$ 修正项。
   - 绝热加热（`Di > 0` 且 `heating_adiabatic`）：附加 $-\mathrm{Di}\,\bar\rho\bar\alpha\,T\,u\_h$ 。
-  - 黏性剪切生热（`Di > 0` 且 `heating_dissipation`）：附加 $(\mathrm{Di}/\mathrm{Ra})\,2\eta\,\boldsymbol\varepsilon':\boldsymbol\varepsilon'$ 。
+  - 黏性 / VEP 不可逆耗散生热（`Di > 0` 且 `heating_dissipation`）：附加 $(\mathrm{Di}/\mathrm{Ra})\,\Phi\_{\mathrm{irr}}$ 。纯黏性或黏塑性流动下 $\Phi\_{\mathrm{irr}} = 2\eta\,\boldsymbol\varepsilon':\boldsymbol\varepsilon'$ ；开启 Maxwell/VEP 时取 $\Phi\_{\mathrm{visc}} + \Phi\_{\mathrm{pl}}$ ，自动扣除可逆弹性能变化率 $\dot W\_{\mathrm{el}}$ 。
+  - 熔体热平流（`two_phase` 且 `melt_heat_advection = true`）：能量对流项中的速度替换为体积加权两相速度 $\mathbf u\_{\mathrm{heat}} = (1 - \phi)\mathbf u\_s + \phi\mathbf u\_f$ 。
   - 相变潜热（`phases`、`latent_mode`）：时间导数与对流项乘入视热容系数 $1 + \sum\_i \lambda\_i\,\partial\Gamma\_i/\partial T$ ，右端附加 $-\sum\_i \lambda\_i\,(\partial\Gamma\_i/\partial h)\,u\_h$ 。
   - 熵黏度稳定项（ $\nu\_{\mathrm{ev}}$ ）：逐单元常数 $\nu\_e = \min(c\_{\mathrm{ev}} h\_e^2 R\_e / \sigma,\ c\_{\max}|\mathbf u| h\_e)$ ，其中 $h\_e = \sqrt{2}\,h$ ，Dirichlet 边界行上置零。
 
@@ -118,17 +120,23 @@ $$
 
 默认组合规则 `comp_rule = :isostress` 令各活跃机制承受同一偏应力 $\tau$ 、分应变率叠加 $\dot\varepsilon\_{\mathrm{diff}} + \dot\varepsilon\_{\mathrm{disl}} + \dot\varepsilon\_P = \dot\varepsilon\_{\mathrm{II}}$ ，牛顿-二分混合求解精度为 `COMP_ISO_TOL = 1e-15` ；`:isostrain` 则按总应变率取调和平均。
 
-### Drucker–Prager 塑性屈服与应变弱化
+### Drucker–Prager 塑性屈服、拉伸截断与应变弱化
 
 $$
-\tau_y = \min\Bigl(f(\chi)\bigl[(c_0 + c_{\mathrm{grad}}\,d)\cos\phi + (\sin\phi + \mu_{\mathrm{grad}}\,d)\,p\bigr],\ \tau_{\max}\Bigr),
+\tau_{\mathrm{DP}} = f(\chi)\bigl[(c_0 + c_{\mathrm{grad}}\,d)\cos\phi + (\sin\phi + \mu_{\mathrm{grad}}\,d)\,p\bigr],
 \qquad
 f(\chi) = 1 - (1 - f_{\mathrm{weak}})\,\chi
 $$
 
-分裂黏塑性模式下取 $\eta\_{\mathrm{pl}} = \tau\_y / (2\max(\dot\varepsilon\_{\mathrm{II}}, \dot\varepsilon\_{\min})) + \eta\_{\mathrm{damper}}$ 及 $\min(\eta\_{\mathrm{visc}}, \eta\_{\mathrm{pl}})$ 。累积塑性损伤场 $\chi \in [0, 1]$ 采用独立 BDF2 对流-产生-愈合方程推进（`weak_mode = :rate | :linear`，愈合时标 `weak_heal_time`）。
+当在 `Params` 或 `MaterialSpec` 上指定有限抗拉强度 `yield_tensile`（ $\sigma\_T < \infty$ ）时，叠加 Rankine/Griffith 拉伸屈服截断 $\sigma\_1 = -p + \tau\_{\mathrm{II}} \le f(\chi)\sigma\_T$ ：
 
-### Maxwell 黏弹性与真 VEP 试应力返回映射
+$$
+\tau_y = \min\Bigl(\tau_{\mathrm{DP}},\ \max\bigl(p + f(\chi)\,\sigma_T,\ 0\bigr),\ \tau_{\max}\Bigr)
+$$
+
+分裂黏塑性模式下取 $\eta\_{\mathrm{pl}} = \tau\_y / (2\max(\dot\varepsilon\_{\mathrm{II}}, \dot\varepsilon\_{\min})) + \eta\_{\mathrm{damper}}$ 及 $\min(\eta\_{\mathrm{visc}}, \eta\_{\mathrm{pl}})$ 。累积塑性损伤场 $\chi \in [0, 1]$ 采用独立 BDF2 对流-产生-愈合方程推进（`weak_mode = :rate | :linear`，愈合时标 `weak_heal_time`），并支持熵黏度稳定化（`weak_ev`、`weak_ev_cmax`）。
+
+### Maxwell 黏弹性、欧拉应力对流与真 VEP 返回映射
 
 设剪切模量为 $G$ （`shear_modulus` 或 `G_fun`），Maxwell 松弛时间 $\tau\_M = \eta / G$ ：
 
@@ -137,11 +145,13 @@ $$
 \qquad
 a = \frac{\eta}{\eta + G\,\Delta t},
 \qquad
-\boldsymbol\tau^{n+1} = \frac{\mathcal R(\boldsymbol\tau^n) + 2 G\,\Delta t\,\hat{\boldsymbol\varepsilon}^{\,n+1}}{1 + \Delta t / \tau_M}
+\boldsymbol\tau^{n+1} = \frac{\mathcal R(\tilde{\boldsymbol\tau}^n) + 2 G\,\Delta t\,\hat{\boldsymbol\varepsilon}^{\,n+1}}{1 + \Delta t / \tau_M}
 $$
 
-- **客观共转算子 $\mathcal R(\boldsymbol\tau^n)$ ：** `maxwell_corotation = :linear` 使用一阶线性 Jaumann 旋转 $1 + \Delta t\,\mathrm{ad}\_{\mathbf W}$ （有效带宽 $2|\mathbf W|\min(\Delta t, \tau\_M) \le 0.1$ ）；`:exact` 使用精确二维矩阵指数 `maxwell_stress_corotate_exact` ，任意转角下均严格保持应力迹与范数。
-- **真黏弹塑性返回映射（`maxwell_vep = :return_mapping`）：** 先构造黏弹性试应力 $\boldsymbol\tau\_{\mathrm{tr}} = 2\eta\_{\mathrm{ve}}\hat{\boldsymbol\varepsilon} + a\,\mathcal R(\boldsymbol\tau^n)$ ；当 $|\boldsymbol\tau\_{\mathrm{tr}}|\_{\mathrm{II}} > \tau\_y$ 时沿径向拉回至屈服面 $\tau\_y$ （可附加黏性阻尼器 $\eta\_d$ ），并输出一致切线黏度与残余弹性载荷。
+- **欧拉应力对流（`maxwell_advection = :cn | :be`）：** 在逐点客观共转与本构更新之前，由 `advect_semquad_maxwell_stress` 按 $\partial\boldsymbol\tau/\partial t + (\mathbf u - \mathbf u\_{\mathrm{mesh}})\cdot\nabla\boldsymbol\tau = \nabla\cdot((\kappa\_\tau + \nu\_{\mathrm{ev}})\nabla\boldsymbol\tau)$ 对流推进 $(\tau\_{xx}, \tau\_{yy}, \tau\_{xy})$ 得到 $\tilde{\boldsymbol\tau}^n$ ，同时严格保持偏应力无迹对称性；默认 `:none` 时 $\tilde{\boldsymbol\tau}^n = \boldsymbol\tau^n$ 。
+- **客观共转算子 $\mathcal R(\tilde{\boldsymbol\tau}^n)$ ：** `maxwell_corotation = :linear` 使用一阶线性 Jaumann 旋转 $1 + \Delta t\,\mathrm{ad}\_{\mathbf W}$ （有效带宽 $2|\mathbf W|\min(\Delta t, \tau\_M) \le 0.1$ ）；`:exact` 使用精确二维矩阵指数 `maxwell_stress_corotate_exact` ，任意转角下均严格保持应力迹与范数。
+- **真黏弹塑性返回映射（`maxwell_vep = :return_mapping`）：** 先构造黏弹性试应力 $\boldsymbol\tau\_{\mathrm{tr}} = 2\eta\_{\mathrm{ve}}\hat{\boldsymbol\varepsilon} + a\,\mathcal R(\tilde{\boldsymbol\tau}^n)$ ；当 $|\boldsymbol\tau\_{\mathrm{tr}}|\_{\mathrm{II}} > \tau\_y$ 时沿径向拉回至屈服面 $\tau\_y$ （可附加黏性阻尼器 $\eta\_d$ ），并输出一致切线黏度与残余弹性载荷。
+- **VEP 精确耗散分解（`vep_dissipation`、`semquad_vep_energy_partition`）：** 将机械功功率 $P\_{\mathrm{mech}} = \boldsymbol\tau^{n+1} : \hat{\boldsymbol\varepsilon}$ 严格分解为不可逆耗散 $\Phi\_{\mathrm{irr}} = \Phi\_{\mathrm{visc}} + \Phi\_{\mathrm{pl}} = (\tau\_{\mathrm{II}}^{n+1})^2 / \eta\_v + 2\tau\_{\mathrm{II}}^{n+1}\dot\varepsilon\_{\mathrm{pl}}$ 与可逆弹性能储能速率 $\dot W\_{\mathrm{el}} = \boldsymbol\tau^{n+1} : (\boldsymbol\tau^{n+1} - \mathcal R(\tilde{\boldsymbol\tau}^n)) / (2 G\,\Delta t)$ ，恒满足 $P\_{\mathrm{mech}} = \Phi\_{\mathrm{irr}} + \dot W\_{\mathrm{el}}$ 。
 
 ### 古瓦特计（paleowattmeter）晶粒尺寸演化与损伤
 
@@ -191,6 +201,20 @@ $$
 
 在无熔体区（ $\phi = 0$ ）严格退化为标准不可压缩 Taylor–Hood Stokes 方程（ $p\_c = 0$ ）。
 
+在瞬态驱动器 `run_semquad_simulation` 中启用 `two_phase = TwoPhaseModel(...)` 时，孔隙度 $\phi$ 与可选的平衡总挥发分 $X$ 均在固相参考系下采用守恒形式推进，避免 $\phi \to 0$ 时流体速度 $1/\phi$ 奇异：
+
+$$
+\frac{\partial\phi}{\partial t} + \nabla\cdot\bigl(\phi(\mathbf u_s - \mathbf u_{\mathrm{mesh}})\bigr) = -\frac{p_c}{\xi(\phi)} + \Gamma_{\mathrm{src}} + \nabla\cdot\bigl((\kappa_\phi + \nu_{\mathrm{ev}})\nabla\phi\bigr)
+$$
+
+$$
+\mathbf u_{\mathrm{eff},X} = \frac{\phi\,\mathbf u_f + (1 - \phi)\,D\,\mathbf u_s}{\phi + (1 - \phi)\,D},
+\qquad
+\frac{\partial X}{\partial t} + \nabla\cdot\bigl(X(\mathbf u_{\mathrm{eff},X} - \mathbf u_{\mathrm{mesh}})\bigr) = \nabla\cdot\bigl((\kappa_X + \nu_{\mathrm{ev}})\nabla X\bigr)
+$$
+
+其中 $D = X\_s / X\_f > 0$ （`volatile_D`）为固/熔分配系数。若同时配置 `melting = KatzMeltingModel(...)` 且未启用示踪粒子，欧拉网格上的平衡部分熔融增量直接耦合进 $\Gamma\_{\mathrm{src}}$ 与熔融潜热冷却。一维 Barcilon & Richter (1986) 孔隙度孤波解析解（ $n = 3$ 、 $m = 0$ 、幅值 $A = \phi\_{\max}/\phi\_0$ 、波速 $c / w\_0 = 2A + 1$ ）由 `solitary_wave_profile` 给出。
+
 ### 一维参数化地核冷却
 
 `CoreCoolingModel` 根据核幔边界平均热流 $q\_{\mathrm{cmb}}$ 更新无量纲核幔边界温度 $T\_{\mathrm{cmb}}$ ：
@@ -235,7 +259,7 @@ $$
 - **重力与大地水准面（`semquad_gravity_geoid`）：** 在直角余弦/傅里叶或柱谐波基下合并内部密度异常与顶底地形贡献得到位势 $U\_k$ ，进而计算大地水准面 $N = U / g$ 、自由空气重力异常 $\delta g$ 与导纳 $Z\_k = \delta g\_k / h\_k$ 。
 - **板块运动学诊断（`semquad_plate_diagnostics`）：** 计算 Tackley (2000) 板块性 $P\_{80} = 1 - f\_{80}/0.8$ 、 $L^2$ 局部化指标（`plateness_l2`）、活动度 $M = u\_{\mathrm{rms,surf}} / V\_{\mathrm{rms}}$ ，并由表面切向散度 $\partial u\_t/\partial s$ 自动识别俯冲海沟与洋中脊位置。
 
-### 离散 Stokes–能量伴随方程
+### 离散 Stokes–能量伴随与偏微分方程约束反演
 
 对标量目标泛函 $\Phi(\mathbf x, m)$ 及耦合离散残差 $\mathbf R(\mathbf x, m) = \mathbf 0$ （状态量 $\mathbf x = (\mathbf u, p, \theta)$ ）：
 
@@ -245,7 +269,15 @@ $$
 \frac{\mathrm d\Phi}{\mathrm dm} = \frac{\partial\Phi}{\partial m} - \sum_n \boldsymbol\lambda_n^{\mathsf T}\frac{\partial\mathbf R_n}{\partial m}
 $$
 
-由 `semquad_adjoint_jtvp`、`solve_semquad_adjoint_steady`、`solve_semquad_adjoint_transient` 与 `semquad_sensitivity_gradient` 实现稳态及检查点回溯 BDF2 瞬态伴随梯度计算。
+代码提供稳态伴随（`solve_semquad_adjoint_steady`）、全时程存储 BDF2 瞬态伴随（`solve_semquad_adjoint_transient`）以及内存有界的 Griewank & Walther (2000) Revolve 二项检查点伴随（`revolve_beta`、`revolve_actions`、`solve_semquad_adjoint_revolve`，以 $s$ 个检查点槽和重算阶 $r$ 覆盖至多 $\beta(s, r) = \binom{s + r}{s}$ 个时间步），核心梯度装配由 `semquad_adjoint_jtvp` 与 `semquad_sensitivity_gradient` 完成。
+
+初值反演（`invert_semquad_initial_condition`）在终端 $L^2$ 观测拟合误差上叠加 Tikhonov $L^2$ 与 Sobolev $H^1$ 正则项，并由内置两循环 L-BFGS（`lbfgs_minimize`）配合 Riesz 预条件子 $(M\_{\mathrm{red}} + \alpha\_1 K\_{H^1})^{-1}$ 极小化：
+
+$$
+\mathcal J(\theta_0) = \frac{1}{2}\bigl(\theta(T) - \theta_{\mathrm{obs}}\bigr)^{\mathsf T} M \bigl(\theta(T) - \theta_{\mathrm{obs}}\bigr) + \frac{\alpha_0}{2}\,\theta_0^{\mathsf T} M \theta_0 + \frac{\alpha_1}{2}\,\theta_0^{\mathsf T} K_{H^1}\theta_0
+$$
+
+参数反演（`invert_semquad_parameters`）针对任意标量控制参数子集（如 `:Ra`、`:H`、`:Twall_bot`）极小化终端拟合误差 $\frac{1}{2}(\theta(T) - \theta\_{\mathrm{obs}})^{\mathsf T} M (\theta(T) - \theta\_{\mathrm{obs}})$ 。
 
 ---
 

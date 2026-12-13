@@ -168,4 +168,43 @@ VEP_max_tau=2.235578e+00 PG_Vrms=76.811988 grain_min=0.999437 grain_max=1.000009
 
 **说明：**
 - 开启 `maxwell_corot_load = true` 可确保上一步弹性记忆载荷与 `maxwell_corotation = :exact` 同步客观旋转。
-- 如需叠加塑性应变弱化（`weak_f < 1.0`、`weak_eps_ref > 0.0`），请将其配置在启用 Drucker–Prager 屈服的 `:expT`/`:arrhenius` 参数卡（如上方 `pr_vep`）上，或通过 `MaterialSpec`/`MaterialModel` 组合 `:composite` + 屈服 + 弱化（独立 `Params` 拒绝直接将 `:composite` 与 Drucker–Prager 屈服混用；公式见[控制方程参考](reference-equations.md#流变学塑性屈服黏弹塑性与晶粒损伤)）。
+- 如需叠加塑性应变弱化（`weak_f < 1.0`、`weak_eps_ref > 0.0`），请将其配置在启用 Drucker–Prager 屈服的 `:expT`/`:arrhenius` 参数卡（如上方 `pr_vep`）上，或通过 `MaterialSpec`/`MaterialModel` 组合 `:composite` + 屈服 + 弱化（独立 `Params` 拒绝直接将 `:composite` 与 Drucker–Prager 屈服混用；公式见[控制方程参考](reference-equations.md#流变学塑性屈服黏弹塑性与晶粒损伤)）。开启 `weak_ev > 0` 可用熵黏度稳定尖锐弱化带。
+
+---
+
+## 启用拉伸屈服截断、欧拉应力对流与 VEP 耗散分解
+
+通过 `yield_tensile` 限制浅表非物理拉应力，用 `maxwell_advection = :cn`（配可选熵黏度 `maxwell_ev`）在欧拉网格上输运 Maxwell 应力，并用 `semquad_vep_energy_partition` 核对不可逆耗散与可逆弹性储能速率的精确分解：
+
+```julia
+using QuaST, Printf
+
+qt = Quadtree(2; Lx=1.0, cells_x=4, cells_y=4)
+sq = make_semquad(qt, 2)
+pr = Params(Ra=1.0e4, eta_law=:expT, deta_T=100.0, eta_min=1.0e-3,
+            eta_max=1.0e2, bc=:free,
+            shear_modulus=1.0e3, maxwell_corotation=:exact,
+            maxwell_vep=:return_mapping, maxwell_corot_load=true,
+            yield_c=2.0, yield_phi=0.5, yield_tensile=1.0, yield_taumax=5.0,
+            Di=0.2, heating_dissipation=true)
+th0 = [0.05 * cospi(x) * sinpi(y) for (x, y) in sq.coords]
+
+res = run_semquad_simulation(qt, pr, th0; p=2, tstop=Inf, maxsteps=4,
+                             dt0=1.0e-4, dtmax=1.0e-4, linear=:direct,
+                             maxwell_advection=:cn, maxwell_ev=0.25,
+                             regime_report=false, corotation_guard=false)
+eta_v(x, y) = eta_at(Tbar(y, pr.H) + semquad_eval(res.ss.su, res.theta, x, y), y, pr)[1]
+part = semquad_vep_energy_partition(res.ss.su, res.qt, pr, res.ux, res.uz,
+                                    res.txx, res.tyy, res.txy, eta_v,
+                                    pr.shear_modulus, 1.0e-4; tau_y_fun=5.0)
+@printf("steps=%d Phi_irr=%.6e dW_el=%.6e balance=%.2e\n",
+        res.steps, part.Phi_irr, part.dW_el, part.balance)
+```
+
+**预期输出：**
+
+```text
+steps=4 Phi_irr=2.306020e+06 dW_el=2.431264e+02 balance=0.00e+00
+```
+
+在 `heating_dissipation = true` 且黏弹性开启时，能量方程严格按不可逆耗散 `Phi_irr = Phi_visc + Phi_pl` 生热，不将可逆弹性功率 `dW_el` 误计为热源。

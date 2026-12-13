@@ -44,6 +44,39 @@ steps=4 newton_iters=[1, 1, 5, 5] Nu_top=4.887661 Vrms=327.185267
 - `pic_mode = :newton` works across `PolarAnnulus`, `AxisymmetricShell`, per-wall `:open`/`:rigid` BCs, TALA/ALA compressibility, `SemDGP`, and ALE free surfaces (Newton–FSSA).
 - See [Numerical design and solver trade-offs](explanation-architecture-solvers.md#linear-and-nonlinear-solver-trade-offs) for when Newton–MG beats Picard or `:direct`.
 
+### Use the overlapping Vanka patch smoother on `1e6` viscosity jumps
+
+When sharp `10^6` viscosity inclusions or strongly distorted ALE meshes cause diagonal Jacobi smoothing to stall, pass `mg_smoother = :vanka` to `solve_semquad_stokes_var` (or `make_semquad_mg`):
+
+```julia
+using QuaST, Printf
+
+qt = Quadtree(2; Lx=1.0, cells_x=4, cells_y=4)
+for lf in collect(qt.leaves); refine!(qt, lf); end
+balance!(qt)
+ss = make_semstokes(qt, 2)
+N = ss.su.N
+
+eta_sink(x, y) = (hypot(x - 0.5, y - 0.5) < 0.2) ? 1.0e6 : 1.0
+fz_sink(x, y)  = (hypot(x - 0.5, y - 0.5) < 0.2) ? -10.0 : 0.0
+z0(x, y) = 0.0
+
+u, pv = solve_semquad_stokes_var(ss, qt, eta_sink, z0, fz_sink, z0, z0;
+                                 bc=:free, linear=:mg, mg_smoother=:vanka,
+                                 mg_tol=1.0e-9, mg_threads=4)
+@printf("vanka_iters=%d vanka_res=%.2e max_u=%.6e\n",
+        LAST_SEMSTOKES_SCHUR_ITERS[], LAST_SEMSTOKES_RESIDUAL[],
+        maximum(hypot.(u[1:N], u[N+1:2N])))
+```
+
+**Expected output:**
+
+```text
+vanka_iters=57 vanka_res=1.25e-10 max_u=3.608436e-02
+```
+
+For standalone coupled `(u_K, p_K)` element-patch saddle smoothing on `SemQuad` or `SemDGP` spaces, construct a smoother with `make_semquad_vanka` and apply sweeps with `semquad_vanka_smooth!`.
+
 ---
 
 ## Compute discrete adjoint variables and sensitivity gradients
@@ -93,7 +126,46 @@ adj_rel=3.19e-12 dPhi_dRa=7.893940e-06
 ```
 
 **Extending to transient multi-step inversion:**
-- Pass a trajectory vector of forward states to `solve_semquad_adjoint_transient` to propagate reverse-mode adjoints backward through Backward Euler / BDF2 steps, then call `semquad_sensitivity_gradient(..., :eta_field)` for the full nodal viscosity sensitivity field in one `O(nleaves)` quadrature pass.
+- Pass a trajectory vector of forward states to `solve_semquad_adjoint_transient` for full-storage reverse-mode adjoints, or use Griewank & Walther (2000) Revolve binomial checkpointing (`solve_semquad_adjoint_revolve`) paired with Sobolev-preconditioned L-BFGS (`invert_semquad_initial_condition`, `invert_semquad_parameters`) for memory-bounded transient inversion:
+
+```julia
+using QuaST, Printf
+
+qt = Quadtree(2; Lx=1.0, cells_x=4, cells_y=4)
+ss = make_semstokes(qt, 2)
+sq = ss.su
+pr = Params(Ra=5.0e2, H=0.0, eta_law=:expT, deta_T=5.0, bc=:free)
+dts = fill(2.0e-3, 4)
+
+make_eta(th, ufull, pfull=nothing) = begin
+    ef = (x, y) -> eta_at(Tbar(y, pr.H) + semquad_eval(sq, th, x, y), y, pr)[1]
+    dT = (x, y) -> deta_dT_at(Tbar(y, pr.H) + semquad_eval(sq, th, x, y), y, pr)
+    (ef, dT, nothing)
+end
+
+th_true = [0.05 * cospi(x) * sinpi(y) for (x, y) in sq.coords]
+fwd = solve_semquad_adjoint_revolve(
+    ss, qt, pr, th_true, dts, make_eta,
+    (n, st) -> (zeros(2 * sq.N), zeros(ss.sp.N),
+                n == 4 ? 2.0 .* st.theta : zeros(sq.N));
+    snaps=2, sens_params=[:Ra])
+th_obs = fwd.final_state.theta
+
+inv = invert_semquad_initial_condition(ss, qt, pr, th_obs, dts, make_eta;
+                                       theta_init=0.5 .* th_true,
+                                       reg_h1=1.0e-5, snaps=2, maxiter=5)
+@printf("revolve_slots=%d recomp=%d dPhi_dRa=%.6e inv_iters=%d misfit=%.3e\n",
+        fwd.schedule_stats.max_slots_used, fwd.schedule_stats.recomputations,
+        fwd.sens[:Ra], inv.iters, inv.misfit)
+```
+
+**Expected output:**
+
+```text
+revolve_slots=2 recomp=3 dPhi_dRa=4.635515e-05 inv_iters=4 misfit=2.529e-11
+```
+
+To invert scalar controls (`:Ra`, `:H`, `:Twall_bot`) instead of an initial field, call `invert_semquad_parameters(ss, qt, pr, th0, th_obs, dts, make_eta_for_pr, [:Ra])`.
 
 ---
 
@@ -169,6 +241,18 @@ julia --project=. --threads=4 examples/benchmark_external.jl vankeken
 ```
 
 **Expected checks:** `king` prints `ala Di=0.25 ... Nu_cbf=(4.41488,4.41422) ... Vrms=39.9572`; `davies` prints `16x192 ... Nu_cbf=(5.11494,5.10788) Vrms=79.3139`; `vankeken` prints `case1a L=5 ... t_peak=218.75 Vrms_peak=0.003122`. Full tables live in [Shipped examples reference](examples.md#external-published-benchmarks-examplesbenchmark_externaljl) and [Validation evidence and scope](validation.md#external-literature-benchmarks-king-2010-davies-23-van-keken-1997).
+
+### Modern community geodynamics suite (`Hager 1981`, `Crameri 2012`, `Schmeling 2008`, `Spiegelman 2016`, `van Keken 2008`)
+
+Run any single modern benchmark or all five (~230 s on 4 threads):
+
+```bash
+julia --project=. --threads=4 examples/benchmark_modern.jl hager
+julia --project=. --threads=4 examples/benchmark_modern.jl crameri
+julia --project=. --threads=4 examples/benchmark_modern.jl all
+```
+
+**Expected checks:** `hager` reproduces the 30× layered geoid sign reversal (`G(m=1) = +0.12586`, `max_err_G = 1.13e-4`); `crameri` peaks at `h_peak = 615.3 m` (`dt = 0.5 Myr`); `vankeken` Case 2a gives `||T_wedge|| = 1003.23 C`. Full tables live in [Shipped examples reference](examples.md#modern-community-geodynamics-benchmarks-examplesbenchmark_modernjl) and [Validation evidence and scope](validation.md#modern-community-geodynamics-benchmarks-hager-1981-crameri-2012-schmeling-2008-spiegelman-2016-van-keken-2008).
 
 ### Verify rheology mapping and import an ASPECT state
 

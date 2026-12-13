@@ -39,7 +39,7 @@ All fields are passed as keywords to `Params(...)`. Formulas for each physics pa
 | `tosi` | `nothing` | `TosiLaw(...)` struct for `eta_law = :tosi`. |
 | `eta_min`, `eta_max`, `eta_soft`, `eta_ref` | `-Inf`, `Inf`, `0.0`, `1.0` | Absolute viscosity bounds (applied before `/ eta_ref`), smooth-floor width, and Ra reference viscosity. |
 | `eta_multiplier`, `rho_multiplier` | `nothing` | Multiplicative `(x, y)` or `(x, y, t)` hooks (weak zones, sticky air). |
-| `yield_c`, `yield_phi`, `yield_taumax`, `yield_c_grad`, `yield_mu_grad` | `Inf`, `0.0`, `Inf`, `0.0`, `0.0` | Depth-dependent Drucker–Prager yield surface. |
+| `yield_c`, `yield_phi`, `yield_taumax`, `yield_c_grad`, `yield_mu_grad`, `yield_tensile` | `Inf`, `0.0`, `Inf`, `0.0`, `0.0`, `Inf` | Depth-dependent Drucker–Prager yield surface and Rankine/Griffith tensile cutoff (also on `MaterialSpec`). |
 | `yield_eps_min`, `yield_damper` | `1e-30`, `0.0` | Plastic strain-rate floor and viscous damper. |
 | `weak_f`, `weak_eps_ref`, `weak_heal_time`, `weak_mode` | `1.0`, `0.0`, `Inf`, `:rate` | Strain-weakening residual factor, reference plastic strain, healing time, `:rate`/`:linear`. |
 | `shear_modulus`, `maxwell_corotation`, `maxwell_vep`, `maxwell_corot_load` | `0.0`, `:linear`, `:split`, `false` | Elastic modulus `G`, `:linear` vs `:exact` co-rotation, `:split` vs `:return_mapping` VEP, co-rotated elastic load. |
@@ -65,7 +65,7 @@ Walls are always ordered `(xminus, xplus, yminus, yplus)` — on `PolarAnnulus` 
 
 **Corner precedence:** `(xminus, xplus, yminus, yplus)` — later Dirichlet writes overwrite earlier ones, so top/bottom rigid lids own horizontal corner velocities.
 
-**Pressure & rotation gauges:** The solver pins one pressure DOF (`LAST_SEMSTOKES_PRESSURE_GAUGE[] == :pin`) if and only if zero walls are `:open`; any `:open` wall removes the pin (`:none`). Curved free-slip rings automatically engage `LAST_SEMSTOKES_ROTATION_GAUGE[] == :rotation` and refuse loads with nonzero net torque.
+**Pressure, rotation & translation gauges:** The solver pins one pressure DOF (`LAST_SEMSTOKES_PRESSURE_GAUGE[] == :pin`) if and only if zero physical walls are `:open`; any `:open` wall removes the pin (`:none`). Curved free-slip rings automatically engage `LAST_SEMSTOKES_ROTATION_GAUGE[] == :rotation` (refusing nonzero net torque); horizontally periodic boxes (`seam = :periodic_x`) with free-slip/open top and bottom engage `LAST_SEMSTOKES_ROTATION_GAUGE[] == :x_translation` (refusing nonzero net horizontal force).
 
 ---
 
@@ -94,7 +94,7 @@ Walls are always ordered `(xminus, xplus, yminus, yplus)` — on `PolarAnnulus` 
 | `pic_reject`, `pic_reject_clamp`, `pic_reject_res`, `pic_reject_max`, `pic_diag` | `false`, `0.25`, `10.0`, `4`, `false` | Trial-state rejection and diagnostic logging (`current_context().pic_diag[]`). |
 | `newton_maxit`, `newton_krylov`, `newton_restart`, `newton_ls`, `newton_geo_safety` | `15`, `80`, `30`, `8`, `0.0` | Damped Newton–Krylov parameters. |
 | `linear`, `stokes_tol`, `stokes_scaling` | `:auto`, `Inf`, `:none` | `:auto`, `:direct`, `:mg` (`:schur_cg`/`:lagged` closed-box only); residual gate; `:equilibrated` direct scaling. |
-| `mg_operator`, `mg_vel_solver`, `mg_smoothing`, `mg_omega`, `mg_pressure_eta_tol`, `mg_tol` | `:matrixfree`, `:vcycle`, `:auto`, `nothing`, `1.0`, `1e-10` | Multigrid velocity/pressure preconditioner controls. |
+| `mg_operator`, `mg_vel_solver`, `mg_smoothing`, `mg_omega`, `mg_pressure_eta_tol`, `mg_tol` | `:matrixfree`, `:vcycle`, `:auto`, `nothing`, `1.0`, `1e-10` | Multigrid velocity/pressure preconditioner controls. Low-level `solve_semquad_stokes_var` and `make_semquad_mg` additionally accept `mg_smoother = :auto \| :jacobi \| :sgs \| :vanka` (`:auto` resolves to `:jacobi`); standalone coupled saddle smoothing uses `make_semquad_vanka` / `semquad_vanka_smooth!`. |
 | `mg_threads`, `assemble_threads`, `tracer_threads`, `dg_threads` | all `1` | Deterministic single-node thread counts (`:auto` sets `mg_threads = min(8, Threads.nthreads())`). |
 | `context` | `nothing` | Optional `SolverContext()` isolating all caches/counters for concurrent `Threads.@spawn` runs. |
 | `advection`, `ev`, `ev_cmax`, `ev_alpha`, `mass_form` | `:galerkin`, `0.0`, `0.052`, `2`, `:anelastic` | Energy advection (`:galerkin`, `:skew`, `:conservative`), entropy viscosity, and mass form (`:anelastic`/`:boussinesq`). |
@@ -107,13 +107,15 @@ Walls are always ordered `(xminus, xplus, yminus, yplus)` — on `PolarAnnulus` 
 | `amr_indicator`, `amr_weights` | `:theta`, `nothing` | `:theta`, `:velocity`, `:both`, or weighted `:composite` (`(theta=..., velocity=..., composition=..., plastic=..., phase=..., free_surface=...)`). |
 | `max_level`, `max_leaves`, `wall_min_level`, `wall_strip` | `typemax`, `typemax`, `0`, `0.1` | Hard depth/leaf budgets and wall-strip minimum refinement level. |
 | `amr_hysteresis`, `amr_coarsen_gate`, `amr_cap_aware`, `symmetry`, `transfer_mode`, `initial_refine` | `1`, `true`, `false`, `:none`, `:nodal`, `0` | Cooldown, 2:1 coarsening gate, opt-in max-level progress fallback, `:x` mirror (box only), `:nodal`/`:l2`, initial cycles. |
-| `phases`, `latent_scheme`, `weak_chi0` | `[]`, `:implicit`, `0.0` | Phase-transition vector, latent evaluation scheme, initial weakening field. |
+| `phases`, `latent_scheme`, `weak_chi0`, `weak_ev`, `weak_ev_cmax` | `[]`, `:implicit`, `0.0`, `0.0`, `0.052` | Phase-transition vector, latent evaluation scheme, initial weakening field, and entropy-viscosity stabilization for weakening transport. |
+| `maxwell_advection`, `maxwell_ev`, `maxwell_ev_cmax`, `maxwell_kappa` | `:none`, `0.0`, `0.052`, `0.0` | Operator-split Eulerian Maxwell stress advection (`:none`, `:cn`, `:be`) with optional entropy viscosity and isotropic diffusion. |
 | `material_model` | `nothing` | Multi-lithology `MaterialModel` (supports 2-D `ThermoTable`, variable `k`/`H`/`G`, yielding). |
 | `tracers`, `tracer_scheme`, `tracer_projection`, `tracer_clamp`, `tracer_min_per_leaf`, `tracer_max_per_leaf`, `tracer_substeps`, `comp_B_fields`, `deta_C_fields`, `tracer_history_weak`, `tracer_history_stress` | `nothing`, `:rk2`, `:lumped`, `nothing`, `0`, `0`, `1`, `nothing`, `nothing`, `false`, `false` | Lagrangian PIC tracers and particle-borne history controls. |
 | `dg_fields`, `dg_cfl`, `dg_limit`, `comp_ev_fields`, `comp_ev_c`, `comp_ev_cmax`, `comp_kappa`, `comp_ev_clamp` | `nothing`, `0.5`, `true`, `nothing`, `0.5`, `0.052`, `0.0`, `(0,1)` | Eulerian DG-SEM or CG-EV composition controls (mutually exclusive with `tracers`). |
 | `fs_top`, `fs_bot`, `fs_theta`, `fs_gamma_top`, `fs_gamma_bot`, `fs_kappa_surf`, `fs_scheme`, `fs_load_top`, `fs_load_bot`, `fs_surface_process`, `fs_ale_smoothing`, `fs_ale_stiff_wall` | `true`, `false`, `1.0`, `0.0`, `0.0`, `0.0`, `:kinematic`, `nothing`×5 | ALE free-surface FSSA, surface processes, loads, and harmonic/weighted-Laplace smoothing. |
 | `grain_d0_field`, `grain_adv_scheme`, `grain_ev`, `grain_kappa` | `nothing`, `:cn`, `0.5`, `0.0` | Microphysical grain-size initial field and transport controls. |
-| `melting_model`, `melting_scales`, `melting_X_H2O`, `core_cooling` | `nothing`, `nothing`, `0.0`, `nothing` | Katz (2003) partial melting (requires tracers `"depletion"`, `"porosity"`) and 1-D `CoreCoolingModel`. |
+| `melting_model`, `melting_scales`, `melting_X_H2O`, `core_cooling` | `nothing`, `nothing`, `0.0`, `nothing` | Katz (2003) partial melting (on tracers `"depletion"`/`"porosity"` or coupled to Eulerian `two_phase`) and 1-D `CoreCoolingModel`. |
+| `two_phase`, `porosity0`, `volatile0` | `nothing`, `nothing`, `nothing` | Transient coupled two-phase Darcy–Stokes `TwoPhaseModel` (`:coupled` or `:split`), initial porosity vector/closure, and optional bulk volatile (`X_H2O`) field. |
 | `nu_cbf`, `extdiag`, `nu_undefined`, `corotation_guard`, `regime_report`, `eta_ref_scale`, `profile_steps`, `callback`, `verbose` | `false`, `false`, `:refuse`, `true`, `true`, `nothing`, `false`, `nothing`, `false` | Optional history columns, undefined-Nu handling (`:refuse`/`:nan`), Maxwell/`eta_ref` reports, profiling, per-step hook. |
 | `restart_from`, `restart_physics`, `checkpoint_path`, `checkpoint_every`, `checkpoint_meta` | `""`, `:refuse`, `""`, `0`, empty | HDF5 checkpointing and restart guard (`:refuse` vs `:allow`). |
 
@@ -123,9 +125,9 @@ Walls are always ordered `(xminus, xplus, yminus, yplus)` — on `PolarAnnulus` 
 
 QuaST fails fast with an `ArgumentError` rather than silently ignoring invalid combinations:
 
-- **Boundaries:** `bc = :open`, all four walls `:open`, both x-walls or both y-walls `:open`, `wall_u` on `:free`/`:open`, `wall_un` on `:open`, `wall_t` on `:rigid`, `wall_tn` on `:free`/`:rigid`, nonzero net normal flux on a closed boundary, or `:schur_cg`/`:lagged` with any `:open` wall.
-- **Geometries:** `R1 - R0 != 1` on `PolarAnnulus`/`FreeSurfaceAnnulus`/`AxisymmetricShell`; mismatched tree/geometry `seam`; `side_thermal = :fixed` on a periodic ring; `symmetry = :x` or Cartesian-y AMR policies (`top_wall_level`, `hotspot_*`, `zero_side_eta`) on mapped geometries; `:schur_cg`/`:lagged` on mapped geometries; `fs_top`/`fs_bot` without `:open` on the active wall.
-- **Physics & composition:** `tracers`, `dg_fields`, and `comp_ev_fields` combined together; `MaterialModel` with `ThermoTable` combined with explicit `phases`, `latent_L`, `MaterialSpec.B`, or `comp_B`; `eta_law = :composite` combined with Drucker–Prager yielding on standalone `Params` (use `MaterialSpec`/`MaterialModel` instead); `eta_law = :tosi` with `maxpic > 1`; `melting_model` without `melting_scales` or tracer `"depletion"`/`"porosity"` channels; `core_cooling` with `bot_thermal != :fixed`; `SemDGP` with `mg_pressure_mode = :stiffness` or `mg_pressure_precond = :pcd`.
+- **Boundaries:** `bc = :open`, all physical walls `:open` (four walls on closed boxes, two on `:periodic_x` / `:periodic_theta`), both x-walls or both y-walls `:open` on closed boxes, `wall_u` on `:free`/`:open`, `wall_un` on `:open`, `wall_t` on `:rigid`, `wall_tn` on `:free`/`:rigid`, any non-`nothing` wall closure on a periodic seam, nonzero net normal flux on a closed boundary, nonzero net horizontal force under `:x_translation` gauge, or `:schur_cg`/`:lagged` with any `:open` wall.
+- **Geometries:** `R1 - R0 != 1` on `PolarAnnulus`/`FreeSurfaceAnnulus`/`AxisymmetricShell`; mismatched tree/geometry `seam`; `side_thermal = :fixed` on periodic rings or `:periodic_x` boxes; `symmetry = :x` or Cartesian-y AMR policies (`top_wall_level`, `hotspot_*`, `zero_side_eta`) on mapped geometries; `:schur_cg`/`:lagged` on mapped geometries; `fs_top`/`fs_bot` without `:open` on the active wall.
+- **Physics & composition:** `tracers`, `dg_fields`, and `comp_ev_fields` combined together; `MaterialModel` with `ThermoTable` combined with explicit `phases`, `latent_L`, `MaterialSpec.B`, or `comp_B`; `eta_law = :composite` combined with Drucker–Prager yielding on standalone `Params` (use `MaterialSpec`/`MaterialModel` instead); `eta_law = :tosi` with `maxpic > 1`; `melting_model` without `melting_scales` (and without tracer `"depletion"`/`"porosity"` channels unless `two_phase` is active); `two_phase` combined with `pressure = :discontinuous` in `:coupled` mode or invalid `TwoPhaseModel` bounds; `maxwell_advection != :none` with `shear_modulus == 0` and no `G_fun`; `core_cooling` with `bot_thermal != :fixed`; `SemDGP` with `mg_pressure_mode = :stiffness` or `mg_pressure_precond = :pcd`.
 - **Restart guard:** any mismatch in numerics/AMR/geometry/`physics_revision`; any mismatch in physics parameters unless `restart_physics = :allow`.
 
 ---
@@ -134,7 +136,7 @@ QuaST fails fast with an `ArgumentError` rather than silently ignoring invalid c
 
 ### Return `NamedTuple` of `run_semquad_simulation`
 
-`theta`, `t`, `steps`, `history`, `history_extra`, `qt`, `ss`, `ux`, `uz`, `pv`, `avg`, `weak`, `chi`, `chi_prev`, `txx`, `tyy`, `txy`, `cooldown`, `tracers`, `comp`, `geom`, `dg_fields`, `grain_size`, `T_cmb`, `T_cmb_history`, `melt_extracted`.
+`theta`, `t`, `steps`, `history`, `history_extra`, `qt`, `ss`, `ux`, `uz`, `pv`, `avg`, `weak`, `chi`, `chi_prev`, `txx`, `tyy`, `txy`, `cooldown`, `tracers`, `comp`, `geom`, `dg_fields`, `grain_size`, `T_cmb`, `T_cmb_history`, `melt_extracted`, `porosity`, `volatile`, `ux_f`, `uz_f`, `p_c`, `p_f`.
 
 ### `history.csv` columns
 
@@ -157,13 +159,17 @@ Optional columns appended in order (listed in `res.history_extra`):
 ### HDF5 checkpoint schema (`CHECKPOINT_FORMAT_VERSION = 2`)
 
 - **Required datasets:** `leaves` (`3 x nleaves` `Int32`), `theta`, `theta_prev`, `ux`, `uz`, `pv`.
-- **Optional datasets (written only when active):** `txx`/`tyy`/`txy`, `ev`, `weak`/`weak_prev`, `cooldown_no_refine`/`cooldown_no_coarsen`, `tracer_x`/`tracer_y`/`tracer_C`/`tracer_names` (+ `tracer_chi`, `tracer_txx`/`tyy`/`txy`), `fs_xs`/`fs_top_h`/`fs_bot_h`, `dg_vals`/`dg_names`/`dg_bounds`, `comp_ev`/`comp_ev_prev`, `grain_size`/`grain_size_prev`.
+- **Optional datasets (written only when active):** `txx`/`tyy`/`txy`, `txx_prev`/`tyy_prev`/`txy_prev`, `ev`, `weak`/`weak_prev`, `cooldown_no_refine`/`cooldown_no_coarsen`, `tracer_x`/`tracer_y`/`tracer_C`/`tracer_names` (+ `tracer_chi`, `tracer_txx`/`tyy`/`txy`), `fs_xs`/`fs_top_h`/`fs_bot_h`, `dg_vals`/`dg_names`/`dg_bounds`, `comp_ev`/`comp_ev_prev`, `grain_size`/`grain_size_prev`, `porosity`/`porosity_prev`, `volatile`/`volatile_prev`.
 - **Root attributes:** `format_version` (`2`), `quast_version`, `t`, `dt`, `dt_prev`, `step`, `p`, `maxlevel`, `nx0`, `ny0`, `Lx`, `seam`, `cooldown_cycle`, `velocity_stale`, `config` (newline-separated `key=value`, including `physics_revision = 2` and `geometry`), optional `fs_*`, `T_cmb`, `q_cmb_prev`, `melt_extracted`, and user `meta`. Legacy v1 files without `format_version` load transparently.
 
 ### TOML card schema (`TOML_CARD_SCHEMA_VERSION = 1`)
 
-Strict key-allowlisted sections accepted by `parse_toml_card` / `load_toml_card` / `save_toml_card`:
-`[meta]`, `[geometry]`, `[mesh]`, `[scales]`, `[physics]`, `[rheology]`, `[tosi]`, `[refstate]`, `[[phases]]`, `[material_model]`, `[[materials]]`, `[free_surface]`, `[driver]`, `[amr]`, `[tracers]`, `[dg_fields]`, `[comp_ev]` (grain-size parameters live inside `[rheology]` and `[driver]`).
+Strict key-allowlisted sections (22 total) accepted by `parse_toml_card` / `load_toml_card` / `save_toml_card` / `run_toml_card`:
+`[meta]`, `[geometry]`, `[mesh]`, `[scales]`, `[physics]`, `[rheology]`, `[tosi]`, `[refstate]`, `[[phases]]`, `[material_model]`, `[[materials]]`, `[free_surface]`, `[driver]`, `[amr]`, `[tracers]`, `[dg_fields]`, `[comp_ev]`, `[initial_condition]`, `[core_cooling]`, `[melting]`, `[two_phase]`, `[postprocess]` (grain-size parameters live inside `[rheology]` and `[driver]`).
+
+- **Compiled math expressions (`parse_math_expr`):** `[physics]` accepts safe math expression strings for `eta_multiplier`, `rho_multiplier`, `k_fun`, `H_fun`, `G_fun`, and 4-element arrays for `wall_u`, `wall_un`, `wall_t`, `wall_tn` (`""` or `"none"` = `nothing`); `[initial_condition]` accepts expressions for `theta_expr`, `T_expr`, `porosity_expr`, `volatile_expr`, `grain_d0_expr`, and expression arrays `tracer_exprs`, `dg_exprs`, `comp_ev_exprs`. Expressions compile to zero-allocation thread-safe bytecode (`MathExpr2` / `MathExpr3`) without `Meta.parse` or `eval`. Allowed variables: `x`, `y` (plus `t` for 3-arg hooks, `T` for `k_fun`); constants: `pi`, `e`, `inf`; operators: `+`, `-`, `*`, `/`, `^`, `<`, `<=`, `>`, `>=`, `==`, `!=`, `&&`, `||`, `!`, `?:`; functions: `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`, `tanh`, `exp`, `log`, `log10`, `sqrt`, `cbrt`, `abs`, `sign`, `floor`, `ceil`, `erf`, `erfc`, `heaviside`, `min`, `max`, `pow`, `mod`, `step`, `hypot`, `clamp`, `smoothstep`, `ifelse`. Source strings round-trip losslessly through `save_toml_card`.
+- **Declarative postprocessing (`[postprocess]` / `PostprocessConfig`):** configures `output_dir`, `vtu_every`, `vtu_mode`, `vtu_encoding`, `xdmf_every`, `pvd`, `csv_history`, `depth_profile_every`, `depth_profile_nz`, `geodynamics_every`, and `write_final`. Built into a driver callback via `make_postprocess_callback` (used automatically by `run_toml_card`); quadrature-weighted depth profiles are computed directly by `semquad_depth_profile` and written by `write_depth_profile_csv` / `write_history_csv`.
+- **Unified CLI (`scripts/quast.jl`):** provides `run <card.toml>` (`--out`, `--maxsteps`, `--tstop`, `--verbose`, `--quiet`), `validate <card.toml>`, `inspect <checkpoint.h5 | card.toml>`, and `export <checkpoint.h5> <out.vtu | out.xdmf>` (`--card`, `--mode`, `--ascii`).
 
 ### `examples/case_realistic_2d.jl` environment variables
 

@@ -168,4 +168,43 @@ VEP_max_tau=2.235578e+00 PG_Vrms=76.811988 grain_min=0.999437 grain_max=1.000009
 
 **Notes:**
 - `maxwell_corot_load = true` rotates the previous-step elastic load consistently with `maxwell_corotation = :exact`.
-- To add plastic strain weakening (`weak_f < 1.0`, `weak_eps_ref > 0.0`), pair it with an active Drucker–Prager yield surface on `:expT`/`:arrhenius` (like `pr_vep` above), or configure `:composite` + yielding + weakening inside a `MaterialSpec`/`MaterialModel` (standalone `Params` refuses `:composite` combined with Drucker–Prager yielding; formulas in [Governing equations reference](reference-equations.md#rheology-plasticity-viscoelasticity-and-damage)).
+- To add plastic strain weakening (`weak_f < 1.0`, `weak_eps_ref > 0.0`), pair it with an active Drucker–Prager yield surface on `:expT`/`:arrhenius` (like `pr_vep` above), or configure `:composite` + yielding + weakening inside a `MaterialSpec`/`MaterialModel` (standalone `Params` refuses `:composite` combined with Drucker–Prager yielding; formulas in [Governing equations reference](reference-equations.md#rheology-plasticity-viscoelasticity-and-damage)). Pass `weak_ev > 0` to stabilize sharp weakening bands with entropy viscosity.
+
+---
+
+## Add tensile yield cutoff, Eulerian stress advection, and VEP dissipation partition
+
+Cap near-surface tensile stresses with `yield_tensile`, advect stored Maxwell stresses across the Eulerian mesh with `maxwell_advection = :cn` (with optional entropy viscosity `maxwell_ev`), and verify the exact irreversible vs reversible elastic power split with `semquad_vep_energy_partition`:
+
+```julia
+using QuaST, Printf
+
+qt = Quadtree(2; Lx=1.0, cells_x=4, cells_y=4)
+sq = make_semquad(qt, 2)
+pr = Params(Ra=1.0e4, eta_law=:expT, deta_T=100.0, eta_min=1.0e-3,
+            eta_max=1.0e2, bc=:free,
+            shear_modulus=1.0e3, maxwell_corotation=:exact,
+            maxwell_vep=:return_mapping, maxwell_corot_load=true,
+            yield_c=2.0, yield_phi=0.5, yield_tensile=1.0, yield_taumax=5.0,
+            Di=0.2, heating_dissipation=true)
+th0 = [0.05 * cospi(x) * sinpi(y) for (x, y) in sq.coords]
+
+res = run_semquad_simulation(qt, pr, th0; p=2, tstop=Inf, maxsteps=4,
+                             dt0=1.0e-4, dtmax=1.0e-4, linear=:direct,
+                             maxwell_advection=:cn, maxwell_ev=0.25,
+                             regime_report=false, corotation_guard=false)
+eta_v(x, y) = eta_at(Tbar(y, pr.H) + semquad_eval(res.ss.su, res.theta, x, y), y, pr)[1]
+part = semquad_vep_energy_partition(res.ss.su, res.qt, pr, res.ux, res.uz,
+                                    res.txx, res.tyy, res.txy, eta_v,
+                                    pr.shear_modulus, 1.0e-4; tau_y_fun=5.0)
+@printf("steps=%d Phi_irr=%.6e dW_el=%.6e balance=%.2e\n",
+        res.steps, part.Phi_irr, part.dW_el, part.balance)
+```
+
+**Expected output:**
+
+```text
+steps=4 Phi_irr=2.306020e+06 dW_el=2.431264e+02 balance=0.00e+00
+```
+
+When `heating_dissipation = true` and viscoelasticity is active, the energy solver heats exclusively with `Phi_irr = Phi_visc + Phi_pl`, never with reversible elastic power `dW_el`.

@@ -43,6 +43,15 @@ At each Stokes solve, QuaST solves the indefinite saddle-point system with eithe
 
 On a 10 000-leaf realistic box (8 threads), warm `:mg` solves Stokes in `1.36 s` (`1.3 GB` RSS) vs `3.37 s` (`2.4 GB` RSS) for `:direct`. The `:auto` heuristic selects `:mg` whenever saddle DOFs reach `>= 20 000` (any viscosity contrast) or `>= 2 000` at contrast `<= 100`, and falls back to `:direct` otherwise.
 
+### Pointwise Jacobi vs overlapping and coupled Vanka smoothers
+
+Diagonal Jacobi smoothing is fast and memory-light for smooth viscosity fields, but its smoothing factor degrades when a sharp `10^6` viscosity inclusion sits inside a coarse patch or when large ALE surface relief distorts element aspect ratios.
+
+- **Overlapping velocity-patch Vanka (`mg_smoother = :vanka` on `solve_semquad_stokes_var` / `make_semquad_mg`):** Factors the exact reduced leaf stiffness $A\_K$ on each element patch and combines patch solves as an unweighted symmetric Additive Schwarz smoother scaled by the exact greedy chromatic number $N\_c$ of the element-overlap graph (`scale = 1.5 * omega / N_c`, Toselli & Widlund 2005). Because the smoother is strictly SPD, it works seamlessly inside inner CG and matrix-free or sparse GMG hierarchies, and converges to `< 1e-9` on `10^6` sharp sinkers where diagonal Jacobi stalls.
+- **Coupled `(u_K, p_K)` saddle Vanka (`make_semquad_vanka` / `semquad_vanka_smooth!`):** Solves local coupled velocity–pressure patches directly on both Taylor–Hood and discontinuous `SemDGP` spaces, targeting strongly coupled local incompressibility errors.
+
+Keep default `mg_smoother = :auto` (`:jacobi`) for routine convection runs to minimize setup cost; switch to `:vanka` when sharp viscosity jumps or distorted ALE elements cause Jacobi V-cycles to stall.
+
 ### Picard vs matrix-free Newton–Krylov
 
 Strong strain-rate-dependent rheologies (dislocation creep, Peierls creep, Drucker–Prager yielding) make fixed-point Picard iteration slow or oscillatory.
@@ -55,6 +64,12 @@ Use Picard for linear or weakly nonlinear rheologies and steady-relaxation bench
 ### Single-node parallelism and memory ceiling
 
 QuaST is a shared-memory single-node solver (no MPI). Deterministic multi-threading accelerates matrix-free MG V-cycles (`mg_threads`), sparse assembly (`assemble_threads`), PIC tracer advection (`tracer_threads`), and DG-SEM transport (`dg_threads`). Concurrent parameter sweeps run safely on separate Julia tasks by passing an explicit `SolverContext()` to each call. Because all data live on one node, host RAM sets the upper mesh limit (~63–69 kB/leaf on the annulus; 128×1536 fits in 13.7 GB, whereas 512×2048 requires 66–72 GB).
+
+### Revolve checkpointing and Sobolev-preconditioned inversion
+
+Full-storage transient adjoints (`solve_semquad_adjoint_transient`) keep every forward step in RAM, so memory grows linearly as $O(N\_{\mathrm{steps}})$. For long convection trajectories, `solve_semquad_adjoint_revolve` implements Griewank & Walther (2000) optimal binomial checkpointing (`revolve_beta`, `revolve_actions`): storing only $s$ Markov checkpoints (`theta`, `theta_prev`, `theta_prev2` for BDF2) cuts memory to $O(\log N\_{\mathrm{steps}})$ while recomputing only the mathematically minimum number of forward segments, producing gradients identical to full storage (`< 1e-10`).
+
+When inverting for an initial temperature field $\theta\_0$ (`invert_semquad_initial_condition`), a naive Euclidean L-BFGS update stalls because `Q_p` GLL mass weights span a `1:4:16` ratio across element corners, edges, and interiors—making the discrete gradient wildly unbalanced in nodal coordinates. Preconditioning the two-loop L-BFGS inverse Hessian with the Hilbert-space Riesz/Sobolev map $H\_0 = (M\_{\mathrm{red}} + \alpha\_1 K\_{H^1})^{-1}$ and scale-invariant Barzilai–Borwein scaling restores mesh-independent convergence.
 
 ---
 
@@ -70,8 +85,8 @@ With finite shear modulus `G`, the effective Maxwell viscosity is $\eta\_{\mathr
 
 Two subtleties govern physical fidelity:
 
-- **Co-rotation:** `:linear` is accurate only when the rotational step angle $|\omega|\,\Delta t$ is small (the driver monitors this via `corotation_guard`). Use `:exact` (matrix exponential rotation) when large rotations occur in a single step.
-- **VEP coupling:** Default `:split` clips viscous stress against the yield surface outside the elastic update. True VEP trial-stress return mapping (`maxwell_vep = :return_mapping`) computes the elastic trial stress first and returns excess stress radially onto the Drucker–Prager yield surface, ensuring exact consistency when elasticity and plasticity act simultaneously.
+- **Co-rotation and Eulerian stress advection:** `:linear` is accurate only when the rotational step angle $|\omega|\,\Delta t$ is small (monitored via `corotation_guard`). Use `:exact` (matrix exponential rotation) for large rotations. When viscous/plastic material advects rapidly across the Eulerian mesh without tracers, enable operator-split Eulerian stress advection (`maxwell_advection = :cn | :be`) so stored elastic stresses transport with the flow while remaining traceless.
+- **VEP coupling, tensile cutoff, and energy partition:** Default `:split` clips viscous stress against the yield surface outside the elastic update. True VEP trial-stress return mapping (`maxwell_vep = :return_mapping`) computes the elastic trial stress first and returns excess stress radially onto the yield surface (including optional Rankine/Griffith tensile cutoff `yield_tensile` to cap unphysical near-surface tension in rifts and trenches). Under `heating_dissipation = true`, QuaST uses the exact irreversible dissipation $\Phi\_{\mathrm{irr}} = \Phi\_{\mathrm{visc}} + \Phi\_{\mathrm{pl}}$ (`vep_dissipation`, `semquad_vep_energy_partition`) rather than total mechanical work, so reversible elastic energy storage $\dot W\_{\mathrm{el}}$ never spuriously heats the lithosphere.
 
 ---
 
@@ -90,6 +105,10 @@ Two subtleties govern physical fidelity:
 Approximating a free surface with a low-viscosity sticky-air layer introduces a sharp `10^3–10^5` viscosity jump right at the boundary and degrades Krylov conditioning. QuaST's ALE free surfaces (`FreeSurfaceBox`, `FreeSurfaceAnnulus`) move the physical mesh boundary directly and remove the sticky-air layer altogether.
 
 Because explicit free-surface advection suffers from the "drunken-sailor" sloshing instability at mantle time steps, QuaST adds Kaus (2010) / Rose et al. (2017) implicit Free Surface Stabilization Algorithm (FSSA) terms directly into the Stokes bilinear form (`fs_theta`, `fs_gamma_top`). For large topographic relief, harmonic or weighted-Laplace internal mesh smoothing (`ale_smoothing = :laplace` / `:weighted_laplace`) prevents element inversion beneath steep trenches or mountain belts without global remeshing.
+
+### Transient two-phase Darcy–Stokes (`:coupled` vs `:split`)
+
+Coupling melt percolation into `run_semquad_simulation` via `TwoPhaseModel` raises two numerical traps: fluid velocity $\mathbf u\_f = \mathbf u\_s - (K\_D/\phi)(\nabla p\_f - \rho\_f\mathbf g)$ becomes singular as $\phi \to 0$, and strong melt-buoyancy/compaction coupling requires consistent pressure partitioning. QuaST avoids the $\phi \to 0$ singularity by writing porosity transport in solid-frame conservative form driven by the finite compaction source $-p\_c / \xi(\phi)$, conserving total porosity mass to machine precision (`~1e-15`). Choose `mode = :coupled` for exact 3-field `(u_s, p_t, p_c)` compaction waves and high-porosity magma channels (direct sparse solve), or `mode = :split` when you need matrix-free `:mg` / `:auto` scalability on large domains with modest compaction coupling.
 
 ---
 

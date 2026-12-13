@@ -27,6 +27,7 @@
 | Blankenbach 2b, level 3 | `julia --project=. --threads=8 examples/benchmark_cases.jl 2b 3 0.2` | 20 530 s (~5.7 h) | `Nu_top = 7.248805`, `Nu_top`/`Nu_bot` within 0.03% |
 | 2-D annulus benchmark, 32×384 | `ANN_CFL=0 ANN_DT0=1e3 ANN_MAXPIC=25 ANN_PIC_RELAX=0.5 ANN_TMIN=0 ANN_WINDOW=3 ANN_TSTOP=1e12 ANN_CKPT_DIR=out_julia/ann_ckpt julia --project=. --threads=8 examples/annulus_benchmark.jl 32x384` | 193 s driver; ~4 min total | `steady=1`, `Nu_T = 9.89994` |
 | External benchmarks (King / Davies 2.3 / van Keken) | `julia --project=. --threads=4 examples/benchmark_external.jl king` (or `davies`, `vankeken`, `all`) | ~1–4 min per suite | King ALA `Di=0.25`: `Nu_cbf = 4.4149`, `Vrms = 39.957` |
+| Modern community benchmarks (Hager / Crameri / Schmeling / Spiegelman / van Keken 2008) | `julia --project=. --threads=4 examples/benchmark_modern.jl all` (or `hager`, `crameri`, `schmeling`, `spiegelman`, `vankeken`) | ~230 s total (4 threads) | Hager `G(m=1, 30x) = +0.12586`; Crameri `h_peak = 615.3 m`; van Keken 2a `||T_wedge|| = 1003.23 C` |
 | Adaptive blob regression | `julia --project=. --threads=8 examples/run_blob_kelly_1024.jl` | 141 s; ~2.5 min total | `Tmax25 = 1.264329738` + two SHA-256 digests |
 | Regional channel (Poiseuille) | `julia --project=. --threads=8 examples/channel_flow_2d.jl` | 0.04 s warm; ~1 min cold | `err_u = 1.832e-14`, `err_p = 4.567e-13` |
 | Regional subduction, `validate` | `julia --project=. --threads=8 examples/subduction_2d.jl validate` | 15 s warm | 13 of 13 checks pass |
@@ -110,6 +111,32 @@ ANNULUS_DEV NuT_vs_aspect=3.6860% ... Vrms_vs_aspect=-0.0582% ... dNu_rel=-0.442
 | `king` | King et al. (2010) compressible convection (`Ra = 1e4`, `Di = 0.25, 0.50`, TALA & ALA) | 16×16 (`L4`), CBF | ALA `Di = 0.25`: `Nu_cbf = 4.4149`, `Vrms = 39.957`; TALA `Di = 0.25`: `4.4248` / `40.048`; ALA `Di = 0.50`: `3.8227` / `35.938` |
 | `davies` | Davies et al. (2022) Case 2.3 (`Ra = 1e3`, $\eta = 1000^{-T}$) | 8×96 and 16×192, damped relaxation, CBF | 16×192: `Nu_T = 5.1149`, `Nu_B = 5.1079`, `Vrms = 79.314`, `<T> = 0.5793` |
 | `vankeken` | van Keken et al. (1997) Rayleigh–Taylor 1a & 1b (`Lx = 0.9142`, PIC tracers) | 32×32 (`L5`, CLI default) / 16×16 (`L4`), 25 tracers/leaf | 1a (`L5`, `deta_C = 1`): `Vrms_peak = 0.003122` (`t_peak = 218.8`); 1b (`deta_C = 0.1`): `0.009579` (`t_peak = 77.0` at `L4`) / `0.008964` (`t_peak = 74.0` at `L5` `:lumped`) |
+
+---
+
+## Modern community geodynamics benchmarks (`examples/benchmark_modern.jl`)
+
+- **Invocation:** `julia --project=. --threads=4 examples/benchmark_modern.jl [hager|crameri|schmeling|spiegelman|vankeken|all]`
+- **Full-suite wall clock:** 229.8 s on 4 threads (Julia 1.12.7, including JIT); full measured tables are archived in [quast-modern-benchmarks_x2.md](../../benchmarks/results/quast-modern-benchmarks_x2.md) and gated by `G317`.
+
+| Selector | Benchmark | Resolution / method | Expected values |
+|---|---|---|---|
+| `hager` | Hager & O'Connell (1981) / Richards & Hager (1984) topo & geoid kernels | `24×12` `:periodic_x` box (`Q2/Q1`), modes `m = 1, 2, 4` | Isoviscous `max_err_G = 7.95e-5`; 30× layered `G(m=1) = +0.12586` (exact `+0.12597`), `G(m=2) = +0.02230`, `G(m=4) = -0.00199` |
+| `crameri` | Crameri et al. (2012) Case 2 rising plume (`0–20 Myr`) | `28×7` + `refine_top=1` (448 leaves), ALE `FreeSurfaceBox` + FSSA + 25 tracers/leaf | `h_peak = 615.3 m` at `15 Myr` (`dt = 0.5 Myr`); `603.7 m` at `dt = 1.0 Myr` (`-1.9%`, FSSA stable) |
+| `schmeling` | Schmeling et al. (2008) Case 1 free subduction (`0–15 Myr`) | `30×7` (210 leaves), ALE `FreeSurfaceBox` + FSSA + PIC tracers | `z_tip(15 Myr)`: `580.7 km` (`:harmonic`), `264.8 km` (`:geometric`), `215.2 km` (`:arithmetic`); trench `-6.64` to `-4.42 km` |
+| `spiegelman` | Spiegelman et al. (2016) / Kaus (2010) viscoplastic brick (`40×10 km`) | `24×6` (144 leaves), stress-free top `:open`, harmonic VP + Rankine cutoff | Compression `phi=0/30`: `44.55 / 33.23 deg`; extension `phi=30`, `yield_tensile=10 MPa`: `p_min = -10.3 MPa`, `max tau_top` reduced `31%` |
+| `vankeken` | van Keken et al. (2008) Cases 1a & 2a subduction thermal structure | `1 469` AMR thermal leaves + `160` body-fitted wedge Stokes leaves | Case 1a Stokes: `371.6 / 498.8 / 857.5 C`; Case 2a olivine diff. creep: `544.6 / 597.5 / 1003.2 C` (`+0.003%` wedge norm) |
+
+---
+
+## Unified TOML & checkpoint CLI (`scripts/quast.jl`)
+
+| Subcommand | Command | Outcome |
+|---|---|---|
+| `validate` | `julia --project=. scripts/quast.jl validate card.toml` | Validates TOML schema, compiles math expressions, builds mesh, and prints geometry/DOF summary. |
+| `run` | `julia --project=. --threads=4 scripts/quast.jl run card.toml --out out_julia/run1` | Executes the card via `run_toml_card` with `[initial_condition]` and `[postprocess]` callbacks (supports `--maxsteps`, `--tstop`, `--verbose`, `--quiet`). |
+| `inspect` | `julia --project=. scripts/quast.jl inspect state.h5` | Summarizes HDF5 checkpoint version, time/step, mesh DOFs, active physics channels, and config (also accepts `.toml`). |
+| `export` | `julia --project=. scripts/quast.jl export state.h5 out.vtu --mode biquadratic` | Converts an HDF5 checkpoint directly to VTU or paired HDF5+XDMF (`--card`, `--mode`, `--ascii`). |
 
 ---
 

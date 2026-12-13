@@ -33,17 +33,17 @@ load are handed in by the driver; the hierarchy and V-cycle machinery live in
 | `operator_Pcm.jl` | 224 | ALA compressibility momentum block `Pcm` (`semquad_stokes_compress_block`). |
 | `par_region.jl` | 297 | Lock-free region-partitioned parallel scatter (`SemQuadKPar`, region coloring) for threaded matrix-free applies. |
 | `pressure_dgp_assembly.jl` | 107 | Element-local `SemDGP` pressure mass matrix (`assemble_semquad_pressure_mass`) and divergence helpers. |
-| `rotation_gauge.jl` | 257 | Angular-momentum projection onto the rigid-rotation mode, torque-balance load check, and mapped discrete torque-defect projection. |
+| `rotation_gauge.jl` | 477 | Rigid-rotation (`:rotation`) and horizontal-translation (`:x_translation`) velocity-gauge projections, torque/horizontal-force balance checks, and mapped defect projections. |
 | `selector.jl` | 310 | `linear=:auto` rule, constants, thread cap, and viscosity-contrast sampler. |
 | `solve_const.jl` | 289 | Legacy constant-viscosity reference-matrix solve and `semstokes_eval`; box only. |
 | `solve_var.jl` | 407 | Public variable-viscosity entry `solve_semquad_stokes_var`: resolves `:auto` and calls the core solve. |
-| `solve_var_core.jl` | 618 | Core variable-viscosity saddle assembly, constraint reduction, pressure preconditioner setup, residual check, and gauge projection. |
+| `solve_var_core.jl` | 617 | Core variable-viscosity saddle assembly, constraint reduction, pressure preconditioner setup, residual check, and gauge projection. |
 | `solve_var_fallback.jl` | 26 | `:auto` safety net that redoes an unacceptable MG solve with the direct path. |
-| `solve_var_linear.jl` | 171 | Strictly typed positional linear-solver branches (`:schur_cg`, `:mg`, `:lagged`, `:direct`) for `_solve_semquad_stokes_var_core`. |
-| `solve_var_validate.jl` | 209 | Time-binding closures (`_bind_time_fn`/`_bind_time_tuple`) and strictly typed input validation (`_validate_stokes_var_args`). |
+| `solve_var_linear.jl` | 172 | Strictly typed positional linear-solver branches (`:schur_cg`, `:mg`, `:lagged`, `:direct`) for `_solve_semquad_stokes_var_core`. |
+| `solve_var_validate.jl` | 225 | Time-binding closures (`_bind_time_fn`/`_bind_time_tuple`) and strictly typed input validation (`_validate_stokes_var_args`). |
 | `state.jl` | 177 | `SemStokes` (`Q_p` velocity, `Q_{p-1}` or `SemDGP` `P_{-(p-1)}` pressure) and `LAST_SEMSTOKES_*` out-parameter records. |
-| `velocity_bc.jl` | 472 | Wall-index map, normal-flux check, rigid-mode well-posedness, fixed-DOF lifting, and `_semquad_velocity_boundary` barrier. |
-| `wall_constraints.jl` | 587 | Curved-wall linear rows for `:free`/`:rigid`/`:open`, hanging-node merge, no-wall sentinel, and rigid-mode nullspace. |
+| `velocity_bc.jl` | 502 | Wall-index map, normal-flux check, rigid-mode well-posedness (closed, `:periodic_x`, `:periodic_theta`), fixed-DOF lifting, and `_semquad_velocity_boundary` barrier. |
+| `wall_constraints.jl` | 619 | Curved-wall linear rows for `:free`/`:rigid`/`:open`, hanging-node merge, no-wall sentinel, and rigid-mode nullspace. |
 
 ## Notes
 

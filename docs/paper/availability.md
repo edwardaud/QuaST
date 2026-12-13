@@ -43,7 +43,7 @@ julia --project=. -e 'using QuaST'
 `Pkg.instantiate()` installs the package set pinned by the committed
 `Manifest.toml` and downloads the HDF5 binaries. `Project.toml` admits Julia
 1.10 and later; the recorded runs used Julia 1.12.7 (the `julia_version` of the
-committed manifest). The source is one module of 201 Julia files and 56 063
+committed manifest). The source is one module of 211 Julia files and 62 079
 lines in six layers; the layer rules, include order and time-step path are in
 the [architecture page](../architecture.md). The package has one external
 dependency, HDF5.jl, pinned by `Project.toml` and the manifest.
@@ -94,7 +94,8 @@ one with its byte size and SHA-256; `scripts/check_manifest.jl` verifies the
 manifest. The roll-up of the campaign is `benchmarks/results/summary.md` and
 `summary.csv`, with the observed orders, Richardson values and GCIs. The
 campaign entry points are `scripts/run_benchmarks.sh`,
-`examples/benchmark_cases.jl` and `examples/annulus_benchmark.jl`; the ASPECT
+`examples/benchmark_cases.jl`, `examples/annulus_benchmark.jl`,
+`examples/benchmark_external.jl` and `examples/benchmark_modern.jl`; the ASPECT
 cross-code records cite the pinned image digest as their environment. Raw
 ASPECT logs and statistics are multi-megabyte, so each record archives a compact
 excerpt plus the SHA-256 and size of the full file rather than shipping it.

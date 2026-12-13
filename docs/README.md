@@ -12,10 +12,10 @@ QuaST documentation is organized by **user intent** and strict **Diátaxis docum
 | Goal | English | 中文 | Type |
 |---|---|---|---|
 | Install QuaST and finish a first verified run + ParaView VTU | [Quickstart tutorial](en/quickstart.md) | [快速上手教程](zh/quickstart.md) | Tutorial |
-| Run daily box/annulus workflows, BCs, AMR, checkpoints, TOML, sweeps | [Essential workflows](en/howto-essentials.md) | [核心工作流操作指南](zh/howto-essentials.md) | How-to |
-| Model composition (PIC / DG / EV), `ThermoTable`, Peierls, VEP, grain size | [Lithosphere, composition & rheology](en/howto-lithosphere-composition.md) | [岩石圈、组分与高级流变指南](zh/howto-lithosphere-composition.md) | How-to |
-| Model ALE free surfaces, axisymmetric shells, `SemDGP`, melting, two-phase flow, core cooling | [Free surfaces, shells & planetary physics](en/howto-freesurface-planetary.md) | [自由表面、球壳与行星物理指南](zh/howto-freesurface-planetary.md) | How-to |
-| Tune Newton–MG, solve adjoints, compute geodynamic observables, compare with ASPECT | [Solvers, adjoints, diagnostics & benchmarks](en/howto-solvers-adjoints-benchmarks.md) | [求解器、伴随、诊断与基准指南](zh/howto-solvers-adjoints-benchmarks.md) | How-to |
+| Run daily box/annulus/periodic workflows, BCs, AMR, checkpoints, TOML/CLI, sweeps | [Essential workflows](en/howto-essentials.md) | [核心工作流操作指南](zh/howto-essentials.md) | How-to |
+| Model composition (PIC / DG / EV), `ThermoTable`, Peierls, VEP + tensile cutoff, grain size | [Lithosphere, composition & rheology](en/howto-lithosphere-composition.md) | [岩石圈、组分与高级流变指南](zh/howto-lithosphere-composition.md) | How-to |
+| Model ALE free surfaces, axisymmetric shells, `SemDGP`, melting, transient two-phase flow, core cooling | [Free surfaces, shells & planetary physics](en/howto-freesurface-planetary.md) | [自由表面、球壳与行星物理指南](zh/howto-freesurface-planetary.md) | How-to |
+| Tune Newton–MG / Vanka, run Revolve adjoints & L-BFGS inversion, diagnose observables, run benchmarks | [Solvers, adjoints, diagnostics & benchmarks](en/howto-solvers-adjoints-benchmarks.md) | [求解器、伴随、诊断与基准指南](zh/howto-solvers-adjoints-benchmarks.md) | How-to |
 | Check exact PDEs, signs, constitutive laws, and diagnostic formulas | [Governing equations](en/reference-equations.md) | [控制方程与物理公式参考](zh/reference-equations.md) | Reference |
 | Look up `Params`, driver keywords, refusals, HDF5/TOML schemas, outputs | [Configuration, schemas & outputs](en/reference-config.md) | [配置参数、文件格式与输出参考](zh/reference-config.md) | Reference |
 | Find CLI commands, modes, wall clocks, and reference numbers for `examples/` | [Shipped examples](en/examples.md) | [内置示例与基准脚本参考](zh/examples.md) | Reference |

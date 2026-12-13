@@ -8,9 +8,9 @@ parameter reference live in [reference-equations.md](en/reference-equations.md)
 and [reference-config.md](en/reference-config.md).
 
 `src/` is one Julia module. `src/QuaST.jl` fixes the include order and the
-export list; every other file is included by it. The eight folders hold 200
-Julia files and 55 387 lines; with `QuaST.jl` (676 lines) the module is 201
-files and 56 063 lines (exact line counts), and every implementation file is
+export list; every other file is included by it. The eight folders hold 210
+Julia files and 61 362 lines; with `QuaST.jl` (717 lines) the module is 211
+files and 62 079 lines (exact line counts), and every implementation file is
 under 650 lines. The discrete objects are Taylor–Hood `Q_p`/`Q_{p-1}` or locally
 conservative discontinuous-pressure `Q_p`/`P_{-(p-1)}` (`SemDGP`) pairs on
 Gauss–Legendre–Lobatto nodes, integrated with Gauss–Legendre quadrature at
@@ -30,9 +30,9 @@ entries are the standard library: `Base64`, `LinearAlgebra`, `Printf`, `Random`,
 | 1. Data and mathematical primitives | GLL nodes, weights and the Gauss–Legendre rule; the reference element; reentrant `SolverContext`; the 2:1-balanced quadtree, face table, face queries, global/local balancer; the scalar `Q_p` space (`SemQuad`), discontinuous `P_{-(p-1)}` space (`SemDGP`), mass matrix and hanging-node constraints; point evaluation; inter-mesh transfer; nodal strain-rate/spin reconstructions; threading helpers; named finite/positive guards | `core/` except the geometry/ALE files, `poisson.jl` and `wall_strip.jl` |
 | 2. Geometry and mapping | `AbstractGeometry` and its seven concrete types (`CartesianBox`, `AffineBox`, `CurvedBox`, `PolarAnnulus`, `AxisymmetricShell`, `FreeSurfaceBox`, `FreeSurfaceAnnulus`); maps, inverses and derivatives; unified 1-D periodic/natural cubic splines (`ale_spline.jl`); harmonic/weighted-Laplace ALE mesh smoothing (`ale_harmonic.jl`); leaf/face metrics, curvature, and metric cache; logical boundary registry, perimeters and seam checks; physical measures/heights/gravity; compiler `@max_methods` inference budget; wall-strip predicates and wall-graded tree builders; the annular, axisymmetric-shell, and free-surface base states | `core/geometry_*.jl`, `core/ale_spline.jl`, `core/ale_harmonic.jl`, `core/wall_strip.jl`, `physics/annulus_base.jl` |
 | 3. Discretization | Taylor–Hood (`Q_p`/`Q_{p-1}`) and discontinuous-pressure (`SemDGP` `P_{-(p-1)}`, `stokes/pressure_dgp_assembly.jl`) reference-element and variable-viscosity assembly (`assembly_var*.jl`); divergence (`operator_B.jl`) and compressibility (`operator_Pcm.jl`) operators; implicit FSSA stabilization (`stokes/fssa.jl`); two-phase Darcy–Stokes compaction (`physics/two_phase_*.jl`); boundary-load and wall-row assembly; matrix-free velocity stiffness (`kop*.jl`, `par_region.jl`, `apply.jl`) and `Kgeo`/`Kgeo'`/`Kp` tangent applies (`kgeo_mf.jl`, `kp_mf.jl`); `SemStokes`; BDF2 energy operator/step/BCs and box/mapped entropy viscosity; latent JVP; Eulerian DG-SEM (`dg_*.jl`) and CG-EV (`composition_ev.jl`) composition; gradient-jump, field, and weighted `:composite` AMR indicators; verification Poisson operator | `stokes/` (state, assembly, operators, `fssa.jl`, `kop*.jl`, `par_region.jl`, `apply.jl`, `kgeo_mf.jl`, `kp_mf.jl`, `boundary_loads.jl`, `velocity_bc.jl`, `wall_constraints.jl`, `rotation_gauge.jl`), `physics/energy*.jl`, `physics/entropy_viscosity*.jl`, `physics/dg_*.jl`, `physics/composition_ev.jl`, `physics/two_phase_*.jl`, `amr/indicator*.jl`, `core/poisson.jl` |
-| 4. Linear solvers | `:auto` selector, sparse direct saddle with shift ladder, Jacobi diagonals, generic Krylov, validation/linear-branch dispatch (`solve_var_*.jl`), multigrid hierarchy/transfer/V-cycle/level cache, pressure block, BFBT diagonal, S1 inner solves (`s1solve*.jl`), saddle solve | `stokes/selector.jl`, `stokes/direct.jl`, `stokes/diag.jl`, `stokes/krylov.jl`, the `solve_*` files; `mg/` |
-| 5. Physics | Parameter card and validation, viscosity/Peierls/composite laws (`constitutive*.jl`) and derivatives, true VEP trial-stress return mapping (`maxwell_vep.jl`), paleowattmeter grain-size kinetics and transport (`grain_size_*.jl`), multi-lithology `MaterialModel`/`MaterialSpec` types and mixing (`materials_*.jl`), `MantleScales` SI unit converter (`scales.jl`), Perple_X/HeFESTo/BurnMan `ThermoTable` and loaders (`thermo_table*.jl`), Katz (2003) partial melting (`melting.jl`), 1-D core cooling (`core_cooling.jl`), surface processes (`surface_processes.jl`) and ALE kinematics (`ale_kinematics.jl`), spatially/thermally variable `k`/`H`/`G`, Drucker–Prager/weak-zone branches, phase transitions and latent heat, reference state/EOS, Maxwell kernels and regime diagnostics, strain weakening, Lagrangian PIC thermochemical tracers (`tracer_*.jl`) | `physics/` except the discretization files and `annulus_base.jl` |
-| 6. Driver and services | Modular time loop (`run.jl` + `run_*.jl`) and nonlinear solvers (Picard & full-orthogonality matrix-free Newton–MG including Newton–FSSA, `step_newton*.jl`), discrete steady and transient Stokes–energy adjoints (`adjoint_*.jl`), AMR step/policy, HDF5 checkpoints (`checkpoint_*.jl`), VTU/VTP/PVD/HDF5+XDMF export (`export_*.jl`), TOML parameter cards (`toml_*.jl`), history rows, acceptance and geodynamic diagnostics (`geodynamics_wall.jl`, `dynamic_topography.jl`, `gravity_geoid.jl`, `plate_kinematics.jl`, `seismic.jl`, `work_dissipation.jl`, `heat_budget.jl`), public API/reporting | `driver/`, `amr/` except `indicator*.jl`, `io/`, `diagnostics/` |
+| 4. Linear solvers | `:auto` selector, sparse direct saddle with shift ladder, Jacobi diagonals, generic Krylov, validation/linear-branch dispatch (`solve_var_*.jl`), multigrid hierarchy/transfer/V-cycle/level cache, overlapping element-patch and coupled `(u, p)` Vanka smoothers (`mg/vanka.jl`), pressure block, BFBT diagonal, S1 inner solves (`s1solve*.jl`), saddle solve | `stokes/selector.jl`, `stokes/direct.jl`, `stokes/diag.jl`, `stokes/krylov.jl`, the `solve_*` files; `mg/` |
+| 5. Physics | Parameter card and validation, viscosity/Peierls/composite laws (`constitutive*.jl`) and derivatives, true VEP trial-stress return mapping and exact dissipation (`maxwell_vep.jl`), Eulerian Maxwell stress advection (`maxwell_advect.jl`), paleowattmeter grain-size kinetics and transport (`grain_size_*.jl`), multi-lithology `MaterialModel`/`MaterialSpec` types and mixing (`materials_*.jl`), `MantleScales` SI unit converter (`scales.jl`), Perple_X/HeFESTo/BurnMan `ThermoTable` and loaders (`thermo_table*.jl`), Katz (2003) partial melting (`melting.jl`), 1-D core cooling (`core_cooling.jl`), surface processes (`surface_processes.jl`) and ALE kinematics (`ale_kinematics.jl`), spatially/thermally variable `k`/`H`/`G`, Drucker–Prager/Rankine-tensile/weak-zone branches, phase transitions and latent heat, reference state/EOS, Maxwell kernels and regime diagnostics, strain weakening (with optional EV), Lagrangian PIC thermochemical tracers (`tracer_*.jl`) | `physics/` except the discretization files and `annulus_base.jl` |
+| 6. Driver and services | Modular time loop (`run.jl` + `run_*.jl`) and nonlinear solvers (Picard & full-orthogonality matrix-free Newton–MG including Newton–FSSA, `step_newton*.jl`), discrete steady/transient/Revolve-checkpointed Stokes–energy adjoints and L-BFGS inversion (`adjoint_*.jl`), AMR step/policy, HDF5 checkpoints (`checkpoint_*.jl`), VTU/VTP/PVD/HDF5+XDMF export (`export_*.jl`), safe TOML math expressions and declarative TOML cards (`expr_*.jl`, `toml_*.jl`), declarative postprocessors and depth profiles (`diagnostics/postprocess.jl`), history rows, acceptance and geodynamic diagnostics (`geodynamics_wall.jl`, `dynamic_topography.jl`, `gravity_geoid.jl`, `plate_kinematics.jl`, `seismic.jl`, `work_dissipation.jl`, `heat_budget.jl`), public API/reporting | `driver/`, `amr/` except `indicator*.jl`, `io/`, `diagnostics/` |
 
 A file belongs to the discretization layer when it assembles, applies or
 evaluates a discrete operator, or holds that operator's state. It belongs to
@@ -47,14 +47,14 @@ folder can feed more than one layer: `stokes/` and `physics/` feed two layers,
 
 | Folder | Files | Lines | Layers | What belongs there |
 |---|---:|---:|---|---|
-| `core/` | 33 | 8 715 | 1, geometry, one verification operator | GLL/quadrature, `FEData`, guards, `SolverContext`, quadtree/faces/table/balance/local-balance, geometry types/map/metrics/face-metrics/curvature/cache/measures/topology/polar-annulus/free-surface/free-surface-annulus/axisymmetric-shell/max-methods, `ale_spline.jl`, `ale_harmonic.jl`, wall-strip predicates & wall-graded builders, `SemQuad`/`SemDGP`, mass, constraints, evaluation, transfer, strain-rate/spin reconstructions, deterministic threading, Poisson verification |
-| `physics/` | 56 | 14 379 | 5, plus energy/composition/two-phase discretization and the mapped base state | `Params` (types/validation/base), `ThermoTable` & loaders, `EOS` profile/refstate, `MaterialModel` types/mixing, `MantleScales`, constitutive/Peierls/composite/η/plastic/weak-zone laws, phases/latent, energy assembly/kernels/step/BC/JVP, box/mapped entropy viscosity, Maxwell kernels/VEP return mapping/reports, weakening, grain-size kinetics/transport, phase buoyancy, surface processes & ALE kinematics, Katz (2003) partial melting, two-phase Darcy–Stokes operators/solves, 1-D core cooling, PIC tracers (swarm/advect/projection/history), Eulerian DG-SEM (`dg_*`) and CG-EV (`composition_ev.jl`), `annulus_base.jl` |
-| `stokes/` | 32 | 10 281 | 3 and 4 | `SemStokes`, discontinuous `SemDGP` assembly (`pressure_dgp_assembly.jl`), reference/leaf assembly, variable assembly (workspace/box/mapped/dispatcher), implicit FSSA (`fssa.jl`), divergence `B` (`operator_B.jl`) and compressibility `Pcm` (`operator_Pcm.jl`), boundary loads, velocity BC, wall rows, rotation gauge, matrix-free `K` (`kop*`, `par_region.jl`, `apply.jl`) and `Kgeo`/`Kgeo'`/`Kp` (`kgeo_mf.jl`, `kp_mf.jl`), Jacobi diagonal, direct solve, Krylov, selector, solve paths (`solve_var*`) |
-| `mg/` | 11 | 3 468 | 4 | Hierarchy model and transfer construction, level cache, operator build, V-cycle, pressure block, BFBT diagonal, S1 inner solves (`s1solve_level.jl`, `s1solve_cg.jl`, `s1solve.jl`), saddle orchestration |
-| `amr/` | 12 | 2 974 | 3 (indicators) and 6 (policy) | Gradient-jump (`indicator.jl`), field-level (`indicator_fields.jl`), and weighted `:composite` (`indicator_composite.jl`) indicators; leaf primitives, hard budget, coarsening gate/plan, cooldown, cap-aware fallback, balanced cycle, AMR pass, wall refinement |
-| `driver/` | 31 | 9 021 | 6 | Public API, buoyancy/mass closures, step control, modular time loop (`run.jl` + `run_hooks`/`run_state`/`run_validation`/`run_init`/`run_flow`/`run_newton_bridge`/`run_fs_ale`/`run_materials_w5`/`run_barriers`/`run_post_step`), Picard/Newton-MG (`step_newton_residual`/`step_newton_jvp`/`step_newton`), discrete steady/transient adjoints (`adjoint_jtvp`/`adjoint_solve`/`adjoint_sensitivity`), Maxwell state/reports, `eta_ref` report, `run_config` & `restart_guard`, diagnostics row, run diagnostics, AMR step |
-| `io/` | 13 | 3 403 | 6 | HDF5 checkpoint (`checkpoint_schema`/`save`/`load`/`config`/`cooldown`/`tree`), VTK/XDMF export (`export_vtk_core`/`vtu`/`vtp_pvd`/`xdmf`), TOML cards (`toml_schema`/`parse`/`save`) |
-| `diagnostics/` | 12 | 3 146 | 6 | Nusselt/wall flux, flow/volume/local mass conservation, work-dissipation & heat budget, exact residual, level statistics, consistent boundary flux, geodynamic observables (`geodynamics_wall`/`dynamic_topography`/`gravity_geoid`/`plate_kinematics`/`seismic`) |
+| `core/` | 33 | 8 830 | 1, geometry, one verification operator | GLL/quadrature, `FEData`, guards, `SolverContext`, quadtree/faces/table/balance/local-balance (including `:periodic_x` seams), geometry types/map/metrics/face-metrics/curvature/cache/measures/topology/polar-annulus/free-surface/free-surface-annulus/axisymmetric-shell/max-methods, `ale_spline.jl`, `ale_harmonic.jl`, wall-strip predicates & wall-graded builders, `SemQuad`/`SemDGP`, mass, constraints, evaluation, transfer, strain-rate/spin reconstructions, deterministic threading, Poisson verification |
+| `physics/` | 58 | 15 565 | 5, plus energy/composition/two-phase discretization and the mapped base state | `Params` (types/validation/base), `ThermoTable` & loaders, `EOS` profile/refstate, `MaterialModel` types/mixing, `MantleScales`, constitutive/Peierls/composite/η/plastic (including Rankine tensile cutoff)/weak-zone laws, phases/latent, energy assembly/kernels/step/BC/JVP, box/mapped entropy viscosity, Maxwell kernels/VEP return mapping & dissipation/stress advection (`maxwell_advect.jl`)/reports, weakening (with EV), grain-size kinetics/transport, phase buoyancy, surface processes & ALE kinematics, Katz (2003) partial melting, steady & transient two-phase Darcy–Stokes operators/solves/porosity & volatile transport (`two_phase_transient.jl`), 1-D core cooling, PIC tracers (swarm/advect/projection/history), Eulerian DG-SEM (`dg_*`) and CG-EV (`composition_ev.jl`), `annulus_base.jl` |
+| `stokes/` | 32 | 10 579 | 3 and 4 | `SemStokes`, discontinuous `SemDGP` assembly (`pressure_dgp_assembly.jl`), reference/leaf assembly, variable assembly (workspace/box/mapped/dispatcher), implicit FSSA (`fssa.jl`), divergence `B` (`operator_B.jl`) and compressibility `Pcm` (`operator_Pcm.jl`), boundary loads, velocity BC, wall rows, rotation & `:x_translation` gauge, matrix-free `K` (`kop*`, `par_region.jl`, `apply.jl`) and `Kgeo`/`Kgeo'`/`Kp` (`kgeo_mf.jl`, `kp_mf.jl`), Jacobi diagonal, direct solve, Krylov, selector, solve paths (`solve_var*`) |
+| `mg/` | 12 | 4 039 | 4 | Hierarchy model and transfer construction, level cache, overlapping element-patch & coupled `(u, p)` Vanka smoothers (`vanka.jl`), operator build, V-cycle, pressure block, BFBT diagonal, S1 inner solves (`s1solve_level.jl`, `s1solve_cg.jl`, `s1solve.jl`), saddle orchestration |
+| `amr/` | 12 | 2 986 | 3 (indicators) and 6 (policy) | Gradient-jump (`indicator.jl`), field-level (`indicator_fields.jl`), and weighted `:composite` (`indicator_composite.jl`) indicators; leaf primitives, hard budget, coarsening gate/plan, cooldown, cap-aware fallback, balanced cycle, AMR pass, wall refinement |
+| `driver/` | 33 | 10 580 | 6 | Public API, buoyancy/mass closures, step control, modular time loop (`run.jl` + `run_hooks`/`run_state`/`run_validation`/`run_init`/`run_flow`/`run_newton_bridge`/`run_fs_ale`/`run_materials_w5`/`run_barriers`/`run_post_step`), Picard/Newton-MG (`step_newton_residual`/`step_newton_jvp`/`step_newton`), discrete steady/transient/Revolve-checkpointed adjoints & L-BFGS inversion (`adjoint_jtvp`/`adjoint_solve`/`adjoint_sensitivity`/`adjoint_revolve`/`adjoint_inversion`), Maxwell state/reports, `eta_ref` report, `run_config` & `restart_guard`, diagnostics row, run diagnostics, AMR step |
+| `io/` | 17 | 4 930 | 6 | HDF5 checkpoint (`checkpoint_schema`/`save`/`load`/`config`/`cooldown`/`tree`), VTK/XDMF export (`export_vtk_core`/`vtu`/`vtp_pvd`/`xdmf`), safe math expressions (`expr_eval`/`expr_parse`), TOML cards & runner (`toml_schema`/`toml_parse_ext`/`toml_parse`/`toml_save`/`toml_run`) |
+| `diagnostics/` | 13 | 3 853 | 6 | Nusselt/wall flux, flow/volume/local mass conservation, work-dissipation/VEP energy partition & heat budget, exact residual, level statistics, consistent boundary flux, geodynamic observables (`geodynamics_wall`/`dynamic_topography`/`gravity_geoid`/`plate_kinematics`/`seismic`), quadrature-weighted depth profiles & declarative postprocessors (`postprocess.jl`) |
 
 Outside the module are the `examples/` cards, the `test/` gates and runner,
 the `benchmarks/` timings and archived records, the `scripts/` campaign and
@@ -93,8 +93,8 @@ physics/     latent entropy_viscosity entropy_viscosity_mapped energy_workspace
              maxwell_reference maxwell_force maxwell_softening maxwell_vep
              weakening phase_buoyancy tracer_swarm tracer_advect
              tracer_projection tracer_history dg_field dg_limiter dg_transport
-             dg_amr composition_ev grain_size_kinetics grain_size_transport
-             surface_processes ale_kinematics
+             dg_amr composition_ev maxwell_advect grain_size_kinetics
+             grain_size_transport surface_processes ale_kinematics
 amr/         cooldown cap_fallback coarsen_gate coarsen_plan cycle
 stokes/      state selector direct krylov assembly pressure_dgp_assembly kop
              kop_eta kop_kernels_box kop_kernels_mapped par_region apply kgeo_mf
@@ -102,26 +102,27 @@ stokes/      state selector direct krylov assembly pressure_dgp_assembly kop
              assembly_var_mapped assembly_var boundary_loads velocity_bc
              wall_constraints rotation_gauge solve_var_validate solve_var_linear
              solve_var_core solve_var_fallback solve_var
-physics/     two_phase_ops two_phase_solve
+physics/     two_phase_ops two_phase_solve two_phase_transient
 stokes/      fssa operator_B operator_Pcm
-mg/          hierarchy transfer levelcache build vcycle pressure bfbt saddle
-             s1solve_level s1solve_cg s1solve
+mg/          hierarchy transfer levelcache vanka build vcycle pressure bfbt
+             saddle s1solve_level s1solve_cg s1solve
 amr/         wall_refine indicator_fields indicator_composite amr_pass
 driver/      run_hooks picard_control newton_tangent step_newton_residual
              step_newton_jvp step_newton adjoint_jtvp adjoint_solve
-             adjoint_sensitivity maxwell_state maxwell_reports eta_ref_report
-             run_config restart_guard diagnostics_row run_diagnostics
+             adjoint_sensitivity adjoint_revolve adjoint_inversion maxwell_state
+             maxwell_reports eta_ref_report run_config restart_guard
+             diagnostics_row run_diagnostics
 core/        context
 driver/      amr_step buoyancy step_control run_state run_barriers run_fs_ale
              run_materials_w5 run_validation run_init run_flow run_newton_bridge
              run_post_step api run mass
 io/          checkpoint_cooldown checkpoint_config checkpoint_tree
              checkpoint_schema checkpoint_save checkpoint_load export_vtk_core
-             export_vtu export_vtp_pvd export_xdmf toml_schema toml_parse
-             toml_save
+             export_vtu export_vtp_pvd export_xdmf expr_eval expr_parse
+             toml_schema toml_parse_ext toml_parse toml_save toml_run
 diagnostics/ nusselt flow work_dissipation heat_budget exact_residual
              level_stats flux geodynamics_wall dynamic_topography gravity_geoid
-             plate_kinematics seismic
+             plate_kinematics seismic postprocess
 ```
 
 The first `physics/` block is the type layer: `TosiLaw`, `SemRefProfile` and
@@ -174,7 +175,7 @@ assembly integrates tractions; the driver hands the card fields in.
 | Card API and validation | `physics/params_types.jl`, `physics/params_validation.jl` | `Params` carries `bc`, per-wall `wall_bc`, and per-wall `wall_u`/`wall_un`/`wall_t`/`wall_tn`; the keyword constructor resolves `:same` and refuses values that would be silently dropped, the all-open pure-traction case, and unconstrained rigid motions. |
 | Wall indices, normal flux and composed boundary barrier | `stokes/velocity_bc.jl` | Wall-index map, mapped normal flux, rigid-mode Gram/check, fixed-DOF lifting, perimeter, and the `_semquad_velocity_boundary` composition. |
 | Mapped wall rows and nullspace | `stokes/wall_constraints.jl` | Free-slip `n . u = g`, moving rigid wall-frame data, open-wall rows, hanging-node merge, no-wall sentinel, and the rigid-mode nullspace construction. |
-| Rotation gauge | `stokes/rotation_gauge.jl` | Angular-momentum projection onto the rigid-rotation mode, torque-balance load check, and mapped discrete torque-defect projection for the free-slip ring. |
+| Rotation and translation gauge | `stokes/rotation_gauge.jl` | Angular-momentum projection onto the rigid-rotation mode on free-slip rings, horizontal `:x_translation` gauge projection on `:periodic_x` boxes (auto-disabled under sloped FSSA), torque-balance load check, and mapped discrete torque-defect projection. |
 | Boundary-face load | `stokes/boundary_loads.jl` | Integrates `wall_t`/`wall_tn` over wall faces into the unreduced load; repeats the per-wall validators for direct library calls. |
 | Driver hand-off | `driver/run_flow.jl`, `driver/run_newton_bridge.jl`, `driver/run.jl` | Passes the card's `bc`/wall fields to `solve_semquad_stokes_var` in both Picard and Newton–Krylov (`pic_mode = :newton`, gate `G306`) paths, including `:open` walls and time-dependent `(x, y, t)` closures. |
 
@@ -289,10 +290,12 @@ run_semquad_simulation                         driver/api.jl
    update. With `pic_mode=:newton`, `_driver_invoke_newton` replaces the Picard
    loop with damped Newton–Krylov (`driver/step_newton*.jl`) and falls back to
    Picard on failure.
-5. After convergence, `_driver_advance_post_step!` advances Maxwell/VEP stress,
-   grain size, tracer plastic history, Katz partial melting, PIC tracers, and
-   Eulerian DG/CG-EV composition; `t`/`step` advance, `_step_diagnostics` builds
-   the history row, and core cooling updates `T_cmb`.
+5. After convergence, `_driver_advance_post_step!` advances Maxwell/VEP stress
+   (including optional Eulerian stress advection `maxwell_advect.jl`),
+   grain size, tracer plastic history, Katz partial melting, transient
+   two-phase porosity and equilibrium volatile transport (`two_phase_transient.jl`),
+   PIC tracers, and Eulerian DG/CG-EV composition; `t`/`step` advance,
+   `_step_diagnostics` builds the history row, and core cooling updates `T_cmb`.
 6. When an ALE free surface is active, `_driver_commit_ale!` commits the new
    surface geometry, evicts stale metric caches, rescales DG fields, and clamps
    tracers. Every `amr_every` steps, `_driver_amr_and_project!` runs

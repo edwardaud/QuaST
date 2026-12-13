@@ -41,6 +41,7 @@ steps=5 leaves=768 Nu_T=1.322297 Nu_B=0.739827 Vrms=4.244236
 
 **Adjusting this recipe:**
 - For an annular sector (wedge) instead of a closed ring, set `Phi = pi / 2` and `seam = :wall` on both `Quadtree` and `PolarAnnulus`.
+- For a horizontally periodic Cartesian channel (`x` wraps, top and bottom stay physical walls), construct `Quadtree(2; Lx=1.0, cells_x=4, cells_y=4, seam=:periodic_x)` paired with `CartesianBox(1.0; seam=:periodic_x)`.
 - `R1 - R0` must equal `1.0` (the nondimensional length unit).
 - If internal heating causes the conductive radial base flux to reverse sign at `R0`, pass `nu_undefined = :nan` (see [Configuration reference](reference-config.md#validation-refusals)).
 
@@ -182,6 +183,86 @@ toml_leaves=64 sweep=Ra=1e+04:Vrms=12.9323 | Ra=2e+04:Vrms=32.9805 | Ra=5e+04:Vr
 ```
 
 Always pass a distinct `SolverContext()` to every concurrent task so multigrid level caches, metric caches, and solver counters remain strictly thread-isolated.
+
+---
+
+## Run a TOML card with math expressions, depth profiles, and the CLI
+
+TOML cards accept safe compiled math expressions in `[physics]` and `[initial_condition]` (no `Meta.parse` or `eval`), plus declarative `[postprocess]` output schedules executed in one call by `run_toml_card`:
+
+```julia
+using QuaST, Printf
+
+toml_str = """
+[meta]
+name = "expr_post_demo"
+schema_version = 1
+
+[geometry]
+type = "CartesianBox"
+Lx = 1.0
+seam = "periodic_x"
+
+[mesh]
+p = 2
+maxlevel = 2
+cells_x = 4
+cells_y = 4
+seam = "periodic_x"
+
+[physics]
+Ra = 1.0e4
+eta_multiplier = "1.0 + 0.25 * sin(pi * y)"
+bc = "free"
+
+[rheology]
+eta_law = "expT"
+deta_T = 10.0
+
+[initial_condition]
+theta_expr = "0.05 * cos(2 * pi * x) * sin(pi * y)"
+
+[driver]
+maxsteps = 4
+tstop = inf
+dt0 = 1.0e-4
+dtmax = 1.0e-4
+linear = "direct"
+
+[postprocess]
+output_dir = "/tmp/quast_toml_pp"
+vtu_every = 2
+pvd = true
+csv_history = true
+depth_profile_every = 2
+depth_profile_nz = 8
+"""
+
+card = parse_toml_card(toml_str)
+res = run_toml_card(card; verbose=false).result
+prof = semquad_depth_profile(res.ss.su, res.qt,
+                             (theta=res.theta, speed=(res.ux, res.uz)); nz=8)
+@printf("steps=%d Nu_top=%.6f Vrms=%.6f mid_theta=%.6f pvd=%s\n",
+        res.steps, res.history[end][3], res.history[end][5],
+        prof.stats["theta"].mean[4], string(isfile("/tmp/quast_toml_pp/solution.pvd")))
+```
+
+**Expected output:**
+
+```text
+steps=4 Nu_top=1.002705 Vrms=13.475688 mid_theta=0.000085 pvd=true
+```
+
+**Running directly from the shell (`scripts/quast.jl`):**
+
+```bash
+julia --project=. scripts/quast.jl validate card.toml
+julia --project=. --threads=4 scripts/quast.jl run card.toml --out out_julia/run1
+julia --project=. scripts/quast.jl inspect out_julia/run1/ckpt.h5
+julia --project=. scripts/quast.jl export out_julia/run1/ckpt.h5 out_julia/run1/final.vtu
+```
+
+All allowed expression functions and `[postprocess]` keys live in [Configuration reference](reference-config.md#toml-card-schema-toml_card_schema_version--1).
 
 ---
 

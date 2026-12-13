@@ -18,9 +18,9 @@ lives in `driver/`.
 | `coarsen_plan.jl` | 257 | Quartet geometry and coarsening plan, including live-gated funding merges. |
 | `cooldown.jl` | 58 | `AmrCooldown`, hysteresis state of the balanced cycle, and aging. |
 | `cycle.jl` | 543 | `amr_cycle_balanced!`: thresholds, plan execution, budget exchange and wall rule; writes `LAST_AMR_BALANCED`. |
-| `indicator.jl` | 437 | Pure SEM gradient-jump indicators (`:theta`, `:velocity`, `:both`), box and mapped. |
+| `indicator.jl` | 441 | Pure SEM gradient-jump indicators (`:theta`, `:velocity`, `:both`), box and mapped. |
 | `indicator_composite.jl` | 295 | Weighted multi-physics `:composite` AMR indicator (`semquad_composite_indicator`) and weight validator. |
-| `indicator_fields.jl` | 348 | Physics-field indicators for composition, viscosity contrast, strain rate, phase boundaries, and free surfaces. |
+| `indicator_fields.jl` | 356 | Physics-field indicators for composition, viscosity contrast, strain rate, phase boundaries, and free surfaces. |
 | `leaf_ops.jl` | 76 | Pair-strict refine/coarsen primitives used by the cycle and budget pass. |
 | `wall_refine.jl` | 79 | `refine_wall_to_min!`: refines wall-strip leaves to a minimum level before a run. |
 

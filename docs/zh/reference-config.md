@@ -39,7 +39,7 @@
 | `tosi` | `nothing` | `eta_law = :tosi` 所需的 `TosiLaw(...)` 对象。 |
 | `eta_min`、`eta_max`、`eta_soft`、`eta_ref` | `-Inf`、`Inf`、`0.0`、`1.0` | 绝对黏度上下限（先于 `/ eta_ref` 截断）、平滑截断宽度及参考黏度。 |
 | `eta_multiplier`、`rho_multiplier` | `nothing` | 乘法修饰闭包 `(x, y)` 或 `(x, y, t)`（用于薄弱带、黏性空气层等）。 |
-| `yield_c`、`yield_phi`、`yield_taumax`、`yield_c_grad`、`yield_mu_grad` | `Inf`、`0.0`、`Inf`、`0.0`、`0.0` | 深度相关 Drucker–Prager 屈服面参数。 |
+| `yield_c`、`yield_phi`、`yield_taumax`、`yield_c_grad`、`yield_mu_grad`、`yield_tensile` | `Inf`、`0.0`、`Inf`、`0.0`、`0.0`、`Inf` | 深度相关 Drucker–Prager 屈服面及 Rankine/Griffith 拉伸截断（`MaterialSpec` 同样支持）。 |
 | `yield_eps_min`、`yield_damper` | `1e-30`、`0.0` | 塑性分支应变率下限与黏性阻尼器。 |
 | `weak_f`、`weak_eps_ref`、`weak_heal_time`、`weak_mode` | `1.0`、`0.0`、`Inf`、`:rate` | 应变弱化残余系数、参考塑性应变、愈合时间及累积模式（`:rate` / `:linear`）。 |
 | `shear_modulus`、`maxwell_corotation`、`maxwell_vep`、`maxwell_corot_load` | `0.0`、`:linear`、`:split`、`false` | 剪切模量 `G`、`:linear`/`:exact` 共转、`:split`/`:return_mapping` VEP、弹性载荷共转开关。 |
@@ -65,7 +65,7 @@
 
 **角点优先级：** 按 `(xminus, xplus, yminus, yplus)` 依次写入，后写覆盖先写，因此刚性顶/底盖板自动拥有角点水平速度。
 
-**压力与刚体旋转规范：** 仅当四壁全封闭（无 `:open`）时钉扎一个压力自由度（`LAST_SEMSTOKES_PRESSURE_GAUGE[] == :pin`）；出现任意 `:open` 壁面时自动移除压力钉扎（`:none`）。闭合自由滑移圆环自动启用刚体旋转规范（`LAST_SEMSTOKES_ROTATION_GAUGE[] == :rotation`），并拒绝带净力矩的载荷。
+**压力、刚体旋转与平移规范：** 仅当所有物理壁面均非 `:open` 时钉扎一个压力自由度（`LAST_SEMSTOKES_PRESSURE_GAUGE[] == :pin`）；出现任意 `:open` 物理壁面时自动移除压力钉扎（`:none`）。闭合自由滑移圆环自动启用刚体旋转规范（`LAST_SEMSTOKES_ROTATION_GAUGE[] == :rotation`，拒绝净力矩非零载荷）；水平周期直角盒（`seam = :periodic_x`）在顶底均为自由滑移或开放壁面时自动启用水平平移规范（`LAST_SEMSTOKES_ROTATION_GAUGE[] == :x_translation`，拒绝净水平力非零载荷）。
 
 ---
 
@@ -94,7 +94,7 @@
 | `pic_reject`、`pic_reject_clamp`、`pic_reject_res`、`pic_reject_max`、`pic_diag` | `false`、`0.25`、`10.0`、`4`、`false` | 试探步回退机制及非线性诊断记录（写入 `current_context().pic_diag[]`）。 |
 | `newton_maxit`、`newton_krylov`、`newton_restart`、`newton_ls`、`newton_geo_safety` | `15`、`80`、`30`、`8`、`0.0` | 阻尼牛顿-Krylov 最大步数、FGMRES 步数/重启、线搜索与几何切线 SPD 安全系数。 |
 | `linear`、`stokes_tol`、`stokes_scaling` | `:auto`、`Inf`、`:none` | `:auto`、`:direct`、`:mg`（`:schur_cg`/`:lagged` 仅限封闭方盒）；残差熔断；`:equilibrated` 直接法平衡缩放。 |
-| `mg_operator`、`mg_vel_solver`、`mg_smoothing`、`mg_omega`、`mg_pressure_eta_tol`、`mg_tol` | `:matrixfree`、`:vcycle`、`:auto`、`nothing`、`1.0`、`1e-10` | 多重网格算子、光顺调度、压力预处理重建阈值与外层容差。 |
+| `mg_operator`、`mg_vel_solver`、`mg_smoothing`、`mg_omega`、`mg_pressure_eta_tol`、`mg_tol` | `:matrixfree`、`:vcycle`、`:auto`、`nothing`、`1.0`、`1e-10` | 多重网格算子、光顺调度、压力预处理重建阈值与外层容差。底层 `solve_semquad_stokes_var` 与 `make_semquad_mg` 另支持 `mg_smoother = :auto \| :jacobi \| :sgs \| :vanka`（`:auto` 解析为 `:jacobi`）；独立鞍点块光顺通过 `make_semquad_vanka` / `semquad_vanka_smooth!` 调用。 |
 | `mg_threads`、`assemble_threads`、`tracer_threads`、`dg_threads` | 均为 `1` | 确定性单机多线程数（`:auto` 自动将 `mg_threads` 设为 `min(8, Threads.nthreads())`）。 |
 | `context` | `nothing` | 传入独立 `SolverContext()` 以支持单进程 `Threads.@spawn` 无竞争并发扫描。 |
 | `advection`、`ev`、`ev_cmax`、`ev_alpha`、`mass_form` | `:galerkin`、`0.0`、`0.052`、`2`、`:anelastic` | 能量对流格式（`:galerkin`/`:skew`/`:conservative`）、熵黏度及质量方程形式。 |
@@ -107,13 +107,15 @@
 | `amr_indicator`、`amr_weights` | `:theta`、`nothing` | `:theta`、`:velocity`、`:both` 或多场加权 `:composite`（支持 `theta`、`velocity`、`composition`、`plastic`、`phase`、`free_surface` 权重）。 |
 | `max_level`、`max_leaves`、`wall_min_level`、`wall_strip` | 无上限、无上限、`0`、`0.1` | 最大层数、叶单元数硬上限及壁面带最小加密层级。 |
 | `amr_hysteresis`、`amr_coarsen_gate`、`amr_cap_aware`、`symmetry`、`transfer_mode`、`initial_refine` | `1`、`true`、`false`、`:none`、`:nodal`、`0` | 冷却周期、2:1 粗化门控、可选封顶推进兜底、方盒 `:x` 镜像、场传递模式与初值加密轮数。 |
-| `phases`、`latent_scheme`、`weak_chi0` | `[]`、`:implicit`、`0.0` | 相变列表、潜热评估方式与初始损伤值。 |
+| `phases`、`latent_scheme`、`weak_chi0`、`weak_ev`、`weak_ev_cmax` | `[]`、`:implicit`、`0.0`、`0.0`、`0.052` | 相变列表、潜热评估方式、初始损伤值及弱化场输运的熵黏度稳定化参数。 |
+| `maxwell_advection`、`maxwell_ev`、`maxwell_ev_cmax`、`maxwell_kappa` | `:none`、`0.0`、`0.052`、`0.0` | 算子分裂欧拉 Maxwell 应力对流（`:none`、`:cn`、`:be`）及可选熵黏度与各向同性扩散系数。 |
 | `material_model` | `nothing` | 多岩性 `MaterialModel`（支持二维 `ThermoTable`、变 `k`/`H`/`G` 与分岩性屈服）。 |
 | `tracers`、`tracer_scheme`、`tracer_projection`、`tracer_clamp`、`tracer_min_per_leaf`、`tracer_max_per_leaf`、`tracer_substeps`、`comp_B_fields`、`deta_C_fields`、`tracer_history_weak`、`tracer_history_stress` | `nothing`、`:rk2`、`:lumped`、`nothing`、`0`、`0`、`1`、`nothing`、`nothing`、`false`、`false` | 拉格朗日 PIC 示踪粒子及粒子历史变量控制。 |
 | `dg_fields`、`dg_cfl`、`dg_limit`、`comp_ev_fields`、`comp_ev_c`、`comp_ev_cmax`、`comp_kappa`、`comp_ev_clamp` | `nothing`、`0.5`、`true`、`nothing`、`0.5`、`0.052`、`0.0`、`(0,1)` | 欧拉 DG-SEM 或 CG-EV 组分输运（与 `tracers` 三选一互斥）。 |
 | `fs_top`、`fs_bot`、`fs_theta`、`fs_gamma_top`、`fs_gamma_bot`、`fs_kappa_surf`、`fs_scheme`、`fs_load_top`、`fs_load_bot`、`fs_surface_process`、`fs_ale_smoothing`、`fs_ale_stiff_wall` | `true`、`false`、`1.0`、`0.0`、`0.0`、`0.0`、`:kinematic`、`nothing`×5 | ALE 自由表面 FSSA、地表侵蚀沉积、水/冰载荷及调和网格光滑。 |
 | `grain_d0_field`、`grain_adv_scheme`、`grain_ev`、`grain_kappa` | `nothing`、`:cn`、`0.5`、`0.0` | 晶粒尺寸初值场及对流扩散控制。 |
-| `melting_model`、`melting_scales`、`melting_X_H2O`、`core_cooling` | `nothing`、`nothing`、`0.0`、`nothing` | Katz (2003) 熔融（需粒子含 `"depletion"`、`"porosity"` 通道）与一维地核冷却。 |
+| `melting_model`、`melting_scales`、`melting_X_H2O`、`core_cooling` | `nothing`、`nothing`、`0.0`、`nothing` | Katz (2003) 熔融（可驱动粒子 `"depletion"`/`"porosity"` 通道，或直接耦合至欧拉 `two_phase`）与一维地核冷却。 |
+| `two_phase`、`porosity0`、`volatile0` | `nothing`、`nothing`、`nothing` | 瞬态耦合两相 Darcy–Stokes 配置 `TwoPhaseModel`（`:coupled` 或 `:split`）、初始孔隙度场/闭包及可选总挥发分（`X_H2O`）场。 |
 | `nu_cbf`、`extdiag`、`nu_undefined`、`corotation_guard`、`regime_report`、`eta_ref_scale`、`profile_steps`、`callback`、`verbose` | `false`、`false`、`:refuse`、`true`、`true`、`nothing`、`false`、`nothing`、`false` | 扩展历史列、无定义 Nu 处理（`:refuse`/`:nan`）、黏弹/参考黏度报告、计时、回调。 |
 | `restart_from`、`restart_physics`、`checkpoint_path`、`checkpoint_every`、`checkpoint_meta` | `""`、`:refuse`、`""`、`0`、空 | HDF5 检查点读写及物性变更续算策略（`:refuse` 或 `:allow`）。 |
 
@@ -123,9 +125,9 @@
 
 遇到不合法或会产生静默失效的组合，QuaST 会在启动阶段直接抛出 `ArgumentError`：
 
-- **边界条件：** 全局 `bc = :open`；四壁全 `:open`；两 x 壁或两 y 壁同时 `:open`；在 `:free`/`:open` 上设置 `wall_u`；在 `:open` 上设置 `wall_un`；在 `:rigid` 上设置 `wall_t`；在 `:free`/`:rigid` 上设置 `wall_tn`；全封闭域法向速度净通量非零；任意 `:open` 壁面配合 `:schur_cg`/`:lagged`。
-- **几何约束：** `PolarAnnulus`/`FreeSurfaceAnnulus`/`AxisymmetricShell` 的 `R1 - R0 != 1`；树与几何 `seam` 不一致；闭合周期环设置 `side_thermal = :fixed`；映射几何开启 `symmetry = :x`、方盒专用 AMR 策略（`top_wall_level`、`hotspot_*`、`zero_side_eta`）或 `:schur_cg`/`:lagged`；自由表面活动壁面未设为 `:open`。
-- **物理与组分：** 同时启用 `tracers`、`dg_fields`、`comp_ev_fields` 中任意两项；含 `ThermoTable` 的 `MaterialModel` 叠加显式 `phases`/`latent_L`/`MaterialSpec.B`/`comp_B`；在独立 `Params` 上将 `eta_law = :composite` 与 Drucker–Prager 屈服直接组合（请改用 `MaterialSpec`/`MaterialModel`）；`eta_law = :tosi` 且 `maxpic > 1`；`melting_model` 缺少 `melting_scales` 或 `"depletion"`/`"porosity"` 通道；`core_cooling` 搭配非 `:fixed` 底边界；`SemDGP` 搭配 `mg_pressure_mode = :stiffness` 或 `mg_pressure_precond = :pcd`。
+- **边界条件：** 全局 `bc = :open`；全部物理壁面均为 `:open`（封闭盒四壁、周期域两物理壁）；封闭盒两 x 壁或两 y 壁同时 `:open`；在 `:free`/`:open` 上设置 `wall_u`；在 `:open` 上设置 `wall_un`；在 `:rigid` 上设置 `wall_t`；在 `:free`/`:rigid` 上设置 `wall_tn`；在周期缝上设置非 `nothing` 的壁面闭包；全封闭域法向速度净通量非零；`:x_translation` 规范下净水平体积力非零；任意 `:open` 壁面配合 `:schur_cg`/`:lagged`。
+- **几何约束：** `PolarAnnulus`/`FreeSurfaceAnnulus`/`AxisymmetricShell` 的 `R1 - R0 != 1`；树与几何 `seam` 不一致；闭合周期环或 `:periodic_x` 盒设置 `side_thermal = :fixed`；映射几何开启 `symmetry = :x`、方盒专用 AMR 策略（`top_wall_level`、`hotspot_*`、`zero_side_eta`）或 `:schur_cg`/`:lagged`；自由表面活动壁面未设为 `:open`。
+- **物理与组分：** 同时启用 `tracers`、`dg_fields`、`comp_ev_fields` 中任意两项；含 `ThermoTable` 的 `MaterialModel` 叠加显式 `phases`/`latent_L`/`MaterialSpec.B`/`comp_B`；在独立 `Params` 上将 `eta_law = :composite` 与 Drucker–Prager 屈服直接组合（请改用 `MaterialSpec`/`MaterialModel`）；`eta_law = :tosi` 且 `maxpic > 1`；`melting_model` 缺少 `melting_scales`（或在未启用 `two_phase` 时缺少粒子 `"depletion"`/`"porosity"` 通道）；`two_phase` 在 `:coupled` 模式下搭配 `pressure = :discontinuous` 或非法 `TwoPhaseModel` 边界；无剪切模量时开启 `maxwell_advection != :none`；`core_cooling` 搭配非 `:fixed` 底边界；`SemDGP` 搭配 `mg_pressure_mode = :stiffness` 或 `mg_pressure_precond = :pcd`。
 - **续算守卫：** 数值/AMR/几何/`physics_revision` 任一不匹配直接拒绝；物理参数值不同时默认拒绝，仅在显式指定 `restart_physics = :allow` 时告警并以 `dt0` 重置首步步长继续。
 
 ---
@@ -134,7 +136,7 @@
 
 ### `run_semquad_simulation` 返回字段
 
-`theta`、`t`、`steps`、`history`、`history_extra`、`qt`、`ss`、`ux`、`uz`、`pv`、`avg`、`weak`、`chi`、`chi_prev`、`txx`、`tyy`、`txy`、`cooldown`、`tracers`、`comp`、`geom`、`dg_fields`、`grain_size`、`T_cmb`、`T_cmb_history`、`melt_extracted`。
+`theta`、`t`、`steps`、`history`、`history_extra`、`qt`、`ss`、`ux`、`uz`、`pv`、`avg`、`weak`、`chi`、`chi_prev`、`txx`、`tyy`、`txy`、`cooldown`、`tracers`、`comp`、`geom`、`dg_fields`、`grain_size`、`T_cmb`、`T_cmb_history`、`melt_extracted`、`porosity`、`volatile`、`ux_f`、`uz_f`、`p_c`、`p_f`。
 
 ### `history.csv` 列定义
 
@@ -157,13 +159,17 @@
 ### HDF5 检查点格式（`CHECKPOINT_FORMAT_VERSION = 2`）
 
 - **必选数据集：** `leaves`（`3 x nleaves` `Int32`）、`theta`、`theta_prev`、`ux`、`uz`、`pv`。
-- **按需可选数据集：** `txx`/`tyy`/`txy`、`ev`、`weak`/`weak_prev`、`cooldown_no_refine`/`cooldown_no_coarsen`、`tracer_x`/`tracer_y`/`tracer_C`/`tracer_names`（及 `tracer_chi`、`tracer_txx`/`tyy`/`txy`）、`fs_xs`/`fs_top_h`/`fs_bot_h`、`dg_vals`/`dg_names`/`dg_bounds`、`comp_ev`/`comp_ev_prev`、`grain_size`/`grain_size_prev`。
+- **按需可选数据集：** `txx`/`tyy`/`txy`、`txx_prev`/`tyy_prev`/`txy_prev`、`ev`、`weak`/`weak_prev`、`cooldown_no_refine`/`cooldown_no_coarsen`、`tracer_x`/`tracer_y`/`tracer_C`/`tracer_names`（及 `tracer_chi`、`tracer_txx`/`tyy`/`txy`）、`fs_xs`/`fs_top_h`/`fs_bot_h`、`dg_vals`/`dg_names`/`dg_bounds`、`comp_ev`/`comp_ev_prev`、`grain_size`/`grain_size_prev`、`porosity`/`porosity_prev`、`volatile`/`volatile_prev`。
 - **根属性：** `format_version`（`2`）、`quast_version`、`t`、`dt`、`dt_prev`、`step`、`p`、`maxlevel`、`nx0`、`ny0`、`Lx`、`seam`、`cooldown_cycle`、`velocity_stale`、`config`（逐行 `key=value`，含 `physics_revision = 2` 与 `geometry`），以及可选 `fs_*`、`T_cmb`、`q_cmb_prev`、`melt_extracted` 与用户 `meta`。无 `format_version` 的历史 v1 检查点自动按 v1 兼容读取。
 
 ### TOML 参数卡结构（`TOML_CARD_SCHEMA_VERSION = 1`）
 
-`parse_toml_card` / `load_toml_card` / `save_toml_card` 采用白名单严格校验，支持以下顶层节：
-`[meta]`、`[geometry]`、`[mesh]`、`[scales]`、`[physics]`、`[rheology]`、`[tosi]`、`[refstate]`、`[[phases]]`、`[material_model]`、`[[materials]]`、`[free_surface]`、`[driver]`、`[amr]`、`[tracers]`、`[dg_fields]`、`[comp_ev]`（晶粒演化参数位于 `[rheology]` 与 `[driver]` 内）。
+`parse_toml_card` / `load_toml_card` / `save_toml_card` / `run_toml_card` 采用白名单严格校验，共支持 22 个顶层节：
+`[meta]`、`[geometry]`、`[mesh]`、`[scales]`、`[physics]`、`[rheology]`、`[tosi]`、`[refstate]`、`[[phases]]`、`[material_model]`、`[[materials]]`、`[free_surface]`、`[driver]`、`[amr]`、`[tracers]`、`[dg_fields]`、`[comp_ev]`、`[initial_condition]`、`[core_cooling]`、`[melting]`、`[two_phase]`、`[postprocess]`（晶粒演化参数位于 `[rheology]` 与 `[driver]` 内）。
+
+- **安全编译数学表达式（`parse_math_expr`）：** `[physics]` 支持对 `eta_multiplier`、`rho_multiplier`、`k_fun`、`H_fun`、`G_fun` 及四元壁面数组 `wall_u`、`wall_un`、`wall_t`、`wall_tn`（空串或 `"none"` 表示 `nothing`）直接书写数学表达式；`[initial_condition]` 支持 `theta_expr`、`T_expr`、`porosity_expr`、`volatile_expr`、`grain_d0_expr` 及数组 `tracer_exprs`、`dg_exprs`、`comp_ev_exprs`。表达式由递归下降编译器转为零分配线程安全字节码（`MathExpr2` / `MathExpr3`），全程不调用 `Meta.parse` 或 `eval`。支持变量 `x`、`y`（三参钩子含 `t`，`k_fun` 含 `T`）；常量 `pi`、`e`、`inf`；算符 `+`、`-`、`*`、`/`、`^`、比较/逻辑算符与三元 `?:`；函数 `sin`、`cos`、`tan`、`asin`、`acos`、`atan`、`atan2`、`sinh`、`cosh`、`tanh`、`exp`、`log`、`log10`、`sqrt`、`cbrt`、`abs`、`sign`、`floor`、`ceil`、`erf`、`erfc`、`heaviside`、`min`、`max`、`pow`、`mod`、`step`、`hypot`、`clamp`、`smoothstep`、`ifelse`。`save_toml_card` 可无损保留原始表达式字符串。
+- **声明式后处理（`[postprocess]` / `PostprocessConfig`）：** 可配置 `output_dir`、`vtu_every`、`vtu_mode`、`vtu_encoding`、`xdmf_every`、`pvd`、`csv_history`、`depth_profile_every`、`depth_profile_nz`、`geodynamics_every` 与 `write_final`，经 `make_postprocess_callback` 自动挂载为时间步回调（`run_toml_card` 自动调用）；径向/深度积分剖面也可直接调用 `semquad_depth_profile` 并以 `write_depth_profile_csv` / `write_history_csv` 导出。
+- **统一命令行入口（`scripts/quast.jl`）：** 提供 `run <card.toml>`（支持 `--out`、`--maxsteps`、`--tstop`、`--verbose`、`--quiet`）、`validate <card.toml>`、`inspect <checkpoint.h5 | card.toml>` 及 `export <checkpoint.h5> <out.vtu | out.xdmf>`（支持 `--card`、`--mode`、`--ascii`）。
 
 ### `examples/case_realistic_2d.jl` 环境变量
 

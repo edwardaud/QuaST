@@ -43,6 +43,15 @@ QuaST 使用 2:1 平衡四叉树网格，任意相邻叶单元的加密级别差
 
 在 10 000 单元真实方盒（8 线程）上，热运行 `:mg` 单次 Stokes 求解耗时 `1.36 s`（峰值内存 `1.3 GB`），直接法为 `3.37 s`（`2.4 GB`）。`linear = :auto` 规则据此设定：鞍点自由度 ≥ 20 000（任意黏度反差）或自由度 ≥ 2 000 且反差 ≤ 100 时自动启用 `:mg`，其余回落 `:direct`。
 
+### 逐点 Jacobi 与重叠/耦合 Vanka 块光滑子
+
+对角 Jacobi 光滑子在光滑黏度场下高效省内存，但当粗网格块内出现 `10^6` 量级尖锐黏度夹杂，或大振幅 ALE 变形拉长单元纵横比时，逐点光滑因子会迅速恶化。
+
+- **重叠速度块 Vanka 光滑子（`solve_semquad_stokes_var` / `make_semquad_mg` 中的 `mg_smoother = :vanka`）：** 在每个叶单元片上精确分解缩减刚度块 $A\_K$ ，并以单元重叠图的精确贪心色数 $N\_c$ 缩放叠加为无权对称加性 Schwarz 光滑子（`scale = 1.5 * omega / N_c`，Toselli & Widlund 2005）。由于算子严格对称正定，它可直接嵌入内层 CG 及稀疏/无矩阵多重网格，在 Jacobi 停滞的 `10^6` 尖锐沉降块算例上收敛至 `< 1e-9` 。
+- **耦合 `(u_K, p_K)` 鞍点 Vanka 光滑子（`make_semquad_vanka` / `semquad_vanka_smooth!`）：** 在单个局部块上同步求解速度与压力未知量，兼容连续 Taylor–Hood 与不连续 `SemDGP` 空间，直接消除局部强耦合散度误差。
+
+常规光滑对流保持默认 `mg_smoother = :auto`（`:jacobi`）以节省构造开销；遇到强黏度跳变或大变形 ALE 导致 Jacobi 迭代停滞时再切换 `:vanka`。
+
 ### Picard 迭代与无矩阵 Newton–Krylov
 
 位错蠕变、Peierls 蠕变与 Drucker–Prager 屈服引入强应变率非线性，使常规迭代面临收敛瓶颈：
@@ -55,6 +64,12 @@ QuaST 使用 2:1 平衡四叉树网格，任意相邻叶单元的加密级别差
 ### 单机多线程扩展与内存边界
 
 QuaST 聚焦单节点共享内存并行（不包含 MPI）。确定性多线程覆盖无矩阵 MG V-cycle（`mg_threads`）、稀疏组装（`assemble_threads`）、PIC 示踪粒子推进（`tracer_threads`）与 DG-SEM 输运（`dg_threads`）；批量参数扫描可为每个 Julia 并发任务传入独立 `SolverContext()` 避免共享状态竞争。由于不跨节点分布，单机物理内存决定了最高网格上限（圆环约 `63–69 kB/叶`，128×1536 占 13.7 GB，而 512×2048 需 66–72 GB）。
+
+### Revolve 二项检查点与 Sobolev 预条件 L-BFGS 反演
+
+全时程存储瞬态伴随（`solve_semquad_adjoint_transient`）将每一步前向状态保存在内存中，空间复杂度随步数线性增长 $O(N\_{\mathrm{steps}})$ 。针对长时程对流轨迹，`solve_semquad_adjoint_revolve` 实现 Griewank & Walther (2000) 最优二项检查点调度（`revolve_beta`、`revolve_actions`）：仅保留 $s$ 个 BDF2 马尔可夫检查点（含 `theta`、`theta_prev`、`theta_prev2`），将内存降至 $O(\log N\_{\mathrm{steps}})$ 并最小化前向重算段数，梯度精度与全存储完全一致（`< 1e-10`）。
+
+在初始温度场 $\theta\_0$ 反演（`invert_semquad_initial_condition`）中，若直接在欧氏节点坐标下运行 L-BFGS，高阶 `Q_p` GLL 单元角点、边点与内点之间高达 `1:4:16` 的质量权重差异会让原始节点梯度严重病态、迭代过早停滞。引入 Hilbert 空间 Riesz/Sobolev 预条件子 $H\_0 = (M\_{\mathrm{red}} + \alpha\_1 K\_{H^1})^{-1}$ 与尺度不变缩放因子后，L-BFGS 可恢复网格无关的快速收敛。
 
 ---
 
@@ -70,8 +85,8 @@ QuaST 中瑞利数 `Ra` 由参考黏度 `eta_ref` 定义，Stokes 求解时始�
 
 使用黏弹性时需关注两项物理保真度选择：
 
-- **客观共转格式：** `:linear` 仅在单步刚体转角 $|\omega|\,\Delta t$ 较小时准确（驱动器通过 `corotation_guard` 实时监测）；若存在大转角变形，应改用 `:exact` 矩阵指数精确旋转。
-- **黏弹塑性耦合：** 默认 `:split` 将黏性屈服与弹性更新分步处理；开启 `maxwell_vep = :return_mapping` 后，先计算弹性试应力再径向回映至 Drucker–Prager 屈服面，保证弹塑性并发时的严格屈服一致性。
+- **客观共转与欧拉应力对流：** `:linear` 仅在单步刚体转角 $|\omega|\,\Delta t$ 较小时准确（驱动器通过 `corotation_guard` 实时监测）；存在大转角变形时应改用 `:exact` 矩阵指数精确旋转。若未启用示踪粒子且高应力区随流场快速平移，可开启算子分裂欧拉应力对流（`maxwell_advection = :cn | :be`），在保持偏应力无迹对称的同时将历史应力随流输运。
+- **黏弹塑性耦合、拉伸截断与能量分解：** 默认 `:split` 将黏性屈服与弹性更新分步处理；开启 `maxwell_vep = :return_mapping` 后先计算弹性试应力再径向回映至屈服面，并可通过 Rankine/Griffith 拉伸截断（`yield_tensile`）抑制裂谷或海沟浅表非物理拉应力。在 `heating_dissipation = true` 下，能量方程严格采用不可逆耗散 $\Phi\_{\mathrm{irr}} = \Phi\_{\mathrm{visc}} + \Phi\_{\mathrm{pl}}$ （`vep_dissipation`、`semquad_vep_energy_partition`），剔除可逆弹性能储能速率 $\dot W\_{\mathrm{el}}$ ，避免弹性加载虚假加热岩石圈。
 
 ---
 
@@ -90,6 +105,10 @@ QuaST 中瑞利数 `Ra` 由参考黏度 `eta_ref` 定义，Stokes 求解时始�
 用低黏度“黏性空气层（sticky-air）”近似自由表面会在地表引入 `10^3–10^5` 的尖锐黏度跳变，拖慢 Krylov 迭代并浪费边界网格。QuaST 的 ALE 自由表面几何（`FreeSurfaceBox`、`FreeSurfaceAnnulus`）直接移动网格顶边界，彻底免除黏性空气层。
 
 显式推进自由表面在地幔时间步长下会触发经典的“醉汉水手（drunken-sailor）”数值晃荡失稳；QuaST 将 Kaus (2010) / Rose et al. (2017) 的隐式 FSSA 稳定化项直接写入 Stokes 双线性形式（`fs_theta`、`fs_gamma_top`），从而允许大时间步长稳定积分。面对造山带、海沟等大振幅地形变形，启用调和或加权 Laplace 内部网格光滑（`ale_smoothing = :laplace` / `:weighted_laplace`）可将地表位移平滑过渡到内部网格，避免近表单元翻转。
+
+### 瞬态两相 Darcy–Stokes（`:coupled` 与 `:split`）
+
+将熔体渗流接入瞬态驱动器 `TwoPhaseModel` 时有两个经典数值难题：当 $\phi \to 0$ 时流体速度 $\mathbf u\_f = \mathbf u\_s - (K\_D/\phi)(\nabla p\_f - \rho\_f\mathbf g)$ 存在 $1/\phi$ 奇异性，且强压实耦合要求压力分解一致。QuaST 在固相参考系下采用守恒孔隙度方程，以有限压实源项 $-p\_c / \xi(\phi)$ 取代直接显式散度 $\nabla\cdot(\phi\mathbf u\_f)$ ，从根源消除低孔隙度奇异并将总孔隙度质量守恒精度维持在机器精度（约 `1e-15`）。需要精确求解高孔隙度压实孤波或强耦合岩浆通道时选 `mode = :coupled`（直接三场求解）；若问题网格庞大、压实耦合较弱且希望使用无矩阵 `:mg` / `:auto`，选 `mode = :split`。
 
 ---
 
