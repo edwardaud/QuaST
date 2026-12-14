@@ -83,6 +83,8 @@ function _semquad_assemble_energy_block_mapped!(buf::SemQuadEnergyBuf,
     # giving exact machine-precision discrete GCL (`< 1e-14`) even on coarse meshes.
     nodal_weak_base = weak_base && (g isa FreeSurfaceAnnulus)
     k_takes_T = var_k && applicable(k_fun, 0.0, 0.0, 0.0)
+    diss_takes_ephi = (g isa AxisymmetricShell) && dissipation_fun !== nothing &&
+                      applicable(dissipation_fun, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
     H_base_map = pr.refstate === nothing ? pr.H : 0.0
     lcoef = semquad_latent_coefficients(pr, phases)
     latent_active = semquad_latent_active(pr, phases)
@@ -251,7 +253,12 @@ function _semquad_assemble_energy_block_mapped!(buf::SemQuadEnergyBuf,
                         eta_q = (eta_fun === nothing ? 1.0 : eta_fun(x, y))::Float64
                         src += (pr.Di / pr.Ra) * 2.0 * eta_q * eed
                     else
-                        phi_q = (dissipation_fun::Function)(x, y, duxdx, duxdz, duzdx, duzdz)::Float64
+                        phi_q = if diss_takes_ephi
+                            ephi = x > 1.0e-12 ? (uxq / x) : duxdx
+                            (dissipation_fun::Function)(x, y, duxdx, duxdz, duzdx, duzdz, ephi)::Float64
+                        else
+                            (dissipation_fun::Function)(x, y, duxdx, duxdz, duzdx, duzdz)::Float64
+                        end
                         src += (pr.Di / pr.Ra) * phi_q
                     end
                 end

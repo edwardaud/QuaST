@@ -109,6 +109,8 @@ function _semquad_work_dissipation_mapped(g::AbstractGeometry, sq::SemQuad,
     fd = make_fedata(p, p - 1)
     W = 0.0
     U = 0.0
+    diss_takes_ephi = (g isa AxisymmetricShell) && dissipation_fun !== nothing &&
+                      applicable(dissipation_fun, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
     for lf in sq.leaves
         m = leaf_metric(g, sq, lf, fd)
         ids = sq.elem[lf]
@@ -165,7 +167,13 @@ function _semquad_work_dissipation_mapped(g::AbstractGeometry, sq::SemQuad,
                 eta = eta_fun(x, y)
                 U += w * 2.0 * eta * eed
             else
-                U += w * (dissipation_fun(x, y, dux_dx, dux_dy, duz_dx, duz_dy)::Float64)
+                phi_q = if diss_takes_ephi
+                    ephi = x > 1.0e-12 ? (uxq / x) : dux_dx
+                    dissipation_fun(x, y, dux_dx, dux_dy, duz_dx, duz_dy, ephi)::Float64
+                else
+                    dissipation_fun(x, y, dux_dx, dux_dy, duz_dx, duz_dy)::Float64
+                end
+                U += w * phi_q
             end
         end
     end
@@ -213,6 +221,7 @@ function semquad_vep_energy_partition(sq::SemQuad, qt::Quadtree, pr::Params,
         throw(ArgumentError("corotation must be :linear or :exact, got :$corotation"))
     g = sq.geom
     is_box = g isa CartesianBox
+    is_axisym = g isa AxisymmetricShell
     use_exact = corotation === :exact
     p = sq.p
     n = p + 1
@@ -241,7 +250,7 @@ function semquad_vep_energy_partition(sq::SemQuad, qt::Quadtree, pr::Params,
                 w = quad_measure(lm, fd, qx, qy)
                 x, y = quad_point(lm, sq, lf, fd, qx, qy)
             end
-            dux_dx = 0.0; dux_dy = 0.0; duz_dx = 0.0; duz_dy = 0.0
+            dux_dx = 0.0; dux_dy = 0.0; duz_dx = 0.0; duz_dy = 0.0; uxq = 0.0
             t_xx = 0.0; t_yy = 0.0; t_xy = 0.0
             @inbounds for j in 1:n, i in 1:n
                 k = (j - 1) * n + i
@@ -250,6 +259,7 @@ function semquad_vep_energy_partition(sq::SemQuad, qt::Quadtree, pr::Params,
                 t_xx += txx[gid] * b
                 t_yy += tyy[gid] * b
                 t_xy += txy[gid] * b
+                is_axisym && (uxq += ux[gid] * b)
                 if is_box
                     gx = fd.dphi_v[i, qx] * fd.phi_v[j, qy] * (2.0 / hx)
                     gz = fd.phi_v[i, qx] * fd.dphi_v[j, qy] * (2.0 / hy)
@@ -261,7 +271,12 @@ function semquad_vep_energy_partition(sq::SemQuad, qt::Quadtree, pr::Params,
                 duz_dx += uz[gid] * gx
                 duz_dy += uz[gid] * gz
             end
-            tr = dux_dx + duz_dy
+            tr = if is_axisym
+                ephi = x > 1.0e-12 ? (uxq / x) : dux_dx
+                dux_dx + duz_dy + ephi
+            else
+                dux_dx + duz_dy
+            end
             eh_xx = dux_dx - tr / 3.0
             eh_yy = duz_dy - tr / 3.0
             eh_xy = 0.5 * (dux_dy + duz_dx)

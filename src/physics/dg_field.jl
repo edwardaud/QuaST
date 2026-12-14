@@ -236,7 +236,7 @@ function init_dg_field(sq::SemQuad, init_fun::Function;
                     xi = gx[qx]
                     x, y = element_map(g, sq, lf, xi, eta)
                     _, detJ = element_jacobian(g, sq, lf, xi, eta)
-                    w = detJ * wy * gw[qx] * Float64(init_fun(x, y))
+                    w = detJ * measure_weight(g, x, y) * wy * gw[qx] * Float64(init_fun(x, y))
                     px = phi_tab[qx]
                     for j in 1:n
                         wj = w * py[j]

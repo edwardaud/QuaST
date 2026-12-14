@@ -240,6 +240,7 @@ function vep_nodal_state(sq::SemQuad, ux::Vector{Float64}, uz::Vector{Float64},
     eps = semquad_strain_rate_components(sq, ux, uz)
     wxy = corotate ? semquad_spin_component(sq, ux, uz) : nothing
     use_exact = corotation === :exact
+    is_axisym = sq.geom isa AxisymmetricShell
     eta_vep = Vector{Float64}(undef, N)
     el_xx = Vector{Float64}(undef, N)
     el_yy = Vector{Float64}(undef, N)
@@ -251,7 +252,13 @@ function vep_nodal_state(sq::SemQuad, ux::Vector{Float64}, uz::Vector{Float64},
     yielding = BitVector(undef, N)
     beta = Vector{Float64}(undef, N)
     @inbounds for g in 1:N
-        tr = eps.exx[g] + eps.ezz[g]
+        tr = if is_axisym
+            R = sq.coords[g][1]
+            ephi = R > 1.0e-12 ? (ux[g] / R) : eps.exx[g]
+            eps.exx[g] + eps.ezz[g] + ephi
+        else
+            eps.exx[g] + eps.ezz[g]
+        end
         eh_xx = eps.exx[g] - tr / 3.0
         eh_yy = eps.ezz[g] - tr / 3.0
         eh_xy = eps.exz[g]
@@ -291,11 +298,20 @@ function _semquad_ehat_spin_at(sq::SemQuad, ux::Vector{Float64},
                                leaves::Set{NTuple{3,Int}})
     uxx, uxy = _semquad_grad_at(sq, ux, x, y, leaves)
     uzx, uzz = _semquad_grad_at(sq, uz, x, y, leaves)
+    eh_xy = 0.5 * (uxy + uzx)
+    wxy = 0.5 * (uxy - uzx)
+    if sq.geom isa AxisymmetricShell
+        ephi = x > 1.0e-12 ? (_semquad_eval_at(sq, ux, x, y, leaves) / x) : uxx
+        tr = uxx + uzz + ephi
+        eh_xx = uxx - tr / 3.0
+        eh_yy = uzz - tr / 3.0
+        edot = sqrt(max(0.5 * (uxx * uxx + uzz * uzz + ephi * ephi +
+                               2.0 * eh_xy * eh_xy), 0.0))
+        return (eh_xx, eh_yy, eh_xy, wxy, edot)
+    end
     tr = uxx + uzz
     eh_xx = uxx - tr / 3.0
     eh_yy = uzz - tr / 3.0
-    eh_xy = 0.5 * (uxy + uzx)
-    wxy = 0.5 * (uxy - uzx)
     edot = sqrt(max(0.5 * (uxx * uxx + uzz * uzz + 2.0 * eh_xy * eh_xy), 0.0))
     return (eh_xx, eh_yy, eh_xy, wxy, edot)
 end
@@ -324,6 +340,7 @@ function _advance_maxwell_stress_vep!(txx::Vector{Float64}, tyy::Vector{Float64}
     eps = semquad_strain_rate_components(sq, ux, uz)
     wxy = semquad_spin_component(sq, ux, uz)
     use_exact = corotation === :exact
+    is_axisym = sq.geom isa AxisymmetricShell
     two_w_dt_max = 0.0
     two_taum_w_max = 0.0
     resolved_max = 0.0
@@ -333,7 +350,13 @@ function _advance_maxwell_stress_vep!(txx::Vector{Float64}, tyy::Vector{Float64}
             txx[g] = 0.0; tyy[g] = 0.0; txy[g] = 0.0
             continue
         end
-        tr = eps.exx[g] + eps.ezz[g]
+        tr = if is_axisym
+            R = sq.coords[g][1]
+            ephi = R > 1.0e-12 ? (ux[g] / R) : eps.exx[g]
+            eps.exx[g] + eps.ezz[g] + ephi
+        else
+            eps.exx[g] + eps.ezz[g]
+        end
         eh_xx = eps.exx[g] - tr / 3.0
         eh_yy = eps.ezz[g] - tr / 3.0
         eh_xy = eps.exz[g]

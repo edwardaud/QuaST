@@ -333,4 +333,6 @@ using QuaST
     # `invert_semquad_parameters`), and overlapping element-patch / coupled `(u,p)`
     # Vanka smoothers (`mg_smoother=:vanka`, `make_semquad_vanka`) (G320)
     include("t_g320_x5_revolve_lbfgs_vanka.jl")
+    # Campaign R, Stage R1: Core discretization & physics hemostasis (G321)
+    include("t_g321_r1_core_fixes.jl")
 end

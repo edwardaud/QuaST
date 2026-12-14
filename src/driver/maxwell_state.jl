@@ -184,6 +184,7 @@ function _advance_maxwell_stress!(txx::Vector{Float64}, tyy::Vector{Float64},
     eps = semquad_strain_rate_components(sq, ux, uz)
     wxy = semquad_spin_component(sq, ux, uz)
     use_exact = corotation === :exact
+    is_axisym = sq.geom isa AxisymmetricShell
     # Co-rotation validity band (G254).  Maxima over the domain of the three
     # per-step rotations; `resolved_rotation = 2|W| min(dt, tau_M)` is the one
     # compared against the bound (see `MAXWELL_COROTATION_BOUND`).
@@ -191,13 +192,18 @@ function _advance_maxwell_stress!(txx::Vector{Float64}, tyy::Vector{Float64},
     two_taum_w_max = 0.0
     resolved_max = 0.0
     @inbounds for g in eachindex(txx)
-        # Deviatoric projection (the Maxwell stress has zero trace).  The
-        # out-of-plane normal strain is zero in plane strain but contributes its
-        # 0 to the trace, so tr = exx + ezz and the implied third deviatoric
-        # normal strain rate is -tr/3 (not stored; the docstring has the
-        # tau_zz argument and the code evidence that the force term never needs
-        # it).
-        tr = eps.exx[g] + eps.ezz[g]
+        # Deviatoric projection (the Maxwell stress has zero trace).  In plane
+        # strain the out-of-plane normal strain is zero (`tr = exx + ezz`); on
+        # `AxisymmetricShell` the hoop strain rate `ephi = u_R / R` (L'Hopital
+        # `exx` on the polar axis) enters the 3-D trace, leaving the traceless
+        # 3-component state `(txx, tyy, txy)` with `tpp = -(txx + tyy)` exact.
+        tr = if is_axisym
+            R = sq.coords[g][1]
+            ephi = R > 1.0e-12 ? (ux[g] / R) : eps.exx[g]
+            eps.exx[g] + eps.ezz[g] + ephi
+        else
+            eps.exx[g] + eps.ezz[g]
+        end
         # Objective part: rotate the old stress with the material before the
         # backward-Euler relaxation.  `:linear` is the historical Revision-2
         # path (`1 + dt ad_W`, bit-identical); `:exact` applies the norm- and
@@ -237,6 +243,7 @@ function _advance_maxwell_stress!(txx::Vector{Float64}, tyy::Vector{Float64},
     eps = semquad_strain_rate_components(sq, ux, uz)
     wxy = semquad_spin_component(sq, ux, uz)
     use_exact = corotation === :exact
+    is_axisym = sq.geom isa AxisymmetricShell
     two_w_dt_max = 0.0
     two_taum_w_max = 0.0
     resolved_max = 0.0
@@ -246,7 +253,13 @@ function _advance_maxwell_stress!(txx::Vector{Float64}, tyy::Vector{Float64},
             txx[g] = 0.0; tyy[g] = 0.0; txy[g] = 0.0
             continue
         end
-        tr = eps.exx[g] + eps.ezz[g]
+        tr = if is_axisym
+            R = sq.coords[g][1]
+            ephi = R > 1.0e-12 ? (ux[g] / R) : eps.exx[g]
+            eps.exx[g] + eps.ezz[g] + ephi
+        else
+            eps.exx[g] + eps.ezz[g]
+        end
         rxx, ryy, rxy = use_exact ?
             maxwell_stress_corotate_exact(txx[g], tyy[g], txy[g], wxy[g], dt) :
             maxwell_stress_corotate(txx[g], tyy[g], txy[g], wxy[g], dt)

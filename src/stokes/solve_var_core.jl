@@ -88,6 +88,7 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
                                   mg_threads::Int=1,
                                   mg_diag::Symbol=:constrained,
                                   assemble_threads::Int=1,
+                                  allow_x_gauge::Bool=true,
                                   return_system::Bool=false,
                                   assemble_only::Union{Bool,Symbol}=false)
     isfinite(t) || throw(ArgumentError("t must be finite, got $t"))
@@ -349,7 +350,7 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
     # typed method boundary keeps the box path's codegen and allocation at the
     # cut-2 values (the A/B measured +208 B per assembly when the branches were
     # in the core body).
-    eff_allow_x_gauge = _semquad_eff_allow_x_gauge(geom, K_extra, nu, true)
+    eff_allow_x_gauge = _semquad_eff_allow_x_gauge(geom, K_extra, nu, allow_x_gauge)
     fixed, cons2, u0, Cu, free, wd = _semquad_velocity_boundary(
         ss, geom, su, qt, bmask, resolved_wall_bc, wall_u, wall_un, uDx, uDz,
         fd, n, nu, Nu2, eff_allow_x_gauge)

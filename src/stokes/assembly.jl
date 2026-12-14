@@ -82,7 +82,7 @@ function _assemble_semquad_pressure_mass(::CartesianBox, sp::SemQuad;
                                          nq::Int=0)
     p = sp.p
     n = p + 1
-    fd = make_fedata(2, p; nq=nq)   # Gauss points; fd.phi_p is the Q_p basis
+    fd = make_fedata(max(2, p), p; nq=nq)   # Gauss points; fd.phi_p is the Q_p basis
     I = Int[]; J = Int[]; V = Float64[]
     for lf in sp.leaves
         hx = leaf_hx(sp, lf[1]); hy = leaf_hy(sp, lf[1])
@@ -123,7 +123,7 @@ function _assemble_semquad_pressure_mass(g::AbstractGeometry, sp::SemQuad;
                                          nq::Int=0)
     p = sp.p
     n = p + 1
-    fd = make_fedata(2, p; nq=nq)
+    fd = make_fedata(max(2, p), p; nq=nq)
     I = Int[]; J = Int[]; V = Float64[]
     for lf in sp.leaves
         lm = leaf_metric(g, sp, lf, fd)
@@ -167,7 +167,7 @@ function _assemble_semquad_pressure_stiffness(::CartesianBox, sp::SemQuad;
                                               weight::Union{Nothing,Function}=nothing)
     p = sp.p
     n = p + 1
-    fd = make_fedata(2, p)
+    fd = make_fedata(max(2, p), p)
     I = Int[]; J = Int[]; V = Float64[]
     for lf in sp.leaves
         hx = leaf_hx(sp, lf[1]); hy = leaf_hy(sp, lf[1])
@@ -201,7 +201,7 @@ function _assemble_semquad_pressure_stiffness(g::AbstractGeometry, sp::SemQuad;
                                               weight::Union{Nothing,Function}=nothing)
     p = sp.p
     n = p + 1
-    fd = make_fedata(2, p)
+    fd = make_fedata(max(2, p), p)
     I = Int[]; J = Int[]; V = Float64[]
     for lf in sp.leaves
         lm = leaf_metric(g, sp, lf, fd)

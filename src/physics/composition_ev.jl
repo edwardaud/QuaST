@@ -16,6 +16,7 @@ function _comp_ev_field(sq::SemQuad, C_n::Vector{Float64},
     cavg = 0.5 * (cmin + cmax)
     cvar = max((cmax - cavg)^2, 1.0e-30)
     g = sq.geom
+    is_axisym = g isa AxisymmetricShell
     n = sq.p + 1
     fd = make_fedata(sq.p, sq.p)
     rule = gll_rule_cached(sq.p)
@@ -31,7 +32,13 @@ function _comp_ev_field(sq::SemQuad, C_n::Vector{Float64},
         area = 0.0
         for qy in 1:fd.nq, qx in 1:fd.nq
             w = quad_measure(lm, fd, qx, qy)
-            area += w
+            if is_axisym
+                xq, yq = quad_point(lm, sq, lf, fd, qx, qy)
+                mw = measure_weight(g, xq, yq)
+                area += mw > 0.0 ? (w / mw) : 0.0
+            else
+                area += w
+            end
             uxq = 0.0; uzq = 0.0
             cn = 0.0; cp = 0.0
             gx_n = 0.0; gz_n = 0.0

@@ -128,6 +128,8 @@ function _semquad_energy_dissipation_jvp(sq::SemQuad, pr::Params,
     is_box = g isa CartesianBox
     is_axisym = g isa AxisymmetricShell
     c_di = pr.Di / pr.Ra
+    diss_takes_ephi = is_axisym && dissipation_fun !== nothing &&
+                      applicable(dissipation_fun, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
     need_p = (dp_fun !== nothing && dp !== nothing && pfull !== nothing &&
               sp !== nothing)
     is_dgp = need_p && (sp isa SemDGP)
@@ -191,22 +193,40 @@ function _semquad_energy_dissipation_jvp(sq::SemQuad, pr::Params,
             if dissipation_fun !== nothing
                 df_p = dissipation_fun_p === nothing ? dissipation_fun : dissipation_fun_p
                 df_m = dissipation_fun_m === nothing ? dissipation_fun : dissipation_fun_m
+                ephi = diss_takes_ephi ? (x > 1.0e-12 ? (uxq / x) : duxdx) : 0.0
+                dephi = diss_takes_ephi ? (x > 1.0e-12 ? (duxq / x) : ddxdx) : 0.0
                 eps_use = fd_eps > 0.0 ? fd_eps : begin
-                    gn_u = hypot(duxdx, duxdz, duzdx, duzdz)
-                    gn_du = hypot(ddxdx, ddxdz, ddzdx, ddzdz)
+                    gn_u = diss_takes_ephi ? hypot(duxdx, duxdz, duzdx, duzdz, ephi) :
+                                             hypot(duxdx, duxdz, duzdx, duzdz)
+                    gn_du = diss_takes_ephi ? hypot(ddxdx, ddxdz, ddzdx, ddzdz, dephi) :
+                                              hypot(ddxdx, ddxdz, ddzdx, ddzdz)
                     gn_du == 0.0 ? 0.0 : (1.0e-7 * max(gn_u, 1.0) / gn_du)
                 end
                 if eps_use > 0.0
-                    phi_p = (df_p(x, y,
-                                  duxdx + eps_use * ddxdx,
-                                  duxdz + eps_use * ddxdz,
-                                  duzdx + eps_use * ddzdx,
-                                  duzdz + eps_use * ddzdz)::Float64)
-                    phi_m = (df_m(x, y,
-                                  duxdx - eps_use * ddxdx,
-                                  duxdz - eps_use * ddxdz,
-                                  duzdx - eps_use * ddzdx,
-                                  duzdz - eps_use * ddzdz)::Float64)
+                    phi_p = diss_takes_ephi ?
+                        (df_p(x, y,
+                              duxdx + eps_use * ddxdx,
+                              duxdz + eps_use * ddxdz,
+                              duzdx + eps_use * ddzdx,
+                              duzdz + eps_use * ddzdz,
+                              ephi + eps_use * dephi)::Float64) :
+                        (df_p(x, y,
+                              duxdx + eps_use * ddxdx,
+                              duxdz + eps_use * ddxdz,
+                              duzdx + eps_use * ddzdx,
+                              duzdz + eps_use * ddzdz)::Float64)
+                    phi_m = diss_takes_ephi ?
+                        (df_m(x, y,
+                              duxdx - eps_use * ddxdx,
+                              duxdz - eps_use * ddxdz,
+                              duzdx - eps_use * ddzdx,
+                              duzdz - eps_use * ddzdz,
+                              ephi - eps_use * dephi)::Float64) :
+                        (df_m(x, y,
+                              duxdx - eps_use * ddxdx,
+                              duxdz - eps_use * ddxdz,
+                              duzdx - eps_use * ddzdx,
+                              duzdz - eps_use * ddzdz)::Float64)
                     dsrc = c_di * ((phi_p - phi_m) / (2.0 * eps_use)) * w
                     dsrc == 0.0 && continue
                     for k in 1:nv

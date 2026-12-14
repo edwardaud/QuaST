@@ -145,7 +145,21 @@ function _advance_tracer_stress_typed!(swarm::TracerSwarm, g::G, sq::SemQuad,
             exx = dux_dx
             ezz = duz_dy
             exz = 0.5 * (dux_dy + duz_dx)
-            tr = exx + ezz
+            tr = if g isa AxisymmetricShell
+                ids = sq.elem[lf]
+                uxk = 0.0
+                for j in 1:n
+                    lcj = Lc[j]
+                    row = (j - 1) * n
+                    for i in 1:n
+                        uxk += ux[ids[row + i]] * Lb[i] * lcj
+                    end
+                end
+                ephi = xk > 1.0e-12 ? (uxk / xk) : exx
+                exx + ezz + ephi
+            else
+                exx + ezz
+            end
             wxy = 0.5 * (dux_dy - duz_dx)
             etak = _eval_particle_scalar(eta_eval, xk, yk, k)
             rxx, ryy, rxy = use_exact ?

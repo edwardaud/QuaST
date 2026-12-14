@@ -286,7 +286,7 @@ function _semquad_bfbt_diag_exact(su::SemQuad,
     n = p + 1
     nloc = n * n
     nfp = size(Cu, 2)
-    fd = make_fedata(2, p)
+    fd = make_fedata(max(2, p), p)
     Ct = sparse(transpose(Cu))
     rc = Ct.colptr
     rv = Ct.rowval
@@ -415,12 +415,12 @@ function _semquad_mass_diag!(d::Vector{Float64}, ::CartesianBox, su::SemQuad,
                              w::Function)
     p = su.p
     n = p + 1
-    # `assemble_semquad_pressure_mass(su)` builds `make_fedata(2, su.p)` and uses
-    # `fd.phi_p`, i.e. the degree-`p` nodal basis on the degree-`p` GLL nodes --
-    # which is exactly the velocity basis of `su`.  Use the same table so the
-    # leaf-wise diagonal is the assembled matrix's diagonal, not a different
-    # quadrature of it.
-    fd = make_fedata(2, p)
+    # `assemble_semquad_pressure_mass(su)` builds `make_fedata(max(2, su.p), su.p)`
+    # and uses `fd.phi_p`, i.e. the degree-`p` nodal basis on the degree-`p` GLL
+    # nodes -- which is exactly the velocity basis of `su`.  Use the same table
+    # so the leaf-wise diagonal is the assembled matrix's diagonal, not a
+    # different quadrature of it.
+    fd = make_fedata(max(2, p), p)
     dloc = zeros(Float64, n * n)
     fill!(d, 0.0)
     @inbounds for lf in su.leaves
@@ -450,7 +450,7 @@ function _semquad_mass_diag!(d::Vector{Float64}, g::AbstractGeometry,
                              su::SemQuad, w::Function)
     p = su.p
     n = p + 1
-    fd = make_fedata(2, p)
+    fd = make_fedata(max(2, p), p)
     dloc = zeros(Float64, n * n)
     fill!(d, 0.0)
     @inbounds for lf in su.leaves

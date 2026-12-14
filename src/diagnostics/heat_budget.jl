@@ -88,6 +88,8 @@ function semquad_heat_budget(sq::SemQuad, qt::Quadtree, pr::Params,
         throw(ArgumentError("semquad_heat_budget needs eta_fun (or dissipation_fun) when " *
                             "heating_dissipation is on"))
     end
+    diss_takes_ephi = (g isa AxisymmetricShell) && dissipation_fun !== nothing &&
+                      applicable(dissipation_fun, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
     for lf in sq.leaves
         hx = leaf_hx(sq, lf[1]); hy = leaf_hy(sq, lf[1])
         x0 = lf[2] * hx; y0 = lf[3] * hy
@@ -264,6 +266,8 @@ function _semquad_heat_budget_mapped(g::AbstractGeometry, sq::SemQuad,
         throw(ArgumentError("semquad_heat_budget needs eta_fun (or dissipation_fun) when " *
                             "heating_dissipation is on"))
     end
+    diss_takes_ephi = (g isa AxisymmetricShell) && dissipation_fun !== nothing &&
+                      applicable(dissipation_fun, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
     for lf in sq.leaves
         m = leaf_metric(g, sq, lf, fd)
         ids = sq.elem[lf]
@@ -367,8 +371,13 @@ function _semquad_heat_budget_mapped(g::AbstractGeometry, sq::SemQuad,
                         end
                         heating += w * (pr.Di / pr.Ra) * 2.0 * eta_fun(x, y) * eed
                     else
-                        heating += w * (pr.Di / pr.Ra) *
-                                   (dissipation_fun(x, y, dux_dx, dux_dy, duz_dx, duz_dy)::Float64)
+                        phi_q = if diss_takes_ephi
+                            ephi = x > 1.0e-12 ? (uxq / x) : dux_dx
+                            dissipation_fun(x, y, dux_dx, dux_dy, duz_dx, duz_dy, ephi)::Float64
+                        else
+                            dissipation_fun(x, y, dux_dx, dux_dy, duz_dx, duz_dy)::Float64
+                        end
+                        heating += w * (pr.Di / pr.Ra) * phi_q
                     end
                 end
             end

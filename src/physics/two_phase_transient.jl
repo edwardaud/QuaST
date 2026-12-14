@@ -449,6 +449,12 @@ function solve_semquad_volatile_step(sq::SemQuad, qt::Quadtree,
      length(ux_s) == N && length(uz_s) == N &&
      length(ux_f) == N && length(uz_f) == N) ||
         throw(ArgumentError("solve_semquad_volatile_step: all field lengths must match sq.N ($N)"))
+    if ux_mesh !== nothing && length(ux_mesh) != N
+        throw(ArgumentError("solve_semquad_volatile_step: ux_mesh length ($(length(ux_mesh))) != sq.N ($N)"))
+    end
+    if uz_mesh !== nothing && length(uz_mesh) != N
+        throw(ArgumentError("solve_semquad_volatile_step: uz_mesh length ($(length(uz_mesh))) != sq.N ($N)"))
+    end
     Df = Float64(D_part)
     (isfinite(Df) && Df > 0.0) ||
         throw(ArgumentError("D_part must be finite and > 0, got $D_part"))
@@ -467,10 +473,8 @@ function solve_semquad_volatile_step(sq::SemQuad, qt::Quadtree,
         inv_den = 1.0 / (wm + ws)
         vx = (wm * ux_f[i] + ws * ux_s[i]) * inv_den
         vz = (wm * uz_f[i] + ws * uz_s[i]) * inv_den
-        if ux_mesh !== nothing
-            vx -= ux_mesh[i]
-            vz -= uz_mesh[i]
-        end
+        ux_mesh === nothing || (vx -= ux_mesh[i])
+        uz_mesh === nothing || (vz -= uz_mesh[i])
         ux_eff[i] = vx
         uz_eff[i] = vz
     end

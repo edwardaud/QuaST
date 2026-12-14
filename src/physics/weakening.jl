@@ -328,7 +328,9 @@ function _assemble_semquad_deta_chi_mapped(g::AbstractGeometry, sq::SemQuad,
     n = p + 1
     nv = n * n
     fd = make_fedata(p, p)
+    is_axisym = g isa AxisymmetricShell
     phi = zeros(Float64, nv)
+    phir = is_axisym ? zeros(Float64, nv) : Float64[]
     gx = zeros(Float64, nv)
     gz = zeros(Float64, nv)
     I = Int[]; J = Int[]; V = Float64[]
@@ -341,27 +343,35 @@ function _assemble_semquad_deta_chi_mapped(g::AbstractGeometry, sq::SemQuad,
         for qy in 1:fd.nq, qx in 1:fd.nq
             x, y = quad_point(lm, sq, lf, fd, qx, qy)
             w = quad_measure(lm, fd, qx, qy)
-            duxdx = 0.0; duxdy = 0.0; duzdx = 0.0; duzdy = 0.0
+            inv_x = is_axisym ? (x > 1.0e-12 ? 1.0 / x : 0.0) : 0.0
+            duxdx = 0.0; duxdy = 0.0; duzdx = 0.0; duzdy = 0.0; uxq = 0.0
             for j in 1:n, i in 1:n
                 k = (j - 1) * n + i
-                phi[k] = fd.phi_v[i, qx] * fd.phi_v[j, qy]
+                phk = fd.phi_v[i, qx] * fd.phi_v[j, qy]
+                phi[k] = phk
+                is_axisym && (phir[k] = phk * inv_x)
                 gx[k], gz[k] = basis_grad(lm, fd, qx, qy, i, j)
-                duxdx += u[ids[k]] * gx[k]
-                duxdy += u[ids[k]] * gz[k]
-                duzdx += u[N + ids[k]] * gx[k]
-                duzdy += u[N + ids[k]] * gz[k]
+                ukx = u[ids[k]]; ukz = u[N + ids[k]]
+                duxdx += ukx * gx[k]
+                duxdy += ukx * gz[k]
+                duzdx += ukz * gx[k]
+                duzdy += ukz * gz[k]
+                is_axisym && (uxq += ukx * phk)
             end
             exd = duxdx; ezd = duzdy
+            ephi = is_axisym ? (x > 1.0e-12 ? uxq * inv_x : duxdx) : 0.0
             exz = 0.5 * (duxdy + duzdx)
-            edot = sqrt(max(0.5 * (exd * exd + ezd * ezd + 2.0 * exz * exz),
-                            0.0))
+            edot = sqrt(max(0.5 * (exd * exd + ezd * ezd + ephi * ephi +
+                                   2.0 * exz * exz), 0.0))
             c = coef(x, y, edot)
             c == 0.0 && continue
             if deviatoric
-                tr3 = (exd + ezd) * (1.0 / 3.0)
+                tr3 = (exd + ezd + ephi) * (1.0 / 3.0)
                 dxd = exd - tr3; dzd = ezd - tr3
+                dphi = is_axisym ? (ephi - tr3) : 0.0
             else
                 dxd = exd; dzd = ezd
+                dphi = is_axisym ? ephi : 0.0
             end
             for j in 1:nv
                 gj = ids[j]
@@ -369,7 +379,8 @@ function _assemble_semquad_deta_chi_mapped(g::AbstractGeometry, sq::SemQuad,
                 for k in 1:nv
                     ph = wc * phi[j]
                     gg = ids[k]
-                    push!(I, gg); push!(J, gj); push!(V, ph * (dxd * gx[k] + exz * gz[k]))
+                    rx = dxd * gx[k] + exz * gz[k] + (is_axisym ? dphi * phir[k] : 0.0)
+                    push!(I, gg); push!(J, gj); push!(V, ph * rx)
                     push!(I, N + gg); push!(J, gj); push!(V, ph * (dzd * gz[k] + exz * gx[k]))
                 end
             end

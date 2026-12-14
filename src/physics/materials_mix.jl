@@ -180,21 +180,51 @@ function _material_mix_yield_stress(model::MaterialModel,
                                     weights::AbstractVector{Float64},
                                     p::Float64, h::Float64, chi::Float64)
     mats = model.materials
+    avg = model.eta_averaging
     s_y = 0.0
     s_d = 0.0
     w_y = 0.0
+    any_zero = false
     @inbounds for i in eachindex(mats)
         wi = weights[i]
         wi == 0.0 && continue
         if _spec_yield_active(mats[i])
-            s_y += wi * _spec_yield_stress(p, h, chi, mats[i])
-            s_d += wi * mats[i].yield_damper
+            tyi = _spec_yield_stress(p, h, chi, mats[i])
             w_y += wi
+            s_d += wi * mats[i].yield_damper
+            if tyi <= 0.0
+                any_zero = true
+            elseif avg === :harmonic
+                s_y += wi / tyi
+            elseif avg === :geometric
+                s_y += wi * log(tyi)
+            else
+                s_y += wi * tyi
+            end
         end
     end
     w_y <= 0.0 && return (Inf, 0.0)
-    # If non-yielding materials are mixed in, scale by weight (or yield only when active)
-    return (s_y / w_y, s_d / w_y)
+    damper = s_d / w_y
+    # Exact hard-limit (`tau_y = Inf` for non-yielding phases) dual of
+    # `material_mix_G` (soft limit `G = 0`): scales the active-phase average by
+    # `1 / w_y`, so `tau_y_eff -> Inf` continuously as `w_y -> 0+` and recovers
+    # the exact weighted average at `w_y = 1`.  Under `:harmonic`, this equals
+    # `(sum_{i in Y} w_i / tau_yi)^(-1)` identically (Reuss iso-stress limit).
+    if any_zero
+        if avg === :arithmetic
+            return (s_y / (w_y * w_y), damper)
+        else
+            return (0.0, damper)
+        end
+    end
+    tau_eff = if avg === :harmonic
+        1.0 / s_y
+    elseif avg === :geometric
+        exp(s_y / w_y) / w_y
+    else
+        s_y / (w_y * w_y)
+    end
+    return (tau_eff, damper)
 end
 
 """

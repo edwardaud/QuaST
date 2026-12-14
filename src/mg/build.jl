@@ -384,6 +384,7 @@ function make_semquad_mg(ss::SemStokes, qt::Quadtree, p::Int, bc::Symbol,
                                             (x, y) -> 0.0, (x, y) -> 0.0;
                                             bc=bc, wall_bc=wall_bc,
                                             deviatoric=deviatoric,
+                                            allow_x_gauge=allow_x_gauge,
                                             assemble_only=true)
             A1 = SparseMatrixCSC{Float64,Int}(sparse(asm1.Kred))
             isempty(Kextra_all) || (A1 = SparseMatrixCSC{Float64,Int}(sparse(A1 + Kextra_all[1])))
@@ -419,6 +420,7 @@ function make_semquad_mg(ss::SemStokes, qt::Quadtree, p::Int, bc::Symbol,
                                                (x, y) -> 0.0, (x, y) -> 0.0;
                                                bc=bc, wall_bc=wall_bc,
                                                deviatoric=deviatoric,
+                                               allow_x_gauge=allow_x_gauge,
                                                assemble_only=true)
                 Ak = SparseMatrixCSC{Float64,Int}(sparse(asm.Kred))
                 isempty(Kextra_all) || (Ak = SparseMatrixCSC{Float64,Int}(sparse(Ak + Kextra_all[k])))

@@ -367,10 +367,11 @@ function _make_vep_dissipation_fn(sq::SemQuad, sp::Union{SemQuad,SemDGP},
     use_exact = pr.maxwell_corotation === :exact
     function _vep_diss_fn(x::Float64, y::Float64,
                           duxdx::Float64, duxdz::Float64,
-                          duzdx::Float64, duzdz::Float64)::Float64
+                          duzdx::Float64, duzdz::Float64,
+                          ephi::Float64=0.0)::Float64
         ev = Float64(eta_v_fn(x, y))
         Gq = G_val isa Function ? Float64(G_val(x, y)) : Float64(G_val)
-        tr = duxdx + duzdz
+        tr = duxdx + duzdz + ephi
         eh_xx = duxdx - tr / 3.0
         eh_yy = duzdz - tr / 3.0
         eh_xy = 0.5 * (duxdz + duzdx)
