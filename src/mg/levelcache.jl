@@ -79,22 +79,30 @@ struct SemQuadMGLevelKey
     wall_bc::NTuple{4,Symbol}
     geom::UInt64
     seam::Symbol
+    pkind::Symbol
 end
+
+SemQuadMGLevelKey(idx::Int, nleaf::Int, stamp::UInt64, p::Int, nx0::Int,
+                  ny0::Int, Lx::Float64, bc::Symbol, deviatoric::Bool,
+                  wall_bc::NTuple{4,Symbol}, geom::UInt64, seam::Symbol) =
+    SemQuadMGLevelKey(idx, nleaf, stamp, p, nx0, ny0, Lx, bc, deviatoric,
+                      wall_bc, geom, seam, :continuous)
 
 Base.:(==)(a::SemQuadMGLevelKey, b::SemQuadMGLevelKey) =
     a.idx == b.idx && a.nleaf == b.nleaf && a.stamp == b.stamp &&
     a.p == b.p && a.nx0 == b.nx0 && a.ny0 == b.ny0 && a.Lx == b.Lx &&
     a.bc === b.bc && a.deviatoric == b.deviatoric && a.wall_bc == b.wall_bc &&
-    a.geom == b.geom && a.seam === b.seam
+    a.geom == b.geom && a.seam === b.seam && a.pkind === b.pkind
 Base.hash(k::SemQuadMGLevelKey, h::UInt) =
-    hash(k.seam, hash(k.geom, hash(k.stamp,
+    hash(k.pkind, hash(k.seam, hash(k.geom, hash(k.stamp,
               hash(k.idx, hash(k.nleaf, hash(k.p, hash(k.bc,
-              hash(k.wall_bc, hash(k.Lx, h)))))))))
+              hash(k.wall_bc, hash(k.Lx, h))))))))))
 
 function Base.show(io::IO, k::SemQuadMGLevelKey)
     print(io, "SemQuadMGLevelKey(level=", k.idx, ", leaves=", k.nleaf,
           ", stamp=", string(k.stamp; base=16),
-          ", geom=", string(k.geom; base=16), ", seam=:", k.seam, ")")
+          ", geom=", string(k.geom; base=16), ", seam=:", k.seam,
+          ", pkind=:", k.pkind, ")")
 end
 
 """

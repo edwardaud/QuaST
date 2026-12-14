@@ -59,7 +59,8 @@ function _semquad_mg_geometry(ss::SemStokes, qt::Quadtree, p::Int,
         if cacheable && reuse
             lkey = SemQuadMGLevelKey(idx, nleaf, stamps[idx], p, q.nx0, q.ny0,
                                      q.Lx, bc, deviatoric, wall_bc, gstamp,
-                                     allow_x_gauge ? q.seam : :periodic_x_nogauge)
+                                     allow_x_gauge ? q.seam : :periodic_x_nogauge,
+                                     pkind)
             got = get(mg_cache, lkey, nothing)
             if got isa SemQuadMGLevel
                 lv = got
@@ -96,7 +97,8 @@ function _semquad_mg_geometry(ss::SemStokes, qt::Quadtree, p::Int,
                 reuse && _semquad_mg_level_cache_put!(
                     SemQuadMGLevelKey(idx, nleaf, stamps[idx], p, q.nx0, q.ny0,
                                       q.Lx, bc, deviatoric, wall_bc, gstamp,
-                                      allow_x_gauge ? q.seam : :periodic_x_nogauge), lv)
+                                      allow_x_gauge ? q.seam : :periodic_x_nogauge,
+                                      pkind), lv)
             end
         end
         levels[idx] = lv
@@ -451,12 +453,24 @@ function make_semquad_mg(ss::SemStokes, qt::Quadtree, p::Int, bc::Symbol,
         push!(vanka_levels, nothing)
         for k in 2:(L + 1)
             if operator === :sparse
-                push!(vanka_levels, _make_vanka_level_sparse(geo.sss[k], geo.Cuts[k], A[k]))
+                Ak = A[k]
+                vl = _make_vanka_level_sparse(geo.sss[k], geo.Cuts[k], Ak)
+                _vanka_calibrate_lam_max!(vl, (y, x) -> mul!(y, Ak, x), D[k])
+                push!(vanka_levels, vl)
             else
                 ke_k = isempty(Kextra_store) ? nothing : Kextra_store[k]
-                push!(vanka_levels, _make_vanka_level_matrixfree(
-                    geo.sss[k], mfops[k]::AnySemQuadKOp, geo.Cuts[k],
-                    (mfetas[k]::SemQuadEtaLane).scalar, ke_k))
+                opk = mfops[k]::AnySemQuadKOp
+                etak = mfetas[k]::SemQuadEtaLane
+                wk = mfwork[k]::SemQuadKWork
+                Cuk = geo.Cus[k]
+                vl = _make_vanka_level_matrixfree(geo.sss[k], opk, geo.Cuts[k],
+                                                  etak.scalar, ke_k)
+                _vanka_calibrate_lam_max!(vl, (y, x) -> begin
+                    _semquad_apply_Kred!(y, opk, Cuk, etak, x, wk)
+                    ke_k === nothing || mul!(y, ke_k, x, 1.0, 1.0)
+                    y
+                end, D[k])
+                push!(vanka_levels, vl)
             end
         end
     end

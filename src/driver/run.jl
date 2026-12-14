@@ -60,6 +60,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                  schur_precond::Symbol=:mass,
                                  mg_operator::Symbol=:matrixfree,
                                  mg_vel_solver::Symbol=:vcycle,
+                                 mg_smoother::Symbol=:auto,
                                  mg_smoothing::Symbol=:auto,
                                  mg_omega::Union{Nothing,Float64}=nothing,
                                  mg_pressure_eta_tol::Float64=SEMQUAD_PRESSURE_DEFAULT_ETA_TOL,
@@ -165,7 +166,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         pic_div_factor, pic_mode, pic_reject, pic_reject_clamp, pic_reject_res,
         pic_reject_max, pic_diag, newton_maxit, newton_krylov, newton_restart,
         newton_ls, newton_geo_safety, linear, schur_maxiter, schur_precond,
-        mg_operator, mg_vel_solver, mg_smoothing, mg_omega,
+        mg_operator, mg_vel_solver, mg_smoother, mg_smoothing, mg_omega,
         mg_pressure_eta_tol, mg_threads, mg_tol, stokes_scaling, profile_steps,
         mass_form, phases, latent_scheme, weak_chi0,
         nu_cbf, extdiag,
@@ -263,6 +264,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                     else
                         minimum_leaf_size(cur_g, st.qt)
                     end
+                    dt_before = st.dt
                     dt_cfl = cfg.cfl * hmin / umax
                     if st.step == 0
                         st.dt = min(st.dt, dt_cfl)
@@ -273,6 +275,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                         st.dt > dt_cfl && (st.dt = dt_cfl)
                     end
                     st.dt = min(cfg.dtmax, max(cfg.dtmin, st.dt))
+                    cfg.stress && _check_maxwell_cfl_collapse!(cfg, st, dt_before, dt_cfl, umax)
                 end
             end
             st.ev_field = cfg.ev > 0.0 ? zeros(Float64, length(st.qt.leaves)) : nothing
@@ -337,21 +340,16 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                     st.eta_for_energy = nrs.eta_fun
                     if cfg.stress
                         if cfg.vep_rm_active
-                            ep_vep = _vep_pure_viscous_fn(
+                            has_melt_ep = cfg.melt_active && (cfg.melt_model::KatzMeltingModel).alpha_melt > 0.0 &&
+                                          st.comp_fields !== nothing
+                            st.eta_base_probe = _vep_pure_viscous_fn(
                                 st.sq, st.pr_step, cur_g,
                                 theta_iter, st.ux, st.uz,
                                 cfg.material_model, st.comp_fields, cfg.mm_nmat,
                                 st.grain_d, st.comp_eta_active, st.log_deta_C_vec,
-                                lvs_n)
-                            if cfg.melt_active && (cfg.melt_model::KatzMeltingModel).alpha_melt > 0.0 &&
-                               st.comp_fields !== nothing
-                                base_ep_m = ep_vep
-                                mm_ep_m = cfg.melt_model::KatzMeltingModel
-                                phi_ep_m = st.comp_fields[st.melt_idx_phi]
-                                sq_ep = st.sq
-                                ep_vep = (x, y) -> base_ep_m(x, y) * eta_melt_factor(mm_ep_m, _semquad_eval_at(sq_ep, phi_ep_m, x, y, lvs_n))
-                            end
-                            st.eta_base_probe = ep_vep
+                                lvs_n;
+                                melt_model=has_melt_ep ? cfg.melt_model : nothing,
+                                melt_phi=has_melt_ep ? st.comp_fields[st.melt_idx_phi] : nothing)
                         else
                             st.eta_base_probe = mk_eta_law(theta_iter,
                                                            vcat(st.ux, st.uz),
@@ -387,6 +385,11 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                     break
                 end
                 newton_fallback = true
+                @warn("pic_mode=:newton failed to converge at step $(st.step) " *
+                      "(iters=$(nrs.iters), change=$(@sprintf("%.3e", nrs.change)), " *
+                      "res=$(@sprintf("%.3e", nrs.res))); falling back to Picard" *
+                      (cfg.maxpic == 1 ? " with maxpic=1 (only one sweep; raise maxpic or adjust newton_maxit/dt)" : ""),
+                      maxlog=5)
                 cfg.verbose && @printf("    Newton failed (change=%.3e res=%.3e); falling back to Picard\n", nrs.change, nrs.res)
             end
             tp = cfg.profile_steps ? time_ns() : 0
@@ -492,6 +495,12 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                                   rmin=cfg.pic_relax_min)
             end
             change < cfg.pic_tol && break
+        end
+        if newton_fallback && !newton_done && !isempty(pic_changes) &&
+           last(pic_changes) >= cfg.pic_tol
+            @warn("Picard fallback after failed Newton did not reach pic_tol=$(cfg.pic_tol) " *
+                  "at step $(st.step) (maxpic=$(cfg.maxpic), last change=$(@sprintf("%.3e", last(pic_changes)))).",
+                  maxlog=5)
         end
         if cfg.pic_diag
             push!(run_ctx.pic_diag[],

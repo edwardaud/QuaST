@@ -59,12 +59,15 @@ function _vep_pure_viscous_fn(sq::SemQuad, pr::Params,
                               nm::Int, grain_d::Union{Nothing,Vector{Float64}},
                               comp_eta_active::Bool,
                               log_deta_C_vec::Vector{Float64},
-                              lvs::Set{NTuple{3,Int}})
+                              lvs::Set{NTuple{3,Int}};
+                              melt_model::Union{Nothing,KatzMeltingModel}=nothing,
+                              melt_phi::Union{Nothing,Vector{Float64}}=nothing)
     is_box = cur_geom isa CartesianBox
     mulf = pr.eta_multiplier
     inv_ref = 1.0 / pr.eta_ref
     inv_d0 = 1.0 / pr.grain_d0
     dmin = pr.grain_min; dmax = pr.grain_max
+    has_melt = melt_model !== nothing && melt_model.alpha_melt > 0.0 && melt_phi !== nothing
     return (x, y) -> begin
         h = is_box ? y : height(cur_geom, x, y)
         T = (is_box ? Tbar(y, pr.H) : semquad_base_T(pr, cur_geom, x, y)) +
@@ -89,6 +92,10 @@ function _vep_pure_viscous_fn(sq::SemQuad, pr::Params,
                 ex += log_deta_C_vec[m] * _semquad_eval_at(sq, cf[m], x, y, lvs)
             end
             e *= exp(ex)
+        end
+        if has_melt
+            e *= eta_melt_factor(melt_model::KatzMeltingModel,
+                                 _semquad_eval_at(sq, melt_phi::Vector{Float64}, x, y, lvs))
         end
         e * inv_ref
     end
@@ -149,37 +156,70 @@ function _vep_newton_factories(sq::SemQuad, sp::Union{SemQuad,SemDGP}, pr::Param
                                nm::Int, grain_d::Union{Nothing,Vector{Float64}},
                                comp_eta_active::Bool,
                                log_deta_C_vec::Vector{Float64},
-                               lvs::Set{NTuple{3,Int}})
+                               lvs::Set{NTuple{3,Int}};
+                               chi_frozen::Union{Nothing,Vector{Float64}}=nothing,
+                               melt_model::Union{Nothing,KatzMeltingModel}=nothing,
+                               melt_phi::Union{Nothing,Vector{Float64}}=nothing)
     is_box = cur_geom isa CartesianBox
     emin, emax = _vep_eta_bounds(pr, mm)
     corot = pr.maxwell_corot_load
     use_exact = pr.maxwell_corotation === :exact
+    mulf = pr.eta_multiplier
+    inv_ref = 1.0 / pr.eta_ref
+    inv_d0 = 1.0 / pr.grain_d0
+    dmin = pr.grain_min; dmax = pr.grain_max
+    has_melt = melt_model !== nothing && melt_model.alpha_melt > 0.0 && melt_phi !== nothing
     N = sq.N
     make_eta = (th, uf, pf, cv) -> begin
         uxv = uf[1:N]; uzv = uf[(N + 1):(2N)]
         pv_use = pf === nothing ? zeros(Float64, sp.N) : pf
+        cv_eff = cv === nothing ? chi_frozen : cv
         eta_v = _vep_pure_viscous_fn(sq, pr, cur_geom, th, uxv, uzv,
                                      mm, cf, nm, grain_d,
-                                     comp_eta_active, log_deta_C_vec, lvs)
+                                     comp_eta_active, log_deta_C_vec, lvs;
+                                     melt_model=melt_model, melt_phi=melt_phi)
         eta_vep, _ = _vep_flow_closures(sq, sp, pr, cur_geom, uxv, uzv,
-                                        pv_use, cv, txx, tyy, txy, dt,
+                                        pv_use, cv_eff, txx, tyy, txy, dt,
                                         eta_v, G_val, mm, cf, nm, lvs)
-        # Temperature derivative via chain rule through vep_return_map (zero
-        # when unyielding is purely elastic or when yielded without damper).
+        # Temperature derivative via chain rule through vep_return_map across
+        # every viscous rheology (MaterialModel, composite, and scalar laws)
+        # with the full spatial viscosity multiplier (eta_ref, eta_multiplier,
+        # compositional deta_C, and melt weakening).
         dT_f = (x, y) -> begin
             h = is_box ? y : height(cur_geom, x, y)
             Tq = (is_box ? Tbar(y, pr.H) : semquad_base_T(pr, cur_geom, x, y)) +
                  _semquad_eval_at(sq, th, x, y, lvs)
-            hT = 1.0e-6
-            ev_p = if mm === nothing && pr.eta_law !== :composite
-                eta_at(Tq + hT, h, pr)[1] / pr.eta_ref
-            else
-                eta_v(x, y)::Float64
+            s_xy = inv_ref
+            mulf === nothing || (s_xy *= mulf(x, y))
+            if comp_eta_active && cf !== nothing
+                ex = 0.0
+                @inbounds for m in eachindex(log_deta_C_vec)
+                    log_deta_C_vec[m] == 0.0 && continue
+                    ex += log_deta_C_vec[m] * _semquad_eval_at(sq, cf[m], x, y, lvs)
+                end
+                s_xy *= exp(ex)
             end
-            ev_m = if mm === nothing && pr.eta_law !== :composite
-                eta_at(Tq - hT, h, pr)[1] / pr.eta_ref
+            if has_melt
+                s_xy *= eta_melt_factor(melt_model::KatzMeltingModel,
+                                        _semquad_eval_at(sq, melt_phi::Vector{Float64}, x, y, lvs))
+            end
+            hT = 1.0e-6
+            if mm !== nothing
+                ed = semquad_strain_rate_at(sq, uxv, uzv, x, y, lvs)
+                w = _eval_mm_weights(sq, cf, x, y, lvs, nm)
+                dr = grain_d === nothing ? 1.0 :
+                     clamp(_semquad_eval_at(sq, grain_d, x, y, lvs), dmin, dmax) * inv_d0
+                ev_p = _material_mix_viscous_eta(mm, w, Tq + hT, h, ed; d_ratio=dr) * s_xy
+                ev_m = _material_mix_viscous_eta(mm, w, Tq - hT, h, ed; d_ratio=dr) * s_xy
+            elseif pr.eta_law === :composite
+                ed = semquad_strain_rate_at(sq, uxv, uzv, x, y, lvs)
+                dr = grain_d === nothing ? 1.0 :
+                     clamp(_semquad_eval_at(sq, grain_d, x, y, lvs), dmin, dmax) * inv_d0
+                ev_p = eta_composite_at(Tq + hT, ed, h, pr; d_ratio=dr)[1] * s_xy
+                ev_m = eta_composite_at(Tq - hT, ed, h, pr; d_ratio=dr)[1] * s_xy
             else
-                eta_v(x, y)::Float64
+                ev_p = eta_at(Tq + hT, h, pr)[1] * s_xy
+                ev_m = eta_at(Tq - hT, h, pr)[1] * s_xy
             end
             ev_p == ev_m && return 0.0
             Gq = G_val isa Function ? Float64(G_val(x, y)) : Float64(G_val)
@@ -193,7 +233,7 @@ function _vep_newton_factories(sq::SemQuad, sp::Union{SemQuad,SemDGP}, pr::Param
                     maxwell_stress_corotate(t_xx, t_yy, t_xy, wxy, dt)
             end
             pq = _semquad_eval_at(sp, pv_use, x, y, lvs)
-            chiv = cv === nothing ? 0.0 : _semquad_eval_at(sq, cv, x, y, lvs)
+            chiv = cv_eff === nothing ? 0.0 : _semquad_eval_at(sq, cv_eff, x, y, lvs)
             ty, dm = _vep_yield_at(pr, mm, sq, cf, nm, lvs, x, y, h, pq, chiv)
             ep = vep_return_map(eh_xx, eh_yy, eh_xy, t_xx, t_yy, t_xy,
                                 ev_p, Gq, dt, ty; eta_damper=dm,
@@ -208,12 +248,14 @@ function _vep_newton_factories(sq::SemQuad, sp::Union{SemQuad,SemDGP}, pr::Param
     make_elastic = (th, uf, pf, cv) -> begin
         uxv = uf[1:N]; uzv = uf[(N + 1):(2N)]
         pv_use = pf === nothing ? zeros(Float64, sp.N) : pf
+        cv_eff = cv === nothing ? chi_frozen : cv
         eta_v = _vep_pure_viscous_fn(sq, pr, cur_geom, th, uxv, uzv,
                                      mm, cf, nm, grain_d,
-                                     comp_eta_active, log_deta_C_vec, lvs)
+                                     comp_eta_active, log_deta_C_vec, lvs;
+                                     melt_model=melt_model, melt_phi=melt_phi)
         eta_v_nodes = _nodal_eta(eta_v, sq)
         G_nodes = G_val isa Function ? Float64[G_val(x, y) for (x, y) in sq.coords] : G_val
-        ty_nodes, dm_nodes = _vep_yield_nodes(sq, sp, pr, cur_geom, pv_use, cv,
+        ty_nodes, dm_nodes = _vep_yield_nodes(sq, sp, pr, cur_geom, pv_use, cv_eff,
                                               mm, cf, nm, lvs)
         st = vep_nodal_state(sq, uxv, uzv, txx, tyy, txy, eta_v_nodes, G_nodes, dt,
                              ty_nodes; eta_damper=dm_nodes, eta_min=emin,
@@ -336,9 +378,13 @@ end
                                             nm::Int, grain_d::Union{Nothing,Vector{Float64}},
                                             comp_eta_active::Bool,
                                             log_deta_C_vec::Vector{Float64},
-                                            lvs::Set{NTuple{3,Int}})
+                                            lvs::Set{NTuple{3,Int}};
+                                            chi_frozen::Union{Nothing,Vector{Float64}}=nothing,
+                                            melt_model::Union{Nothing,KatzMeltingModel}=nothing,
+                                            melt_phi::Union{Nothing,Vector{Float64}}=nothing)
     return _vep_newton_factories(sq, ss.sp, pr, cur_geom, txx, tyy, txy, dt, G_val,
-                                 mm, cf, nm, grain_d, comp_eta_active, log_deta_C_vec, lvs)
+                                 mm, cf, nm, grain_d, comp_eta_active, log_deta_C_vec, lvs;
+                                 chi_frozen=chi_frozen, melt_model=melt_model, melt_phi=melt_phi)
 end
 
 @noinline function _ss_vep_tracer_yield_fn(sq::SemQuad, ss::SemStokes, pr::Params,

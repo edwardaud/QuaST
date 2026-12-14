@@ -335,4 +335,6 @@ using QuaST
     include("t_g320_x5_revolve_lbfgs_vanka.jl")
     # Campaign R, Stage R1: Core discretization & physics hemostasis (G321)
     include("t_g321_r1_core_fixes.jl")
+    # Campaign R, Stage R2: Solver, cache, Vanka, two-phase & VEP Newton closure (G322)
+    include("t_g322_r2_solvers_cache.jl")
 end

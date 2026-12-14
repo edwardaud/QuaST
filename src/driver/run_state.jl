@@ -70,6 +70,7 @@ struct _SimConfig
     schur_precond::Symbol
     mg_operator::Symbol
     mg_vel_solver::Symbol
+    mg_smoother::Symbol
     mg_smoothing::Symbol
     mg_omega::Union{Nothing,Float64}
     mg_pressure_eta_tol::Float64
@@ -250,6 +251,9 @@ mutable struct _SimLoopState
     regime_G_last::Float64
     regime_reported::Bool
     eta_ref_reported::Bool
+    prev_umax::Float64
+    prev_dt_cfl_step::Float64
+    maxwell_cfl_shrinks::Int
     pr_step::Params
     lat_theta_used::Union{Nothing,Vector{Float64}}
     diag::RunDiagnostics

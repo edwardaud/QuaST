@@ -139,7 +139,7 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
         # selector's decision (it broke the auto diagnostics until S7).
         assemble_only !== false ||
             (ctx.last_auto_choice[] =
-                 (choice=:none,
+                 (choice=:none, effective=linear,
                   reason=get(_SEMSTOKES_AUTO_OFF_REASONS, linear,
                              "linear not :auto (auto not requested)"),
                   saddle_dofs=0, contrast=1.0, samples=0, sample_ms=0.0,
@@ -238,9 +238,18 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
     # assembly also skips the viscosity closure (its `etaq` only enters `K` and
     # the two Jacobian blocks), which is 0.15 s of the F setup at one thread --
     # see `SemQuadAsmCfg.mf_path`.
+    kfree && (geo_u !== nothing || dp_u !== nothing) &&
+        throw(ArgumentError("assemble_only=:mg does not assemble Kgeo/Kp; " *
+                            "incompatible with geo_u/dp_u"))
+    (linear === :mg && assemble_only === false && dp_u !== nothing) &&
+        throw(ArgumentError("linear=:mg solve path does not apply nonsymmetric " *
+                            "Drucker-Prager Kp_red; use linear=:direct or semquad_step_newton"))
     mf_path = linear === :mg && mg_operator === :matrixfree &&
               (assemble_only === false || kfree) &&
               !return_system && geo_u === nothing && dp_u === nothing
+    if linear === :mg && mg_operator === :matrixfree && assemble_only === false && !mf_path
+        @warn "linear=:mg with mg_operator=:matrixfree requires sparse K assembly when return_system=true or geo_u!=nothing; falling back to sparse K" maxlog=1
+    end
     pleaves = Set(sp.leaves)
     # BC stage 2: the domain-boundary flag of every leaf face, precomputed
     # **serially** (the quadtree neighbour table is not thread-safe and must not
@@ -521,11 +530,7 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
         # S3 stage A: cached by (tree fingerprint, nf, nfp) and reused while the
         # sampled viscosity moves by at most `mg_pressure_eta_tol` (the outer
         # FGMRES is flexible, so a stale Shat^{-1} is a valid preconditioner).
-        nonsym_tag = (Bc !== Bm || compress_block !== nothing ||
-                      (K_extra !== nothing && !mf_path) || sp isa SemDGP) ?
-                     hash((Bc !== Bm, compress_block !== nothing, sp isa SemDGP,
-                           K_extra === nothing ? UInt64(0) : hash(K_extra.nzval))) :
-                     UInt64(0)
+        nonsym_tag = _pressure_nonsym_tag(Bc, Bm, compress_block, K_extra, sp)
         Fp, pscale = semquad_mg_pressure_precond(ss, Cu, Cp, Bs, Bt, Kred,
                                                  eta_fun;
                                                  mode=pmode_arg,
@@ -545,7 +550,8 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
                                                  bfbt_s1_minwork=mg_pressure_bfbt_s1_minwork,
                                                  bfbt_s1_chunk=mg_pressure_bfbt_s1_chunk,
                                                  nthreads=_semquad_mg_thread_count(mg_threads),
-                                                 applyK=mfapplyK)
+                                                 applyK=mfapplyK,
+                                                 etav=mfetav)
     end
     if assemble_only !== false
         return (K=K, B=Bref, Bc=Bc, Bm=Bm, Bmm=Bmm, Cu=Cu, Cp=Cp, u0=u0, p0=p0,

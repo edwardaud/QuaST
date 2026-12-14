@@ -56,7 +56,8 @@ residual exceeds it (default `Inf` keeps the old behaviour); set it to e.g.
 `1e-6` for high-Ra production and raise `schur_maxiter` until it passes.
 If `cfl_tol` is finite, the run errors out whenever `umax*dt/hmin` exceeds it
 (a wall-CFL guard for level comparisons; default `Inf` keeps the old
-behaviour).  `linear=:mg` is forwarded with `mg_operator`/`mg_vel_solver` and
+behaviour).  `linear=:mg` is forwarded with `mg_operator`/`mg_vel_solver`, the smoother
+`mg_smoother` (`:auto`/`:jacobi`/`:sgs`/`:vanka`), and
 the V-cycle schedule keywords `mg_smoothing` (`:auto`/`:uniform`/`:taper`) and
 `mg_omega` (`nothing` = the schedule's own default: 2/3 uniform, 0.55 taper);
 before S3 stage 2 the driver only forwarded the first two, so a driver-level

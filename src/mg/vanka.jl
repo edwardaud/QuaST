@@ -22,22 +22,25 @@
 #      supporting BOTH continuous Taylor-Hood (`SemQuad`) and locally
 #      conservative discontinuous (`SemDGP`) pressure spaces.
 
-struct SemQuadVankaLevel
+mutable struct SemQuadVankaLevel
     nf::Int
     npatches::Int
     ncolors::Int
     dofs::Vector{Vector{Int}}
+    color_patches::Vector{Vector{Int}}
+    lam_max::Float64
     factors::Vector{Cholesky{Float64,Matrix{Float64}}}
     z_acc::Vector{Float64}
     rloc::Vector{Vector{Float64}}
 end
 
-# Greedy chromatic number N_c of the patch-overlap graph (patches conflict iff
-# they share at least one reduced DOF).  Guarantees lambda_max(B * A) <= N_c
-# unconditionally for every SPD matrix A (Toselli & Widlund 2005, Lemma 2.5).
-function _vanka_chromatic_number(nf::Int, dofs::Vector{Vector{Int}})::Int
+# Greedy graph coloring of overlapping patches (patches conflict iff they share
+# at least one reduced DOF).  Returns `color_patches` where patches within each
+# color have strictly disjoint DOF sets, enabling race-free and bitwise-identical
+# parallel execution across `mg_threads`.
+function _vanka_color_patches(nf::Int, dofs::Vector{Vector{Int}})
     npatches = length(dofs)
-    npatches == 0 && return 1
+    npatches == 0 && return Vector{Vector{Int}}()
     dof_patches = [Int[] for _ in 1:nf]
     @inbounds for p in 1:npatches
         for j in dofs[p]
@@ -62,7 +65,11 @@ function _vanka_chromatic_number(nf::Int, dofs::Vector{Vector{Int}})::Int
         color[p] = c
         c > ncolors && (ncolors = c)
     end
-    return ncolors
+    groups = [Int[] for _ in 1:ncolors]
+    @inbounds for p in 1:npatches
+        push!(groups[color[p]], p)
+    end
+    return groups
 end
 
 # Extract sorted unique reduced velocity DOF indices touching each leaf of `ss`.
@@ -96,7 +103,8 @@ function _make_vanka_level_sparse(ss::SemStokes, Cut::SparseMatrixCSC{Float64,In
     nf = size(A, 1)
     dofs = _vanka_leaf_dofs(ss, Cut)
     npatches = length(dofs)
-    ncolors = _vanka_chromatic_number(nf, dofs)
+    cgroups = _vanka_color_patches(nf, dofs)
+    ncolors = max(length(cgroups), 1)
     factors = Vector{Cholesky{Float64,Matrix{Float64}}}(undef, npatches)
     rloc = Vector{Vector{Float64}}(undef, npatches)
     pos = zeros(Int, nf)
@@ -138,7 +146,8 @@ function _make_vanka_level_sparse(ss::SemStokes, Cut::SparseMatrixCSC{Float64,In
         end
         factors[p] = F
     end
-    return SemQuadVankaLevel(nf, npatches, ncolors, dofs, factors,
+    return SemQuadVankaLevel(nf, npatches, ncolors, dofs, cgroups,
+                             Float64(ncolors), factors,
                              zeros(Float64, nf), rloc)
 end
 
@@ -152,7 +161,8 @@ function _make_vanka_level_matrixfree(ss::SemStokes,
     nf = size(Cut, 1)
     dofs = _vanka_leaf_dofs(ss, Cut)
     npatches = length(dofs)
-    ncolors = _vanka_chromatic_number(nf, dofs)
+    cgroups = _vanka_color_patches(nf, dofs)
+    ncolors = max(length(cgroups), 1)
 
     # Inverse incidence: reduced DOF j -> list of (patch_id, local_pos)
     dof_inc = [Tuple{Int,Int}[] for _ in 1:nf]
@@ -294,30 +304,117 @@ function _make_vanka_level_matrixfree(ss::SemStokes,
         end
         factors[p] = F
     end
-    return SemQuadVankaLevel(nf, npatches, ncolors, dofs, factors,
+    return SemQuadVankaLevel(nf, npatches, ncolors, dofs, cgroups,
+                             Float64(ncolors), factors,
                              zeros(Float64, nf), rloc)
 end
 
-# Apply one SPD unweighted overlapping Additive Schwarz Vanka smoothing step:
-#   x .+= (1.5 * omega / ncolors) .* sum_p R_p' A_p^{-1} R_p r
-function _semquad_vanka_level_apply!(x::Vector{Float64}, r::Vector{Float64},
-                                     vl::SemQuadVankaLevel, omega::Float64)
-    z = vl.z_acc
-    fill!(z, 0.0)
-    scale = (1.5 * omega) / Float64(vl.ncolors)
-    @inbounds for p in 1:vl.npatches
-        idx = vl.dofs[p]
+# Deterministic serial power iteration estimating `lambda_max(B_0 * A)` for the
+# unweighted SPD Additive Schwarz operator `B_0 = sum_p R_p' A_p^{-1} R_p`.
+# Because `B_0` solves exact local stiffness blocks `A_p = R_p A R_p'`,
+# `lambda_max(B_0 * A)` is unconditionally O(1) independent of viscosity
+# contrast (10^0..10^12) and ALE distortion, while calibrating the true spectral
+# radius avoids the global `1 / ncolors` over-damping on 2:1 AMR meshes.
+function _vanka_calibrate_lam_max!(vl::SemQuadVankaLevel, applyA!::Function,
+                                   diagA::Union{Nothing,Vector{Float64}}=nothing;
+                                   iters::Int=16)
+    nf = vl.nf
+    (nf == 0 || vl.npatches == 0) && return (vl.lam_max = 1.0)
+    v = Vector{Float64}(undef, nf)
+    Av = Vector{Float64}(undef, nf)
+    Bv = Vector{Float64}(undef, nf)
+    @inbounds for i in 1:nf
+        sc = diagA === nothing ? 1.0 : (1.0 / sqrt(max(diagA[i], 1.0e-30)))
+        v[i] = (sin(1.3 * i) + 0.5 * cos(0.7 * i)) * sc
+    end
+    nrm = norm(v)
+    nrm > 0.0 && (v ./= nrm)
+    lam = 1.0
+    for _ in 1:iters
+        applyA!(Av, v)
+        fill!(Bv, 0.0)
+        _semquad_vanka_raw_apply!(Bv, Av, vl, 1, nothing)
+        vAv = dot(v, Av)
+        AvBAv = dot(Av, Bv)
+        if vAv > 0.0 && AvBAv > 0.0
+            lam = max(lam, AvBAv / vAv)
+        else
+            num = dot(v, Bv)
+            num > 0.0 && (lam = max(lam, num))
+        end
+        bn = norm(Bv)
+        bn <= 1.0e-30 && break
+        @. v = Bv / bn
+    end
+    vl.lam_max = max(lam, 1.0)
+    return vl.lam_max
+end
+
+# Raw SPD unweighted Additive Schwarz apply `z .= (sum_p R_p' A_p^{-1} R_p) r`.
+# Iterates over colors sequentially and (when `nt > 1`) parallelizes strictly
+# disjoint same-color patches -> race-free and bitwise independent of `nt`.
+@inline function _vanka_color_chunk!(z::Vector{Float64}, r::Vector{Float64},
+                                     vl::SemQuadVankaLevel, cp::Vector{Int},
+                                     lo::Int, hi::Int)
+    dofs = vl.dofs
+    facts = vl.factors
+    rlocs = vl.rloc
+    @inbounds for k in lo:hi
+        p = cp[k]
+        idx = dofs[p]
         m = length(idx)
         m == 0 && continue
-        rl = vl.rloc[p]
+        rl = rlocs[p]
         for a in 1:m
             rl[a] = r[idx[a]]
         end
-        ldiv!(vl.factors[p], rl)
+        ldiv!(facts[p], rl)
         for a in 1:m
             z[idx[a]] += rl[a]
         end
     end
+    return nothing
+end
+
+function _semquad_vanka_raw_apply!(z::Vector{Float64}, r::Vector{Float64},
+                                   vl::SemQuadVankaLevel, nt::Int,
+                                   region::Union{Nothing,SemQuadParRegion})
+    fill!(z, 0.0)
+    for cp in vl.color_patches
+        np_c = length(cp)
+        np_c == 0 && continue
+        if nt <= 1 || np_c < 2 * nt
+            _vanka_color_chunk!(z, r, vl, cp, 1, np_c)
+        else
+            nc = min(np_c, _semquad_td_nchunks(np_c, nt))
+            if region === nothing
+                _semquad_td_run!(nt, nc) do blk
+                    _vanka_color_chunk!(z, r, vl, cp,
+                                        _semquad_td_lo(np_c, nc, blk),
+                                        _semquad_td_hi(np_c, nc, blk))
+                end
+            else
+                _semquad_phase!(region,
+                                (c, _) -> _vanka_color_chunk!(
+                                    z, r, vl, cp,
+                                    _semquad_td_lo(np_c, nc, c),
+                                    _semquad_td_hi(np_c, nc, c)),
+                                nc)
+            end
+        end
+    end
+    return z
+end
+
+# Apply one SPD calibrated overlapping Additive Schwarz Vanka step:
+#   x .+= ((1.5 * omega) / (1.10 * lam_max)) .* (sum_p R_p' A_p^{-1} R_p) r
+function _semquad_vanka_level_apply!(x::Vector{Float64}, r::Vector{Float64},
+                                     vl::SemQuadVankaLevel, omega::Float64,
+                                     nt::Int=1,
+                                     region::Union{Nothing,SemQuadParRegion}=nothing)
+    z = vl.z_acc
+    _semquad_vanka_raw_apply!(z, r, vl, nt, region)
+    scale = (1.5 * omega) / (1.10 * max(vl.lam_max, 1.0))
     @inbounds @simd for i in 1:vl.nf
         x[i] += scale * z[i]
     end

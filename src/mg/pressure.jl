@@ -18,11 +18,29 @@ mutable struct SemQuadPressureCache
     pscale::Float64
     weight::Symbol
     dweight::Symbol          # BFBT weight construction (:leaf, :exact, :matrix)
+    bfbt_s1::Symbol          # BFBT S1 choice (:chol, :mass)
+    bfbt_s2::Symbol          # BFBT S2 choice (:free, :matrix)
+    mf_path::Bool            # whether S2 uses matrix-free applyK
     s1solve::Symbol          # BFBT inner solve (:chol, :level, :cg_diag, :cg_ichol)
     s1tol::Float64           # its relative tolerance (CG kinds)
+    s1maxit::Int             # its max iteration budget (CG kinds)
     eta::Vector{Float64}     # eta sample the factors were built from
     Fp::Any                  # (kind=:bfbt, F1, S1solve, S2) or a Cholesky factorisation
     builds::Int
+end
+
+# Shared fingerprint for nonsymmetric / FSSA / SemDGP saddle operators in the
+# pressure-preconditioner cache key (returns `UInt64(0)` on standard symmetric
+# Boussinesq box/annulus solves with zero allocations).
+function _pressure_nonsym_tag(Bc, Bm, compress_block, K_extra, sp)::UInt64
+    if Bc === Bm && compress_block === nothing && K_extra === nothing && !(sp isa SemDGP)
+        return UInt64(0)
+    end
+    h_bc = Bc !== Bm ? hash(Bc.nzval) : UInt64(0)
+    h_cb = compress_block !== nothing ? hash(compress_block.nzval) : UInt64(0)
+    h_ke = K_extra !== nothing ? hash(K_extra.nzval) : UInt64(0)
+    return hash((Bc !== Bm, compress_block !== nothing, sp isa SemDGP,
+                 h_bc, h_cb, h_ke))
 end
 
 """
@@ -131,9 +149,9 @@ change metric of the pressure-cache: the sample is deterministic for a given
 tree, so `max|eta_new/eta_old - 1|` measures how much the viscosity field moved
 between two Stokes solves.
 """
-function _semquad_eta_sample(su::SemQuad, eta_fun::Function; nsamples::Int=256)
+function _semquad_eta_sample(su::SemQuad, eta_fun::Function; nsamples::Int=0)
     N = su.N
-    stride = max(1, N ÷ nsamples)
+    stride = nsamples <= 0 ? 1 : max(1, N ÷ nsamples)
     vals = Vector{Float64}(undef, length(1:stride:N))
     i = 0
     @inbounds for g in 1:stride:N
@@ -145,8 +163,8 @@ function _semquad_eta_sample(su::SemQuad, eta_fun::Function; nsamples::Int=256)
 end
 
 """Number of velocity nodes `_semquad_eta_sample` visits on a space of `N` nodes."""
-_semquad_eta_sample_count(N::Integer; nsamples::Int=256) =
-    length(1:max(1, Int(N) ÷ nsamples):Int(N))
+_semquad_eta_sample_count(N::Integer; nsamples::Int=0) =
+    nsamples <= 0 ? Int(N) : length(1:max(1, Int(N) ÷ nsamples):Int(N))
 
 
 """
@@ -228,7 +246,8 @@ function semquad_mg_pressure_precond(ss::SemStokes, Cu, Cp, Bs, Bt, Kred,
                                      bfbt_s1_minwork::Int=0,
                                      bfbt_s1_chunk::Int=0,
                                      nthreads::Int=1,
-                                     applyK::Union{Nothing,Function}=nothing)
+                                     applyK::Union{Nothing,Function}=nothing,
+                                     etav=nothing)
     bfbt_d === :auto && (bfbt_d = :exact)
     bfbt_d in (:leaf, :exact, :matrix) ||
         throw(ArgumentError("bfbt_d must be :auto, :leaf, :exact or :matrix"))
@@ -239,20 +258,31 @@ function semquad_mg_pressure_precond(ss::SemStokes, Cu, Cp, Bs, Bt, Kred,
     ctx.last_pressure_reused[] = false
     ctx.last_pressure_jump[] = 0.0
     use_cache = cache && key !== nothing
-    # One sampling pass serves both the `:auto` decision and the cache metric.
-    esamp = (use_cache || mode === :auto) ?
-            _semquad_eta_sample(ss.su, eta_fun) : Float64[]
+    mf_path = applyK !== nothing
+    # Reuse already-sampled quadrature viscosities when available (zero extra
+    # closure evaluations, full-domain coverage catching <1% localized blobs).
+    esamp = if use_cache || mode === :auto
+        if etav !== nothing
+            etav isa SemQuadEtaLane ? etav.scalar : Vector{Float64}(etav)
+        else
+            _semquad_eta_sample(ss.su, eta_fun)
+        end
+    else
+        Float64[]
+    end
     pmode = mode
     if pmode === :auto
-        pmode = (maximum(esamp) / minimum(esamp) > 100.0) ? :bfbt : :mass
+        emin, emax = extrema(esamp)
+        pmode = (emax / emin > 100.0) ? :bfbt : :mass
     end
     pscale = scale == 0.0 ? (pmode === :lsc ? 0.1 : pmode === :bfbt ? 0.4 : 1.0) :
              scale
     st = ctx.pressure_cache[]
     if use_cache && st !== nothing && st.key == key && st.mode === pmode &&
-       st.weight === weight && st.dweight === bfbt_d && st.pscale == pscale &&
+       st.weight === weight && st.dweight === bfbt_d && st.bfbt_s1 === bfbt_s1 &&
+       st.bfbt_s2 === bfbt_s2 && st.mf_path == mf_path && st.pscale == pscale &&
        st.s1solve === bfbt_s1_solve && st.s1tol == bfbt_s1_tol &&
-       length(st.eta) == length(esamp)
+       st.s1maxit == bfbt_s1_maxit && length(st.eta) == length(esamp)
         jump = 0.0
         @inbounds for i in eachindex(esamp)
             jump = max(jump, abs(esamp[i] / st.eta[i] - 1.0))
@@ -262,11 +292,14 @@ function semquad_mg_pressure_precond(ss::SemStokes, Cu, Cp, Bs, Bt, Kred,
             ctx.pressure_reuses[] += 1
             ctx.last_pressure_reused[] = true
             Fp = st.Fp
-            # A cached matrix-free S2 holds the *previous* `Kred`; rebind it to
-            # the current physics so a stale cache does not also hold a stale
-            # operator alive.
-            if Fp isa NamedTuple && Fp.S2 === nothing && applyK !== nothing
-                Fp = merge(Fp, (applyK=applyK, Kred=nothing))
+            # Rebind current `applyK` or sparse `Kred` when S2 is matrix-free so
+            # a cached preconditioner never holds a stale velocity operator alive.
+            if Fp isa NamedTuple && Fp.S2 === nothing
+                if applyK !== nothing
+                    Fp = merge(Fp, (applyK=applyK, Kred=nothing))
+                elseif Kred !== nothing
+                    Fp = merge(Fp, (applyK=nothing, Kred=Kred))
+                end
             end
             ctx.last_pressure_mode[] =
                 Fp isa NamedTuple ? Fp.kind : st.mode
@@ -287,9 +320,11 @@ function semquad_mg_pressure_precond(ss::SemStokes, Cu, Cp, Bs, Bt, Kred,
     if use_cache
         n = st === nothing ? 1 : st.builds + 1
         ctx.pressure_cache[] = SemQuadPressureCache(key, pmode, pscale,
-                                                    weight, bfbt_d,
+                                                    weight, bfbt_d, bfbt_s1,
+                                                    bfbt_s2, mf_path,
                                                     bfbt_s1_solve, bfbt_s1_tol,
-                                                    esamp, Fp, n)
+                                                    bfbt_s1_maxit, copy(esamp),
+                                                    Fp, n)
     end
     ctx.pressure_builds[] += 1
     ctx.last_pressure_mode[] = Fp isa NamedTuple ? Fp.kind : pmode
@@ -375,8 +410,8 @@ function _semquad_build_pressure_precond(ss::SemStokes, Cu, Cp, Bs, Bt, Kred,
         d = _semquad_bfbt_diag(su, Cu, eta_fun, wfun; how=bfbt_d)
         Dinvv = 1.0 ./ d
         Dinv = spdiagm(0 => Dinvv)
-        S1 = Bs * Dinv * Bt
-        S1 = 0.5 * (S1 + sparse(transpose(S1)))
+        S1_raw = Bs * Dinv * Bt
+        S1 = 0.5 * (S1_raw + sparse(transpose(S1_raw)))
         dS1 = maximum(abs, diag(S1))
         S1 = S1 + (1.0e-14 * max(dS1, 1.0)) * I
         # `S2 = Bs D^{-1} Kred D^{-1} Bt` (327 nnz/row, 0.42 s to form on the
@@ -384,11 +419,12 @@ function _semquad_build_pressure_precond(ss::SemStokes, Cu, Cp, Bs, Bt, Kred,
         # `Bs (D^{-1} (Kred (D^{-1} (Bt r))))`, which costs the same per apply
         # (3.0 vs 3.1 ms) and no build time.  Forming it needs a sparse `Kred`;
         # on the fully matrix-free path (stage C) only the apply exists.
-        S2 = (bfbt_s2 === :free || Kred === nothing) ? nothing :
+        s2_form = !(bfbt_s2 === :free || Kred === nothing)
+        S2 = s2_form ?
              begin
                  S2m = Bs * Dinv * Kred * Dinv * Bt
                  0.5 * (S2m + sparse(transpose(S2m)))
-             end
+             end : nothing
         # When S2 is applied matrix-free, keep whichever velocity operator the
         # caller can provide: the leaf-local apply of the fully matrix-free path
         # (stage C), or else the sparse `Kred`.
@@ -406,23 +442,57 @@ function _semquad_build_pressure_precond(ss::SemStokes, Cu, Cp, Bs, Bt, Kred,
             return (kind=:bfbt_m1, F1=F1, S2=S2, Dinvv=Dinvv, Bs=Bs, Bt=Bt,
                     Kred=s2Kred, applyK=s2apply), pscale
         end
-        F1 = cholesky(Symmetric(S1); check=false)
-        if !issuccess(F1)
-            # Non-symmetric anelastic/compressible saddle (Bs != Bt'): fall back
-            # to strictly SPD Bs * Dinv * Bs' so BFBT stays well-defined.
-            S1 = Bs * Dinv * sparse(transpose(Bs))
-            S1 = 0.5 * (S1 + sparse(transpose(S1)))
-            dS1 = maximum(abs, diag(S1))
-            S1 = S1 + (1.0e-14 * max(dS1, 1.0)) * I
-            F1 = cholesky(Symmetric(S1); check=false)
+        if bfbt_s1_solve === :cg_diag || bfbt_s1_solve === :cg_ichol
+            # Iterative S1 inner solves do not need a full sparse Cholesky!
+            F1 = nothing
+            S1i = try
+                _semquad_s1_inner(bfbt_s1_solve, F1, S1, nthreads; tol=bfbt_s1_tol,
+                                  maxit=bfbt_s1_maxit, minwork=bfbt_s1_minwork,
+                                  chunkwork=bfbt_s1_chunk)
+            catch err
+                err isa ArgumentError || rethrow()
+                @warn "BFBT S1 iterative setup (:$bfbt_s1_solve) failed; falling back to sparse LU on S1" exception=err maxlog=1
+                dS1r = maximum(abs, diag(S1_raw))
+                F1 = lu(S1_raw + (1.0e-14 * max(dS1r, 1.0)) * I)
+                s2_form && (S2 = Bs * Dinv * Kred * Dinv * Bt)
+                SemQuadS1Chol(F1)
+            end
+            return (kind=:bfbt, F1=F1, S1solve=S1i, S2=S2, Dinvv=Dinvv, Bs=Bs, Bt=Bt,
+                    Kred=s2Kred, applyK=s2apply), pscale
         end
-        issuccess(F1) || throw(ArgumentError("BFBT S1 is not SPD"))
-        # The inner solve is a first-class object (`semquad_s1solve.jl`): the
-        # exact CHOLMOD solve by default, a level-scheduled solve over the same
-        # factor or a loose-tolerance CG behind `bfbt_s1_solve`.
-        S1i = _semquad_s1_inner(bfbt_s1_solve, F1, S1, nthreads; tol=bfbt_s1_tol,
-                                maxit=bfbt_s1_maxit, minwork=bfbt_s1_minwork,
-                                chunkwork=bfbt_s1_chunk)
+        F1 = cholesky(Symmetric(S1); check=false)
+        use_nonsym_lu = false
+        if !issuccess(F1)
+            # Non-symmetric anelastic/compressible saddle (Bs != Bt'): factor
+            # `S1_raw = Bs * Dinv * Bt` directly with sparse LU so `S1^{-1} S2 S1^{-1}`
+            # preserves exact rho-scaling and `compress_p` coupling.
+            dS1r = maximum(abs, diag(S1_raw))
+            S1_ns = S1_raw + (1.0e-14 * max(dS1r, 1.0)) * I
+            F1_lu = lu(S1_ns; check=false)
+            if issuccess(F1_lu)
+                F1 = F1_lu
+                use_nonsym_lu = true
+                s2_form && (S2 = Bs * Dinv * Kred * Dinv * Bt)
+            else
+                @warn "BFBT nonsymmetric S1 LU failed; falling back to SPD Bs*D^{-1}*Bs'" maxlog=1
+                S1 = Bs * Dinv * sparse(transpose(Bs))
+                S1 = 0.5 * (S1 + sparse(transpose(S1)))
+                dS1 = maximum(abs, diag(S1))
+                S1 = S1 + (1.0e-14 * max(dS1, 1.0)) * I
+                F1 = cholesky(Symmetric(S1); check=false)
+            end
+        end
+        issuccess(F1) || throw(ArgumentError("BFBT S1 is not SPD or invertible"))
+        if use_nonsym_lu
+            if bfbt_s1_solve === :level
+                @warn "bfbt_s1_solve=:level requires Cholesky; using direct LU on nonsymmetric S1" maxlog=1
+            end
+            S1i = SemQuadS1Chol(F1)
+        else
+            S1i = _semquad_s1_inner(bfbt_s1_solve, F1, S1, nthreads; tol=bfbt_s1_tol,
+                                    maxit=bfbt_s1_maxit, minwork=bfbt_s1_minwork,
+                                    chunkwork=bfbt_s1_chunk)
+        end
         return (kind=:bfbt, F1=F1, S1solve=S1i, S2=S2, Dinvv=Dinvv, Bs=Bs, Bt=Bt,
                 Kred=s2Kred, applyK=s2apply), pscale
     end

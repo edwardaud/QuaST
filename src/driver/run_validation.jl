@@ -67,6 +67,11 @@ end
         if tp_v.mode === :coupled && cfg.pressure !== :continuous
             throw(ArgumentError("TwoPhaseModel(mode=:coupled) requires pressure=:continuous (got :$(cfg.pressure))"))
         end
+        if tp_v.mode === :coupled && cfg.linear in (:mg, :schur_cg, :lagged)
+            throw(ArgumentError("TwoPhaseModel(mode=:coupled) supports linear=:direct or :auto " *
+                                "(got linear=:$(cfg.linear)): the 3-block Darcy-Stokes system " *
+                                "uses a coupled direct LU solve."))
+        end
         if cfg.pic_mode === :newton
             throw(ArgumentError("two_phase currently requires pic_mode=:picard (got :newton)"))
         end
@@ -143,6 +148,8 @@ end
                             "or :auto"))
     cfg.stokes_scaling in SEMSTOKES_SCALINGS ||
         throw(ArgumentError("stokes_scaling must be :none or :equilibrated"))
+    cfg.mg_smoother in (:auto, :jacobi, :sgs, :vanka) ||
+        throw(ArgumentError("mg_smoother must be :auto, :jacobi, :sgs or :vanka (got :$(cfg.mg_smoother))"))
     cfg.mg_smoothing in (:auto, :uniform, :taper) ||
         throw(ArgumentError("mg_smoothing must be :auto, :uniform or :taper"))
     (cfg.mg_omega === nothing || 0.0 < cfg.mg_omega < 1.0) ||

@@ -497,5 +497,5 @@
         (two_w_dt=0.0, two_taum_w=0.0, resolved_rotation=0.0),
         0, false,
         nothing, pr.shear_modulus, false,
-        false, pr, nothing, RunDiagnostics())
+        false, 0.0, Inf, 0, pr, nothing, RunDiagnostics())
 end

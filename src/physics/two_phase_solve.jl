@@ -183,12 +183,25 @@ function solve_semquad_two_phase_stokes(ss::SemStokes, qt::Quadtree,
         S = [Kred Bt; Bs spzeros(Float64, nfp, nfp)]
         dmax = maximum(abs, diag(Kred)) + 1.0
         rhs_s = vcat(sys.fr, sys.gr)
+        shifted = false
         sol = try
             lu(S) \ rhs_s
         catch err
             err isa SingularException || rethrow()
+            shifted = true
             lu(S + (1.0e-12 * dmax) * I) \ rhs_s
         end
+        rvec = S * sol - rhs_s
+        rden = max(norm(sys.fr), norm(sys.gr), 1.0)
+        rvel = norm(view(rvec, 1:nf)) / rden
+        rdiv = norm(view(rvec, (nf + 1):(nf + nfp))) / rden
+        relres = max(rvel, rdiv)
+        ctx = current_context()
+        ctx.last_residual[] = relres
+        ctx.last_resid_split[] = (vel=rvel, div=rdiv)
+        ctx.last_schur_iters[] = 0
+        ctx.last_shift[] = shifted ? 1.0e-12 : 0.0
+        ctx.last_regularized[] = shifted
         ufull = sys.u0 + Cu * sol[1:nf]
         if sys.gauge === :rotation
             _semquad_project_rotation!(ufull, su.geom, su)
@@ -197,7 +210,7 @@ function solve_semquad_two_phase_stokes(ss::SemStokes, qt::Quadtree,
         p_c = zeros(Float64, Np)
         ux_s = ufull[1:Nu]; uz_s = ufull[(Nu + 1):(2 * Nu)]
         return (ux_s=ux_s, uz_s=uz_s, p_t=p_t, p_c=p_c, p_f=copy(p_t),
-                ux_f=copy(ux_s), uz_f=copy(uz_s))
+                ux_f=copy(ux_s), uz_f=copy(uz_s), residual=relres)
     end
 
     # Compaction pressure constraints: hanging nodes + pin non-slave inactive
@@ -234,12 +247,25 @@ function solve_semquad_two_phase_stokes(ss::SemStokes, qt::Quadtree,
           Z_cu A_32 A_33]
     b3 = vcat(sys.fr, sys.gr, rhs3)
     dmax = maximum(abs, diag(Kred)) + 1.0
+    shifted = false
     sol3 = try
         lu(M3) \ b3
     catch err
         err isa SingularException || rethrow()
+        shifted = true
         lu(M3 + (1.0e-12 * dmax) * I) \ b3
     end
+    r3 = M3 * sol3 - b3
+    rden = max(norm(sys.fr), norm(sys.gr), norm(rhs3), 1.0)
+    rvel = norm(view(r3, 1:nf)) / rden
+    rdiv = norm(view(r3, (nf + 1):(nf + nfp + nfpc))) / rden
+    relres = max(rvel, rdiv)
+    ctx = current_context()
+    ctx.last_residual[] = relres
+    ctx.last_resid_split[] = (vel=rvel, div=rdiv)
+    ctx.last_schur_iters[] = 0
+    ctx.last_shift[] = shifted ? 1.0e-12 : 0.0
+    ctx.last_regularized[] = shifted
     uhat = sol3[1:nf]
     pthat = sol3[(nf + 1):(nf + nfp)]
     pchat = sol3[(nf + nfp + 1):(nf + nfp + nfpc)]
@@ -258,5 +284,5 @@ function solve_semquad_two_phase_stokes(ss::SemStokes, qt::Quadtree,
         k0=k0f, n_perm=npf, eta_f=eff,
         rho_f_gx=rho_f_gx, rho_f_gy=rho_f_gy)
     return (ux_s=ux_s, uz_s=uz_s, p_t=p_t, p_c=p_c, p_f=p_f,
-            ux_f=ux_f, uz_f=uz_f)
+            ux_f=ux_f, uz_f=uz_f, residual=relres)
 end

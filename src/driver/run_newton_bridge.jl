@@ -29,7 +29,8 @@
     phases = cfg.phases; latent_scheme = cfg.latent_scheme
     mass_form = cfg.mass_form; linear = cfg.linear
     mg_threads = cfg.mg_threads; assemble_threads = cfg.assemble_threads
-    mg_vel_solver = cfg.mg_vel_solver; mg_smoothing = cfg.mg_smoothing
+    mg_vel_solver = cfg.mg_vel_solver; mg_smoother = cfg.mg_smoother
+    mg_smoothing = cfg.mg_smoothing
     mg_omega = cfg.mg_omega; mg_pressure_eta_tol = cfg.mg_pressure_eta_tol
     mg_tol = cfg.mg_tol; verbose = cfg.verbose
     lvs_n = Set(sq.leaves)
@@ -39,35 +40,48 @@
     newton_make_diss = nothing
     ve_elastic = nothing
     cur_g_n_base = fs_geom_ref === nothing ? geom : fs_geom_ref[]
+    chi_frozen_n = cfg.weak ? nothing : st.chi
+    has_melt_n = cfg.melt_active && (cfg.melt_model::KatzMeltingModel).alpha_melt > 0.0 &&
+                 comp_fields !== nothing
+    melt_m_n = has_melt_n ? (cfg.melt_model::KatzMeltingModel) : nothing
+    melt_phi_n = has_melt_n ? comp_fields[st.melt_idx_phi] : nothing
     if vep_rm_active
         G_vep_n = G_fun_n !== nothing ? G_fun_n : pr_step.shear_modulus
         newton_eta_cb, newton_make_el = _ss_vep_newton_factories(
             sq, ss, pr_step, cur_g_n_base, txx, tyy, txy, dt,
             G_vep_n, material_model, comp_fields, mm_nmat,
-            grain_d, comp_eta_active, log_deta_C_vec, lvs_n)
+            grain_d, comp_eta_active, log_deta_C_vec, lvs_n;
+            chi_frozen=chi_frozen_n, melt_model=melt_m_n, melt_phi=melt_phi_n)
     elseif G_fun_n !== nothing
-        eta_mat = newton_make_eta_law(theta_iter, vcat(ux, uz), pv)[1]
         G_nodes_n = Float64[G_fun_n(x, y) for (x, y) in sq.coords]
-        ve_elastic = pr_step.maxwell_corot_load ?
-            maxwell_force_stress(txx, tyy, txy,
-                                 _nodal_eta(eta_mat, sq), dt,
-                                 G_nodes_n;
-                                 wxy=semquad_spin_component(sq, ux, uz),
-                                 corotation=pr_step.maxwell_corotation) :
-            maxwell_force_stress(txx, tyy, txy,
-                                 _nodal_eta(eta_mat, sq), dt,
-                                 G_nodes_n)
+        N_el = sq.N
+        newton_make_el = (th_e, uf_e, pf_e, cv_e) -> begin
+            eta_mat = newton_make_eta_law(th_e, uf_e, pf_e, cv_e)[1]
+            pr_step.maxwell_corot_load ?
+                maxwell_force_stress(txx, tyy, txy,
+                                     _nodal_eta(eta_mat, sq), dt,
+                                     G_nodes_n;
+                                     wxy=semquad_spin_component(sq, uf_e[1:N_el], uf_e[(N_el + 1):(2N_el)]),
+                                     corotation=pr_step.maxwell_corotation) :
+                maxwell_force_stress(txx, tyy, txy,
+                                     _nodal_eta(eta_mat, sq), dt,
+                                     G_nodes_n)
+        end
     elseif pr_step.shear_modulus > 0.0
-        eta_mat = newton_make_eta_law(theta_iter, vcat(ux, uz), pv)[1]
-        ve_elastic = pr_step.maxwell_corot_load ?
-            maxwell_force_stress(txx, tyy, txy,
-                                 _nodal_eta(eta_mat, sq), dt,
-                                 pr_step.shear_modulus;
-                                 wxy=semquad_spin_component(sq, ux, uz),
-                                 corotation=pr_step.maxwell_corotation) :
-            maxwell_force_stress(txx, tyy, txy,
-                                 _nodal_eta(eta_mat, sq), dt,
-                                 pr_step.shear_modulus)
+        G_sc_n = pr_step.shear_modulus
+        N_el = sq.N
+        newton_make_el = (th_e, uf_e, pf_e, cv_e) -> begin
+            eta_mat = newton_make_eta_law(th_e, uf_e, pf_e, cv_e)[1]
+            pr_step.maxwell_corot_load ?
+                maxwell_force_stress(txx, tyy, txy,
+                                     _nodal_eta(eta_mat, sq), dt,
+                                     G_sc_n;
+                                     wxy=semquad_spin_component(sq, uf_e[1:N_el], uf_e[(N_el + 1):(2N_el)]),
+                                     corotation=pr_step.maxwell_corotation) :
+                maxwell_force_stress(txx, tyy, txy,
+                                     _nodal_eta(eta_mat, sq), dt,
+                                     G_sc_n)
+        end
     end
     if (vep_rm_active || G_fun_n !== nothing || pr_step.shear_modulus > 0.0) &&
        pr_step.heating_dissipation && pr_step.Di > 0.0
@@ -75,17 +89,19 @@
         N_d = sq.N
         newton_make_diss = (th_d, uf_d, pf_d, cv_d) -> begin
             pv_d = pf_d === nothing ? zeros(Float64, _ss_pN(ss)) : pf_d
+            cv_d_eff = cv_d === nothing ? chi_frozen_n : cv_d
             eta_v_d = if vep_rm_active
                 _vep_pure_viscous_fn(sq, pr_step, cur_g_n_base, th_d,
                                      uf_d[1:N_d], uf_d[(N_d + 1):(2N_d)],
                                      material_model, comp_fields, mm_nmat,
                                      grain_d, comp_eta_active, log_deta_C_vec,
-                                     lvs_n)
+                                     lvs_n;
+                                     melt_model=melt_m_n, melt_phi=melt_phi_n)
             else
-                newton_make_eta_law(th_d, uf_d, pf_d, cv_d)[1]
+                newton_make_eta_law(th_d, uf_d, pf_d, cv_d_eff)[1]
             end
             _ss_make_vep_dissipation_fn(
-                sq, ss, pr_step, cur_g_n_base, pv_d, cv_d,
+                sq, ss, pr_step, cur_g_n_base, pv_d, cv_d_eff,
                 txx, tyy, txy, dt, eta_v_d, G_diss_cb,
                 vep_rm_active, material_model, comp_fields, mm_nmat, lvs_n)
         end
@@ -170,8 +186,9 @@
                               make_buoy=newton_make_buoy,
                               rho_cp_fun=rcp_n,
                               alpha_rho_fun=ar_n,
-                              chi=chi_iter, chi_n=chi,
-                              chi_nm1=chi_prev,
+                              chi=(cfg.weak ? chi_iter : nothing),
+                              chi_n=(cfg.weak ? chi : nothing),
+                              chi_nm1=(cfg.weak ? chi_prev : nothing),
                               weak_ev=weak_ev,
                               weak_ev_cmax=weak_ev_cmax,
                               mass_form=mass_form,
@@ -182,6 +199,7 @@
                               mg_threads=mg_threads,
                               assemble_threads=assemble_threads,
                               mg_vel_solver=mg_vel_solver,
+                              mg_smoother=mg_smoother,
                               mg_smoothing=mg_smoothing,
                               mg_omega=mg_omega,
                               mg_pressure_eta_tol=mg_pressure_eta_tol,

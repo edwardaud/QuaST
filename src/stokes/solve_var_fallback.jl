@@ -20,7 +20,9 @@ function _solve_semquad_stokes_var_fallback(ss::SemStokes, qt::Quadtree,
                  linear=:direct)
     res = _solve_semquad_stokes_var_core(ss, qt, eta_fun, fx, fz, uDx, uDz;
                                          direct...)
-    # Report the selector's decision; the counter records which path answered.
-    ctx.last_auto_choice[] = ch
+    # Keep `choice` as the selector's original decision (`G205`), while recording
+    # `effective = :direct` so downstream callers know which path actually answered.
+    ctx.last_auto_choice[] = merge(ch, (effective=:direct,
+                                        reason=ch.reason * "; fell back to :direct ($why)"))
     return res
 end

@@ -53,6 +53,17 @@ end
     fx_tp, fz_tp, rf_gx, rf_gy = _tp_buoyancy_closures(
         cur_geom, sq, phi_flow, tp_m.drho_melt, fx_in, fz_in, leaves)
     if tp_m.mode === :coupled
+        if cfg.linear === :auto
+            sdofs = 2 * sq.N + _ss_pN(st.ss)
+            cfg.run_ctx.last_auto_choice[] = (
+                choice=:direct, effective=:direct,
+                reason="two_phase coupled 3-block Darcy-Stokes (direct LU only)",
+                saddle_dofs=sdofs, contrast=1.0,
+                samples=0, sample_ms=0.0, mg_threads=0)
+            sdofs >= SEMQUAD_AUTO_DOFS_CONTRAST_100 &&
+                @warn("TwoPhaseModel(mode=:coupled) with linear=:auto uses direct sparse LU (saddle_dofs=$sdofs); coupled 3-block MG is not implemented.",
+                      maxlog=1)
+        end
         tps = solve_semquad_two_phase_stokes(
             st.ss, st.qt, eta_use, fx_tp, fz_tp, phi_flow;
             k0=tp_m.k0, n_perm=tp_m.n_perm,
@@ -69,7 +80,6 @@ end
         st.uz_f = tps.uz_f
         st.p_c = tps.p_c
         st.p_f = tps.p_f
-        cfg.run_ctx.last_residual[] = 0.0
         return vcat(tps.ux_s, tps.uz_s), tps.p_t, eta_use
     end
     z2 = (x, y) -> 0.0
@@ -94,6 +104,7 @@ end
         schur_precond=cfg.schur_precond,
         mg_operator=cfg.mg_operator,
         mg_vel_solver=cfg.mg_vel_solver,
+        mg_smoother=cfg.mg_smoother,
         mg_smoothing=cfg.mg_smoothing,
         mg_omega=cfg.mg_omega,
         mg_pressure_eta_tol=cfg.mg_pressure_eta_tol,
@@ -135,18 +146,15 @@ end
     elastic_stress = nothing
     G_fun_loc = cfg.has_G_fun ? _step_G_fun(cfg, st, leaves) : nothing
     if cfg.vep_rm_active
+        has_melt_v = cfg.melt_active && (cfg.melt_model::KatzMeltingModel).alpha_melt > 0.0 &&
+                     st.comp_fields !== nothing
         eta_visc = _vep_pure_viscous_fn(sq, pr_loc, cur_geom, th, ux, uz,
                                         cfg.material_model, st.comp_fields,
                                         cfg.mm_nmat, st.grain_d,
                                         st.comp_eta_active, st.log_deta_C_vec,
-                                        leaves)
-        if cfg.melt_active && (cfg.melt_model::KatzMeltingModel).alpha_melt > 0.0 &&
-           st.comp_fields !== nothing
-            base_mv = eta_visc
-            mm_mlt = cfg.melt_model::KatzMeltingModel
-            phi_mlt = st.comp_fields[st.melt_idx_phi]
-            eta_visc = (x, y) -> base_mv(x, y) * eta_melt_factor(mm_mlt, _semquad_eval_at(sq, phi_mlt, x, y, leaves))
-        end
+                                        leaves;
+                                        melt_model=has_melt_v ? cfg.melt_model : nothing,
+                                        melt_phi=has_melt_v ? st.comp_fields[st.melt_idx_phi] : nothing)
         st.eta_base_probe = eta_visc
         G_use = G_fun_loc !== nothing ? G_fun_loc : pr_loc.shear_modulus
         eta_fun, elastic_stress = _ss_vep_flow_closures(
@@ -433,6 +441,7 @@ end
                                                   schur_precond=cfg.schur_precond,
                                                   mg_operator=cfg.mg_operator,
                                                   mg_vel_solver=cfg.mg_vel_solver,
+                                                  mg_smoother=cfg.mg_smoother,
                                                   mg_smoothing=cfg.mg_smoothing,
                                                   mg_omega=cfg.mg_omega,
                                                   mg_pressure_eta_tol=cfg.mg_pressure_eta_tol,
@@ -513,9 +522,12 @@ end
                       @sprintf("%.0e:%.3e", r[1], r[2]) for r in lad], " "))
     end
     flush(stderr)
+    auto_eff = diag.auto_choice.effective
+    auto_tag = auto_eff === diag.auto_choice.choice ? string(auto_eff) :
+               "$(diag.auto_choice.choice) (effective: $auto_eff)"
     fix = cfg.linear === :auto ?
           "the solve auto-selected " *
-          "$(diag.auto_choice.choice); pass " *
+          auto_tag * "; pass " *
           "linear=:direct explicitly to force the direct shift ladder" :
           cfg.linear === :mg ?
           "raise mg_tol/mg_maxit or pass linear=:direct explicitly" :

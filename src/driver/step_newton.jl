@@ -131,6 +131,7 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
                              mg_threads::Int=1,
                              assemble_threads::Int=1,
                              mg_vel_solver::Symbol=:vcycle,
+                             mg_smoother::Symbol=:auto,
                              mg_smoothing::Symbol=:auto,
                              mg_omega::Union{Nothing,Float64}=nothing,
                              mg_pressure_eta_tol::Float64=SEMQUAD_PRESSURE_DEFAULT_ETA_TOL,
@@ -139,6 +140,10 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
     linear in (:direct, :mg, :auto) ||
         throw(ArgumentError("semquad_step_newton supports linear=:direct, :mg " *
                             "or :auto (got linear=:$linear)"))
+    mg_smoother in (:auto, :jacobi, :sgs, :vanka) ||
+        throw(ArgumentError("mg_smoother must be :auto, :jacobi, :sgs or :vanka (got :$mg_smoother)"))
+    (isfinite(mg_tol) && mg_tol > 0.0) ||
+        throw(ArgumentError("mg_tol must be finite and > 0 (got $mg_tol)"))
     isfinite(t) || throw(ArgumentError("t must be finite, got $t"))
     mass_form in (:boussinesq, :anelastic) ||
         throw(ArgumentError("mass_form must be :boussinesq or :anelastic"))
@@ -157,7 +162,7 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
         ch = current_context().last_auto_choice[]
         if (ch.choice === :mg || ch.choice === :direct) &&
            ch.saddle_dofs == saddle_dofs
-            ch.choice === :mg
+            ch.effective === :mg
         else
             uf0 = vcat(ux, uz)
             mk0 = applicable(make_eta, theta_n, uf0, pv, chi) ?
@@ -169,7 +174,10 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
     else
         false
     end
-    mg_nt = linear === :auto && mg_threads == 1 ? semquad_auto_mg_threads() : mg_threads
+    if use_mg && mg_smoother === :sgs
+        throw(ArgumentError("semquad_step_newton with matrix-free MG supports mg_smoother in (:auto, :jacobi, :vanka); got :sgs"))
+    end
+    mg_nt = (use_mg && linear === :auto && mg_threads == 1) ? semquad_auto_mg_threads() : mg_threads
     if g isa CartesianBox
         Mv_x = nothing
         Mv = buoyancy_mass_matrix(sq, pr)
@@ -396,7 +404,7 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
             mg_hier = make_semquad_mg(ss, qt, ss.p, pr.bc, pr.deviatoric,
                                       c.eta_fun, nothing;
                                       wall_bc=pr.wall_bc,
-                                      smoother=:jacobi,
+                                      smoother=(mg_smoother === :auto ? :jacobi : mg_smoother),
                                       coarse_operator=:rediscretize,
                                       operator=:matrixfree,
                                       smoothing=mg_smoothing,
@@ -410,11 +418,8 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
                                       allow_x_gauge=!(c.sys.gauge === :none &&
                                                       c.sys.K_extra !== nothing &&
                                                       _geom_periodic_x(g)))
-            nonsym_tag = (c.sys.Bc !== c.sys.Bm || Pcm !== nothing ||
-                          c.sys.K_extra !== nothing || ss.sp isa SemDGP) ?
-                         hash((c.sys.Bc !== c.sys.Bm, Pcm !== nothing, ss.sp isa SemDGP,
-                               c.sys.K_extra === nothing ? UInt64(0) : hash(c.sys.K_extra.nzval))) :
-                         UInt64(0)
+            nonsym_tag = _pressure_nonsym_tag(c.sys.Bc, c.sys.Bm, Pcm,
+                                              c.sys.K_extra, ss.sp)
             Fp_mg, pscale_mg = semquad_mg_pressure_precond(
                 ss, Cu, Cp, Bs, Bt, nothing, c.eta_fun;
                 key=_saddle_key(qt, g, ss.p, pr.bc, nf, nfp;
@@ -422,7 +427,8 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
                 eta_tol=mg_pressure_eta_tol,
                 bfbt_d=:exact,
                 nthreads=_semquad_mg_thread_count(mg_nt),
-                applyK=c.sys.mfapplyK)
+                applyK=c.sys.mfapplyK,
+                etav=c.sys.mfetav)
             inner_sad_work = FGMRESWork(nf + nfp, min(40, 80))
             outer_fgmres_work = FGMRESWork(nf + nfp + nt + nw, min(restart, krylov))
             if c.kp_data !== nothing && c.kp_data.has_kp
@@ -487,7 +493,7 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
                                             ale_hooks=ale_hooks,
                                             assemble_threads=assemble_threads)
                 ew_tol = clamp(ew_eta, eta_min, 0.1)
-                inner_tol = clamp(0.25 * ew_tol, 1.0e-6, 5.0e-2)
+                inner_tol = clamp(0.25 * ew_tol, clamp(mg_tol, 1.0e-12, 5.0e-2), 5.0e-2)
                 precond = b -> begin
                     z = zeros(Float64, nf + nfp + nt + nw)
                     rhs_sad = vcat(-b[1:nf], -b[(nf + 1):(nf + nfp)])

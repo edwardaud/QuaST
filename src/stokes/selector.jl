@@ -74,8 +74,8 @@ const SEMQUAD_AUTO_CONTRAST_GRID = 32
 const SEMQUAD_AUTO_MG_MAX_THREADS = 8
 
 const _SEMSTOKES_AUTO_CHOICE_NONE =
-    (choice=:none, reason="", saddle_dofs=0, contrast=1.0, samples=0,
-     sample_ms=0.0, mg_threads=0)
+    (choice=:none, effective=:none, reason="", saddle_dofs=0, contrast=1.0,
+     samples=0, sample_ms=0.0, mg_threads=0)
 
 """
     LAST_SEMSTOKES_AUTO_CHOICE
@@ -214,14 +214,15 @@ function _semquad_resolve_auto(ss::SemStokes, eta_fun::Function;
     if choice === :mg && schur_precond !== :mass
         choice = :direct
         reason *= "; MG needs schur_precond=:mass, falling back to direct"
+        @warn "linear=:auto chose :mg but schur_precond=:$schur_precond != :mass; falling back to :direct" maxlog=1
     elseif choice === :mg
         mg_threads = semquad_auto_mg_threads()
         reason *= "; using mg_operator=:matrixfree, mg_threads=$mg_threads"
     end
     current_context().last_auto_choice[] =
-        (choice=choice, reason=reason, saddle_dofs=dofs, contrast=contrast,
-         samples=(SEMQUAD_AUTO_CONTRAST_GRID + 1)^2, sample_ms=sample_ms,
-         mg_threads=mg_threads)
+        (choice=choice, effective=choice, reason=reason, saddle_dofs=dofs,
+         contrast=contrast, samples=(SEMQUAD_AUTO_CONTRAST_GRID + 1)^2,
+         sample_ms=sample_ms, mg_threads=mg_threads)
     return choice, mg_threads
 end
 

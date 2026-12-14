@@ -85,3 +85,41 @@ function _maxwell_regime_message(r::NamedTuple, step::Int, t::Real,
                   "different problem than its shear_modulus=0 twin, not the ",
                   "same problem plus memory.")
 end
+
+# Stage R2 (P1-06): elastic-Courant CFL-collapse diagnostic for Maxwell
+# viscoelasticity combined with adaptive CFL time stepping (`cfl > 0`).
+# Does NOT alter `st.dt` on healthy runs (preserves G251 bitwise), only tracks
+# runaway feedback (`dt` shrinking while `umax` grows as `eta_eff ~ G*dt`
+# softens) and warns / aborts cleanly instead of hanging at `dtmin`.
+function _check_maxwell_cfl_collapse!(cfg, st,
+                                      dt_before::Float64, dt_cfl::Float64,
+                                      umax::Float64)
+    if st.step >= 1
+        shrinking_fast = (dt_cfl < 0.8 * dt_before) &&
+                         (st.prev_umax > 0.0) &&
+                         (umax > 1.25 * st.prev_umax)
+        at_dtmin = (st.dt <= 1.0001 * cfg.dtmin) && (dt_cfl <= cfg.dtmin)
+        if shrinking_fast || at_dtmin
+            st.maxwell_cfl_shrinks += 1
+        else
+            st.maxwell_cfl_shrinks = 0
+        end
+        if st.maxwell_cfl_shrinks == 2
+            @warn("Maxwell viscoelasticity + adaptive CFL is experiencing elastic-Courant " *
+                  "step-size collapse at step $(st.step): dt shrunk $(@sprintf("%.3e", dt_before)) -> " *
+                  "$(@sprintf("%.3e", st.dt)) (dt_cfl=$(@sprintf("%.3e", dt_cfl))) while umax grew " *
+                  "$(@sprintf("%.3e", st.prev_umax)) -> $(@sprintf("%.3e", umax)) as eta_eff ~ G*dt " *
+                  "softened. Consider fixed dt (cfl=0), a larger dtmin, or higher G.",
+                  maxlog=3)
+        elseif st.maxwell_cfl_shrinks >= 5 || (at_dtmin && st.maxwell_cfl_shrinks >= 2)
+            error("Maxwell viscoelastic elastic-Courant CFL collapse at step $(st.step): " *
+                  "$(st.maxwell_cfl_shrinks) consecutive step shrinks with rising velocity " *
+                  "(dt=$(@sprintf("%.3e", st.dt)), dt_cfl=$(@sprintf("%.3e", dt_cfl)), " *
+                  "dtmin=$(@sprintf("%.3e", cfg.dtmin)), umax=$(@sprintf("%.3e", umax))). " *
+                  "Use fixed dt (cfl=0), raise dtmin, or increase shear_modulus G.")
+        end
+    end
+    st.prev_umax = umax
+    st.prev_dt_cfl_step = dt_cfl
+    return nothing
+end
