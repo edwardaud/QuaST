@@ -249,14 +249,16 @@ function _semquad_step_residual_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
     end
     latent_implicit = semquad_latent_active(pr, phases) &&
                       latent_scheme === :implicit
+    gauge_proj = _semquad_gauge_proj_data(g, sq, sys.gauge)
+    u_energy = gauge_proj === nothing ? ufull : _semquad_apply_gauge_proj(gauge_proj, ufull)
     ux_m_use = nothing
     uz_m_use = nothing
     if ale_hooks !== nothing
-        ux_m_use, uz_m_use = _eval_ale_vel(ale_hooks, ufull[1:N], ufull[(N + 1):(2N)])
+        ux_m_use, uz_m_use = _eval_ale_vel(ale_hooks, u_energy[1:N], u_energy[(N + 1):(2N)])
     end
     parts = if ale_hooks === nothing
         solve_semquad_energy(sq, qt, pr, theta_n, theta_nm1,
-                             ufull[1:N], ufull[(N + 1):(2N)], dt, dt_prev,
+                             u_energy[1:N], u_energy[(N + 1):(2N)], dt, dt_prev,
                              firststep; advection=advection,
                              heating_scale=heating_scale, ev=ev,
                              ev_cmax=ev_cmax, ev_alpha=ev_alpha,
@@ -270,7 +272,7 @@ function _semquad_step_residual_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
                              return_parts=true)
     else
         solve_semquad_energy(sq, qt, pr, theta_n, theta_nm1,
-                             ufull[1:N], ufull[(N + 1):(2N)], dt, dt_prev,
+                             u_energy[1:N], u_energy[(N + 1):(2N)], dt, dt_prev,
                              firststep; advection=advection,
                              heating_scale=heating_scale, ev=ev,
                              ev_cmax=ev_cmax, ev_alpha=ev_alpha,
@@ -352,8 +354,8 @@ function _semquad_step_residual_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
             throw(ArgumentError("the weakening residual needs the two " *
                                 "start-of-step levels chi_n and chi_nm1"))
         partsW = solve_semquad_weakening(sq, ss.sp, qt, pr, chi_n, chi_nm1,
-                                         theta, ufull[1:N],
-                                         ufull[(N + 1):(2N)], pfull, dt,
+                                         theta, u_energy[1:N],
+                                         u_energy[(N + 1):(2N)], pfull, dt,
                                          dt_prev, firststep;
                                          advection=advection, chi_src=chi,
                                          ux_mesh=ux_m_use, uz_mesh=uz_m_use,
@@ -373,6 +375,7 @@ function _semquad_step_residual_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
             deta_eps_fun=deta_eps_fun, dp_fun=dp_fun, dchi_fun=dchi_fun,
             dissipation_fun=diss_fun, make_dissipation=make_dissipation,
             dbuoy_dth_fn=dbuoy_dth_fn,
+            gauge_proj=gauge_proj, u_energy=u_energy,
             geo_data=geo_data, kp_data=kp_data, use_mg=use_mg,
             nf=nf, nfp=nfp, nt=nt, FAr=FAr,
             Kred_true=Kred_true, rS=rS, rC=rC, rE=rE, qt=qt, sp=ss.sp,

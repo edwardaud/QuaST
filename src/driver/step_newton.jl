@@ -232,29 +232,7 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
             proj_changed = true
         end
     end
-    u_for_proj = ufull
-    if c.sys.gauge === :rotation && c.sys.gauge_dof > 0
-        gd = c.sys.gauge_dof
-        zgd = gd <= N ? -sq.coords[gd][2] : sq.coords[gd - N][1]
-        if abs(zgd) > 0.0 && ufull[gd] != 0.0
-            c_rot = ufull[gd] / zgd
-            u_for_proj = copy(ufull)
-            for i in 1:N
-                (xi, yi) = sq.coords[i]
-                u_for_proj[i] += c_rot * yi
-                u_for_proj[N + i] -= c_rot * xi
-            end
-        end
-    elseif c.sys.gauge === :x_translation && c.sys.gauge_dof > 0
-        gd = c.sys.gauge_dof
-        if ufull[gd] != 0.0
-            c_shift = ufull[gd]
-            u_for_proj = copy(ufull)
-            for i in 1:N
-                u_for_proj[i] -= c_shift
-            end
-        end
-    end
+    u_for_proj = _semquad_unproject_gauge(ufull, sq, c.sys.gauge, c.sys.gauge_dof)
     uf_proj = c.sys.u0 + c.sys.Cu * u_for_proj[c.sys.free]
     u_scale = max(maximum(abs, u_for_proj), maximum(abs, c.sys.u0), 1.0)
     if (_is_unit_constraint(c.sys.Cu) ? (uf_proj != u_for_proj) :
@@ -307,18 +285,21 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
         # weakening row of a velocity direction: the advection of chi by `du`
         weak_coupling(du) = if !c.weak
             zeros(Float64, nw)
-        elseif ale_hooks === nothing
-            semquad_weakening_jvp(c.partsW, sq, qt, pr, du[1:N],
-                                  du[(N + 1):(2N)], c.chi;
-                                  advection=advection)
         else
-            dux_mw, duz_mw = _eval_ale_vel_lin(ale_hooks, ufull[1:N],
-                                               ufull[(N + 1):(2N)],
-                                               du[1:N], du[(N + 1):(2N)])
-            semquad_weakening_jvp(c.partsW, sq, qt, pr, du[1:N],
-                                  du[(N + 1):(2N)], c.chi;
-                                  advection=advection,
-                                  ux_mesh=dux_mw, uz_mesh=duz_mw)
+            du_e = c.gauge_proj === nothing ? du : _semquad_apply_gauge_proj(c.gauge_proj, du)
+            if ale_hooks === nothing
+                semquad_weakening_jvp(c.partsW, sq, qt, pr, du_e[1:N],
+                                      du_e[(N + 1):(2N)], c.chi;
+                                      advection=advection)
+            else
+                dux_mw, duz_mw = _eval_ale_vel_lin(ale_hooks, c.u_energy[1:N],
+                                                   c.u_energy[(N + 1):(2N)],
+                                                   du_e[1:N], du_e[(N + 1):(2N)])
+                semquad_weakening_jvp(c.partsW, sq, qt, pr, du_e[1:N],
+                                      du_e[(N + 1):(2N)], c.chi;
+                                      advection=advection,
+                                      ux_mesh=dux_mw, uz_mesh=duz_mw)
+            end
         end
         # UPG-022 / V2-BUG-005: precompute the du=0 base-curvature offset once
         # per Newton iteration when refstate is active (box or mapped) or
@@ -345,9 +326,10 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
         end
         # energy row of a velocity direction: one energy assembly, no Stokes solve
         energy_coupling(du) = begin
+            du_e = c.gauge_proj === nothing ? du : _semquad_apply_gauge_proj(c.gauge_proj, du)
             _, _, Cd, Fdu = if ale_hooks === nothing
                 assemble_semquad_energy(
-                    sq, qt, pr, du[1:N], du[(N + 1):(2N)];
+                    sq, qt, pr, du_e[1:N], du_e[(N + 1):(2N)];
                     advection=advection, theta=theta_n,
                     theta_lat=c.latent_implicit ? theta : nothing,
                     rho_cp=rho_cp_eff,
@@ -359,11 +341,11 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
                     ev_field=c.parts.ev_field, phases=phases,
                     assemble_threads=assemble_threads)
             else
-                dux_mc, duz_mc = _eval_ale_vel_lin(ale_hooks, ufull[1:N],
-                                                   ufull[(N + 1):(2N)],
-                                                   du[1:N], du[(N + 1):(2N)])
+                dux_mc, duz_mc = _eval_ale_vel_lin(ale_hooks, c.u_energy[1:N],
+                                                   c.u_energy[(N + 1):(2N)],
+                                                   du_e[1:N], du_e[(N + 1):(2N)])
                 assemble_semquad_energy(
-                    sq, qt, pr, du[1:N], du[(N + 1):(2N)];
+                    sq, qt, pr, du_e[1:N], du_e[(N + 1):(2N)];
                     advection=advection, theta=theta_n,
                     theta_lat=c.latent_implicit ? theta : nothing,
                     rho_cp=rho_cp_eff,
@@ -379,7 +361,7 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
             F0_du === nothing || (Fdu = Fdu .- F0_du)
             if pr.Di > 0.0 && pr.heating_dissipation
                 Fdu = Fdu .+ _semquad_energy_dissipation_jvp(
-                    sq, pr, ufull, du, c.eta_fun;
+                    sq, pr, c.u_energy, du_e, c.eta_fun;
                     deta_eps_fun=c.deta_eps_fun,
                     dissipation_fun=c.dissipation_fun)
             end
@@ -630,12 +612,8 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
         converged = (chg <= tol) && (res <= tol)
         verbose && @printf("  step-newton %2d: change=%.3e res=%.3e (rS=%.2e rC=%.2e rE=%.2e) alpha=%.2g kgeo=%.2g gmres=%d rel=%.1e\n", it, chg, res, norm(c.rS) / wS, norm(c.rC) / wC, norm(c.rE) / wE, alpha, s_last, nit, rel)
     end
-    if c.sys.gauge === :rotation
-        _semquad_project_rotation!(ufull, g, sq)
-    elseif c.sys.gauge === :x_translation
-        _semquad_project_x_translation!(ufull, g, sq)
-    end
-    return (theta=theta, ux=ufull[1:N], uz=ufull[(N + 1):(2N)], pv=pfull,
+    u_out = c.u_energy
+    return (theta=theta, ux=u_out[1:N], uz=u_out[(N + 1):(2N)], pv=pfull,
             chi=chi_v,
             converged=converged, iters=it, history=hist, change=chg, res=res,
             alpha=alpha_last, ev_field=c.parts.ev_field, eta_fun=c.eta_fun)

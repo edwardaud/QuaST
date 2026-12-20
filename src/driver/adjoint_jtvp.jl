@@ -277,8 +277,8 @@ function _semquad_adj_energy_u_T(sq::SemQuad, pr::Params,
         end
         if nodal_weak_base
             @inbounds for k in 1:nv
-                xc, yc = sq.coords[ids[k]]
-                tb_loc[k] = semquad_base_T(pr, g, xc, yc)
+                xn, yn = sq.coords[ids[k]]
+                tb_loc[k] = semquad_base_T(pr, g, xn, yn)
             end
         end
         for qy in 1:fd.nq, qx in 1:fd.nq
@@ -326,10 +326,10 @@ function _semquad_adj_energy_u_T(sq::SemQuad, pr::Params,
             Tq = Tbase + thn_q
             rho = if has_rcp_fun
                 Float64(rho_cp_fun(x, y, Tq))
-            elseif rho_ref !== nothing
-                Float64(rho_ref(h))
             elseif rho_cp_eff
                 max(1.0 - Tq, 1.0e-6)
+            elseif rho_ref !== nothing
+                Float64(rho_ref(h))
             else
                 1.0
             end
@@ -465,6 +465,45 @@ function _semquad_adj_energy_u_T(sq::SemQuad, pr::Params,
     return gu, gth_diss, gp_diss
 end
 
+# Shared Stage R4 (P0-15) explicit validator refusing physics modes whose
+# discrete adjoint tangent is not implemented, preventing silent wrong gradients.
+function _validate_adjoint_physics(pr::Params;
+                                   mass_form::Symbol=:anelastic,
+                                   advection::Symbol=:galerkin,
+                                   ev::Real=0.0,
+                                   phases::Vector{PhaseTransition}=PhaseTransition[],
+                                   latent_scheme::Symbol=:lagged,
+                                   ale_hooks=nothing,
+                                   moving_ale::Bool=false)
+    mass_form in (:anelastic, :boussinesq) ||
+        throw(ArgumentError("discrete adjoint mass_form must be :anelastic or :boussinesq (got :$mass_form)"))
+    if pr.shear_modulus > 0.0 || pr.G_fun !== nothing
+        throw(ArgumentError("discrete adjoint does not support Maxwell viscoelasticity / VEP (shear_modulus > 0 or G_fun)"))
+    end
+    if weak_active(pr)
+        throw(ArgumentError("discrete adjoint does not support 4-block strain weakening (weak_active(pr))"))
+    end
+    if semquad_latent_active(pr, phases) && latent_scheme === :implicit
+        throw(ArgumentError("discrete adjoint does not support latent_scheme=:implicit; use latent_scheme=:lagged"))
+    end
+    if advection !== :galerkin
+        throw(ArgumentError("discrete adjoint currently requires advection=:galerkin (got :$advection)"))
+    end
+    if Float64(ev) > 0.0
+        throw(ArgumentError("discrete adjoint does not support entropy viscosity (ev > 0)"))
+    end
+    if isfinite(pr.H_half_life)
+        throw(ArgumentError("discrete adjoint does not support time-dependent radiogenic decay (H_half_life)"))
+    end
+    if _has_time_dep_closures(pr)
+        throw(ArgumentError("discrete adjoint does not support time-dependent (x, y, t) closures"))
+    end
+    if ale_hooks !== nothing || moving_ale
+        throw(ArgumentError("discrete adjoint does not support moving-mesh ALE free-surface evolution"))
+    end
+    return nothing
+end
+
 """
     semquad_adjoint_jtvp(ctx, theta, ufull, lambda, Mv;
                          N, sq, q, pr, Kred=nothing, applyKtan_T=nothing,
@@ -492,6 +531,13 @@ function semquad_adjoint_jtvp(ctx, theta::Vector{Float64},
     ctx.latent_implicit && throw(ArgumentError(
         "semquad_adjoint_jtvp does not support latent_scheme=:implicit; " *
         "build ctx with latent_scheme=:lagged"))
+    if (hasproperty(ctx, :weak) && ctx.weak) || (hasproperty(ctx, :nw) && ctx.nw > 0)
+        throw(ArgumentError(
+            "semquad_adjoint_jtvp does not support 4-block strain weakening (ctx.weak=true)"))
+    end
+    _validate_adjoint_physics(pr;
+                              phases=hasproperty(ctx, :phases) ? ctx.phases : PhaseTransition[],
+                              latent_scheme=:lagged)
     if hasproperty(ctx, :dissipation_fun) && ctx.dissipation_fun !== nothing &&
        pr.Di > 0.0 && pr.heating_dissipation
         throw(ArgumentError(
@@ -509,6 +555,8 @@ function semquad_adjoint_jtvp(ctx, theta::Vector{Float64},
     v_u = Cu * lu
     w_th = Cfree * lth
     g = sq.geom
+    gp_ctx = hasproperty(ctx, :gauge_proj) ? ctx.gauge_proj : nothing
+    u_e = hasproperty(ctx, :u_energy) ? ctx.u_energy : ufull
 
     # 1. Row u of J' * lambda:
     #    -Ktan' * lu - Bs' * lp + (d r_E / d u)' * lth
@@ -520,7 +568,7 @@ function semquad_adjoint_jtvp(ctx, theta::Vector{Float64},
         transpose(Kred_jac) * lu
     end
     gu_E, gth_diss, gp_diss = _semquad_adj_energy_u_T(
-        sq, pr, theta, ctx.theta_n, ufull, w_th;
+        sq, pr, theta, ctx.theta_n, u_e, w_th;
         eta_fun=ctx.eta_fun, deta_T_fun=ctx.deta_T_fun,
         deta_eps_fun=ctx.deta_eps_fun,
         dp_fun=ctx.dp_fun,
@@ -528,7 +576,8 @@ function semquad_adjoint_jtvp(ctx, theta::Vector{Float64},
         sp=hasproperty(ctx, :sp) ? ctx.sp : nothing,
         phases=ctx.phases, latent_implicit=ctx.latent_implicit,
         rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun)
-    yu = -Ktlu - (transpose(ctx.sys.Bs) * lp) + (Cu' * gu_E)
+    gu_E_use = gp_ctx === nothing ? gu_E : _semquad_apply_gauge_proj_T(gp_ctx, gu_E)
+    yu = -Ktlu - (transpose(ctx.sys.Bs) * lp) + (Cu' * gu_E_use)
 
     # 2. Row p of J' * lambda:
     #    -(Bt + Kp)' * lu + (d r_E / d p)' * lth

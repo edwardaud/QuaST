@@ -297,7 +297,9 @@ function invert_semquad_initial_condition(ss::SemStokes, qt::Quadtree, pr::Param
                                           ftol::Float64=1.0e-12,
                                           adj_tol::Float64=1.0e-10,
                                           newton_tol::Float64=1.0e-11,
+                                          mass_form::Symbol=:anelastic,
                                           verbose::Bool=false)
+    _validate_adjoint_physics(pr; mass_form=mass_form)
     sq = ss.su
     N = sq.N
     Np = ss.sp.N
@@ -324,7 +326,11 @@ function invert_semquad_initial_condition(ss::SemStokes, qt::Quadtree, pr::Param
     z_u = zeros(Float64, 2 * N)
     z_p = zeros(Float64, Np)
     z_th = zeros(Float64, N)
+    last_x = Ref{Union{Nothing,Vector{Float64}}}(nothing)
     last_final = Ref{Any}(nothing)
+    best_x = Ref{Union{Nothing,Vector{Float64}}}(nothing)
+    best_f = Ref(Inf)
+    best_final = Ref{Any}(nothing)
 
     function _f_and_g(x::Vector{Float64})
         th0 = u0_bc .+ Cfree * x
@@ -337,9 +343,9 @@ function invert_semquad_initial_condition(ss::SemStokes, qt::Quadtree, pr::Param
         end
         rev = solve_semquad_adjoint_revolve(
             ss, qt, pr, th0, dts, make_eta, dPhi_step;
-            snaps=sn_eff, tol=adj_tol, newton_tol=newton_tol)
+            snaps=sn_eff, tol=adj_tol, newton_tol=newton_tol,
+            mass_form=mass_form)
         fs = rev.final_state
-        last_final[] = fs
         diff = fs.theta .- theta_obs
         mis = 0.5 * dot(diff, M * diff)
         reg = 0.0
@@ -354,8 +360,16 @@ function invert_semquad_initial_condition(ss::SemStokes, qt::Quadtree, pr::Param
             reg += 0.5 * rh1 * dot(th0, Kth0)
             @. g_full += rh1 * Kth0
         end
+        obj = mis + reg
+        last_x[] = copy(x)
+        last_final[] = fs
+        if obj < best_f[]
+            best_f[] = obj
+            best_x[] = copy(x)
+            best_final[] = fs
+        end
         g_red = Vector{Float64}(transpose(Cfree) * g_full)
-        return (mis + reg, g_red)
+        return (obj, g_red)
     end
 
     # Riesz / Sobolev preconditioner H0 = (M_red + reg_h1 * K_h1_red)^{-1}
@@ -371,10 +385,30 @@ function invert_semquad_initial_condition(ss::SemStokes, qt::Quadtree, pr::Param
     opt = lbfgs_minimize(_f_and_g, x0; m=m, maxiter=maxiter, gtol=gtol,
                          ftol=ftol, precond=riesz_precond, verbose=verbose)
     th0_opt = u0_bc .+ Cfree * opt.x
-    fs = last_final[]
+    fs = if last_x[] !== nothing && last_x[] == opt.x
+        last_final[]
+    elseif best_x[] !== nothing && best_x[] == opt.x
+        best_final[]
+    else
+        # Re-evaluate forward trajectory at accepted opt.x if line search backtracked
+        th_nm1_r = copy(th0_opt); th_n_r = copy(th0_opt)
+        ux_r = zeros(Float64, N); uz_r = zeros(Float64, N); pv_r = zeros(Float64, Np)
+        dt_vec_r = Float64[Float64(d) for d in dts]
+        for k in 1:Nsteps
+            dt_k = dt_vec_r[k]
+            dt_p = k == 1 ? dt_k : dt_vec_r[k - 1]
+            rk = _revolve_default_forward_step(
+                ss, qt, pr, make_eta, k, th_nm1_r, th_n_r, dt_k, dt_p,
+                ux_r, uz_r, pv_r; newton_tol=newton_tol, mass_form=mass_form)
+            th_nm1_r = th_n_r; th_n_r = rk.theta
+            ux_r = rk.ux; uz_r = rk.uz; pv_r = rk.pv
+        end
+        (theta=th_n_r, ux=ux_r, uz=uz_r, pv=pv_r, dt=dt_vec_r[end])
+    end
     diff_f = fs.theta .- theta_obs
     mis_f = 0.5 * dot(diff_f, M * diff_f)
-    reg_f = opt.f - mis_f
+    reg_f = (rl2 > 0.0 ? 0.5 * rl2 * dot(th0_opt, M * th0_opt) : 0.0) +
+            (rh1 > 0.0 ? 0.5 * rh1 * dot(th0_opt, K_h1 * th0_opt) : 0.0)
     return (theta0=th0_opt, final_state=fs, misfit=mis_f, objective=opt.f,
             reg_cost=reg_f, gnorm=opt.gnorm, iters=opt.iters,
             fevals=opt.fevals, converged=opt.converged, history=opt.history)
@@ -410,11 +444,19 @@ function invert_semquad_parameters(ss::SemStokes, qt::Quadtree, pr::Params,
                                    gtol::Float64=1.0e-6, ftol::Float64=1.0e-12,
                                    adj_tol::Float64=1.0e-10,
                                    newton_tol::Float64=1.0e-11,
+                                   mass_form::Symbol=:anelastic,
+                                   make_eta_for_pr::Union{Nothing,Function}=nothing,
                                    verbose::Bool=false)
+    _validate_adjoint_physics(pr; mass_form=mass_form)
     isempty(params_list) && throw(ArgumentError("params_list must be non-empty"))
     for p_sym in params_list
         p_sym in (:Ra, :H, :Twall_bot) || throw(ArgumentError(
             "invert_semquad_parameters: unsupported param :$p_sym (expected :Ra, :H, or :Twall_bot)"))
+    end
+    if (:H in params_list) && make_eta_for_pr === nothing && pr.eta_law !== :const
+        throw(ArgumentError(
+            "invert_semquad_parameters with :H and temperature-dependent eta_law=:$(pr.eta_law) " *
+            "requires make_eta_for_pr=(pr_loc -> make_eta) so viscosity updates with Tbar(y, H)"))
     end
     rp = Float64(reg_prior)
     (isfinite(rp) && rp >= 0.0) || throw(ArgumentError("reg_prior must be finite and >= 0"))
@@ -440,6 +482,7 @@ function invert_semquad_parameters(ss::SemStokes, qt::Quadtree, pr::Params,
             p_sym === :H && xv[k] < 0.0 && return (Inf, zeros(Float64, length(xv)))
         end
         pr_x = _pr_from_x(xv)
+        mk_x = make_eta_for_pr === nothing ? make_eta : make_eta_for_pr(pr_x)
         phi_acc = Ref(0.0)
         dPhi_step = (n, st) -> begin
             pn, gu, gp, gth = target_fn(n, st)
@@ -447,9 +490,10 @@ function invert_semquad_parameters(ss::SemStokes, qt::Quadtree, pr::Params,
             return (gu, gp, gth)
         end
         rev = solve_semquad_adjoint_revolve(
-            ss, qt, pr_x, theta0, dts, make_eta, dPhi_step;
+            ss, qt, pr_x, theta0, dts, mk_x, dPhi_step;
             snaps=sn_eff, sens_params=params_list,
-            tol=adj_tol, newton_tol=newton_tol)
+            tol=adj_tol, newton_tol=newton_tol,
+            mass_form=mass_form, make_eta_for_pr=make_eta_for_pr)
         g = Float64[Float64(rev.sens[p_sym]) for p_sym in params_list]
         fval = phi_acc[]
         if rp > 0.0

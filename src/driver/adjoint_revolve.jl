@@ -149,6 +149,7 @@ function _revolve_default_forward_step(ss::SemStokes, qt::Quadtree, pr::Params,
                                        pv_g::Vector{Float64};
                                        newton_tol::Float64=1.0e-11,
                                        newton_maxit::Int=15,
+                                       mass_form::Symbol=:anelastic,
                                        phases::Vector{PhaseTransition}=PhaseTransition[],
                                        comp_buoy::Union{Nothing,Function}=nothing,
                                        make_buoy::Union{Nothing,Function}=nothing,
@@ -158,6 +159,7 @@ function _revolve_default_forward_step(ss::SemStokes, qt::Quadtree, pr::Params,
     r = semquad_step_newton(ss, qt, pr, th_nm1, th_n, ux_g, uz_g, pv_g, make_eta;
                             dt=dt_n, dt_prev=dt_prev, firststep=(step_idx == 1),
                             tol=newton_tol, maxit=newton_maxit,
+                            mass_form=mass_form,
                             phases=phases, latent_scheme=:lagged,
                             comp_buoy=comp_buoy, make_buoy=make_buoy,
                             rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
@@ -166,7 +168,8 @@ function _revolve_default_forward_step(ss::SemStokes, qt::Quadtree, pr::Params,
     return (theta=r.theta, ux=r.ux, uz=r.uz, pv=r.pv)
 end
 
-# Single-step scalar parameter sensitivity contribution -lambda' * (dR_n / dm).
+# Single-step scalar parameter sensitivity contribution
+#   dot(dPhi_dtheta_raw, du0/dm) - lambda' * (dR_n / dm) [+ eta_dH].
 function _revolve_step_param_sens(ss::SemStokes, qt::Quadtree, pr::Params,
                                   make_eta::Function, param::Symbol,
                                   n::Int, dt_n::Float64, dt_prev::Float64,
@@ -174,6 +177,8 @@ function _revolve_step_param_sens(ss::SemStokes, qt::Quadtree, pr::Params,
                                   st::NamedTuple, adj::NamedTuple,
                                   leaves::Set{NTuple{3,Int}};
                                   eps::Float64=1.0e-6,
+                                  mass_form::Symbol=:anelastic,
+                                  make_eta_for_pr::Union{Nothing,Function}=nothing,
                                   phases::Vector{PhaseTransition}=PhaseTransition[],
                                   comp_buoy::Union{Nothing,Function}=nothing,
                                   make_buoy::Union{Nothing,Function}=nothing,
@@ -188,23 +193,30 @@ function _revolve_step_param_sens(ss::SemStokes, qt::Quadtree, pr::Params,
     pr_m = param === :Ra ? _copy_params(pr; Ra=pr.Ra - dm) :
            (param === :H ? _copy_params(pr; H=pr.H - dm) :
                            _copy_params(pr; Twall_bot=pr.Twall_bot - dm))
-    uf = vcat(st.ux, st.uz)
+    mk_p = make_eta_for_pr === nothing ? make_eta : make_eta_for_pr(pr_p)
+    mk_m = make_eta_for_pr === nothing ? make_eta : make_eta_for_pr(pr_m)
+    uf_raw = vcat(st.ux, st.uz)
+    uf = _semquad_unproject_gauge(uf_raw, ss.su, adj.ctx.sys.gauge, adj.ctx.sys.gauge_dof)
     firststep = (n == 1)
     cp = _semquad_step_residual_ctx(
-        ss, qt, pr_p, th_nm1, th_n, st.theta, uf, st.pv, make_eta, leaves;
+        ss, qt, pr_p, th_nm1, th_n, st.theta, uf, st.pv, mk_p, leaves;
         dt=dt_n, dt_prev=dt_prev, firststep=firststep,
-        phases=phases, latent_scheme=:lagged,
+        mass_form=mass_form, phases=phases, latent_scheme=:lagged,
         comp_buoy=comp_buoy, make_buoy=make_buoy,
         rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
         K_extra=K_extra, use_mg=false)
     cm = _semquad_step_residual_ctx(
-        ss, qt, pr_m, th_nm1, th_n, st.theta, uf, st.pv, make_eta, leaves;
+        ss, qt, pr_m, th_nm1, th_n, st.theta, uf, st.pv, mk_m, leaves;
         dt=dt_n, dt_prev=dt_prev, firststep=firststep,
-        phases=phases, latent_scheme=:lagged,
+        mass_form=mass_form, phases=phases, latent_scheme=:lagged,
         comp_buoy=comp_buoy, make_buoy=make_buoy,
         rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
         K_extra=K_extra, use_mg=false)
+    val = 0.0
     if param === :Twall_bot || (param === :H && pr.side_thermal === :fixed)
+        if hasproperty(adj, :dPhi_dtheta_raw) && adj.dPhi_dtheta_raw !== nothing
+            val += dot(adj.dPhi_dtheta_raw, (cp.parts.u0 .- cm.parts.u0) ./ (2.0 * dm))
+        end
         th_p = cp.parts.u0 + cp.parts.Cfree * st.theta[cp.parts.free]
         th_m = cm.parts.u0 + cm.parts.Cfree * st.theta[cm.parts.free]
         thn_p = n >= 2 ? (cp.parts.u0 + cp.parts.Cfree * th_n[cp.parts.free]) : th_n
@@ -212,23 +224,30 @@ function _revolve_step_param_sens(ss::SemStokes, qt::Quadtree, pr::Params,
         thnm1_p = n >= 3 ? (cp.parts.u0 + cp.parts.Cfree * th_nm1[cp.parts.free]) : th_nm1
         thnm1_m = n >= 3 ? (cm.parts.u0 + cm.parts.Cfree * th_nm1[cm.parts.free]) : th_nm1
         cp = _semquad_step_residual_ctx(
-            ss, qt, pr_p, thnm1_p, thn_p, th_p, uf, st.pv, make_eta, leaves;
+            ss, qt, pr_p, thnm1_p, thn_p, th_p, uf, st.pv, mk_p, leaves;
             dt=dt_n, dt_prev=dt_prev, firststep=firststep,
-            phases=phases, latent_scheme=:lagged,
+            mass_form=mass_form, phases=phases, latent_scheme=:lagged,
             comp_buoy=comp_buoy, make_buoy=make_buoy,
             rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
             K_extra=K_extra, use_mg=false)
         cm = _semquad_step_residual_ctx(
-            ss, qt, pr_m, thnm1_m, thn_m, th_m, uf, st.pv, make_eta, leaves;
+            ss, qt, pr_m, thnm1_m, thn_m, th_m, uf, st.pv, mk_m, leaves;
             dt=dt_n, dt_prev=dt_prev, firststep=firststep,
-            phases=phases, latent_scheme=:lagged,
+            mass_form=mass_form, phases=phases, latent_scheme=:lagged,
             comp_buoy=comp_buoy, make_buoy=make_buoy,
             rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
             K_extra=K_extra, use_mg=false)
     end
     rp = semquad_step_residual(cp, st.theta)
     rm = semquad_step_residual(cm, st.theta)
-    return -dot(adj.lambda, (rp .- rm) ./ (2.0 * dm))
+    val -= dot(adj.lambda, (rp .- rm) ./ (2.0 * dm))
+    if param === :H && make_eta_for_pr === nothing && adj.ctx.deta_T_fun !== nothing
+        u_e = hasproperty(adj.ctx, :u_energy) ? adj.ctx.u_energy : uf
+        val += _semquad_adj_eta_dH(ss.su, ss.q, pr, pr_p, pr_m, dm,
+                                   uf, u_e, adj.lambda_u, adj.lambda_theta,
+                                   adj.ctx.deta_T_fun)
+    end
+    return val
 end
 
 """
@@ -269,12 +288,15 @@ function solve_semquad_adjoint_revolve(ss::SemStokes, qt::Quadtree, pr::Params,
                                        newton_tol::Float64=1.0e-11,
                                        newton_maxit::Int=15,
                                        eps::Float64=1.0e-6,
+                                       mass_form::Symbol=:anelastic,
+                                       make_eta_for_pr::Union{Nothing,Function}=nothing,
                                        phases::Vector{PhaseTransition}=PhaseTransition[],
                                        comp_buoy::Union{Nothing,Function}=nothing,
                                        make_buoy::Union{Nothing,Function}=nothing,
                                        rho_cp_fun::Union{Nothing,Function}=nothing,
                                        alpha_rho_fun::Union{Nothing,Function}=nothing,
                                        K_extra::Union{Nothing,SparseMatrixCSC{Float64,Int}}=nothing)
+    _validate_adjoint_physics(pr; mass_form=mass_form, phases=phases)
     Nsteps = length(dts)
     Nsteps >= 1 || throw(ArgumentError("solve_semquad_adjoint_revolve: dts must be non-empty"))
     dt_vec = Float64[Float64(d) for d in dts]
@@ -308,6 +330,7 @@ function solve_semquad_adjoint_revolve(ss::SemStokes, qt::Quadtree, pr::Params,
     prev_cc_M_lth = zeros(Float64, N) # cc_{n+1} * M_{n+1}' * lth_{n+1} carried one step back
     cb_1 = 0.0; M_1 = nothing; lth_1 = zeros(Float64, N)
     cc_2 = 0.0; M_2 = nothing; lth_2 = zeros(Float64, N)
+    g_lag_1 = nothing
     max_rel = 0.0
 
     sens = Dict{Symbol,Any}()
@@ -320,6 +343,7 @@ function solve_semquad_adjoint_revolve(ss::SemStokes, qt::Quadtree, pr::Params,
             _revolve_default_forward_step(
                 ss, qt, pr, make_eta, k, th_nm1, th_n, dtn, dtp, uxg, uzg, pvg;
                 newton_tol=newton_tol, newton_maxit=newton_maxit,
+                mass_form=mass_form,
                 phases=phases, comp_buoy=comp_buoy, make_buoy=make_buoy,
                 rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun, K_extra=K_extra))
 
@@ -356,20 +380,21 @@ function solve_semquad_adjoint_revolve(ss::SemStokes, qt::Quadtree, pr::Params,
             dt_n = dt_vec[n]
             dt_p = n == 1 ? dt_n : dt_vec[n - 1]
             st_n = (theta=cur.theta, ux=cur.ux, uz=cur.uz, pv=cur.pv, dt=dt_n)
-            ufull = vcat(cur.ux, cur.uz)
-            ctx = _semquad_step_residual_ctx(
-                ss, qt, pr, prev_th_nm1, prev_th_n, cur.theta, ufull, cur.pv, make_eta, leaves;
+            ctx, ufull = _semquad_adjoint_step_ctx(
+                ss, qt, pr, prev_th_nm1, prev_th_n, cur.theta, cur.ux, cur.uz, cur.pv,
+                make_eta, leaves;
                 dt=dt_n, dt_prev=dt_p, firststep=(n == 1),
-                phases=phases, latent_scheme=:lagged,
+                mass_form=mass_form, phases=phases,
                 comp_buoy=comp_buoy, make_buoy=make_buoy,
                 rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
-                K_extra=K_extra, use_mg=false)
+                K_extra=K_extra)
             dPhi_du, dPhi_dp, dPhi_dth = dPhi_step(n, st_n)
             dth_rhs = copy(dPhi_dth)
             n <= Nsteps - 1 && (dth_rhs .+= next1_M_lth)
             n <= Nsteps - 2 && (dth_rhs .-= next2_M_lth)
             adj = _solve_adjoint_from_ctx(ctx, ss, qt, pr, cur.theta, ufull,
                                           dPhi_du, dPhi_dp, dth_rhs;
+                                          dPhi_dtheta_raw=dPhi_dth,
                                           tol=tol, krylov=krylov, restart=restart,
                                           rho_cp_fun=rho_cp_fun,
                                           alpha_rho_fun=alpha_rho_fun)
@@ -384,26 +409,38 @@ function solve_semquad_adjoint_revolve(ss::SemStokes, qt::Quadtree, pr::Params,
                     sens[p_sym] += _revolve_step_param_sens(
                         ss, qt, pr, make_eta, p_sym, n, dt_n, dt_p,
                         prev_th_nm1, prev_th_n, st_n, adj, leaves;
-                        eps=eps, phases=phases, comp_buoy=comp_buoy,
+                        eps=eps, mass_form=mass_form,
+                        make_eta_for_pr=make_eta_for_pr,
+                        phases=phases, comp_buoy=comp_buoy,
                         make_buoy=make_buoy, rho_cp_fun=rho_cp_fun,
                         alpha_rho_fun=alpha_rho_fun, K_extra=K_extra)
                 end
             end
 
+            g_lag_n = _semquad_adj_energy_thn_T(
+                sq, pr, cur.theta, prev_th_n, prev_th_nm1, ctx.u_energy, adj.lambda_theta,
+                ctx.parts.ca, ctx.parts.cb, ctx.parts.cc;
+                phases=phases, rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun)
+
             if n == 2
                 cc_2 = ctx.parts.cc; M_2 = ctx.parts.M; lth_2 = adj.lambda_theta
             elseif n == 1
                 cb_1 = ctx.parts.cb; M_1 = ctx.parts.M; lth_1 = adj.lambda_theta
+                g_lag_1 = g_lag_n
             end
             if n >= 2
                 next2_M_lth = n <= Nsteps - 1 ? copy(prev_cc_M_lth) : zeros(Float64, N)
                 prev_cc_M_lth = ctx.parts.cc * (transpose(ctx.parts.M) * adj.lambda_theta)
                 next1_M_lth = ctx.parts.cb * (transpose(ctx.parts.M) * adj.lambda_theta)
+                g_lag_n === nothing || (next1_M_lth .+= g_lag_n)
             end
         end
     end
 
     grad_theta0 = cb_1 * (transpose(M_1) * lth_1)
+    if g_lag_1 !== nothing
+        grad_theta0 .+= g_lag_1
+    end
     if M_2 !== nothing && cc_2 != 0.0
         grad_theta0 .-= cc_2 * (transpose(M_2) * lth_2)
     end

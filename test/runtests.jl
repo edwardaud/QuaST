@@ -339,4 +339,6 @@ using QuaST
     include("t_g322_r2_solvers_cache.jl")
     # Campaign R, Stage R3: ALE & dynamic AMR high-order transport conservation (G323)
     include("t_g323_r3_transport_ale_amr.jl")
+    # Campaign R, Stage R4: Discrete adjoint & inversion 2nd-order consistency (G324)
+    include("t_g324_r4_adjoint_consistency.jl")
 end

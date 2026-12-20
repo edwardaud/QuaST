@@ -475,3 +475,122 @@ end
     gauge === :x_translation && return _semquad_project_x_translation!(u, geom, su)
     return 0.0
 end
+
+# ---------------------------------------------------------------------------
+# Stage R4 (P0-12): Linear gauge projection operator P_gauge(u) = u - (a'u) z
+# and its exact discrete transpose P_gauge'(v) = v - (z'v) a for coupled
+# Newton-Krylov and discrete adjoints on :rotation / :x_translation domains.
+# ---------------------------------------------------------------------------
+
+function _semquad_gauge_proj_data(g::AbstractGeometry, sq::SemQuad, gauge::Symbol)
+    (gauge === :rotation || gauge === :x_translation) || return nothing
+    p = sq.p
+    n = p + 1
+    nu = sq.N
+    fd = make_fedata(p, max(p - 1, 1))
+    a = zeros(Float64, 2 * nu)
+    z = zeros(Float64, 2 * nu)
+    if gauge === :x_translation
+        @inbounds for gid in 1:nu
+            z[gid] = 1.0
+        end
+        A = 0.0
+        if g isa CartesianBox
+            @inbounds for lf in sq.leaves
+                hx = leaf_hx(sq, lf[1])
+                hy = leaf_hy(sq, lf[1])
+                ids = sq.elem[lf]
+                for qy in 1:fd.nq, qx in 1:fd.nq
+                    w = 0.25 * hx * hy * fd.gl_w[qx] * fd.gl_w[qy]
+                    A += w
+                    for j in 1:n, i in 1:n
+                        k = (j - 1) * n + i
+                        a[ids[k]] += w * fd.phi_v[i, qx] * fd.phi_v[j, qy]
+                    end
+                end
+            end
+        else
+            @inbounds for lf in sq.leaves
+                m = leaf_metric(g, sq, lf, fd)
+                ids = sq.elem[lf]
+                for qy in 1:fd.nq, qx in 1:fd.nq
+                    w = quad_measure(m, fd, qx, qy)
+                    A += w
+                    for j in 1:n, i in 1:n
+                        k = (j - 1) * n + i
+                        a[ids[k]] += w * fd.phi_v[i, qx] * fd.phi_v[j, qy]
+                    end
+                end
+            end
+        end
+        a ./= A
+        return (a=a, z=z)
+    end
+    # gauge === :rotation: exact linearisation of `_semquad_project_rotation!`
+    @inbounds for (gid, pp) in enumerate(sq.coords)
+        z[gid] = -pp[2]
+        z[nu + gid] = pp[1]
+    end
+    @inbounds for lf in sq.leaves
+        m = leaf_metric(g, sq, lf, fd)
+        ids = sq.elem[lf]
+        for qy in 1:fd.nq, qx in 1:fd.nq
+            w = quad_measure(m, fd, qx, qy)
+            x, y = quad_point(m, sq, lf, fd, qx, qy)
+            for j in 1:n, i in 1:n
+                k = (j - 1) * n + i
+                b = fd.phi_v[i, qx] * fd.phi_v[j, qy]
+                gid = ids[k]
+                a[gid] -= w * y * b
+                a[nu + gid] += w * x * b
+            end
+        end
+    end
+    SZ = dot(a, z)
+    a ./= SZ
+    return (a=a, z=z)
+end
+
+@inline function _semquad_apply_gauge_proj(gp, u::Vector{Float64})
+    gp === nothing && return u
+    c = dot(gp.a, u)
+    return u .- c .* gp.z
+end
+
+@inline function _semquad_apply_gauge_proj_T(gp, v::Vector{Float64})
+    gp === nothing && return v
+    c = dot(gp.z, v)
+    return v .- c .* gp.a
+end
+
+# Map a gauge-projected velocity field `u` onto the pinned Stokes gauge
+# (`u_pin[gauge_dof] == 0`) by subtracting the rigid nullspace mode along `z`.
+# Preserves `P_gauge * u_pin == P_gauge * u` to machine precision.
+function _semquad_unproject_gauge(u::Vector{Float64}, sq::SemQuad,
+                                  gauge::Symbol, gauge_dof::Int)
+    gauge_dof > 0 || return u
+    N = sq.N
+    if gauge === :rotation
+        zgd = gauge_dof <= N ? -sq.coords[gauge_dof][2] : sq.coords[gauge_dof - N][1]
+        if abs(zgd) > 0.0 && u[gauge_dof] != 0.0
+            c_rot = u[gauge_dof] / zgd
+            out = copy(u)
+            @inbounds for i in 1:N
+                xi, yi = sq.coords[i]
+                out[i] += c_rot * yi
+                out[N + i] -= c_rot * xi
+            end
+            return out
+        end
+    elseif gauge === :x_translation
+        if u[gauge_dof] != 0.0
+            c_shift = u[gauge_dof]
+            out = copy(u)
+            @inbounds for i in 1:N
+                out[i] -= c_shift
+            end
+            return out
+        end
+    end
+    return u
+end

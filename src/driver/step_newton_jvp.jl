@@ -343,6 +343,9 @@ function semquad_step_jvp(ctx, theta::Vector{Float64}, ufull::Vector{Float64},
     xth = x[(nf + nfp + 1):(nf + nfp + ctx.nt)]
     dth = Cfree * xth
     du = Cu * xu
+    gp_ctx = hasproperty(ctx, :gauge_proj) ? ctx.gauge_proj : nothing
+    u_e = hasproperty(ctx, :u_energy) ? ctx.u_energy : ufull
+    du_e = gp_ctx === nothing ? du : _semquad_apply_gauge_proj(gp_ctx, du)
     dp = (pr.Di > 0.0 && pr.heating_dissipation && ctx.dp_fun !== nothing) ?
          Cp * xp : nothing
     dchi_jvp = ctx.weak ?
@@ -399,7 +402,7 @@ function semquad_step_jvp(ctx, theta::Vector{Float64}, ufull::Vector{Float64},
     rho_cp_eff = pr.rho_cp || pr.rho_heating
     _, _, Cd, Fdu = if ale_hooks === nothing
         assemble_semquad_energy(
-            sq, ctx.qt, pr, du[1:N], du[(N + 1):(2N)];
+            sq, ctx.qt, pr, du_e[1:N], du_e[(N + 1):(2N)];
             advection=advection, theta=ctx.theta_n,
             theta_lat=ctx.latent_implicit ? theta : nothing,
             rho_cp=rho_cp_eff,
@@ -411,10 +414,10 @@ function semquad_step_jvp(ctx, theta::Vector{Float64}, ufull::Vector{Float64},
             ev_field=ctx.parts.ev_field, phases=ctx.phases,
             assemble_threads=assemble_threads)
     else
-        dux_m, duz_m = _eval_ale_vel_lin(ale_hooks, ufull[1:N], ufull[(N + 1):(2N)],
-                                         du[1:N], du[(N + 1):(2N)])
+        dux_m, duz_m = _eval_ale_vel_lin(ale_hooks, u_e[1:N], u_e[(N + 1):(2N)],
+                                         du_e[1:N], du_e[(N + 1):(2N)])
         assemble_semquad_energy(
-            sq, ctx.qt, pr, du[1:N], du[(N + 1):(2N)];
+            sq, ctx.qt, pr, du_e[1:N], du_e[(N + 1):(2N)];
             advection=advection, theta=ctx.theta_n,
             theta_lat=ctx.latent_implicit ? theta : nothing,
             rho_cp=rho_cp_eff,
@@ -477,7 +480,7 @@ function semquad_step_jvp(ctx, theta::Vector{Float64}, ufull::Vector{Float64},
                     df_m = diss_c
                 end
                 dF_diss = _semquad_energy_dissipation_jvp(
-                    sq, pr, ufull, du, ctx.eta_fun;
+                    sq, pr, u_e, du_e, ctx.eta_fun;
                     dissipation_fun=diss_c,
                     dissipation_fun_p=df_p,
                     dissipation_fun_m=df_m,
@@ -486,7 +489,7 @@ function semquad_step_jvp(ctx, theta::Vector{Float64}, ufull::Vector{Float64},
             end
         else
             dF_diss = _semquad_energy_dissipation_jvp(
-                sq, pr, ufull, du, ctx.eta_fun;
+                sq, pr, u_e, du_e, ctx.eta_fun;
                 dth=dth, dp=dp, dchi=dchi_jvp,
                 deta_T_fun=ctx.deta_T_fun,
                 deta_eps_fun=ctx.deta_eps_fun,
@@ -500,8 +503,8 @@ function semquad_step_jvp(ctx, theta::Vector{Float64}, ufull::Vector{Float64},
     yE = Cfree' * (Cd * theta - Fdu) + Cfree' * (ctx.parts.A * dth)
     if ctx.latent_implicit && latent_tangent
         Md, Cdl, Fdl = assemble_semquad_energy_latent_jvp(
-            sq, ctx.qt, pr, ctx.phases, dth, theta, ufull[1:N],
-            ufull[(N + 1):(2N)]; advection=advection, rho_ref=rho_ref)
+            sq, ctx.qt, pr, ctx.phases, dth, theta, u_e[1:N],
+            u_e[(N + 1):(2N)]; advection=advection, rho_ref=rho_ref)
         ca, cb, cc = ctx.parts.ca, ctx.parts.cb, ctx.parts.cc
         yE = yE .+ Cfree' * (ca * (Md * theta) -
                              cb * (Md * ctx.theta_n) +
@@ -520,16 +523,16 @@ function semquad_step_jvp(ctx, theta::Vector{Float64}, ufull::Vector{Float64},
         ctx.Kchi_red === nothing || (yS = yS .- ctx.Kchi_red * xw)
         yW = if ale_hooks === nothing
             ctx.partsW.Cfree' * (ctx.partsW.A * dchi) +
-            semquad_weakening_jvp(ctx.partsW, sq, ctx.qt, pr, du[1:N],
-                                  du[(N + 1):(2N)], ctx.chi;
+            semquad_weakening_jvp(ctx.partsW, sq, ctx.qt, pr, du_e[1:N],
+                                  du_e[(N + 1):(2N)], ctx.chi;
                                   advection=advection)
         else
-            dux_mw, duz_mw = _eval_ale_vel_lin(ale_hooks, ufull[1:N],
-                                               ufull[(N + 1):(2N)],
-                                               du[1:N], du[(N + 1):(2N)])
+            dux_mw, duz_mw = _eval_ale_vel_lin(ale_hooks, u_e[1:N],
+                                               u_e[(N + 1):(2N)],
+                                               du_e[1:N], du_e[(N + 1):(2N)])
             ctx.partsW.Cfree' * (ctx.partsW.A * dchi) +
-            semquad_weakening_jvp(ctx.partsW, sq, ctx.qt, pr, du[1:N],
-                                  du[(N + 1):(2N)], ctx.chi;
+            semquad_weakening_jvp(ctx.partsW, sq, ctx.qt, pr, du_e[1:N],
+                                  du_e[(N + 1):(2N)], ctx.chi;
                                   advection=advection,
                                   ux_mesh=dux_mw, uz_mesh=duz_mw)
         end
