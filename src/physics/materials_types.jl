@@ -24,7 +24,10 @@ Each `MaterialSpec` carries its own:
   `yield_taumax`, `yield_eps_min`, `yield_damper`, `yield_c_grad`,
   `yield_mu_grad`, `weak_f`, `weak_eps_ref`, `weak_heal_time`, `weak_mode`.
   Unlike legacy single-`Params` cards, `MaterialSpec` permits combining
-  `eta_law = :composite` with Drucker-Prager yielding directly.
+  `eta_law = :composite` with Drucker-Prager yielding directly, and clamps
+  `max(p, 0)` in the friction term when `yield_tensile = Inf` (so negative
+  dynamic pressures never reduce cohesion below `f_w * c(d) * cos(phi)`; set a
+  finite `yield_tensile >= 0` for the Rankine/Griffith tensile cutoff).
 - **Elasticity**: `shear_modulus >= 0` (`0.0` = purely viscous lithology).
 - **Thermal & compositional properties**: thermal conductivity `k > 0`,
   radiogenic heating rate `H`, compositional buoyancy ratio `B`

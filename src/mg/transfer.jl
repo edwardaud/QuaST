@@ -225,3 +225,61 @@ function _mg_prolongation_full_mapped(g::AbstractGeometry, fine::SemQuad,
     end
     return sparse(I, J, V, 2 * Nf, 2 * Nc)
 end
+
+# Stage R5 (P1-14): Reduced MG prolongation with exact orthogonal tangential
+# projection on oblique curved `:free` walls.  For an oblique curved free-slip
+# node where `u_elim = alpha * u_free` (unique 1-entry row in `f_Cu`), raw
+# componentwise slicing `Pfull[free_rows, :]` mixes `O(h_coarse^2)` normal
+# curvature error into the tangent amplitude.  Multiplying on the left by the
+# single-node orthogonal projector `R_proj` (rows `(1, alpha) / (1 + alpha^2)`
+# on `(free, elim)`) satisfies `R_proj * f_Cu == I` identically and projects
+# every curved-wall interpolated velocity orthogonally onto `(v . tau) tau`.
+# Bit-exact fast path `Pfull[f_free_rows, :] * c_Cu` whenever no oblique
+# `:free` wall row exists (all CartesianBox, rigid, and axis-aligned solves).
+function _mg_prolongation_reduced(Pfull::SparseMatrixCSC{Float64,Int},
+                                  f_Cu::SparseMatrixCSC{Float64,Int},
+                                  f_free_rows::Vector{Int},
+                                  c_Cu::SparseMatrixCSC{Float64,Int})
+    nfull = size(f_Cu, 1)
+    nf = length(f_free_rows)
+    Nf = nfull >> 1
+    row_nnz = zeros(Int, nfull)
+    row_col = zeros(Int, nfull)
+    row_val = zeros(Float64, nfull)
+    rv = rowvals(f_Cu)
+    nz = nonzeros(f_Cu)
+    @inbounds for col in 1:nf
+        for ptr in nzrange(f_Cu, col)
+            r = rv[ptr]
+            row_nnz[r] += 1
+            row_col[r] = col
+            row_val[r] = nz[ptr]
+        end
+    end
+    has_oblique = false
+    @inbounds for k in 1:nf
+        r = f_free_rows[k]
+        rp = r <= Nf ? (r + Nf) : (r - Nf)
+        if row_nnz[rp] == 1 && row_col[rp] == k && row_val[rp] != 0.0
+            has_oblique = true
+            break
+        end
+    end
+    has_oblique || return Pfull[f_free_rows, :] * c_Cu
+    I = Int[]; J = Int[]; V = Float64[]
+    sizehint!(I, 2 * nf); sizehint!(J, 2 * nf); sizehint!(V, 2 * nf)
+    @inbounds for k in 1:nf
+        r = f_free_rows[k]
+        rp = r <= Nf ? (r + Nf) : (r - Nf)
+        if row_nnz[rp] == 1 && row_col[rp] == k && row_val[rp] != 0.0
+            a = row_val[rp]
+            inv1a2 = 1.0 / (1.0 + a * a)
+            push!(I, k); push!(J, r); push!(V, inv1a2)
+            push!(I, k); push!(J, rp); push!(V, a * inv1a2)
+        else
+            push!(I, k); push!(J, r); push!(V, 1.0)
+        end
+    end
+    R_proj = sparse(I, J, V, nf, nfull)
+    return (R_proj * Pfull) * c_Cu
+end

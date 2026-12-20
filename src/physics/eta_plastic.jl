@@ -124,7 +124,12 @@ Drucker-Prager yield stress with optional Rankine/Griffith tensile cutoff
 
 in the nondimensional stress units of this solver.  When `yield_tensile = Inf`
 (the default), the tensile branch is inactive and the arithmetic matches the
-historical Drucker-Prager expression bit for bit.
+historical Drucker-Prager expression bit for bit (negative dynamic pressures
+are NOT clamped to zero before multiplying `mu(d)`, so a strongly negative `p`
+can produce `tau_y < 0` which `semquad_visco_plastic_eta` then clips to
+`eta_min`; set a finite `yield_tensile >= 0` to enforce `tau_y >= 0` with the
+Rankine/Griffith cutoff, or use [`MaterialSpec`](@ref) which clamps `max(p, 0)`
+when `yield_tensile = Inf`).
 """
 @inline function semquad_yield_stress(p::Float64, y::Float64, chi::Float64,
                                       pr::Params)

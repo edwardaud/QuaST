@@ -483,18 +483,38 @@ weak bottom notch that nucleates conjugate shear bands.
 
 Returns `(theta_deg, theta_coulomb_deg, theta_arthur_deg, loc_ratio,
 p_min_MPa, p_max_MPa, max_tau_top_MPa, max_tau_all_MPa, iters, converged,
-du, leaves, N, mode, phi_deg, tensile_MPa)`.
+du, stokes_res, leaves, N, mode, phi_deg, tensile_MPa, yield_damper_Pa_s,
+solver)`.
+
+Optional Stage R5 controls (all backward compatible with default values):
+- `yield_damper_Pa_s = 0.0`: physical Perzyna viscoplastic damper (Pa s,
+  e.g. `1.0e21`) regularizing the shear-band width against mesh collapse as
+  `h -> 0` (Duretz et al. 2018; Spiegelman et al. 2016).
+- `refine_center = 0`: number of 2:1 AMR passes refining the central shear-band
+  zone `x in [1, 3], y in [0, 1]`.
+- `solver = :picard`: nonlinear solver (`:picard`, `:anderson` Type-II
+  acceleration on `log(eta)`, or `:newton` quadrature-point consistent tangent
+  with Fraters et al. 2019 SPD stabilization and residual backtracking).
 """
 function run_spiegelman2016_brick(; cells_x::Int=24, cells_y::Int=6,
                                   phi_deg::Real=30.0, cohesion_MPa::Real=40.0,
                                   tensile_MPa::Real=Inf,
                                   mode::Symbol=:compression,
                                   maxiter::Int=100, tol::Real=1.0e-4,
-                                  linear::Symbol=:direct)
+                                  linear::Symbol=:direct,
+                                  yield_damper_Pa_s::Real=0.0,
+                                  refine_center::Int=0,
+                                  solver::Symbol=:picard)
     mode in (:compression, :extension) ||
         throw(ArgumentError("mode must be :compression or :extension, got :$mode"))
+    solver in (:picard, :anderson, :newton) ||
+        throw(ArgumentError("solver must be :picard, :anderson, or :newton, got :$solver"))
     (cells_x >= 8 && cells_y >= 2) ||
         throw(ArgumentError("cells_x >= 8 and cells_y >= 2 required"))
+    (isfinite(yield_damper_Pa_s) && yield_damper_Pa_s >= 0.0) ||
+        throw(ArgumentError("yield_damper_Pa_s must be finite and >= 0"))
+    refine_center >= 0 ||
+        throw(ArgumentError("refine_center must be >= 0"))
 
     D = 10.0e3
     Lx = 4.0                           # 40 km / 10 km
@@ -508,6 +528,7 @@ function run_spiegelman2016_brick(; cells_x::Int=24, cells_y::Int=6,
     eta_bg = 100.0
     eta_min = 0.01
     eta_max = 100.0
+    damper_nd = Float64(yield_damper_Pa_s) / eta_ref_SI
     # Prescribed horizontal velocity 2.5e-11 m/s -> background strain rate 1.25e-15 s^-1
     # (Spiegelman, May & Wilson 2016 Table 1; background viscous stress 2.5 GPa >> yield)
     U_nd = 0.25
@@ -523,7 +544,17 @@ function run_spiegelman2016_brick(; cells_x::Int=24, cells_y::Int=6,
     phi_rad = deg2rad(Float64(phi_deg))
     tens_nd = isfinite(tensile_MPa) ? (Float64(tensile_MPa) * 1.0e6 / sig0) : Inf
 
-    qt = Quadtree(2; Lx=Lx, cells_x=cells_x, cells_y=cells_y)
+    qt = Quadtree(max(2, refine_center + 1); Lx=Lx, cells_x=cells_x, cells_y=cells_y)
+    for _ in 1:refine_center
+        for lf in collect(qt.leaves)
+            hx = QuaST.leaf_hx(qt, lf[1]); hy = QuaST.leaf_hy(qt, lf[1])
+            xc = (lf[2] + 0.5) * hx; yc = (lf[3] + 0.5) * hy
+            if 1.0 <= xc <= 3.0 && 0.0 <= yc <= 1.0
+                refine!(qt, lf)
+            end
+        end
+        balance!(qt)
+    end
     ss = make_semstokes(qt, 2)
     sq = ss.su
     N = sq.N
@@ -535,45 +566,242 @@ function run_spiegelman2016_brick(; cells_x::Int=24, cells_y::Int=6,
     pr = Params(; Ra=1.0, eta_law=:const, eta_const=eta_bg,
                 eta_min=eta_min, eta_max=eta_max,
                 yield_c=c_nd, yield_phi=phi_rad, yield_tensile=tens_nd,
-                yield_eps_min=1.0e-5, yield_damper=0.0,
+                yield_eps_min=1.0e-5, yield_damper=damper_nd,
                 bc=:free, wall_bc=(:free, :free, :free, :open),
                 wall_un=(un_left, un_right, nothing, nothing))
 
     z2 = (x, y) -> 0.0
     fz_fn = (x, y) -> fz_lith
-    # Under-relaxed viscoplastic Picard iteration with harmonic visco-plastic
-    # blending `eta_eff = (1/eta_bg + 1/eta_pl)^(-1)` (Spiegelman et al. 2016 Eq. 6)
+
+    @inline function _brick_eta_val(xi::Float64, yi::Float64, ed::Float64, pq::Float64)
+        in_notch(xi, yi) && return eta_min
+        tau_y = max(semquad_yield_stress(pq, yi, pr), 1.0e-6)
+        eta_pl = tau_y / (2.0 * max(ed, pr.yield_eps_min)) + damper_nd
+        return clamp(1.0 / (1.0 / eta_bg + 1.0 / eta_pl), eta_min, eta_max)
+    end
+
+    function _brick_target_nodal!(eta_tgt::Vector{Float64},
+                                  uv::Vector{Float64}, pvv::Vector{Float64})
+        ed_v = semquad_strain_rate_field(sq, uv[1:N], uv[(N + 1):end])
+        @inbounds for i in 1:N
+            xi, yi = sq.coords[i]
+            if in_notch(xi, yi)
+                eta_tgt[i] = eta_min
+            else
+                pq = QuaST._semquad_eval_at(ss.sp, pvv, xi, yi, lvs)
+                eta_tgt[i] = _brick_eta_val(xi, yi, ed_v[i], pq)
+            end
+        end
+        return eta_tgt
+    end
+
+    function _brick_stokes_res(eta_fn_eval::Function,
+                               uv::Vector{Float64}, pvv::Vector{Float64})
+        sys = solve_semquad_stokes_var(
+            ss, qt, eta_fn_eval, z2, fz_fn, z2, z2;
+            bc=pr.bc, wall_bc=pr.wall_bc, wall_un=pr.wall_un,
+            deviatoric=true, linear=:direct, assemble_only=true)
+        rS = sys.Cu' * (sys.fv .- sys.K * uv .+ sys.Bm' * pvv)
+        rC = sys.Cp' * (sys.Bc * uv)
+        return max(norm(rS), norm(rC)) / max(norm(sys.fr), norm(sys.gr), 1.0)
+    end
+
     eta_nodal = Float64[in_notch(sq.coords[i][1], sq.coords[i][2]) ? eta_min : 1.0
                         for i in 1:N]
+    eta_tgt = copy(eta_nodal)
     u = zeros(Float64, 2 * N)
     pv = zeros(Float64, ss.sp.N)
     converged = false
     iters = 0
     du = 1.0
-    for it in 1:maxiter
-        iters = it
-        eta_fn = (x, y) -> clamp(QuaST._semquad_eval_at(sq, eta_nodal, x, y, lvs), eta_min, eta_max)
-        u_new, pv_new, _, _, _ = solve_semquad_stokes_var(
-            ss, qt, eta_fn, z2, fz_fn, z2, z2;
-            bc=pr.bc, wall_bc=pr.wall_bc, wall_un=pr.wall_un,
-            deviatoric=true, linear=linear)
-        du = norm(u_new .- u) / max(norm(u_new), 1.0e-30)
-        u = u_new; pv = pv_new
-        if du < tol && it > 3
-            converged = true
-            break
+    stokes_res = 1.0
+
+    if solver === :newton
+        # Warm-up with 4 damped Picard sweeps, then quadrature-point consistent
+        # Newton (K + K_geo_spd + K_p) with Armijo residual backtracking.
+        nw = min(4, maxiter)
+        for it in 1:nw
+            iters = it
+            eta_fn = (x, y) -> clamp(QuaST._semquad_eval_at(sq, eta_nodal, x, y, lvs), eta_min, eta_max)
+            u_new, pv_new, _, _, _ = solve_semquad_stokes_var(
+                ss, qt, eta_fn, z2, fz_fn, z2, z2;
+                bc=pr.bc, wall_bc=pr.wall_bc, wall_un=pr.wall_un,
+                deviatoric=true, linear=linear)
+            du = norm(u_new .- u) / max(norm(u_new), 1.0e-30)
+            u = u_new; pv = pv_new
+            _brick_target_nodal!(eta_tgt, u, pv)
+            @inbounds for i in 1:N
+                eta_nodal[i] = exp(0.6 * log(eta_nodal[i]) + 0.4 * log(eta_tgt[i]))
+            end
         end
-        ed_new = semquad_strain_rate_field(sq, u[1:N], u[(N + 1):end])
-        @inbounds for i in 1:N
-            xi, yi = sq.coords[i]
-            if in_notch(xi, yi)
-                eta_nodal[i] = eta_min
+        function _qp_eval_closures(uv::Vector{Float64}, pvv::Vector{Float64})
+            uxv = uv[1:N]; uzv = uv[(N + 1):end]
+            ef(x, y) = _brick_eta_val(x, y,
+                semquad_strain_rate_at(sq, uxv, uzv, x, y, lvs),
+                QuaST._semquad_eval_at(ss.sp, pvv, x, y, lvs))
+            def(x, y, ed) = begin
+                in_notch(x, y) && return 0.0
+                ed <= pr.yield_eps_min && return 0.0
+                pq = QuaST._semquad_eval_at(ss.sp, pvv, x, y, lvs)
+                tau_y = max(semquad_yield_stress(pq, y, pr), 1.0e-6)
+                eta_pl = tau_y / (2.0 * ed)
+                denom = eta_pl + damper_nd
+                e_raw = 1.0 / (1.0 / eta_bg + 1.0 / denom)
+                (e_raw <= eta_min || e_raw >= eta_max) && return 0.0
+                s = (e_raw / denom)^2
+                return -s * (eta_pl / ed)
+            end
+            dpf(x, y, ed, pq) = begin
+                in_notch(x, y) && return 0.0
+                tau_y, br = QuaST._semquad_yield_stress_and_branch(pq, y, 0.0, pr)
+                tau_y <= 1.0e-6 && return 0.0
+                dtau_dp = br === :dp ? sin(phi_rad) : (br === :tensile ? 1.0 : 0.0)
+                dtau_dp == 0.0 && return 0.0
+                ed_eff = max(ed, pr.yield_eps_min)
+                eta_pl = tau_y / (2.0 * ed_eff)
+                denom = eta_pl + damper_nd
+                e_raw = 1.0 / (1.0 / eta_bg + 1.0 / denom)
+                (e_raw <= eta_min || e_raw >= eta_max) && return 0.0
+                s = (e_raw / denom)^2
+                return s * dtau_dp / (2.0 * ed_eff)
+            end
+            return ef, def, dpf
+        end
+        ef_cur, def_cur, dpf_cur = _qp_eval_closures(u, pv)
+        stokes_res = _brick_stokes_res(ef_cur, u, pv)
+        for it in (nw + 1):maxiter
+            iters = it
+            sys = solve_semquad_stokes_var(
+                ss, qt, ef_cur, z2, fz_fn, z2, z2;
+                bc=pr.bc, wall_bc=pr.wall_bc, wall_un=pr.wall_un,
+                deviatoric=true, linear=:direct, assemble_only=true,
+                geo_u=u, geo_coef=def_cur, geo_spd_safety=0.95,
+                dp_u=u, dp_pfield=pv, dp_coef=dpf_cur)
+            nf = size(sys.Cu, 2); nfp = size(sys.Cp, 2)
+            rS = sys.Cu' * (sys.fv .- sys.K * u .+ sys.Bm' * pv)
+            rC = sys.Cp' * (sys.Bc * u)
+            rden = max(norm(sys.fr), norm(sys.gr), 1.0)
+            stokes_res = max(norm(rS), norm(rC)) / rden
+            if stokes_res < tol
+                converged = true
+                break
+            end
+            Bt_j = sys.Kp_red === nothing ? sys.Bt : (sys.Bt + sys.Kp_red)
+            J = [sys.Kred Bt_j; sys.Bs spzeros(nfp, nfp)]
+            sol = try
+                J \ vcat(rS, rC)
+            catch
+                (J + 1.0e-10 * I) \ vcat(rS, rC)
+            end
+            du_f = sys.Cu * sol[1:nf]
+            dp_f = sys.Cp * sol[(nf + 1):(nf + nfp)]
+            # Armijo backtracking on true nonlinear Stokes residual
+            alpha = 1.0
+            accepted = false
+            best_res = stokes_res
+            best_u = u; best_pv = pv
+            for _ in 1:8
+                ut = u .+ alpha .* du_f
+                pt = pv .+ alpha .* dp_f
+                eft, _, _ = _qp_eval_closures(ut, pt)
+                rt = _brick_stokes_res(eft, ut, pt)
+                if rt < (1.0 - 1.0e-4 * alpha) * stokes_res
+                    best_res = rt; best_u = ut; best_pv = pt
+                    accepted = true
+                    break
+                end
+                alpha *= 0.5
+            end
+            if !accepted
+                # Fallback damped Picard step at quadrature-point viscosity
+                u_p, pv_p, _, _, _ = solve_semquad_stokes_var(
+                    ss, qt, ef_cur, z2, fz_fn, z2, z2;
+                    bc=pr.bc, wall_bc=pr.wall_bc, wall_un=pr.wall_un,
+                    deviatoric=true, linear=linear)
+                best_u = 0.5 .* u .+ 0.5 .* u_p
+                best_pv = 0.5 .* pv .+ 0.5 .* pv_p
+                eft, _, _ = _qp_eval_closures(best_u, best_pv)
+                best_res = _brick_stokes_res(eft, best_u, best_pv)
+            end
+            du = norm(best_u .- u) / max(norm(best_u), 1.0e-30)
+            u = best_u; pv = best_pv
+            stokes_res = best_res
+            ef_cur, def_cur, dpf_cur = _qp_eval_closures(u, pv)
+            if stokes_res < tol
+                converged = true
+                break
+            end
+        end
+        _brick_target_nodal!(eta_nodal, u, pv)
+    else
+        # `:picard` (historical 0.6/0.4 log-damped) or `:anderson` (Type-II
+        # Anderson acceleration, m=5, beta=0.5 on log(eta_nodal)).
+        aa_m = 5
+        aa_beta = 0.5
+        X_hist = Vector{Vector{Float64}}()
+        F_hist = Vector{Vector{Float64}}()
+        x_prev = Float64[]
+        f_prev = Float64[]
+        for it in 1:maxiter
+            iters = it
+            eta_fn = (x, y) -> clamp(QuaST._semquad_eval_at(sq, eta_nodal, x, y, lvs), eta_min, eta_max)
+            u_new, pv_new, _, _, _ = solve_semquad_stokes_var(
+                ss, qt, eta_fn, z2, fz_fn, z2, z2;
+                bc=pr.bc, wall_bc=pr.wall_bc, wall_un=pr.wall_un,
+                deviatoric=true, linear=linear)
+            du = norm(u_new .- u) / max(norm(u_new), 1.0e-30)
+            u = u_new; pv = pv_new
+            _brick_target_nodal!(eta_tgt, u, pv)
+            if (du < (solver === :anderson ? 5.0 * tol : tol) && it > 3) || it == maxiter
+                eta_tgt_fn = (x, y) -> clamp(QuaST._semquad_eval_at(sq, eta_tgt, x, y, lvs), eta_min, eta_max)
+                stokes_res = _brick_stokes_res(eta_tgt_fn, u, pv)
+                if stokes_res < tol && du < (solver === :anderson ? 5.0 * tol : tol) && it > 3
+                    converged = true
+                    break
+                end
+            end
+            if solver === :anderson
+                xk = log.(eta_nodal)
+                gk = log.(eta_tgt)
+                fk = gk .- xk
+                if !isempty(x_prev)
+                    push!(X_hist, xk .- x_prev)
+                    push!(F_hist, fk .- f_prev)
+                    if length(X_hist) > aa_m
+                        popfirst!(X_hist); popfirst!(F_hist)
+                    end
+                end
+                x_prev = xk; f_prev = fk
+                mk = length(F_hist)
+                x_next = xk .+ aa_beta .* fk
+                if mk >= 1
+                    dF = hcat(F_hist...)
+                    dX = hcat(X_hist...)
+                    G_aa = dF' * dF
+                    reg = 1.0e-12 * max(tr(G_aa) / mk, 1.0)
+                    gam = try
+                        (G_aa + reg * I) \ (dF' * fk)
+                    catch
+                        zeros(mk)
+                    end
+                    if all(isfinite, gam) && norm(gam) < 50.0
+                        x_cand = (xk .- dX * gam) .+ aa_beta .* (fk .- dF * gam)
+                        if all(isfinite, x_cand)
+                            x_next = x_cand
+                        end
+                    end
+                end
+                @inbounds for i in 1:N
+                    xi, yi = sq.coords[i]
+                    eta_nodal[i] = in_notch(xi, yi) ? eta_min :
+                                   clamp(exp(x_next[i]), eta_min, eta_max)
+                end
             else
-                pq = QuaST._semquad_eval_at(ss.sp, pv, xi, yi, lvs)
-                tau_y = max(semquad_yield_stress(pq, yi, pr), 1.0e-6)
-                eta_pl = tau_y / (2.0 * max(ed_new[i], pr.yield_eps_min))
-                etgt = clamp(1.0 / (1.0 / eta_bg + 1.0 / eta_pl), eta_min, eta_max)
-                eta_nodal[i] = exp(0.6 * log(eta_nodal[i]) + 0.4 * log(etgt))
+                @inbounds for i in 1:N
+                    xi, yi = sq.coords[i]
+                    eta_nodal[i] = in_notch(xi, yi) ? eta_min :
+                                   exp(0.6 * log(eta_nodal[i]) + 0.4 * log(eta_tgt[i]))
+                end
             end
         end
     end
@@ -635,8 +863,10 @@ function run_spiegelman2016_brick(; cells_x::Int=24, cells_y::Int=6,
             theta_arthur_deg=theta_arthur, loc_ratio=loc_ratio,
             p_min_MPa=p_min_MPa, p_max_MPa=p_max_MPa,
             max_tau_top_MPa=max_tau_top_MPa, max_tau_all_MPa=max_tau_all_MPa,
-            iters=iters, converged=converged, du=du, leaves=length(qt.leaves), N=N,
-            mode=mode, phi_deg=Float64(phi_deg), tensile_MPa=Float64(tensile_MPa))
+            iters=iters, converged=converged, du=du, stokes_res=stokes_res,
+            leaves=length(qt.leaves), N=N,
+            mode=mode, phi_deg=Float64(phi_deg), tensile_MPa=Float64(tensile_MPa),
+            yield_damper_Pa_s=Float64(yield_damper_Pa_s), solver=solver)
 end
 
 # ---------------------------------------------------------------------------

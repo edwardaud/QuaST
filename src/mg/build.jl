@@ -128,7 +128,7 @@ function _semquad_mg_geometry(ss::SemStokes, qt::Quadtree, p::Int,
             push!(Ps, lv.P)
         else
             Pfull = _mg_prolongation_full(f.ss.su, lv.ss.su, p)
-            P = Pfull[f.free_rows, :] * lv.Cu
+            P = _mg_prolongation_reduced(Pfull, f.Cu, f.free_rows, lv.Cu)
             size(P, 1) == f.nf && size(P, 2) == lv.nf ||
                 error("MG prolongation has the wrong size: $(size(P)) for " *
                       "$(f.nf) x $(lv.nf)")

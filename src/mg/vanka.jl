@@ -18,9 +18,11 @@
 #      and is 100% compatible with inner CG (`mg_vel_solver = :cg`) and
 #      `mg_threads`.
 #   2. `SemQuadCoupledVanka` (`make_semquad_vanka` / `semquad_vanka_smooth!`):
-#      Multiplicative coupled `(u_K, p_K)` element-patch saddle smoother
-#      supporting BOTH continuous Taylor-Hood (`SemQuad`) and locally
-#      conservative discontinuous (`SemDGP`) pressure spaces.
+#      Public standalone multiplicative coupled `(u_K, p_K)` element-patch
+#      saddle smoother supporting BOTH continuous Taylor-Hood (`SemQuad`) and
+#      locally conservative discontinuous (`SemDGP`) pressure spaces (kept as a
+#      documented standalone monolithic smoother; `SemQuadMG(smoother=:vanka)`
+#      uses the velocity-block `SemQuadVankaLevel` above).
 
 mutable struct SemQuadVankaLevel
     nf::Int

@@ -99,7 +99,10 @@ identically (matching `2 * eta_vep * ehat + el` whenever `beta * eta_ve` lies
 within `[eta_min, eta_max]`).  When `eta_damper == 0`, yielded points ALWAYS
 satisfy `vep_stress_invariant(tau_xx, tau_yy, tau_xy) == max(tau_y, 0.0)` to
 machine precision regardless of `[eta_min, eta_max]` conditioning bounds on the
-Stokes viscosity `eta_vep`.
+Stokes viscosity `eta_vep`.  In particular, at `tau_y <= 0` (e.g. tensile
+cutoff `p + f_w * sigma_T <= 0`) with `eta_damper == 0`, the returned stress
+state is exactly zero (`tau_xx = tau_yy = tau_xy = 0`), while `eta_vep` is
+clamped to `eta_min` so the global Stokes operator stays SPD and well-conditioned.
 """
 @inline function vep_return_map(ehat_xx::Float64, ehat_yy::Float64,
                                 ehat_xy::Float64,

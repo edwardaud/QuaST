@@ -594,3 +594,49 @@ function _semquad_unproject_gauge(u::Vector{Float64}, sq::SemQuad,
     end
     return u
 end
+
+# Stage R5 (P1-14): Level-invariant `:rotation` gauge pin across MG hierarchies.
+# Prefers level-0 base corners `(S=1, T=0)` then `(S=0, T=0)` then remaining
+# level-0 wall corners (present identically on every MG level).
+function _semquad_rotation_pin_dof(su::SemQuad,
+                                   cand::Vector{Tuple{Int,Float64}})::Int
+    isempty(cand) && return 0
+    nu, n = su.N, su.p + 1
+    min_lev = 0.1 * maximum(c -> c[2], cand)
+    cmap = Dict{Int,Float64}(c[1] => c[2] for c in cand)
+    best_at(g::Int) = begin
+        vx, vy = get(cmap, g, -1.0), get(cmap, nu + g, -1.0)
+        (vx < min_lev && vy < min_lev) && return (0, -1.0)
+        vy > vx ? (nu + g, vy) : (g, vx)
+    end
+    g_out0 = 0; g_in0 = 0
+    best_d = 0; best_v = -1.0; best_j0 = typemax(Int); best_out = false
+    for lf in su.leaves
+        s_max = su.nx0 * (1 << lf[1]) - 1
+        if lf[3] == 0
+            lf[2] == s_max && (g_out0 = su.elem[lf][n])
+            lf[2] == 0 && (g_in0 = su.elem[lf][1])
+        elseif (lf[3] & ((1 << lf[1]) - 1)) == 0 && (lf[2] == s_max || lf[2] == 0)
+            is_out = (lf[2] == s_max)
+            d, v = best_at(su.elem[lf][is_out ? n : 1])
+            j0 = lf[3] >> lf[1]
+            if d > 0 && (v > best_v + 1.0e-12 ||
+                         (abs(v - best_v) <= 1.0e-12 &&
+                          (is_out > best_out || (is_out == best_out && j0 < best_j0))))
+                best_d, best_v, best_j0, best_out = d, v, j0, is_out
+            end
+        end
+    end
+    g_out0 > 0 && (d = best_at(g_out0)[1]; d > 0 && return d)
+    g_in0 > 0 && (d = best_at(g_in0)[1]; d > 0 && return d)
+    best_d > 0 && return best_d
+    best = cand[1]
+    for c in cand
+        if c[2] > best[2] + 1.0e-12 || (abs(c[2] - best[2]) <= 1.0e-12 &&
+                (su.coords[c[1] <= nu ? c[1] : c[1] - nu]..., c[1] > nu) <
+                (su.coords[best[1] <= nu ? best[1] : best[1] - nu]..., best[1] > nu))
+            best = c
+        end
+    end
+    return best[1]
+end

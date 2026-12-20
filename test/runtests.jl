@@ -341,4 +341,6 @@ using QuaST
     include("t_g323_r3_transport_ale_amr.jl")
     # Campaign R, Stage R4: Discrete adjoint & inversion 2nd-order consistency (G324)
     include("t_g324_r4_adjoint_consistency.jl")
+    # Campaign R, Stage R5: Benchmark upgrades, cleanup & orthogonal matrix (G325)
+    include("t_g325_r5_orthogonal_matrix.jl")
 end

@@ -564,8 +564,24 @@ function semquad_adjoint_jtvp(ctx, theta::Vector{Float64},
         tmp = Vector{Float64}(undef, nf)
         applyKtan_T(tmp, lu)
         tmp
-    else
+    elseif Kred_jac !== nothing
         transpose(Kred_jac) * lu
+    elseif hasproperty(ctx.sys, :mfop) && ctx.sys.mfop !== nothing &&
+           hasproperty(ctx.sys, :mfetav) && ctx.sys.mfetav !== nothing
+        tmp = Vector{Float64}(undef, nf)
+        geo_mf = hasproperty(ctx, :geo_data) ? ctx.geo_data : nothing
+        wk_mf = (hasproperty(ctx.sys, :mfwork) && ctx.sys.mfwork !== nothing) ?
+                ctx.sys.mfwork : SemQuadKWork(ctx.sys.mfop)
+        par_mf = hasproperty(ctx.sys, :mfpar) ? ctx.sys.mfpar : nothing
+        _semquad_apply_Ktan_red_transpose!(tmp, ctx.sys.mfop, Cu,
+                                           ctx.sys.mfetav, geo_mf, lu, wk_mf;
+                                           scale=1.0, par=par_mf)
+        if hasproperty(ctx.sys, :K_extra_red) && ctx.sys.K_extra_red !== nothing
+            mul!(tmp, transpose(ctx.sys.K_extra_red), lu, 1.0, 1.0)
+        end
+        tmp
+    else
+        throw(ArgumentError("semquad_adjoint_jtvp requires Kred, applyKtan_T, or matrix-free (mfop, mfetav)"))
     end
     gu_E, gth_diss, gp_diss = _semquad_adj_energy_u_T(
         sq, pr, theta, ctx.theta_n, u_e, w_th;
@@ -582,6 +598,13 @@ function semquad_adjoint_jtvp(ctx, theta::Vector{Float64},
     # 2. Row p of J' * lambda:
     #    -(Bt + Kp)' * lu + (d r_E / d p)' * lth
     yp = -(transpose(Bt_jac) * lu)
+    if ctx.sys.Kp_red === nothing && hasproperty(ctx, :kp_data) &&
+       ctx.kp_data !== nothing && ctx.kp_data.has_kp
+        kp_t = Vector{Float64}(undef, nfp)
+        _semquad_apply_Kp_red_transpose!(kp_t, ctx.sys.mfop, Cu, Cp,
+                                         ctx.kp_data, lu)
+        yp .-= kp_t
+    end
     if gp_diss !== nothing
         yp .+= Cp' * gp_diss
     end

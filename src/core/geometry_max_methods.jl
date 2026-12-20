@@ -24,21 +24,21 @@
 # mapped public apply is 0 B again, and `semquad_work_dissipation`'s box
 # inference is `Tuple{Float64, Float64}` again; G188/G271 pass exactly as on the
 # cut-6 tree.  A fifth production geometry would raise these to 5.
-# Stage W4 raises the compiler inference budget from 6 to 7 so `SemQuad.geom`
-# union-splitting stays type-stable across `CartesianBox`, `AffineBox`,
-# `CurvedBox`, `PolarAnnulus`, `FreeSurfaceBox`, `AxisymmetricShell`, and
-# `FreeSurfaceAnnulus` (`G188` `@inferred`, `G271` 0 B warm mapped apply).
-Base.Experimental.@max_methods 7 function logical_map end
-Base.Experimental.@max_methods 7 function element_inverse end
-Base.Experimental.@max_methods 7 function element_jacobian end
-Base.Experimental.@max_methods 7 function element_hessian end
-Base.Experimental.@max_methods 7 function height end
-Base.Experimental.@max_methods 7 function depth end
-Base.Experimental.@max_methods 7 function grad_height end
-Base.Experimental.@max_methods 7 function height_laplacian end
-Base.Experimental.@max_methods 7 function gravity end
-Base.Experimental.@max_methods 7 function gravity_magnitude end
-Base.Experimental.@max_methods 7 function boundaries end
-Base.Experimental.@max_methods 7 function geometry_name end
-Base.Experimental.@max_methods 7 function geometry_identity end
-Base.Experimental.@max_methods 7 function geometry_stamp end
+# Stage W4 raised the budget to 7 for the seven built-in geometries; Stage R5
+# (P2-05) raises it to 12 so benchmark and user-defined `AbstractGeometry`
+# subtypes (e.g. `_WedgeTrapezoid` and custom manifolds) stay union-split and
+# type-stable without overflowing into dynamic dispatch.
+Base.Experimental.@max_methods 12 function logical_map end
+Base.Experimental.@max_methods 12 function element_inverse end
+Base.Experimental.@max_methods 12 function element_jacobian end
+Base.Experimental.@max_methods 12 function element_hessian end
+Base.Experimental.@max_methods 12 function height end
+Base.Experimental.@max_methods 12 function depth end
+Base.Experimental.@max_methods 12 function grad_height end
+Base.Experimental.@max_methods 12 function height_laplacian end
+Base.Experimental.@max_methods 12 function gravity end
+Base.Experimental.@max_methods 12 function gravity_magnitude end
+Base.Experimental.@max_methods 12 function boundaries end
+Base.Experimental.@max_methods 12 function geometry_name end
+Base.Experimental.@max_methods 12 function geometry_identity end
+Base.Experimental.@max_methods 12 function geometry_stamp end

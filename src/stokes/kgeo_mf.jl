@@ -448,3 +448,29 @@ function semquad_apply_Ktan_red!(out::Vector{Float64},
     mul!(out, transpose(Cu), work.op_out)
     return out
 end
+
+# Stage R5 (P2-07): Exact matrix-free transpose of `semquad_apply_Ktan_red!`:
+# `out .= Cu' * (K(etav) + scale * K_geo') * (Cu * v)`.  Wires
+# `semquad_apply_Kgeo_transpose!` into matrix-free discrete adjoints (`adjoint_jtvp.jl`).
+function _semquad_apply_Ktan_red_transpose!(out::Vector{Float64},
+                                            op::AnySemQuadKOp,
+                                            Cu::SparseMatrixCSC{Float64,Int},
+                                            etav,
+                                            geo::Union{Nothing,SemQuadKGeoData},
+                                            v::AbstractVector{Float64},
+                                            work::SemQuadKWork;
+                                            scale::Float64=1.0,
+                                            par::Union{Nothing,SemQuadKPar}=nothing)
+    mul!(work.full, Cu, v)
+    if par !== nothing
+        _semquad_apply_K_raw_threaded!(work.op_out, op, etav, work.full, par)
+    else
+        _semquad_apply_K_raw!(work.op_out, op, etav, work.full, work)
+    end
+    if geo !== nothing && geo.has_geo && scale != 0.0
+        semquad_apply_Kgeo_transpose!(work.op_out, op, geo, work.full;
+                                      scale=scale, zero_out=false)
+    end
+    mul!(out, transpose(Cu), work.op_out)
+    return out
+end

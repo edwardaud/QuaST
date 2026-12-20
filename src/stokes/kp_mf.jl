@@ -270,3 +270,122 @@ function _semquad_apply_Kp_red!(out_u::AbstractVector{Float64},
     end
     return out_u
 end
+
+# Stage R5 (P2-07): Exact matrix-free transpose `out_p .= Cp' * Kp' * (Cu * lu)`
+# matching `_semquad_apply_Kp_red!` to machine round-off on CartesianBox,
+# mapped/AxisymmetricShell geometries, and both `SemQuad` and `SemDGP` pressures.
+function _semquad_apply_Kp_red_transpose!(out_p::AbstractVector{Float64},
+                                          op::AnySemQuadKOp,
+                                          Cu::SparseMatrixCSC{Float64,Int},
+                                          Cp::SparseMatrixCSC{Float64,Int},
+                                          kp::SemQuadKpData,
+                                          lu::AbstractVector{Float64};
+                                          zero_out::Bool=true)
+    zero_out && fill!(out_p, 0.0)
+    kp.has_kp || return out_p
+    v_u = Cu * lu
+    N = op.N
+    n = op.n
+    nq = op.nq
+    nq2 = nq * nq
+    nleaf = op.nleaf
+    sp_dgp = kp.sp_dgp
+    is_dgp = sp_dgp !== nothing
+    q1 = is_dgp ? 0 : size(kp.phi_p, 1)
+    npq = size(kp.pids, 1)
+    phi = op.phi
+    dphi = op.dphi
+    phi_p = kp.phi_p
+    gl_w = op.gl_w
+    ids = op.ids
+    pids = kp.pids
+    dp_c = kp.dp_c
+    exx = kp.exx; ezz = kp.ezz; exz = kp.exz; ephi_v = kp.ephi
+    is_box = op isa SemQuadKOp
+    is_axisym = !is_box && (op::SemQuadKOpMapped).axisym && !isempty(ephi_v)
+    nv = n * n
+    full_p = zeros(Float64, size(Cp, 1))
+    vx_loc = zeros(Float64, nv)
+    vz_loc = zeros(Float64, nv)
+    pvals = is_dgp ? Vector{Float64}(undef, npq) : Float64[]
+    @inbounds for li in 1:nleaf
+        for k in 1:nv
+            gid = ids[k, li]
+            vx_loc[k] = v_u[gid]
+            vz_loc[k] = v_u[N + gid]
+        end
+        ihx = is_box ? op.ihx[li] : 0.0
+        ihy = is_box ? op.ihy[li] : 0.0
+        wfac = is_box ? op.wfac[li] : 0.0
+        xc = 0.0; yc = 0.0; inv_sx = 1.0; inv_sy = 1.0
+        if is_dgp
+            dgp = sp_dgp::SemDGP
+            xc, yc = dgp.centers[li]
+            sx, sy = dgp.scales[li]
+            inv_sx = 1.0 / sx; inv_sy = 1.0 / sy
+        end
+        base = (li - 1) * nq2
+        for qy in 1:nq, qx in 1:nq
+            idx = base + (qy - 1) * nq + qx
+            c2 = dp_c[idx]
+            c2 == 0.0 && continue
+            vx_xi = 0.0; vx_et = 0.0; vz_xi = 0.0; vz_et = 0.0; vx_q = 0.0
+            for j in 1:n
+                py = phi[j, qy]; dy = dphi[j, qy]
+                row = (j - 1) * n
+                for i in 1:n
+                    k = row + i
+                    px = phi[i, qx]; dx = dphi[i, qx]
+                    vxk = vx_loc[k]; vzk = vz_loc[k]
+                    vx_xi += vxk * dx * py
+                    vx_et += vxk * px * dy
+                    vz_xi += vzk * dx * py
+                    vz_et += vzk * px * dy
+                    is_axisym && (vx_q += vxk * px * py)
+                end
+            end
+            if is_box
+                vxx = vx_xi * ihx; vxy = vx_et * ihy
+                vzx = vz_xi * ihx; vzy = vz_et * ihy
+                w = wfac * gl_w[qx] * gl_w[qy]
+            else
+                j11 = op.j11[idx]; j12 = op.j12[idx]
+                j21 = op.j21[idx]; j22 = op.j22[idx]
+                vxx = j11 * vx_xi + j12 * vx_et
+                vxy = j21 * vx_xi + j22 * vx_et
+                vzx = j11 * vz_xi + j12 * vz_et
+                vzy = j21 * vz_xi + j22 * vz_et
+                w = op.detJ[idx] * gl_w[qx] * gl_w[qy]
+            end
+            ex = exx[idx]; ez = ezz[idx]; exz_q = exz[idx]
+            invR = is_axisym ? (1.0 / op.xq[idx]) : 0.0
+            ephi_q = is_axisym ? ephi_v[idx] : 0.0
+            tr3 = op.deviatoric ? (ex + ez + ephi_q) * (1.0 / 3.0) : 0.0
+            contr = (c2 * w) * ((ex - tr3) * vxx + (ez - tr3) * vzy +
+                                exz_q * (vxy + vzx) +
+                                (is_axisym ? (ephi_q - tr3) * (vx_q * invR) : 0.0))
+            if is_dgp
+                _dgp_basis!(pvals, (sp_dgp::SemDGP).p,
+                            (op.xq[idx] - xc) * inv_sx,
+                            (op.yq[idx] - yc) * inv_sy)
+                for l in 1:npq
+                    full_p[pids[l, li]] += contr * pvals[l]
+                end
+            else
+                for b in 1:q1
+                    pb = phi_p[b, qy]
+                    rowp = (b - 1) * q1
+                    for a in 1:q1
+                        full_p[pids[rowp + a, li]] += contr * (phi_p[a, qx] * pb)
+                    end
+                end
+            end
+        end
+    end
+    if zero_out
+        mul!(out_p, transpose(Cp), full_p)
+    else
+        out_p .+= transpose(Cp) * full_p
+    end
+    return out_p
+end

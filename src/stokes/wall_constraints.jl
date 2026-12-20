@@ -391,8 +391,10 @@ function _semquad_mapped_wall_data(g::AbstractGeometry, su::SemQuad,
             end
         end
     end
+    rot_pin = isempty(cand) ? 0 : _semquad_rotation_pin_dof(su, cand)
     gauge, gauge_dof = _semquad_wall_nullspace(g, rows, cand;
                                                x_pin=x_pin,
+                                               rot_pin=rot_pin,
                                                allow_x_gauge=allow_x_gauge)
     if gauge === :rotation || gauge === :x_translation
         fixed[gauge_dof] = 0.0
@@ -407,7 +409,8 @@ end
 function _semquad_wall_nullspace(::AxisymmetricShell,
                                  rows::Vector{NTuple{3,Float64}},
                                  cand::Vector{Tuple{Int,Float64}};
-                                 x_pin::Int=0, allow_x_gauge::Bool=true)
+                                 x_pin::Int=0, rot_pin::Int=0,
+                                 allow_x_gauge::Bool=true)
     az = 0.0
     for r in rows
         az += r[2] * r[2]
@@ -422,10 +425,12 @@ end
 _semquad_wall_nullspace(g::AbstractGeometry,
                         rows::Vector{NTuple{3,Float64}},
                         cand::Vector{Tuple{Int,Float64}};
-                        x_pin::Int=0, allow_x_gauge::Bool=true) =
+                        x_pin::Int=0, rot_pin::Int=0,
+                        allow_x_gauge::Bool=true) =
     _semquad_wall_nullspace(rows, cand;
                             periodic_x=_geom_periodic_x(g),
-                            x_pin=x_pin, allow_x_gauge=allow_x_gauge)
+                            x_pin=x_pin, rot_pin=rot_pin,
+                            allow_x_gauge=allow_x_gauge)
 
 """
     _semquad_wall_nullspace(rows, cand) -> (gauge, gauge_dof)
@@ -441,7 +446,8 @@ and throws an actionable `ArgumentError` for any other nullspace.
 function _semquad_wall_nullspace(rows::Vector{NTuple{3,Float64}},
                                  cand::Vector{Tuple{Int,Float64}};
                                  periodic_x::Bool=false,
-                                 x_pin::Int=0, allow_x_gauge::Bool=true)
+                                 x_pin::Int=0, rot_pin::Int=0,
+                                 allow_x_gauge::Bool=true)
     A = zeros(Float64, 3, 3)
     for r in rows
         A[1, 1] += r[1] * r[1]
@@ -473,6 +479,9 @@ function _semquad_wall_nullspace(rows::Vector{NTuple{3,Float64}},
             isempty(cand) && throw(ArgumentError("the boundary data admit a " *
                 "solid-body rotation but no free wall dof was found to pin it; " *
                 "this is a bug in the wall-row pass, please report it."))
+            if rot_pin > 0
+                return (:rotation, rot_pin)
+            end
             best = cand[1]
             for c in cand
                 c[2] > best[2] && (best = c)

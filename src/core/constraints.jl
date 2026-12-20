@@ -114,12 +114,16 @@ end
 
 """Substitute constrained masters by their own constraints (multi-level faces)."""
 function resolve_constraints(cons::Dict{Int,Tuple{Vector{Int},Vector{Float64}}})
-    for _ in 1:8
+    max_passes = max(16, length(cons) + 1)
+    converged = false
+    for _ in 1:max_passes
         changed = false
         for (c, (ms, ws)) in collect(cons)
             newms = Int[]; newws = Float64[]
+            sub = false
             for (m, w) in zip(ms, ws)
                 if haskey(cons, m)
+                    sub = true
                     m2, w2 = cons[m]
                     for (mm, ww) in zip(m2, w2)
                         push!(newms, mm); push!(newws, w * ww)
@@ -128,13 +132,19 @@ function resolve_constraints(cons::Dict{Int,Tuple{Vector{Int},Vector{Float64}}})
                     push!(newms, m); push!(newws, w)
                 end
             end
-            if newms != ms
+            if sub
                 cons[c] = (newms, newws)
                 changed = true
             end
         end
-        changed || break
+        if !changed
+            converged = true
+            break
+        end
     end
+    converged || throw(ArgumentError(
+        "resolve_constraints failed to converge in $max_passes passes " *
+        "(cyclic constraint graph)"))
     return cons
 end
 
@@ -179,12 +189,22 @@ function _affine_constraint(N::Int, cons::Dict{Int,Tuple{Vector{Int},Vector{Floa
     for (i, v) in fixed
         u0[i] = v
     end
-    # move fixed masters into u0, iterate to resolve chains
+    # move fixed masters into u0 and resolve any chained constrained masters
     work = Dict(c => (copy(ms), copy(ws)) for (c, (ms, ws)) in cons)
-    active = trues(length(work))
-    keysv = collect(keys(work))
-    keep = Dict{Int,Tuple{Vector{Int},Vector{Float64}}}()
-    for _ in 1:8
+    max_passes = max(16, length(work) + 1)
+    converged = false
+    for _ in 1:max_passes
+        has_chain = false
+        for (_, (ms, _)) in work
+            for m in ms
+                if !haskey(fixed, m) && haskey(work, m)
+                    has_chain = true
+                    break
+                end
+            end
+            has_chain && break
+        end
+        u0_snap = has_chain ? copy(u0) : nothing
         keep = Dict{Int,Tuple{Vector{Int},Vector{Float64}}}()
         changed = false
         for (c, (ms, ws)) in work
@@ -194,8 +214,13 @@ function _affine_constraint(N::Int, cons::Dict{Int,Tuple{Vector{Int},Vector{Floa
                 if haskey(fixed, m)
                     u0[c] += w * fixed[m]
                     changed = true
-                elseif haskey(work, m) && haskey(fixed, m) == false
-                    push!(nms, m); push!(nws, w)
+                elseif has_chain && haskey(work, m)
+                    u0[c] += w * (u0_snap::Vector{Float64})[m]
+                    m2, w2 = work[m]
+                    for (mm, ww) in zip(m2, w2)
+                        push!(nms, mm); push!(nws, w * ww)
+                    end
+                    changed = true
                 else
                     push!(nms, m); push!(nws, w)
                 end
@@ -203,8 +228,14 @@ function _affine_constraint(N::Int, cons::Dict{Int,Tuple{Vector{Int},Vector{Floa
             keep[c] = (nms, nws)
         end
         work = keep
-        changed || break
+        if !changed
+            converged = true
+            break
+        end
     end
+    converged || throw(ArgumentError(
+        "_affine_constraint failed to converge in $max_passes passes " *
+        "(cyclic constraint graph)"))
     # free dofs: not fixed and not constrained
     free = [i for i in 1:N if !haskey(fixed, i) && !haskey(work, i)]
     fmap = Dict(v => k for (k, v) in enumerate(free))

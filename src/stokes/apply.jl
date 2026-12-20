@@ -73,7 +73,13 @@ function _semquad_kn_blk_store_any!(op::AbstractSemQuadKOp,
     n = op.n
     if op isa SemQuadKOpMapped
         if op.axisym
+            n == 2 && return _semquad_kn_blk_axisym_store!(op, etav, v, scr, lo, hi, elx, elz, Val(2))
             n == 3 && return _semquad_kn_blk_axisym_store!(op, etav, v, scr, lo, hi, elx, elz, Val(3))
+            n == 4 && return _semquad_kn_blk_axisym_store!(op, etav, v, scr, lo, hi, elx, elz, Val(4))
+            n == 5 && return _semquad_kn_blk_axisym_store!(op, etav, v, scr, lo, hi, elx, elz, Val(5))
+            n == 6 && return _semquad_kn_blk_axisym_store!(op, etav, v, scr, lo, hi, elx, elz, Val(6))
+            n == 7 && return _semquad_kn_blk_axisym_store!(op, etav, v, scr, lo, hi, elx, elz, Val(7))
+            n == 8 && return _semquad_kn_blk_axisym_store!(op, etav, v, scr, lo, hi, elx, elz, Val(8))
             return _semquad_kn_blk_axisym_store!(op, etav, v, scr, lo, hi, elx, elz, Val(n))
         end
         n == 2 && return _semquad_kn_blk_mapped_store!(op, etav, v, scr, lo, hi, elx, elz, Val(2))
@@ -294,7 +300,13 @@ function _semquad_apply_K_raw!(out::Vector{Float64}, op::SemQuadKOpMapped,
     n = op.n
     nb > 0 && return _semquad_apply_K_blk_mapped!(out, op, etav, v, work, nb)
     if op.axisym
+        n == 2 && return _semquad_kn_axisym!(out, op, etav, v, work, Val(2))
         n == 3 && return _semquad_kn_axisym!(out, op, etav, v, work, Val(3))
+        n == 4 && return _semquad_kn_axisym!(out, op, etav, v, work, Val(4))
+        n == 5 && return _semquad_kn_axisym!(out, op, etav, v, work, Val(5))
+        n == 6 && return _semquad_kn_axisym!(out, op, etav, v, work, Val(6))
+        n == 7 && return _semquad_kn_axisym!(out, op, etav, v, work, Val(7))
+        n == 8 && return _semquad_kn_axisym!(out, op, etav, v, work, Val(8))
         return _semquad_kn_axisym!(out, op, etav, v, work, Val(n))
     end
     n == 2 && return _semquad_kn_mapped!(out, op, etav, v, work, Val(2))
@@ -315,7 +327,13 @@ function _semquad_apply_K_blk_mapped!(out::Vector{Float64},
                                      work::SemQuadKWork, nb::Int)
     n = op.n
     if op.axisym
+        n == 2 && return _semquad_kn_blk_axisym!(out, op, etav, v, work, nb, Val(2))
         n == 3 && return _semquad_kn_blk_axisym!(out, op, etav, v, work, nb, Val(3))
+        n == 4 && return _semquad_kn_blk_axisym!(out, op, etav, v, work, nb, Val(4))
+        n == 5 && return _semquad_kn_blk_axisym!(out, op, etav, v, work, nb, Val(5))
+        n == 6 && return _semquad_kn_blk_axisym!(out, op, etav, v, work, nb, Val(6))
+        n == 7 && return _semquad_kn_blk_axisym!(out, op, etav, v, work, nb, Val(7))
+        n == 8 && return _semquad_kn_blk_axisym!(out, op, etav, v, work, nb, Val(8))
         return _semquad_kn_blk_axisym!(out, op, etav, v, work, nb, Val(n))
     end
     n == 2 && return _semquad_kn_blk_mapped!(out, op, etav, v, work, nb, Val(2))
