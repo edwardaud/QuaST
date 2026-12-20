@@ -9,13 +9,13 @@ line in one process.
 
 ## Recorded run
 
-Recorded full-suite totals: **151 649 total / 151 647 passed / 0 failed / 2 broken**, 77 m 41.5 s on 8 threads, on 2026-12-13.
+Recorded full-suite totals: **152 086 total / 152 084 passed / 0 failed / 2 broken**, 100 m 06.3 s on 8 threads, on 2026-12-20.
 
 This is the canonical (non-superseded) record of a full-suite run; the public pages link here
 for the full record. The tree has 244 gate files
 and `runtests.jl` includes each of them exactly once.
 The run's log is untracked
-on the machine that produced it: `out_julia/full_suite_v4_clean.log`
+on the machine that produced it: `out_julia/full_suite_campaign_r_clean.log`
 (the `out_julia/` tree is git-ignored), so it is not part of the repository.
 
 `scripts/check_counts.jl` (run by hand, not part of the suite) checks the

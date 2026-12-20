@@ -39,7 +39,7 @@ The suite has 244 gate files. Its canonical record — the latest recorded total
 date, wall time, thread count, the two documented `broken` entries and the
 untracked log path — is [test/README.md](test/README.md); link that page rather
 than keeping a second record. Quoted from it, the last recorded full-suite run
-reported 151 647 passed, 0 failed and 2 broken. Any failure is a regression.
+reported 152 084 passed, 0 failed and 2 broken. Any failure is a regression.
 
 The documentation and API checks:
 
