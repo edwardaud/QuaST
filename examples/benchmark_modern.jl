@@ -616,7 +616,95 @@ function run_spiegelman2016_brick(; cells_x::Int=24, cells_y::Int=6,
     du = 1.0
     stokes_res = 1.0
 
-    if solver === :newton
+    if solver === :anderson
+        # Walker & Ni (2011) QR Type-II Anderson acceleration on the exact
+        # quadrature-point Stokes fixed-point map `g(u, p) = S(eta_qp(u, p))^-1 f`
+        # (matching ASPECT / Spiegelman 2016: same discrete fixed point as :newton,
+        # compatible with both `:direct` and `:mg`).
+        aa_m = 5
+        aa_beta = 0.5
+        X_hist = Vector{Vector{Float64}}()
+        F_hist = Vector{Vector{Float64}}()
+        x_prev = Float64[]
+        f_prev = Float64[]
+        best_fk = Inf
+        # Initial Stokes solve from uniform background viscosity
+        u, pv, _, _, _ = solve_semquad_stokes_var(
+            ss, qt, (x, y) -> in_notch(x, y) ? eta_min : 1.0, z2, fz_fn, z2, z2;
+            bc=pr.bc, wall_bc=pr.wall_bc, wall_un=pr.wall_un,
+            deviatoric=true, linear=linear)
+        Np_b = ss.sp.N
+        for it in 1:maxiter
+            iters = it
+            uxv = u[1:N]; uzv = u[(N + 1):end]
+            ef_qp(x, y) = _brick_eta_val(x, y,
+                semquad_strain_rate_at(sq, uxv, uzv, x, y, lvs),
+                QuaST._semquad_eval_at(ss.sp, pv, x, y, lvs))
+            u_g, pv_g, _, _, _ = solve_semquad_stokes_var(
+                ss, qt, ef_qp, z2, fz_fn, z2, z2;
+                bc=pr.bc, wall_bc=pr.wall_bc, wall_un=pr.wall_un,
+                deviatoric=true, linear=linear)
+            du = norm(u_g .- u) / max(norm(u_g), 1.0e-30)
+            if (du < 5.0 * tol && it > 2) || it == maxiter
+                uxg = u_g[1:N]; uzg = u_g[(N + 1):end]
+                ef_chk(x, y) = _brick_eta_val(x, y,
+                    semquad_strain_rate_at(sq, uxg, uzg, x, y, lvs),
+                    QuaST._semquad_eval_at(ss.sp, pv_g, x, y, lvs))
+                stokes_res = _brick_stokes_res(ef_chk, u_g, pv_g)
+                if stokes_res < tol && it > 2
+                    u = u_g; pv = pv_g
+                    converged = true
+                    break
+                end
+            end
+            # Scale pressure by 1/max(||p||, 1) relative to ||u|| so QR treats u & p evenly
+            ps = max(norm(u_g), 1.0) / max(norm(pv_g), 1.0)
+            xk = vcat(u, ps .* pv)
+            gk = vcat(u_g, ps .* pv_g)
+            fk = gk .- xk
+            nfk = norm(fk)
+            if nfk > 2.0 * best_fk && !isempty(F_hist)
+                empty!(X_hist); empty!(F_hist)
+                best_fk = nfk
+            else
+                best_fk = min(best_fk, nfk)
+                if !isempty(x_prev)
+                    push!(X_hist, xk .- x_prev)
+                    push!(F_hist, fk .- f_prev)
+                    if length(X_hist) > aa_m
+                        popfirst!(X_hist); popfirst!(F_hist)
+                    end
+                end
+            end
+            x_prev = xk; f_prev = fk
+            x_next = xk .+ aa_beta .* fk
+            while !isempty(F_hist)
+                dF = hcat(F_hist...)
+                F_qr = qr(dF)
+                R = UpperTriangular(F_qr.R)
+                rdiag = abs.(diag(R))
+                rmin = minimum(rdiag); rmax = maximum(rdiag)
+                if length(F_hist) > 1 && (rmin <= 1.0e-6 * max(rmax, 1.0e-30))
+                    popfirst!(X_hist); popfirst!(F_hist)
+                    continue
+                end
+                if rmin > 1.0e-12 * max(rmax, 1.0e-30)
+                    dX = hcat(X_hist...)
+                    gam = R \ (Matrix(F_qr.Q)' * fk)
+                    if all(isfinite, gam) && norm(gam) < 10.0
+                        x_cand = (xk .- dX * gam) .+ aa_beta .* (fk .- dF * gam)
+                        if all(isfinite, x_cand)
+                            x_next = x_cand
+                        end
+                    end
+                end
+                break
+            end
+            u = x_next[1:(2 * N)]
+            pv = x_next[(2 * N + 1):(2 * N + Np_b)] ./ ps
+        end
+        _brick_target_nodal!(eta_nodal, u, pv)
+    elseif solver === :newton
         # Warm-up with 4 damped Picard sweeps, then quadrature-point consistent
         # Newton (K + K_geo_spd + K_p) with Armijo residual backtracking.
         nw = min(4, maxiter)
@@ -734,14 +822,7 @@ function run_spiegelman2016_brick(; cells_x::Int=24, cells_y::Int=6,
         end
         _brick_target_nodal!(eta_nodal, u, pv)
     else
-        # `:picard` (historical 0.6/0.4 log-damped) or `:anderson` (Type-II
-        # Anderson acceleration, m=5, beta=0.5 on log(eta_nodal)).
-        aa_m = 5
-        aa_beta = 0.5
-        X_hist = Vector{Vector{Float64}}()
-        F_hist = Vector{Vector{Float64}}()
-        x_prev = Float64[]
-        f_prev = Float64[]
+        # `:picard` (historical 0.6/0.4 log-damped Picard on nodal viscosity)
         for it in 1:maxiter
             iters = it
             eta_fn = (x, y) -> clamp(QuaST._semquad_eval_at(sq, eta_nodal, x, y, lvs), eta_min, eta_max)
@@ -752,56 +833,18 @@ function run_spiegelman2016_brick(; cells_x::Int=24, cells_y::Int=6,
             du = norm(u_new .- u) / max(norm(u_new), 1.0e-30)
             u = u_new; pv = pv_new
             _brick_target_nodal!(eta_tgt, u, pv)
-            if (du < (solver === :anderson ? 5.0 * tol : tol) && it > 3) || it == maxiter
+            if (du < tol && it > 3) || it == maxiter
                 eta_tgt_fn = (x, y) -> clamp(QuaST._semquad_eval_at(sq, eta_tgt, x, y, lvs), eta_min, eta_max)
                 stokes_res = _brick_stokes_res(eta_tgt_fn, u, pv)
-                if stokes_res < tol && du < (solver === :anderson ? 5.0 * tol : tol) && it > 3
+                if stokes_res < tol && du < tol && it > 3
                     converged = true
                     break
                 end
             end
-            if solver === :anderson
-                xk = log.(eta_nodal)
-                gk = log.(eta_tgt)
-                fk = gk .- xk
-                if !isempty(x_prev)
-                    push!(X_hist, xk .- x_prev)
-                    push!(F_hist, fk .- f_prev)
-                    if length(X_hist) > aa_m
-                        popfirst!(X_hist); popfirst!(F_hist)
-                    end
-                end
-                x_prev = xk; f_prev = fk
-                mk = length(F_hist)
-                x_next = xk .+ aa_beta .* fk
-                if mk >= 1
-                    dF = hcat(F_hist...)
-                    dX = hcat(X_hist...)
-                    G_aa = dF' * dF
-                    reg = 1.0e-12 * max(tr(G_aa) / mk, 1.0)
-                    gam = try
-                        (G_aa + reg * I) \ (dF' * fk)
-                    catch
-                        zeros(mk)
-                    end
-                    if all(isfinite, gam) && norm(gam) < 50.0
-                        x_cand = (xk .- dX * gam) .+ aa_beta .* (fk .- dF * gam)
-                        if all(isfinite, x_cand)
-                            x_next = x_cand
-                        end
-                    end
-                end
-                @inbounds for i in 1:N
-                    xi, yi = sq.coords[i]
-                    eta_nodal[i] = in_notch(xi, yi) ? eta_min :
-                                   clamp(exp(x_next[i]), eta_min, eta_max)
-                end
-            else
-                @inbounds for i in 1:N
-                    xi, yi = sq.coords[i]
-                    eta_nodal[i] = in_notch(xi, yi) ? eta_min :
-                                   exp(0.6 * log(eta_nodal[i]) + 0.4 * log(eta_tgt[i]))
-                end
+            @inbounds for i in 1:N
+                xi, yi = sq.coords[i]
+                eta_nodal[i] = in_notch(xi, yi) ? eta_min :
+                               exp(0.6 * log(eta_nodal[i]) + 0.4 * log(eta_tgt[i]))
             end
         end
     end

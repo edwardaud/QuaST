@@ -273,6 +273,15 @@ function semquad_mg_pressure_precond(ss::SemStokes, Cu, Cp, Bs, Bt, Kred,
     pmode = mode
     if pmode === :auto
         emin, emax = extrema(esamp)
+        # Strictly interior GL points (`etav`) slightly underestimate wall-to-wall
+        # contrast on boundary-peaked profiles right at the 100x threshold (e.g.
+        # `exp(-log(100)*(1-y))` in G152/G153); fold in GLL nodal extrema in the
+        # borderline band [50, 100] at zero cost elsewhere.
+        if etav !== nothing && 50.0 <= emax / emin <= 100.0
+            en_min, en_max = extrema(_semquad_eta_sample(ss.su, eta_fun))
+            emin = min(emin, en_min)
+            emax = max(emax, en_max)
+        end
         pmode = (emax / emin > 100.0) ? :bfbt : :mass
     end
     pscale = scale == 0.0 ? (pmode === :lsc ? 0.1 : pmode === :bfbt ? 0.4 : 1.0) :
