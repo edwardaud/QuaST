@@ -208,21 +208,65 @@
     return nrs, lvs_n
 end
 
-function _newton_scale_eta_factory(mk, scale_fn::Function)
+function _newton_scale_eta_factory(mk, scale_fn::Function;
+                                   emin_s::Float64=-Inf, emax_s::Float64=Inf)
     eta0 = mk[1]; dT0 = mk[2]; de0 = mk[3]
-    eta_s = (x, y) -> eta0(x, y) * scale_fn(x, y)
-    dT_s = dT0 === nothing ? nothing : ((x, y) -> dT0(x, y) * scale_fn(x, y))
-    de_s = de0 === nothing ? nothing : ((x, y, ed) -> de0(x, y, ed) * scale_fn(x, y))
+    has_clip = isfinite(emin_s) || isfinite(emax_s)
+    eta_s = has_clip ?
+            ((x, y) -> clamp(eta0(x, y) * scale_fn(x, y), emin_s, emax_s)) :
+            ((x, y) -> eta0(x, y) * scale_fn(x, y))
+    dT_s = if dT0 === nothing
+        nothing
+    elseif has_clip
+        (x, y) -> begin
+            sv = scale_fn(x, y)
+            er = eta0(x, y) * sv
+            (er <= emin_s || er >= emax_s) ? 0.0 : dT0(x, y) * sv
+        end
+    else
+        (x, y) -> dT0(x, y) * scale_fn(x, y)
+    end
+    de_s = if de0 === nothing
+        nothing
+    elseif has_clip
+        (x, y, ed) -> begin
+            sv = scale_fn(x, y)
+            er = eta0(x, y) * sv
+            (er <= emin_s || er >= emax_s) ? 0.0 : de0(x, y, ed) * sv
+        end
+    else
+        (x, y, ed) -> de0(x, y, ed) * scale_fn(x, y)
+    end
     if length(mk) <= 3
         return eta_s, dT_s, de_s
     end
     dp0 = mk[4]
-    dp_s = dp0 === nothing ? nothing : ((x, y, ed, pq) -> dp0(x, y, ed, pq) * scale_fn(x, y))
+    dp_s = if dp0 === nothing
+        nothing
+    elseif has_clip
+        (x, y, ed, pq) -> begin
+            sv = scale_fn(x, y)
+            er = eta0(x, y) * sv
+            (er <= emin_s || er >= emax_s) ? 0.0 : dp0(x, y, ed, pq) * sv
+        end
+    else
+        (x, y, ed, pq) -> dp0(x, y, ed, pq) * scale_fn(x, y)
+    end
     if length(mk) == 4
         return eta_s, dT_s, de_s, dp_s
     end
     dc0 = mk[5]
-    dc_s = dc0 === nothing ? nothing : ((x, y, ed) -> dc0(x, y, ed) * scale_fn(x, y))
+    dc_s = if dc0 === nothing
+        nothing
+    elseif has_clip
+        (x, y, ed) -> begin
+            sv = scale_fn(x, y)
+            er = eta0(x, y) * sv
+            (er <= emin_s || er >= emax_s) ? 0.0 : dc0(x, y, ed) * sv
+        end
+    else
+        (x, y, ed) -> dc0(x, y, ed) * scale_fn(x, y)
+    end
     return eta_s, dT_s, de_s, dp_s, dc_s
 end
 
@@ -373,7 +417,7 @@ end
                 exponent = 0.0
                 @inbounds for m in eachindex(ldc)
                     ldc[m] == 0.0 && continue
-                    exponent += ldc[m] * _semquad_eval_at(sq, cf_eta[m], x, y, lvs)
+                    exponent += ldc[m] * clamp(_semquad_eval_at(sq, cf_eta[m], x, y, lvs), 0.0, 1.0)
                 end
                 s *= exp(exponent)
             end
@@ -382,7 +426,11 @@ end
             end
             s
         end
-        mk = _newton_scale_eta_factory(mk, scale_fn)
+        do_clip = (has_ceta || has_melt_eta) &&
+                  (isfinite(pr_step.eta_min) || isfinite(pr_step.eta_max))
+        emin_s = do_clip && isfinite(pr_step.eta_min) ? pr_step.eta_min * inv_ref : -Inf
+        emax_s = do_clip && isfinite(pr_step.eta_max) ? pr_step.eta_max * inv_ref : Inf
+        mk = _newton_scale_eta_factory(mk, scale_fn; emin_s=emin_s, emax_s=emax_s)
     end
     return mk
 end

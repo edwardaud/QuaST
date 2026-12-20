@@ -2,6 +2,82 @@
 # 4. Exact Locally Conservative AMR Transfer for DGField (1->4 & 4->1)
 # ---------------------------------------------------------------------------
 
+# Recursive exact L^2 coarsening on CartesianBox across arbitrary level jumps
+# (`16 -> 1`, `64 -> 1`, or mixed-depth subtrees).  Returns `(found::Bool, vals::Vector{Float64})`.
+function _dg_coarsen_subtree_box(lf::NTuple{3,Int}, dg_old::DGField,
+                                 old_map::Dict{NTuple{3,Int},Int},
+                                 max_old_l::Int, R_lo::Matrix{Float64},
+                                 R_hi::Matrix{Float64}, n::Int)
+    oi = get(old_map, lf, 0)
+    if oi != 0
+        return true, vec(dg_old.vals[:, oi])
+    end
+    l, ix, iy = lf
+    l >= max_old_l && return false, Float64[]
+    out = zeros(Float64, n * n)
+    for (hx_bit, hy_bit) in ((0, 0), (1, 0), (0, 1), (1, 1))
+        ch = (l + 1, 2 * ix + hx_bit, 2 * iy + hy_bit)
+        ok, cvals = _dg_coarsen_subtree_box(ch, dg_old, old_map, max_old_l,
+                                            R_lo, R_hi, n)
+        ok || return false, Float64[]
+        Rx = hx_bit == 0 ? R_lo : R_hi
+        Ry = hy_bit == 0 ? R_lo : R_hi
+        @inbounds for jp in 1:n
+            offp = (jp - 1) * n
+            for ip in 1:n
+                s = 0.0
+                for jc in 1:n
+                    wy = Ry[jp, jc]
+                    offc = (jc - 1) * n
+                    for ic in 1:n
+                        s += Rx[ip, ic] * wy * cvals[offc + ic]
+                    end
+                end
+                out[offp + ip] += s
+            end
+        end
+    end
+    return true, out
+end
+
+# Recursive exact child-sum Gram accumulation on mapped geometries across
+# arbitrary coarsening depth (`P_path` maps coarse ancestor GLL nodes to leaf `lf`).
+function _dg_coarsen_subtree_mapped!(G::Matrix{Float64}, b_vec::Vector{Float64},
+                                     lf::NTuple{3,Int}, Px_acc::Matrix{Float64},
+                                     Py_acc::Matrix{Float64},
+                                     dg_old::DGField, sq_old::SemQuad,
+                                     old_map::Dict{NTuple{3,Int},Int},
+                                     max_old_l::Int, P_lo::Matrix{Float64},
+                                     P_hi::Matrix{Float64}, fd::FEData, n::Int)::Bool
+    oi = get(old_map, lf, 0)
+    if oi != 0
+        nv = n * n
+        P2 = Matrix{Float64}(undef, nv, nv)
+        @inbounds for jc in 1:n, ic in 1:n
+            kc = (jc - 1) * n + ic
+            for jp in 1:n, ip in 1:n
+                P2[(jp - 1) * n + ip, kc] = Px_acc[ip, ic] * Py_acc[jp, jc]
+            end
+        end
+        Mc = _dg_mapped_mass_matrix(sq_old.geom, sq_old, lf, fd)
+        PM = P2 * Mc
+        G .+= PM * P2'
+        b_vec .+= PM * view(dg_old.vals, :, oi)
+        return true
+    end
+    l, ix, iy = lf
+    l >= max_old_l && return false
+    for (hx_bit, hy_bit) in ((0, 0), (1, 0), (0, 1), (1, 1))
+        ch = (l + 1, 2 * ix + hx_bit, 2 * iy + hy_bit)
+        Px_next = Px_acc * (hx_bit == 0 ? P_lo : P_hi)
+        Py_next = Py_acc * (hy_bit == 0 ? P_lo : P_hi)
+        _dg_coarsen_subtree_mapped!(G, b_vec, ch, Px_next, Py_next,
+                                    dg_old, sq_old, old_map, max_old_l,
+                                    P_lo, P_hi, fd, n) || return false
+    end
+    return true
+end
+
 # Evaluate a leaf's Q_p GLL polynomial at reference point `(xi, eta) in [-1, 1]^2`.
 @inline function _dg_eval_leaf(vals::Matrix{Float64}, li::Int,
                                rule::GLLRule, n::Int,
@@ -55,6 +131,7 @@ function transfer_dg_field(dg_old::DGField, sq_old::SemQuad,
     old_set = Set(dg_old.leaves)
     M_new = _dg_leaf_masses(sq_new, leaves_new)
     is_box = sq_new.geom isa CartesianBox && sq_old.geom isa CartesianBox
+    max_old_l = isempty(dg_old.leaves) ? 0 : maximum(lf -> lf[1], dg_old.leaves)
 
     # Precompute 1-D child-to-parent GLL interpolation tables P_lo, P_hi:
     # P_lo[i_parent, i_child] = l_{i_parent}(0.5*xi_{i_child} - 0.5).
@@ -168,7 +245,34 @@ function transfer_dg_field(dg_old::DGField, sq_old::SemQuad,
             end
             continue
         end
-        # Case 4: multi-level fallback -> evaluate old polynomial at each new GLL node.
+        # Case 3b: multi-level coarsening (`16 -> 1`, `64 -> 1`, or mixed subtree)
+        # via recursive exact L^2 restriction (CartesianBox) or subtree Gram solve (mapped).
+        if l < max_old_l
+            if is_box
+                ok_sub, cvals_sub = _dg_coarsen_subtree_box(
+                    lf, dg_old, old_map, max_old_l, R_lo, R_hi, n)
+                if ok_sub
+                    for k in 1:nv
+                        vals_new[k, li] = cvals_sub[k]
+                    end
+                    continue
+                end
+            else
+                G = zeros(Float64, nv, nv)
+                b_vec = zeros(Float64, nv)
+                I1 = Matrix{Float64}(I, n, n)
+                if _dg_coarsen_subtree_mapped!(G, b_vec, lf, I1, I1, dg_old,
+                                               sq_old, old_map, max_old_l,
+                                               P_lo, P_hi, fd, n)
+                    sol = Symmetric(G) \ b_vec
+                    for k in 1:nv
+                        vals_new[k, li] = sol[k]
+                    end
+                    continue
+                end
+            end
+        end
+        # Case 4: multi-level refinement fallback -> evaluate old polynomial at each new GLL node.
         for j in 1:n
             eta = rule.nodes[j]
             for i in 1:n

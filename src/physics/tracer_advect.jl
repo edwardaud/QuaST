@@ -140,6 +140,7 @@ function advect_tracers!(swarm::TracerSwarm, sq::SemQuad,
                          dt::Float64; scheme::Symbol=:rk2,
                          leaves::Union{Nothing,Set{NTuple{3,Int}}}=nothing,
                          substeps::Int=1,
+                         clamp_geom::Union{Nothing,AbstractGeometry}=nothing,
                          nthreads::Int=1)
     scheme in (:rk2, :rk4) ||
         throw(ArgumentError("advect_tracers!: scheme must be :rk2 or :rk4, got :$scheme"))
@@ -151,16 +152,17 @@ function advect_tracers!(swarm::TracerSwarm, sq::SemQuad,
         throw(ArgumentError("advect_tracers!: velocity length must match sq.N ($(sq.N))"))
     dt == 0.0 && return swarm
     lset = leaves === nothing ? Set(sq.leaves) : leaves
-    return _advect_tracers_typed!(swarm, sq.geom, sq, ux, uz, dt / substeps,
+    gc = clamp_geom === nothing ? sq.geom : clamp_geom
+    return _advect_tracers_typed!(swarm, sq.geom, gc, sq, ux, uz, dt / substeps,
                                   scheme, lset, substeps, nthreads)
 end
 
-function _advect_tracers_typed!(swarm::TracerSwarm, g::G, sq::SemQuad,
+function _advect_tracers_typed!(swarm::TracerSwarm, g::G, gc::GC, sq::SemQuad,
                                 ux::Vector{Float64}, uz::Vector{Float64},
                                 hdt::Float64, scheme::Symbol,
                                 leaves::Set{NTuple{3,Int}},
                                 substeps::Int,
-                                nthreads::Int=1) where {G<:AbstractGeometry}
+                                nthreads::Int=1) where {G<:AbstractGeometry,GC<:AbstractGeometry}
     np = length(swarm.x)
     rule = gll_rule_cached(sq.p)
     px = swarm.x
@@ -176,11 +178,11 @@ function _advect_tracers_typed!(swarm::TracerSwarm, g::G, sq::SemQuad,
                 for _ in 1:substeps
                     lf, xi1, eta1 = _locate_particle_ref(g, sq, leaves, lf, xk, yk)
                     vx1, vz1 = _eval_vel_at_ref!(work, rule, sq, ux, uz, lf, xi1, eta1)
-                    xm, ym = _wrap_clamp_particle(g, sq, xk + 0.5 * hdt * vx1,
+                    xm, ym = _wrap_clamp_particle(gc, sq, xk + 0.5 * hdt * vx1,
                                                   yk + 0.5 * hdt * vz1)
                     lf2, xi2, eta2 = _locate_particle_ref(g, sq, leaves, lf, xm, ym)
                     vx2, vz2 = _eval_vel_at_ref!(work, rule, sq, ux, uz, lf2, xi2, eta2)
-                    xk, yk = _wrap_clamp_particle(g, sq, xk + hdt * vx2, yk + hdt * vz2)
+                    xk, yk = _wrap_clamp_particle(gc, sq, xk + hdt * vx2, yk + hdt * vz2)
                     lf = lf2
                 end
                 lf, _, _ = _locate_particle_ref(g, sq, leaves, lf, xk, yk)
@@ -198,22 +200,22 @@ function _advect_tracers_typed!(swarm::TracerSwarm, g::G, sq::SemQuad,
                     lf1, xi1, eta1 = _locate_particle_ref(g, sq, leaves, lf, xk, yk)
                     vx1, vz1 = _eval_vel_at_ref!(work, rule, sq, ux, uz, lf1, xi1, eta1)
 
-                    x2, y2 = _wrap_clamp_particle(g, sq, xk + 0.5 * hdt * vx1,
+                    x2, y2 = _wrap_clamp_particle(gc, sq, xk + 0.5 * hdt * vx1,
                                                   yk + 0.5 * hdt * vz1)
                     lf2, xi2, eta2 = _locate_particle_ref(g, sq, leaves, lf1, x2, y2)
                     vx2, vz2 = _eval_vel_at_ref!(work, rule, sq, ux, uz, lf2, xi2, eta2)
 
-                    x3, y3 = _wrap_clamp_particle(g, sq, xk + 0.5 * hdt * vx2,
+                    x3, y3 = _wrap_clamp_particle(gc, sq, xk + 0.5 * hdt * vx2,
                                                   yk + 0.5 * hdt * vz2)
                     lf3, xi3, eta3 = _locate_particle_ref(g, sq, leaves, lf2, x3, y3)
                     vx3, vz3 = _eval_vel_at_ref!(work, rule, sq, ux, uz, lf3, xi3, eta3)
 
-                    x4, y4 = _wrap_clamp_particle(g, sq, xk + hdt * vx3, yk + hdt * vz3)
+                    x4, y4 = _wrap_clamp_particle(gc, sq, xk + hdt * vx3, yk + hdt * vz3)
                     lf4, xi4, eta4 = _locate_particle_ref(g, sq, leaves, lf3, x4, y4)
                     vx4, vz4 = _eval_vel_at_ref!(work, rule, sq, ux, uz, lf4, xi4, eta4)
 
                     xk, yk = _wrap_clamp_particle(
-                        g, sq,
+                        gc, sq,
                         xk + (hdt / 6.0) * (vx1 + 2.0 * vx2 + 2.0 * vx3 + vx4),
                         yk + (hdt / 6.0) * (vz1 + 2.0 * vz2 + 2.0 * vz3 + vz4))
                     lf = lf4
@@ -349,12 +351,18 @@ function control_tracer_population!(swarm::TracerSwarm, sq::SemQuad;
         global_chi_mean = (has_chi && !isempty(swarm.x)) ?
                           sum(swarm.chi) / length(swarm.x) : 0.0
         eval_w = SemQuadEvalWork(sq.p + 1)
+        surv_all = nothing
+        is_per_x = _geom_periodic_x(g) && (g isa CartesianBox || g isa FreeSurfaceBox)
+        Lx_per = is_per_x ? sq.Lx : 0.0
         for lf in sq.leaves
             ids = buckets[lf]
             # Count surviving particles in this leaf
             alive = [k for k in ids if keep[k]]
             need = min_per_leaf - length(alive)
             need <= 0 && continue
+            if isempty(alive) && surv_all === nothing
+                surv_all = Int[k for k in eachindex(swarm.x) if keep[k]]
+            end
             for _ in 1:need
                 xi = 2.0 * rand(rng) - 1.0
                 eta = 2.0 * rand(rng) - 1.0
@@ -384,15 +392,46 @@ function control_tracer_population!(swarm::TracerSwarm, sq::SemQuad;
                         tyy_val = swarm.tyy[best_k]
                         txy_val = swarm.txy[best_k]
                     end
-                elseif fallback_fields !== nothing && length(fallback_fields) == nfields
-                    for m in 1:nfields
-                        cvec[m] = _semquad_eval_at_leaf!(eval_w, sq,
-                                                         fallback_fields[m],
-                                                         xn, yn, lf)
-                    end
                 else
-                    for m in 1:nfields
-                        cvec[m] = global_mean[m]
+                    # Empty leaf: locate nearest surviving particle across swarm so
+                    # binary compositions, plastic weakening chi, and Maxwell stress
+                    # tensor history are never smeared or zeroed under dynamic AMR.
+                    best_k = 0
+                    if surv_all !== nothing && !isempty(surv_all)
+                        best_d2 = Inf
+                        @inbounds for k in (surv_all::Vector{Int})
+                            dx = abs(swarm.x[k] - xn)
+                            is_per_x && dx > 0.5 * Lx_per && (dx = Lx_per - dx)
+                            dy = swarm.y[k] - yn
+                            d2 = dx * dx + dy * dy
+                            if d2 < best_d2
+                                best_d2 = d2
+                                best_k = k
+                            end
+                        end
+                    end
+                    if fallback_fields !== nothing && length(fallback_fields) == nfields
+                        for m in 1:nfields
+                            cvec[m] = _semquad_eval_at_leaf!(eval_w, sq,
+                                                             fallback_fields[m],
+                                                             xn, yn, lf)
+                        end
+                    elseif best_k > 0
+                        for m in 1:nfields
+                            cvec[m] = swarm.C[m, best_k]
+                        end
+                    else
+                        for m in 1:nfields
+                            cvec[m] = global_mean[m]
+                        end
+                    end
+                    if best_k > 0
+                        has_chi && (chi_val = swarm.chi[best_k])
+                        if has_tau
+                            txx_val = swarm.txx[best_k]
+                            tyy_val = swarm.tyy[best_k]
+                            txy_val = swarm.txy[best_k]
+                        end
                     end
                 end
                 push!(add_x, xn)

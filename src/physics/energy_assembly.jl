@@ -152,7 +152,10 @@ function assemble_semquad_energy(sq::SemQuad, qt::Quadtree, pr::Params,
                            dt, ev_field, ev_out, heating_adiabatic,
                            heating_dissipation, eta_fun, rho_ref, phases,
                            heating_scale, k_fun, H_fun, uz_mesh,
-                           rho_cp_fun, alpha_rho_fun, ux_mesh, dissipation_fun)
+                           rho_cp_fun, alpha_rho_fun, ux_mesh, dissipation_fun,
+                           advection)
+    has_ale_mapped = !(sq.geom isa CartesianBox) &&
+                     (ux_mesh !== nothing || uz_mesh !== nothing)
     asm = if sq.geom isa CartesianBox
         # Box path: the historical body, reached by a *static* call (no
         # dispatch frame, 0 B extra; GEOM_DESIGN §5.8, the cut-2 lesson).
@@ -171,10 +174,16 @@ function assemble_semquad_energy(sq::SemQuad, qt::Quadtree, pr::Params,
     M = sparse(IM, JM, VM, N, N)
     K = sparse(IK, JK, VK, N, N)
     C = sparse(IC, JC, VC, N, N)
-    if advection === :skew
-        C = 0.5 * (C - C')
-    elseif advection === :conservative
-        C = -C'
+    # On moving ALE meshes, `_semquad_assemble_energy_block_mapped!` already
+    # assembled `C(u - u_mesh) + alpha_div * M_{div(u_phys)}` so `C*1 = 0`
+    # holds identically for constant T (exact GCL); fixed-mesh runs keep the
+    # historical post-transpose verbatim.
+    if !has_ale_mapped
+        if advection === :skew
+            C = 0.5 * (C - C')
+        elseif advection === :conservative
+            C = -C'
+        end
     end
     return M, K, C, F
 end

@@ -244,9 +244,10 @@ function _semquad_assemble_energy_block!(buf::SemQuadEnergyBuf,
             cK = w * (k_q + nu_ev)
             ws = w * src
             if var_k
-                # Exact weak-form integration by parts of `div(k grad Tbar)`:
-                # handles discontinuous k across sharp lithologies without grad(k).
-                wk_gz = -w * k_q * semquad_base_gradient(pr, y)
+                # Exact weak-form integration by parts of `div((k + nu_ev) grad Tbar)`:
+                # handles discontinuous k across sharp lithologies and preserves
+                # constant-T balance under EV without changing the !var_k box path.
+                wk_gz = -w * (k_q + nu_ev) * semquad_base_gradient(pr, y)
                 for k in 1:nv
                     F[ids[k]] += ws * phi[k] + wk_gz * gz[k]
                 end

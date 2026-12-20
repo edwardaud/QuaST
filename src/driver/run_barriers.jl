@@ -89,13 +89,16 @@ function _vep_pure_viscous_fn(sq::SemQuad, pr::Params,
             ex = 0.0
             @inbounds for m in eachindex(log_deta_C_vec)
                 log_deta_C_vec[m] == 0.0 && continue
-                ex += log_deta_C_vec[m] * _semquad_eval_at(sq, cf[m], x, y, lvs)
+                ex += log_deta_C_vec[m] * clamp(_semquad_eval_at(sq, cf[m], x, y, lvs), 0.0, 1.0)
             end
             e *= exp(ex)
         end
         if has_melt
             e *= eta_melt_factor(melt_model::KatzMeltingModel,
                                  _semquad_eval_at(sq, melt_phi::Vector{Float64}, x, y, lvs))
+        end
+        if (comp_eta_active || has_melt) && (isfinite(pr.eta_min) || isfinite(pr.eta_max))
+            e = clamp(e, pr.eta_min, pr.eta_max)
         end
         e * inv_ref
     end
@@ -195,7 +198,7 @@ function _vep_newton_factories(sq::SemQuad, sp::Union{SemQuad,SemDGP}, pr::Param
                 ex = 0.0
                 @inbounds for m in eachindex(log_deta_C_vec)
                     log_deta_C_vec[m] == 0.0 && continue
-                    ex += log_deta_C_vec[m] * _semquad_eval_at(sq, cf[m], x, y, lvs)
+                    ex += log_deta_C_vec[m] * clamp(_semquad_eval_at(sq, cf[m], x, y, lvs), 0.0, 1.0)
                 end
                 s_xy *= exp(ex)
             end

@@ -108,13 +108,41 @@ end
 end
 
 @noinline function _w5_commit_melting!(swarm::TracerSwarm,
+                                       sq::SemQuad,
                                        F_eq::Vector{Float64},
                                        mm::KatzMeltingModel,
                                        idx_dep::Int, idx_phi::Int)
     dep_v = view(swarm.C, idx_dep, :)
     phi_v = view(swarm.C, idx_phi, :)
     dF_gen, dF_ext = update_melt_depletion!(dep_v, phi_v, F_eq; phi_max=mm.phi_max)
-    inv_n = 1.0 / max(length(F_eq), 1)
+    np = length(F_eq)
+    np == 0 && return 0.0, 0.0
+    g = sq.geom
+    lcnt = Dict{NTuple{3,Int},Int}()
+    sizehint!(lcnt, length(sq.leaves))
+    @inbounds for k in 1:np
+        lf = swarm.leaf[k]
+        lcnt[lf] = get(lcnt, lf, 0) + 1
+    end
+    lweight = Dict{NTuple{3,Int},Float64}()
+    sizehint!(lweight, length(lcnt))
+    for (lf, c) in lcnt
+        lweight[lf] = haskey(sq.elem, lf) ? (leaf_measure(g, sq, lf) / c) : 0.0
+    end
+    w_tot = 0.0
+    s_gen = 0.0
+    s_ext = 0.0
+    @inbounds for k in 1:np
+        wk = lweight[swarm.leaf[k]]
+        w_tot += wk
+        s_gen += wk * dF_gen[k]
+        s_ext += wk * dF_ext[k]
+    end
+    if w_tot > 0.0
+        inv_w = 1.0 / w_tot
+        return s_gen * inv_w, s_ext * inv_w
+    end
+    inv_n = 1.0 / np
     return sum(dF_gen) * inv_n, sum(dF_ext) * inv_n
 end
 

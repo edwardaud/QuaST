@@ -312,17 +312,24 @@ end
                 exponent = 0.0
                 @inbounds for m in eachindex(ldc)
                     ldc[m] == 0.0 && continue
-                    exponent += ldc[m] * _semquad_eval_at(sq, cf_eta[m], x, y, leaves)
+                    exponent += ldc[m] * clamp(_semquad_eval_at(sq, cf_eta[m], x, y, leaves), 0.0, 1.0)
                 end
                 base_ceta(x, y) * exp(exponent)
             end
         end
-        if cfg.melt_active && (cfg.melt_model::KatzMeltingModel).alpha_melt > 0.0 &&
-           st.comp_fields !== nothing
+        has_melt_eta = cfg.melt_active && (cfg.melt_model::KatzMeltingModel).alpha_melt > 0.0 &&
+                       st.comp_fields !== nothing
+        if has_melt_eta
             base_meta = eta_fun
             mm_mlt = cfg.melt_model::KatzMeltingModel
             phi_mlt = st.comp_fields[st.melt_idx_phi]
             eta_fun = (x, y) -> base_meta(x, y) * eta_melt_factor(mm_mlt, _semquad_eval_at(sq, phi_mlt, x, y, leaves))
+        end
+        if (st.comp_eta_active || has_melt_eta) &&
+           (isfinite(pr.eta_min) || isfinite(pr.eta_max))
+            base_cl = eta_fun
+            emin_c = pr.eta_min; emax_c = pr.eta_max
+            eta_fun = (x, y) -> clamp(base_cl(x, y), emin_c, emax_c)
         end
         if pr.eta_ref != 1.0
             base_ref = eta_fun

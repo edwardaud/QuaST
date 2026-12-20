@@ -51,6 +51,190 @@ end
     end
 end
 
+# Fill empty leaves (cnt == 0) via deterministic synchronous BFS averaging
+# across face neighbors (`face_pairs(qt, g)`).  Zero-allocation fast exit when
+# every leaf is populated.  Any still-empty leaf (e.g. empty swarm) gets `fb`.
+function _bfs_fill_empty_leaves!(leaf_val::Vector{Float64},
+                                 leaf_cnt::Vector{Int},
+                                 sq::SemQuad, qt::Quadtree,
+                                 fb::Float64)
+    nl = length(sq.leaves)
+    has_empty = false
+    @inbounds for li in 1:nl
+        if leaf_cnt[li] == 0
+            has_empty = true
+            break
+        end
+    end
+    has_empty || return leaf_val
+    lidx = Dict{NTuple{3,Int},Int}()
+    sizehint!(lidx, nl)
+    @inbounds for li in 1:nl
+        lidx[sq.leaves[li]] = li
+    end
+    nbrs = [Int[] for _ in 1:nl]
+    for fp in face_pairs(qt, sq.geom)
+        iL = get(lidx, fp.leafL, 0)
+        iR = get(lidx, fp.leafR, 0)
+        if iL > 0 && iR > 0 && iL != iR
+            push!(nbrs[iL], iR)
+            push!(nbrs[iR], iL)
+        end
+    end
+    filled = BitVector(undef, nl)
+    @inbounds for li in 1:nl
+        filled[li] = leaf_cnt[li] > 0
+    end
+    next_val = copy(leaf_val)
+    newly = Int[]
+    while true
+        empty!(newly)
+        @inbounds for li in 1:nl
+            filled[li] && continue
+            s = 0.0
+            c = 0
+            for nb in nbrs[li]
+                if filled[nb]
+                    s += leaf_val[nb]
+                    c += 1
+                end
+            end
+            if c > 0
+                next_val[li] = s / c
+                push!(newly, li)
+            end
+        end
+        isempty(newly) && break
+        @inbounds for li in newly
+            leaf_val[li] = next_val[li]
+            filled[li] = true
+        end
+    end
+    @inbounds for li in 1:nl
+        filled[li] || (leaf_val[li] = fb)
+    end
+    return leaf_val
+end
+
+# Enforce BOTH exact hanging-node C^0 conformity (`out[slave] == sum w_j out[m_j]`)
+# AND strict nodal bounds `lo <= out[gid] <= hi` simultaneously.  First clamps
+# free nodes to `[lo, hi]` and evaluates slaves; if every slave is already in
+# `[lo, hi]`, returns immediately.  Otherwise applies Zhang-Shu edge scaling to
+# the interior coarse-edge masters `ms[2:end-1]` toward the linear chord between
+# the unchanged corner endpoints `(ms[1], ms[end])`, guaranteeing zero conflict
+# with neighboring edges and machine-precision C^0 conformity.
+function _enforce_hanging_c0_bounded!(out::Vector{Float64}, sq::SemQuad,
+                                      cons::Dict{Int,Tuple{Vector{Int},Vector{Float64}}},
+                                      lo::Float64, hi::Float64)
+    if isempty(cons)
+        @inbounds for gid in eachindex(out)
+            out[gid] = clamp(out[gid], lo, hi)
+        end
+        return out
+    end
+    @inbounds for gid in eachindex(out)
+        haskey(cons, gid) || (out[gid] = clamp(out[gid], lo, hi))
+    end
+    any_viol = false
+    for (slave, (ms, ws)) in cons
+        s = 0.0
+        @inbounds for j in eachindex(ms)
+            s += ws[j] * out[ms[j]]
+        end
+        out[slave] = s
+        if s < lo || s > hi
+            any_viol = true
+        end
+    end
+    any_viol || return out
+    n = sq.p + 1
+    nodes = sq.xi
+    # Group standard 2:1 coarse edges by their ordered master tuple.
+    edge_slaves = Dict{Vector{Int},Vector{Int}}()
+    general_slaves = Int[]
+    for (slave, (ms, _)) in cons
+        if length(ms) == n && n >= 3
+            vec = get!(edge_slaves, ms) do
+                Int[]
+            end
+            push!(vec, slave)
+        else
+            push!(general_slaves, slave)
+        end
+    end
+    for (ms, slaves) in edge_slaves
+        u1 = out[ms[1]]
+        un = out[ms[n]]
+        # Linear chord values at the coarse edge GLL nodes (always in [lo, hi]).
+        ulin_m = Vector{Float64}(undef, n)
+        @inbounds for j in 1:n
+            t = 0.5 * (nodes[j] + 1.0)
+            ulin_m[j] = clamp((1.0 - t) * u1 + t * un, lo, hi)
+        end
+        theta = 1.0
+        for slave in slaves
+            _, ws = cons[slave]
+            u_s = out[slave]
+            u_s >= lo && u_s <= hi && continue
+            u_lin_s = 0.0
+            @inbounds for j in 1:n
+                u_lin_s += ws[j] * ulin_m[j]
+            end
+            u_lin_s = clamp(u_lin_s, lo, hi)
+            if u_s > hi
+                denom = u_s - u_lin_s
+                th = denom > 0.0 ? (hi - u_lin_s) / denom : 0.0
+            else
+                denom = u_lin_s - u_s
+                th = denom > 0.0 ? (u_lin_s - lo) / denom : 0.0
+            end
+            th < theta && (theta = th)
+        end
+        if theta < 1.0
+            theta = max(0.0, theta * (1.0 - 1.0e-13))
+            @inbounds for j in 2:(n - 1)
+                out[ms[j]] = clamp(ulin_m[j] + theta * (out[ms[j]] - ulin_m[j]), lo, hi)
+            end
+        end
+    end
+    # Fallback for non-standard multi-level resolved constraints, if any exist.
+    if !isempty(general_slaves)
+        for _ in 1:8
+            changed = false
+            for slave in general_slaves
+                ms, ws = cons[slave]
+                u_s = 0.0
+                @inbounds for j in eachindex(ms)
+                    u_s += ws[j] * out[ms[j]]
+                end
+                if u_s < lo || u_s > hi
+                    ubar = clamp(sum(out[m] for m in ms) / length(ms), lo, hi)
+                    denom = u_s > hi ? (u_s - ubar) : (ubar - u_s)
+                    th = if denom > 0.0
+                        clamp((u_s > hi ? (hi - ubar) : (ubar - lo)) / denom, 0.0, 1.0) *
+                        (1.0 - 1.0e-13)
+                    else
+                        0.0
+                    end
+                    @inbounds for m in ms
+                        out[m] = clamp(ubar + th * (out[m] - ubar), lo, hi)
+                    end
+                    changed = true
+                end
+            end
+            changed || break
+        end
+    end
+    for (slave, (ms, ws)) in cons
+        s = 0.0
+        @inbounds for j in eachindex(ms)
+            s += ws[j] * out[ms[j]]
+        end
+        out[slave] = s
+    end
+    return out
+end
+
 """
     project_tracer_property_to_semquad(swarm, values, sq, qt; method=:lumped,
                                        clamp_bounds=nothing, fallback=nothing)
@@ -83,8 +267,17 @@ function project_tracer_property_to_semquad(swarm::TracerSwarm,
     lset = Set(sq.leaves)
     fb = fallback !== nothing ? fallback :
          (np > 0 ? sum(values) / np : 0.0)
+    use_bfs = (fallback === nothing && np > 0)
     N = sq.N
     n = sq.p + 1
+    nl = length(sq.leaves)
+    lidx_all = Dict{NTuple{3,Int},Int}()
+    sizehint!(lidx_all, nl)
+    @inbounds for li in 1:nl
+        lidx_all[sq.leaves[li]] = li
+    end
+    leaf_val = Vector{Float64}(undef, nl)
+    leaf_cnt = zeros(Int, nl)
     num = zeros(Float64, N)
     den = zeros(Float64, N)
     g = sq.geom
@@ -92,54 +285,51 @@ function project_tracer_property_to_semquad(swarm::TracerSwarm,
 
     if method === :cell_average
         if nt <= 1
-            sums = Dict{NTuple{3,Int},Float64}(lf => 0.0 for lf in sq.leaves)
-            cnts = Dict{NTuple{3,Int},Int}(lf => 0 for lf in sq.leaves)
+            leaf_sum = zeros(Float64, nl)
             @inbounds for k in 1:np
                 lf, _, _ = _locate_particle_ref(g, sq, lset, swarm.leaf[k],
                                                 swarm.x[k], swarm.y[k])
                 swarm.leaf[k] = lf
-                sums[lf] += values[k]
-                cnts[lf] += 1
+                li = lidx_all[lf]
+                leaf_sum[li] += values[k]
+                leaf_cnt[li] += 1
             end
-            for lf in sq.leaves
-                area = leaf_measure(g, sq, lf)
-                c = cnts[lf]
-                val = c > 0 ? sums[lf] / c : fb
-                ids = sq.elem[lf]
-                @inbounds for gid in ids
-                    num[gid] += area * val
-                    den[gid] += area
-                end
+            @inbounds for li in 1:nl
+                c = leaf_cnt[li]
+                leaf_val[li] = c > 0 ? leaf_sum[li] / c : fb
             end
         else
-            nl_c = length(sq.leaves)
-            lidx_c = Dict{NTuple{3,Int},Int}(lf => i for (i, lf) in enumerate(sq.leaves))
-            sums_b = [zeros(Float64, nl_c) for _ in 1:nt]
-            cnts_b = [zeros(Int, nl_c) for _ in 1:nt]
+            sums_b = [zeros(Float64, nl) for _ in 1:nt]
+            cnts_b = [zeros(Int, nl) for _ in 1:nt]
             _par_for_chunks!(np, nt) do b, rng
                 local sb = sums_b[b]; local cb = cnts_b[b]
                 @inbounds for k in rng
                     lf, _, _ = _locate_particle_ref(g, sq, lset, swarm.leaf[k],
                                                     swarm.x[k], swarm.y[k])
                     swarm.leaf[k] = lf
-                    li = lidx_c[lf]
+                    li = lidx_all[lf]
                     sb[li] += values[k]
                     cb[li] += 1
                 end
             end
-            @inbounds for li in 1:nl_c
+            @inbounds for li in 1:nl
                 s = 0.0; c = 0
                 for b in 1:nt
                     s += sums_b[b][li]
                     c += cnts_b[b][li]
                 end
-                lf = sq.leaves[li]
-                area = leaf_measure(g, sq, lf)
-                val = c > 0 ? s / c : fb
-                for gid in sq.elem[lf]
-                    num[gid] += area * val
-                    den[gid] += area
-                end
+                leaf_cnt[li] = c
+                leaf_val[li] = c > 0 ? s / c : fb
+            end
+        end
+        use_bfs && _bfs_fill_empty_leaves!(leaf_val, leaf_cnt, sq, qt, fb)
+        @inbounds for li in 1:nl
+            lf = sq.leaves[li]
+            area = leaf_measure(g, sq, lf)
+            val = leaf_val[li]
+            for gid in sq.elem[lf]
+                num[gid] += area * val
+                den[gid] += area
             end
         end
     else
@@ -147,18 +337,16 @@ function project_tracer_property_to_semquad(swarm::TracerSwarm,
         nodes = sq.xi
         p = sq.p
         if nt <= 1
-            leaf_sum = Dict{NTuple{3,Int},Float64}()
-            leaf_cnt = Dict{NTuple{3,Int},Int}()
-            sizehint!(leaf_sum, length(sq.leaves))
-            sizehint!(leaf_cnt, length(sq.leaves))
+            leaf_sum = zeros(Float64, nl)
             @inbounds for k in 1:np
                 xk = swarm.x[k]
                 yk = swarm.y[k]
                 ck = values[k]
                 lf, xi, eta = _locate_particle_ref(g, sq, lset, swarm.leaf[k], xk, yk)
                 swarm.leaf[k] = lf
-                leaf_sum[lf] = get(leaf_sum, lf, 0.0) + ck
-                leaf_cnt[lf] = get(leaf_cnt, lf, 0) + 1
+                li = lidx_all[lf]
+                leaf_sum[li] += ck
+                leaf_cnt[li] += 1
                 ix, sx = _gll_subcell(nodes, p, xi)
                 iy, sy = _gll_subcell(nodes, p, eta)
                 ids = sq.elem[lf]
@@ -175,25 +363,15 @@ function project_tracer_property_to_semquad(swarm::TracerSwarm,
                 num[g01] += w01 * ck; den[g01] += w01
                 num[g11] += w11 * ck; den[g11] += w11
             end
-            # Fill any node that received zero particle weight from its leaf average
-            for lf in sq.leaves
-                ids = sq.elem[lf]
-                cnt = get(leaf_cnt, lf, 0)
-                lval = cnt > 0 ? leaf_sum[lf] / cnt : fb
-                @inbounds for gid in ids
-                    if den[gid] == 0.0
-                        num[gid] += lval
-                        den[gid] += 1.0
-                    end
-                end
+            @inbounds for li in 1:nl
+                c = leaf_cnt[li]
+                leaf_val[li] = c > 0 ? leaf_sum[li] / c : fb
             end
         else
-            nl_l = length(sq.leaves)
-            lidx_l = Dict{NTuple{3,Int},Int}(lf => i for (i, lf) in enumerate(sq.leaves))
             num_b = [zeros(Float64, N) for _ in 1:nt]
             den_b = [zeros(Float64, N) for _ in 1:nt]
-            lsum_b = [zeros(Float64, nl_l) for _ in 1:nt]
-            lcnt_b = [zeros(Int, nl_l) for _ in 1:nt]
+            lsum_b = [zeros(Float64, nl) for _ in 1:nt]
+            lcnt_b = [zeros(Int, nl) for _ in 1:nt]
             _par_for_chunks!(np, nt) do b, rng
                 local nb = num_b[b]; local db = den_b[b]
                 local sb = lsum_b[b]; local cb = lcnt_b[b]
@@ -203,7 +381,7 @@ function project_tracer_property_to_semquad(swarm::TracerSwarm,
                     ck = values[k]
                     lf, xi, eta = _locate_particle_ref(g, sq, lset, swarm.leaf[k], xk, yk)
                     swarm.leaf[k] = lf
-                    li = lidx_l[lf]
+                    li = lidx_all[lf]
                     sb[li] += ck
                     cb[li] += 1
                     ix, sx = _gll_subcell(nodes, p, xi)
@@ -228,20 +406,25 @@ function project_tracer_property_to_semquad(swarm::TracerSwarm,
                 num .+= num_b[b]
                 den .+= den_b[b]
             end
-            @inbounds for li in 1:nl_l
-                lf = sq.leaves[li]
-                ids = sq.elem[lf]
+            @inbounds for li in 1:nl
                 s = 0.0; c = 0
                 for b in 1:nt
                     s += lsum_b[b][li]
                     c += lcnt_b[b][li]
                 end
-                lval = c > 0 ? s / c : fb
-                for gid in ids
-                    if den[gid] == 0.0
-                        num[gid] += lval
-                        den[gid] += 1.0
-                    end
+                leaf_cnt[li] = c
+                leaf_val[li] = c > 0 ? s / c : fb
+            end
+        end
+        use_bfs && _bfs_fill_empty_leaves!(leaf_val, leaf_cnt, sq, qt, fb)
+        # Fill any node that received zero particle weight from its leaf average
+        @inbounds for li in 1:nl
+            ids = sq.elem[sq.leaves[li]]
+            lval = leaf_val[li]
+            for gid in ids
+                if den[gid] == 0.0
+                    num[gid] += lval
+                    den[gid] += 1.0
                 end
             end
         end
@@ -251,28 +434,23 @@ function project_tracer_property_to_semquad(swarm::TracerSwarm,
     @inbounds for gid in 1:N
         out[gid] = den[gid] > 0.0 ? num[gid] / den[gid] : fb
     end
-    # Enforce hanging-node conformity so the projected field is C^0 across 2:1
-    # refinement interfaces.
+    # Enforce hanging-node conformity and bounds simultaneously so the projected
+    # field is both C^0 across 2:1 refinement interfaces and overshoot-free.
     cons = semquad_constraints(sq, qt)
-    for (slave, (ms, ws)) in cons
-        s = 0.0
-        @inbounds for j in eachindex(ms)
-            s += ws[j] * out[ms[j]]
-        end
-        out[slave] = s
-    end
     if clamp_bounds !== nothing
         lo, hi = clamp_bounds
-        @inbounds for gid in 1:N
-            out[gid] = clamp(out[gid], lo, hi)
-        end
+        _enforce_hanging_c0_bounded!(out, sq, cons, lo, hi)
     elseif np > 0 && !isempty(cons)
-        # Quadratic hanging-node interpolation can overshoot slightly; clamp
-        # hanging values to the particle data range so projection stays bounded.
         cmin = minimum(values)
         cmax = maximum(values)
-        for slave in keys(cons)
-            out[slave] = clamp(out[slave], cmin, cmax)
+        _enforce_hanging_c0_bounded!(out, sq, cons, cmin, cmax)
+    else
+        for (slave, (ms, ws)) in cons
+            s = 0.0
+            @inbounds for j in eachindex(ms)
+                s += ws[j] * out[ms[j]]
+            end
+            out[slave] = s
         end
     end
     return out
@@ -365,5 +543,13 @@ function semquad_entrainment(sq::SemQuad, qt::Quadtree, C_field::Vector{Float64}
             ent += w * cq
         end
     end
-    return ent / (total_measure(g, sq, fd) * layer_height)
+    layer_vol = if g isa PolarAnnulus || g isa FreeSurfaceAnnulus
+        0.5 * g.Φ * ((g.R0 + layer_height)^2 - g.R0^2)
+    elseif g isa AxisymmetricShell
+        (2.0 * pi / 3.0) * (sin(g.phi_max) - sin(g.phi_min)) *
+            ((g.R0 + layer_height)^3 - g.R0^3)
+    else
+        total_measure(g, sq, fd) * layer_height
+    end
+    return ent / layer_vol
 end

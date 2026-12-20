@@ -65,11 +65,16 @@ function _semquad_assemble_energy_block_mapped!(buf::SemQuadEnergyBuf,
     rho_cp_fun = cfg.rho_cp_fun
     alpha_rho_fun = cfg.alpha_rho_fun
     dissipation_fun = cfg.dissipation_fun
+    adv_div_w = (cfg.advection === :skew ? 0.5 :
+                 (cfg.advection === :conservative ? 1.0 : 0.0))
     var_k = k_fun !== nothing
     var_H = H_fun !== nothing
     has_ale_x = ux_mesh !== nothing
     has_ale_z = uz_mesh !== nothing
     has_ale = has_ale_x || has_ale_z
+    ale_div_u = has_ale && adv_div_w != 0.0
+    ux_ev_use = (has_ale_x && ev > 0.0 && ev_field === nothing) ? (ux .- (ux_mesh::Vector{Float64})) : ux
+    uz_ev_use = (has_ale_z && ev > 0.0 && ev_field === nothing) ? (uz .- (uz_mesh::Vector{Float64})) : uz
     has_rcp_fun = rho_cp_fun !== nothing
     has_ar_fun = alpha_rho_fun !== nothing
     # On `FreeSurfaceBox` / `FreeSurfaceAnnulus`, the top/bottom walls are piecewise
@@ -115,7 +120,7 @@ function _semquad_assemble_energy_block_mapped!(buf::SemQuadEnergyBuf,
         end
         nu_ev = ev_field !== nothing ? ev_field[ileaf] :
                 (ev > 0.0 ?
-                 semquad_ev_nu(g, sq, pr, theta, theta_prev, ux, uz, dt, lf, evg;
+                 semquad_ev_nu(g, sq, pr, theta, theta_prev, ux_ev_use, uz_ev_use, dt, lf, evg;
                                ev=ev, ev_cmax=ev_cmax, ev_alpha=ev_alpha,
                                ev_timestep=ev_timestep, fd=fd_ev, d2tab=d2tab) : 0.0)
         ev_out !== nothing && (ev_out[ileaf] = nu_ev)
@@ -284,17 +289,18 @@ function _semquad_assemble_energy_block_mapped!(buf::SemQuadEnergyBuf,
                 1.0
             end
             cM = (1.0 + lat_cp) * w * rho
-            cK = w * (k_q + nu_ev)
+            k_eff_q = k_q + nu_ev
+            cK = w * k_eff_q
             ws = w * src
             if weak_base
                 if nodal_weak_base
-                    wk_gx = -w * k_q * dTb_x
-                    wk_gy = -w * k_q * dTb_y
+                    wk_gx = -w * k_eff_q * dTb_x
+                    wk_gy = -w * k_eff_q * dTb_y
                 else
                     dTbar_dh = semquad_base_gradient(pr, g, x, y)
                     ghx, ghy = grad_height(g, x, y)
-                    wk_gx = -w * k_q * dTbar_dh * ghx
-                    wk_gy = -w * k_q * dTbar_dh * ghy
+                    wk_gx = -w * k_eff_q * dTbar_dh * ghx
+                    wk_gy = -w * k_eff_q * dTbar_dh * ghy
                 end
                 for k in 1:nv
                     F[ids[k]] += ws * phi[k] + wk_gx * gx[k] + wk_gy * gz[k]
@@ -304,11 +310,23 @@ function _semquad_assemble_energy_block_mapped!(buf::SemQuadEnergyBuf,
                     F[ids[k]] += ws * phi[k]
                 end
             end
+            div_u_ale = 0.0
+            if ale_div_u
+                duxdx_a = 0.0; duzdz_a = 0.0
+                for k in 1:nv
+                    duxdx_a += ux[ids[k]] * gx[k]
+                    duzdz_a += uz[ids[k]] * gz[k]
+                end
+                div_u_ale = duxdx_a + duzdz_a + (g isa AxisymmetricShell ? (uxq / x) : 0.0)
+            end
             for l in 1:nv
                 pl = phi[l]
                 xl = gx[l]
                 zl = gz[l]
                 cx = ux_adv * xl + uz_adv * zl
+                if ale_div_u
+                    cx += adv_div_w * div_u_ale * pl
+                end
                 @simd for k in 1:nv
                     pk = phi[k]
                     ck = cM * pk

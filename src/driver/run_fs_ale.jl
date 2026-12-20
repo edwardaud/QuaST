@@ -231,9 +231,12 @@ end
 end
 
 @noinline function _driver_commit_ale!(cfg::_SimConfig, st::_SimLoopState,
-                                       fs_geom_step)
+                                       fs_geom_step;
+                                       ss_next=nothing,
+                                       dg_ale_done::Bool=false)
     g_prev_fs = st.cur_geom
-    g_next_fs = if fs_geom_step === g_prev_fs
+    reused_step = (fs_geom_step !== g_prev_fs)
+    g_next_fs = if !reused_step
         advance_free_surface(g_prev_fs, st.sq, st.ux, st.uz, st.dt;
                              top=cfg.fs_top, bot=cfg.fs_bot,
                              kappa_surf=cfg.fs_kappa_surf,
@@ -251,9 +254,10 @@ end
         evict_geometry_cache!(old_stamp; ctx=cfg.run_ctx)
     end
     sq_prev_fs = st.sq
-    st.ss = make_semstokes(st.qt, st.p; geom=g_next_fs, pressure=cfg.pressure)
+    st.ss = (reused_step && ss_next !== nothing) ? ss_next :
+            make_semstokes(st.qt, st.p; geom=g_next_fs, pressure=cfg.pressure)
     st.sq = st.ss.su
-    if st.dg_vec !== nothing
+    if st.dg_vec !== nothing && !dg_ale_done
         _dg_ale_rescale!(st.dg_vec, sq_prev_fs, st.sq)
         if cfg.dg_limit
             for f in st.dg_vec

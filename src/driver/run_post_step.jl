@@ -30,14 +30,14 @@
     end
     nsub = tp_m.substeps
     dt_sub = st.dt / nsub
-    dt_p = st.dt_prev / nsub
     phi_cur = st.porosity::Vector{Float64}
     phi_prev = st.porosity_prev::Vector{Float64}
     first_sub = (st.step == 0)
     for k in 1:nsub
+        dt_p_k = k == 1 ? st.dt_prev : dt_sub
         phi_next = solve_semquad_porosity_step(
             st.sq, st.qt, phi_cur, phi_prev, st.ux, st.uz, st.p_c::Vector{Float64},
-            dt_sub, dt_p, first_sub && k == 1;
+            dt_sub, dt_p_k, first_sub && k == 1;
             sp_pc=sp_pc, eta_s=tp_m.eta_s, xi_fun=tp_m.xi_fun,
             phi_min=tp_m.phi_min, gamma_src=gam_fn,
             scheme=tp_m.porosity_scheme, ev=tp_m.porosity_ev,
@@ -74,7 +74,8 @@ end
 
 @noinline function _driver_advance_post_step!(
         cfg::_SimConfig, st::_SimLoopState, cur_geom::G,
-        ux_mesh_step, uz_mesh_step, melt_F_eq_step) where {G<:AbstractGeometry}
+        ux_mesh_step, uz_mesh_step, melt_F_eq_step,
+        fs_geom_step=nothing) where {G<:AbstractGeometry}
     pr = cfg.pr
     pr_step = st.pr_step
     sq = st.sq
@@ -223,18 +224,21 @@ end
                                     nthreads=cfg.tracer_threads)
     end
     if cfg.melt_active && melt_F_eq_step !== nothing && st.swarm !== nothing
-        _, dF_ext_mean = _w5_commit_melting!(st.swarm, melt_F_eq_step,
+        _, dF_ext_mean = _w5_commit_melting!(st.swarm, sq, melt_F_eq_step,
                                              cfg.melt_model::KatzMeltingModel,
                                              st.melt_idx_dep, st.melt_idx_phi)
         st.melt_extracted_total += dF_ext_mean
     end
     if st.swarm !== nothing
+        clamp_g = cfg.fs_active && fs_geom_step !== nothing ? fs_geom_step : nothing
         advect_tracers!(st.swarm, sq, ux, uz, dt; scheme=cfg.tracer_scheme,
-                        substeps=cfg.tracer_substeps, nthreads=cfg.tracer_threads)
+                        substeps=cfg.tracer_substeps,
+                        clamp_geom=clamp_g,
+                        nthreads=cfg.tracer_threads)
     end
+    ss_next_ale = nothing
+    dg_ale_done = false
     if st.dg_vec !== nothing
-        ux_dg = ux_mesh_step === nothing ? ux : (ux .- ux_mesh_step)
-        uz_dg = uz_mesh_step === nothing ? uz : (uz .- uz_mesh_step)
         dg_closed = !any(f -> f !== nothing, pr.wall_un)
         if dg_closed
             fs_top_w = cfg.fs_active && cfg.fs_top ? (cur_geom isa FreeSurfaceAnnulus ? 2 : 4) : 0
@@ -247,11 +251,25 @@ end
                 end
             end
         end
-        for f in st.dg_vec
-            advance_dg_field!(f, sq, qt, ux_dg, uz_dg, dt;
-                              cfl=cfg.dg_cfl, limit=cfg.dg_limit,
-                              closed_walls=dg_closed,
-                              nthreads=cfg.dg_threads)
+        if cfg.fs_active && fs_geom_step !== nothing && fs_geom_step !== cur_geom
+            ss_next_ale = make_semstokes(qt, st.p; geom=fs_geom_step, pressure=cfg.pressure)
+            for f in st.dg_vec
+                advance_dg_field!(f, sq, qt, ux, uz, dt;
+                                  cfl=cfg.dg_cfl, limit=cfg.dg_limit,
+                                  closed_walls=dg_closed,
+                                  sq_new=ss_next_ale.su,
+                                  nthreads=cfg.dg_threads)
+            end
+            dg_ale_done = true
+        else
+            ux_dg = ux_mesh_step === nothing ? ux : (ux .- ux_mesh_step)
+            uz_dg = uz_mesh_step === nothing ? uz : (uz .- uz_mesh_step)
+            for f in st.dg_vec
+                advance_dg_field!(f, sq, qt, ux_dg, uz_dg, dt;
+                                  cfl=cfg.dg_cfl, limit=cfg.dg_limit,
+                                  closed_walls=dg_closed,
+                                  nthreads=cfg.dg_threads)
+            end
         end
     elseif st.comp_ev_active
         for m in eachindex(st.comp_fields)
@@ -285,12 +303,12 @@ end
             X_prev = st.volatile_prev::Vector{Float64}
             nsub = tp_m.substeps
             dt_sub = dt / nsub
-            dt_p = st.dt_prev / nsub
             for k in 1:nsub
+                dt_p_k = k == 1 ? st.dt_prev : dt_sub
                 X_next = solve_semquad_volatile_step(
                     sq, qt, X_cur, X_prev, st.porosity::Vector{Float64},
                     ux, uz, st.ux_f::Vector{Float64}, st.uz_f::Vector{Float64},
-                    dt_sub, dt_p, (st.step == 0 && k == 1);
+                    dt_sub, dt_p_k, (st.step == 0 && k == 1);
                     D_part=tp_m.volatile_D, scheme=tp_m.porosity_scheme,
                     ev=tp_m.volatile_ev, ev_cmax=tp_m.porosity_ev_cmax,
                     kappa=tp_m.volatile_kappa,
@@ -303,7 +321,7 @@ end
             st.volatile = X_cur
         end
     end
-    return nothing
+    return ss_next_ale, dg_ale_done
 end
 
 @noinline function _driver_amr_and_project!(

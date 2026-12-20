@@ -63,12 +63,17 @@ function solve_semquad_energy(sq::SemQuad, qt::Quadtree, pr::Params,
     # geometry; the box call is the historical one (static), the mapped method
     # of `semquad_ev_globals` reads the mapped coordinates/height.
     geom = sq.geom
-    evg = ev > 0.0 ?
-          (geom isa CartesianBox ?
-           semquad_ev_globals(sq, qt, pr, theta_n, theta_nm1, ux, uz,
-                              dt / dt_prev) :
-           semquad_ev_globals(geom, sq, qt, pr, theta_n, theta_nm1, ux, uz,
-                              dt / dt_prev)) : nothing
+    evg = if ev > 0.0
+        ux_ev = ux_mesh === nothing ? ux : (ux .- ux_mesh)
+        uz_ev = uz_mesh === nothing ? uz : (uz .- uz_mesh)
+        geom isa CartesianBox ?
+            semquad_ev_globals(sq, qt, pr, theta_n, theta_nm1, ux_ev, uz_ev,
+                               dt / dt_prev) :
+            semquad_ev_globals(geom, sq, qt, pr, theta_n, theta_nm1, ux_ev, uz_ev,
+                               dt / dt_prev)
+    else
+        nothing
+    end
     # `return_parts` hands the assembled operator back to the caller instead of
     # solving it (the per-step Newton needs `A_E`, `rhs` and the constraint map
     # for its residual and its `d r_E / d theta` block).  The EV field is

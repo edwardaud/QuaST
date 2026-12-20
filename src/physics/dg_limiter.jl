@@ -2,6 +2,67 @@
 # 2. Zhang & Shu (2010) cell-mean-preserving bound limiter
 # ---------------------------------------------------------------------------
 
+# Evaluate the min and max of a leaf's Q_p GLL polynomial across:
+#   (1) all `(p+1)^2` GLL nodes,
+#   (2) all `nq x nq` interior Gauss-Legendre volume quadrature points, and
+#   (3) all `4 * nq` boundary edge Gauss-Legendre quadrature points
+# (Zhang & Shu 2010, JCP 229:3091-3120).  For `p == 1`, a bilinear function
+# attains its exact extrema at the 4 corners, so the GLL scan alone is exact.
+@inline function _dg_leaf_extrema(V::Matrix{Float64}, li::Int, n::Int,
+                                  phi_gl::Union{Nothing,Matrix{Float64}},
+                                  tmp_x::Matrix{Float64})
+    nv = n * n
+    vmin = Inf
+    vmax = -Inf
+    @inbounds for k in 1:nv
+        vk = V[k, li]
+        vk < vmin && (vmin = vk)
+        vk > vmax && (vmax = vk)
+    end
+    phi_gl === nothing && return vmin, vmax
+    nq = size(phi_gl, 2)
+    @inbounds begin
+        # 1-D sum-factorized transform along xi: tmp_x[qx, j] = sum_i phi_gl[i, qx] * V[(j-1)*n + i, li]
+        for j in 1:n
+            off = (j - 1) * n
+            for qx in 1:nq
+                s = 0.0
+                for i in 1:n
+                    s += phi_gl[i, qx] * V[off + i, li]
+                end
+                tmp_x[qx, j] = s
+                # Bottom (j == 1) and top (j == n) edge GL points
+                if j == 1 || j == n
+                    s < vmin && (vmin = s)
+                    s > vmax && (vmax = s)
+                end
+            end
+        end
+        # Left (i == 1) and right (i == n) edge GL points
+        for qy in 1:nq
+            sl = 0.0; sr = 0.0
+            for j in 1:n
+                py = phi_gl[j, qy]
+                off = (j - 1) * n
+                sl += py * V[off + 1, li]
+                sr += py * V[off + n, li]
+            end
+            sl < vmin && (vmin = sl); sl > vmax && (vmax = sl)
+            sr < vmin && (vmin = sr); sr > vmax && (vmax = sr)
+        end
+        # Interior nq x nq GL volume quadrature points
+        for qy in 1:nq, qx in 1:nq
+            s = 0.0
+            for j in 1:n
+                s += phi_gl[j, qy] * tmp_x[qx, j]
+            end
+            s < vmin && (vmin = s)
+            s > vmax && (vmax = s)
+        end
+    end
+    return vmin, vmax
+end
+
 """
     dg_limit_bounds!(dg::DGField, sq::SemQuad;
                      bounds=dg.bounds, masses=nothing,
@@ -31,9 +92,13 @@ function dg_limit_bounds!(dg::DGField, sq::SemQuad;
     blo = Float64(bounds[1]); bhi = Float64(bounds[2])
     (!isfinite(blo) && !isfinite(bhi)) && return dg
     M = masses === nothing ? _dg_leaf_masses(sq, dg.leaves) : masses
-    nv = dg.n * dg.n
+    n = dg.n
+    nv = n * n
     nl = length(dg.leaves)
     V = dg.vals
+    phi_gl = dg.p >= 2 ? make_fedata(dg.p, max(dg.p - 1, 1)).phi_v : nothing
+    tmp_x = phi_gl === nothing ? Matrix{Float64}(undef, 0, 0) :
+            Matrix{Float64}(undef, size(phi_gl, 2), n)
     dm = 0.0
     cbars = conserve_mass ? Vector{Float64}(undef, nl) : Float64[]
     smass = conserve_mass ? Vector{Float64}(undef, nl) : Float64[]
@@ -41,21 +106,17 @@ function dg_limit_bounds!(dg::DGField, sq::SemQuad;
     @inbounds for li in 1:nl
         s_val = 0.0
         s_m = 0.0
-        vmin = Inf
-        vmax = -Inf
         for k in 1:nv
-            vk = V[k, li]
             mk = M[k, li]
-            s_val += mk * vk
+            s_val += mk * V[k, li]
             s_m += mk
-            vk < vmin && (vmin = vk)
-            vk > vmax && (vmax = vk)
         end
         cbar = s_val / s_m
         if conserve_mass
             cbars[li] = cbar
             smass[li] = s_m
         end
+        vmin, vmax = _dg_leaf_extrema(V, li, n, phi_gl, tmp_x)
         (vmin >= blo && vmax <= bhi) && continue
         if isfinite(blo) && cbar <= blo
             dm += s_val - blo * s_m
@@ -102,13 +163,10 @@ function dg_limit_bounds!(dg::DGField, sq::SemQuad;
                     cb < bhi || continue
                     delta = alpha * (bhi - cb)
                     cb_new = cb + delta
-                    vmin = Inf; vmax = -Inf
                     for k in 1:nv
-                        vk = V[k, li] + delta
-                        V[k, li] = vk
-                        vk < vmin && (vmin = vk)
-                        vk > vmax && (vmax = vk)
+                        V[k, li] += delta
                     end
+                    vmin, vmax = _dg_leaf_extrema(V, li, n, phi_gl, tmp_x)
                     if vmin < blo || vmax > bhi
                         th = 1.0
                         vmin < blo && (th = min(th, (cb_new - blo) / (cb_new - vmin)))
@@ -134,13 +192,10 @@ function dg_limit_bounds!(dg::DGField, sq::SemQuad;
                     cb > blo || continue
                     delta = alpha * (cb - blo)
                     cb_new = cb - delta
-                    vmin = Inf; vmax = -Inf
                     for k in 1:nv
-                        vk = V[k, li] - delta
-                        V[k, li] = vk
-                        vk < vmin && (vmin = vk)
-                        vk > vmax && (vmax = vk)
+                        V[k, li] -= delta
                     end
+                    vmin, vmax = _dg_leaf_extrema(V, li, n, phi_gl, tmp_x)
                     if vmin < blo || vmax > bhi
                         th = 1.0
                         vmin < blo && (th = min(th, (cb_new - blo) / (cb_new - vmin)))

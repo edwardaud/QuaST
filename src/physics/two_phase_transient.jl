@@ -163,8 +163,14 @@ function _tp_assemble_transport(sq::SemQuad, qt::Quadtree,
                                 ux_eff::Vector{Float64}, uz_eff::Vector{Float64},
                                 nu_ev::Vector{Float64}, kappa::Float64,
                                 advection::Symbol,
-                                src_fn::Union{Nothing,Function}=nothing)
+                                src_fn::Union{Nothing,Function}=nothing;
+                                ux_phys::Union{Nothing,Vector{Float64}}=nothing,
+                                uz_phys::Union{Nothing,Vector{Float64}}=nothing)
     g = sq.geom
+    is_axisym = g isa AxisymmetricShell
+    has_ale = (ux_phys !== nothing && uz_phys !== nothing)
+    adv_div_w = (advection === :skew ? 0.5 : (advection === :conservative ? 1.0 : 0.0))
+    ale_div_u = has_ale && adv_div_w != 0.0
     N = sq.N
     n = sq.p + 1
     nv = n * n
@@ -188,6 +194,7 @@ function _tp_assemble_transport(sq::SemQuad, qt::Quadtree,
         for qy in 1:fd.nq, qx in 1:fd.nq
             w = quad_measure(lm, fd, qx, qy)
             uxq = 0.0; uzq = 0.0
+            div_u = 0.0; uxp = 0.0
             for j in 1:n, i in 1:n
                 k = (j - 1) * n + i
                 phi_b[k] = fd.phi_v[i, qx] * fd.phi_v[j, qy]
@@ -195,12 +202,22 @@ function _tp_assemble_transport(sq::SemQuad, qt::Quadtree,
                 gid = ids[k]
                 uxq += ux_eff[gid] * phi_b[k]
                 uzq += uz_eff[gid] * phi_b[k]
+                if ale_div_u
+                    div_u += (ux_phys::Vector{Float64})[gid] * gx[k] +
+                             (uz_phys::Vector{Float64})[gid] * gz[k]
+                    is_axisym && (uxp += (ux_phys::Vector{Float64})[gid] * phi_b[k])
+                end
+            end
+            if ale_div_u && is_axisym
+                xq, _ = quad_point(lm, sq, lf, fd, qx, qy)
+                div_u += uxp / xq
             end
             cK = w * k_eff
             for l in 1:nv
                 pl = phi_b[l]
                 xl = gx[l]; zl = gz[l]
                 cx = uxq * xl + uzq * zl
+                ale_div_u && (cx += adv_div_w * div_u * pl)
                 for k in 1:nv
                     pk = phi_b[k]
                     Me[k, l] += w * pk * pl
@@ -236,10 +253,12 @@ function _tp_assemble_transport(sq::SemQuad, qt::Quadtree,
     M = sparse(IM, JM, VM, N, N)
     K = sparse(IK, JK, VK, N, N)
     Cmat = sparse(IC, JC, VC, N, N)
-    if advection === :skew
-        Cmat = SparseMatrixCSC{Float64,Int}(0.5 * (Cmat - Cmat'))
-    elseif advection === :conservative
-        Cmat = SparseMatrixCSC{Float64,Int}(-Cmat')
+    if !has_ale
+        if advection === :skew
+            Cmat = SparseMatrixCSC{Float64,Int}(0.5 * (Cmat - Cmat'))
+        elseif advection === :conservative
+            Cmat = SparseMatrixCSC{Float64,Int}(-Cmat')
+        end
     end
     return M, K, Cmat, rhs_src
 end
@@ -354,11 +373,12 @@ function solve_semquad_porosity_step(sq::SemQuad, qt::Quadtree,
     gam_is_vec && length(gamma_src) != N &&
         throw(ArgumentError("gamma_src vector length ($(length(gamma_src))) != sq.N ($N)"))
 
+    has_ale = (ux_mesh !== nothing || uz_mesh !== nothing)
     ux_eff = ux_mesh === nothing ? ux_s : (ux_s .- ux_mesh)
     uz_eff = uz_mesh === nothing ? uz_s : (uz_s .- uz_mesh)
     nu_ev = _comp_ev_field(sq, phi_n, phi_nm1, ux_eff, uz_eff, dt_prev,
                            evf, cmaxf, kapf, firststep)
-    is_cons = (advection === :conservative)
+    comp_phi_w = advection === :conservative ? 0.0 : (advection === :skew ? 0.5 : 1.0)
 
     src_fn = (lf, qx, qy, xq, yq, phi_b, ids) -> begin
         phiq = 0.0
@@ -388,12 +408,14 @@ function solve_semquad_porosity_step(sq::SemQuad, qt::Quadtree,
         else
             _tp_eval_scalar(gamma_src, xq, yq)
         end
-        comp_term = is_cons ? (-pcq * ixi) : (-(1.0 - phiq_pos) * pcq * ixi)
+        comp_term = -(1.0 - comp_phi_w * phiq_pos) * pcq * ixi
         return comp_term + gamq
     end
 
     M, K, Cmat, rhs_src = _tp_assemble_transport(sq, qt, ux_eff, uz_eff,
-                                                 nu_ev, kapf, advection, src_fn)
+                                                 nu_ev, kapf, advection, src_fn;
+                                                 ux_phys=(has_ale ? ux_s : nothing),
+                                                 uz_phys=(has_ale ? uz_s : nothing))
     phi_new = _tp_time_step_solve(sq, qt, M, K, Cmat, phi_n, phi_nm1, rhs_src,
                                   dt, dt_prev, firststep, scheme)
     if clamp_bounds !== nothing
@@ -464,6 +486,9 @@ function solve_semquad_volatile_step(sq::SemQuad, qt::Quadtree,
         throw(ArgumentError("advection must be :conservative, :galerkin, or :skew"))
     (isfinite(dt) && dt > 0.0) || throw(ArgumentError("dt must be finite and > 0"))
 
+    has_ale = (ux_mesh !== nothing || uz_mesh !== nothing)
+    ux_phys = Vector{Float64}(undef, N)
+    uz_phys = Vector{Float64}(undef, N)
     ux_eff = Vector{Float64}(undef, N)
     uz_eff = Vector{Float64}(undef, N)
     @inbounds for i in 1:N
@@ -473,6 +498,8 @@ function solve_semquad_volatile_step(sq::SemQuad, qt::Quadtree,
         inv_den = 1.0 / (wm + ws)
         vx = (wm * ux_f[i] + ws * ux_s[i]) * inv_den
         vz = (wm * uz_f[i] + ws * uz_s[i]) * inv_den
+        ux_phys[i] = vx
+        uz_phys[i] = vz
         ux_mesh === nothing || (vx -= ux_mesh[i])
         uz_mesh === nothing || (vz -= uz_mesh[i])
         ux_eff[i] = vx
@@ -482,7 +509,9 @@ function solve_semquad_volatile_step(sq::SemQuad, qt::Quadtree,
     nu_ev = _comp_ev_field(sq, X_n, X_nm1, ux_eff, uz_eff, dt_prev,
                            evf, cmaxf, kapf, firststep)
     M, K, Cmat, _ = _tp_assemble_transport(sq, qt, ux_eff, uz_eff,
-                                           nu_ev, kapf, advection, nothing)
+                                           nu_ev, kapf, advection, nothing;
+                                           ux_phys=(has_ale ? ux_phys : nothing),
+                                           uz_phys=(has_ale ? uz_phys : nothing))
     X_new = _tp_time_step_solve(sq, qt, M, K, Cmat, X_n, X_nm1, nothing,
                                 dt, dt_prev, firststep, scheme)
     if clamp_bounds !== nothing

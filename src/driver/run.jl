@@ -512,8 +512,9 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                    fallback=newton_fallback))
         end
         st.theta = theta_iter
-        _driver_advance_post_step!(cfg, st, cur_g, ux_mesh_step, uz_mesh_step,
-                                   melt_F_eq_step)
+        ss_next_ale, dg_ale_done = _driver_advance_post_step!(
+            cfg, st, cur_g, ux_mesh_step, uz_mesh_step,
+            melt_F_eq_step, fs_geom_step)
         theta_nm1_used = st.theta_prev
         st.theta_prev = theta_old
         st.t += st.dt
@@ -571,7 +572,9 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         end
 
         if cfg.fs_active
-            _driver_commit_ale!(cfg, st, fs_geom_step)
+            _driver_commit_ale!(cfg, st, fs_geom_step;
+                                ss_next=ss_next_ale,
+                                dg_ale_done=dg_ale_done)
             cur_g = st.cur_geom::G
         end
 

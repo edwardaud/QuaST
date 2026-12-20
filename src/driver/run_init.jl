@@ -78,10 +78,49 @@
         end
     end
     theta = copy(theta0)
+    dg_init = nothing
+    comp_ev_init = nothing
+    grain_d0_init = grain_d0_field
+    porosity0_init = cfg.w5_hooks.porosity0
+    volatile0_init = cfg.w5_hooks.volatile0
     if restart === nothing && cfg.initial_refine > 0
-        ss, theta = _run_initial_refine!(
-            cfg, qt, p, ss, theta, geom, theta_ic, tracers, dg_fields,
-            Tbot_init_chk)
+        if dg_fields !== nothing
+            dg_init = dg_fields isa DGField ? DGField[deepcopy(dg_fields)] :
+                      DGField[deepcopy(f) for f in dg_fields]
+            !isempty(dg_init) || throw(ArgumentError("dg_fields must be non-empty"))
+            for (m, f) in enumerate(dg_init)
+                length(f.leaves) == length(sq.leaves) ||
+                    throw(ArgumentError("dg_fields[$m] has $(length(f.leaves)) leaves, initial mesh has $(length(sq.leaves))"))
+            end
+        end
+        if comp_ev_fields !== nothing
+            !isempty(comp_ev_fields) || throw(ArgumentError("comp_ev_fields must be non-empty"))
+            for m in eachindex(comp_ev_fields)
+                length(comp_ev_fields[m]) == sq.N ||
+                    throw(ArgumentError("comp_ev_fields[$m] has $(length(comp_ev_fields[m])) entries, mesh needs $(sq.N)"))
+            end
+            comp_ev_init = [copy(v) for v in comp_ev_fields]
+        end
+        if grain_d0_init !== nothing
+            length(grain_d0_init) == sq.N ||
+                throw(ArgumentError("grain_d0_field has $(length(grain_d0_init)) entries, mesh needs $(sq.N)"))
+            grain_d0_init = copy(grain_d0_init)
+        end
+        if porosity0_init !== nothing
+            length(porosity0_init) == sq.N ||
+                throw(ArgumentError("porosity0 has $(length(porosity0_init)) entries, mesh needs $(sq.N)"))
+            porosity0_init = copy(porosity0_init)
+        end
+        if volatile0_init !== nothing
+            length(volatile0_init) == sq.N ||
+                throw(ArgumentError("volatile0 has $(length(volatile0_init)) entries, mesh needs $(sq.N)"))
+            volatile0_init = copy(volatile0_init)
+        end
+        ss, theta, dg_init, comp_ev_init, grain_d0_init, porosity0_init, volatile0_init =
+            _run_initial_refine!(
+                cfg, qt, p, ss, theta, geom, theta_ic, tracers,
+                dg_init, comp_ev_init, grain_d0_init, porosity0_init, volatile0_init,
+                Tbot_init_chk)
         sq = ss.su
     end
     hist = Vector{Vector{Float64}}()
@@ -208,11 +247,11 @@
                             restart.grain_size_prev !== nothing) ?
                            clamp.(copy(restart.grain_size_prev), pr.grain_min, pr.grain_max) :
                            copy(grain_d)
-        elseif grain_d0_field !== nothing
-            length(grain_d0_field) == sq.N ||
-                throw(ArgumentError("grain_d0_field has $(length(grain_d0_field)) entries, " *
+        elseif grain_d0_init !== nothing
+            length(grain_d0_init) == sq.N ||
+                throw(ArgumentError("grain_d0_field has $(length(grain_d0_init)) entries, " *
                                     "mesh needs $(sq.N)"))
-            grain_d = clamp.(copy(grain_d0_field), pr.grain_min, pr.grain_max)
+            grain_d = clamp.(copy(grain_d0_init), pr.grain_min, pr.grain_max)
             grain_d_prev = copy(grain_d)
         else
             grain_d = fill(pr.grain_d0, sq.N)
@@ -291,6 +330,8 @@
     dg_vec = if restart !== nothing && hasproperty(restart, :dg_fields) &&
                 restart.dg_fields !== nothing
         DGField[deepcopy(f) for f in restart.dg_fields]
+    elseif dg_init !== nothing
+        dg_init
     elseif dg_fields !== nothing
         dg_fields isa DGField ? DGField[deepcopy(dg_fields)] :
             DGField[deepcopy(f) for f in dg_fields]
@@ -330,7 +371,8 @@
         comp_eta_active = any(v -> v != 0.0, log_deta_C_vec)
         comp_fields = [dg_to_semquad(f, sq, qt; clamp_bounds=f.bounds) for f in dg_vec]
     elseif comp_ev_active
-        ev_src = comp_ev_resumed ? restart.comp_ev : comp_ev_fields
+        ev_src = comp_ev_resumed ? restart.comp_ev :
+                 (comp_ev_init !== nothing ? comp_ev_init : comp_ev_fields)
         !isempty(ev_src) || throw(ArgumentError("comp_ev_fields must be non-empty"))
         ncomp = length(ev_src)
         for m in 1:ncomp
@@ -437,10 +479,10 @@
                             copy(restart.porosity_prev) : copy(porosity)
             length(porosity_prev) == sq.N ||
                 throw(ArgumentError("checkpoint porosity_prev has $(length(porosity_prev)) entries, mesh needs $(sq.N)"))
-        elseif cfg.w5_hooks.porosity0 !== nothing
-            length(cfg.w5_hooks.porosity0) == sq.N ||
-                throw(ArgumentError("porosity0 has $(length(cfg.w5_hooks.porosity0)) entries, mesh needs $(sq.N)"))
-            porosity = copy(cfg.w5_hooks.porosity0)
+        elseif porosity0_init !== nothing
+            length(porosity0_init) == sq.N ||
+                throw(ArgumentError("porosity0 has $(length(porosity0_init)) entries, mesh needs $(sq.N)"))
+            porosity = copy(porosity0_init)
             porosity_prev = copy(porosity)
         else
             porosity = zeros(Float64, sq.N)
@@ -457,10 +499,10 @@
                             copy(restart.volatile_prev) : copy(volatile)
             length(volatile_prev) == sq.N ||
                 throw(ArgumentError("checkpoint volatile_prev has $(length(volatile_prev)) entries, mesh needs $(sq.N)"))
-        elseif cfg.w5_hooks.volatile0 !== nothing
-            length(cfg.w5_hooks.volatile0) == sq.N ||
-                throw(ArgumentError("volatile0 has $(length(cfg.w5_hooks.volatile0)) entries, mesh needs $(sq.N)"))
-            volatile = copy(cfg.w5_hooks.volatile0)
+        elseif volatile0_init !== nothing
+            length(volatile0_init) == sq.N ||
+                throw(ArgumentError("volatile0 has $(length(volatile0_init)) entries, mesh needs $(sq.N)"))
+            volatile = copy(volatile0_init)
             volatile_prev = copy(volatile)
         end
         ux_f = zeros(Float64, sq.N)

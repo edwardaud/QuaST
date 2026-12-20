@@ -2,7 +2,8 @@ function _initial_refine_composite_eta(sq::SemQuad, qt::Quadtree, pr::Params,
                                        theta::Vector{Float64},
                                        amr_weights::Union{Nothing,NamedTuple},
                                        tracers, tracer_projection::Symbol,
-                                       tracer_clamp, dg_fields, pass::Int,
+                                       tracer_clamp, dg_fields,
+                                       comp_ev_fields,
                                        phases::Vector{PhaseTransition},
                                        material_model,
                                        fs_top::Bool, fs_bot::Bool)
@@ -15,11 +16,13 @@ function _initial_refine_composite_eta(sq::SemQuad, qt::Quadtree, pr::Params,
                                               method=tracer_projection,
                                               clamp_bounds=tracer_clamp)
                    for m in 1:size(sw_tmp.C, 1)]
-    elseif dg_fields !== nothing && pass == 1
+    elseif dg_fields !== nothing
         dgs_tmp = dg_fields isa DGField ? DGField[dg_fields] : dg_fields
         if all(f -> length(f.leaves) == length(sq.leaves), dgs_tmp)
             comp_ir = [dg_to_semquad(f, sq, qt; clamp_bounds=f.bounds) for f in dgs_tmp]
         end
+    elseif comp_ev_fields !== nothing && all(v -> length(v) == sq.N, comp_ev_fields)
+        comp_ir = comp_ev_fields
     end
     return semquad_composite_indicator(
         sq, qt;
@@ -359,19 +362,23 @@ end
         theta::Vector{Float64}, geom::G,
         theta_ic::Union{Nothing,Function},
         tracers::Union{Nothing,TracerSwarm},
-        dg_fields::Union{Nothing,DGField,Vector{DGField}},
+        dg_init::Union{Nothing,Vector{DGField}},
+        comp_ev_init::Union{Nothing,Vector{Vector{Float64}}},
+        grain_d0_init::Union{Nothing,Vector{Float64}},
+        porosity0_init::Union{Nothing,Vector{Float64}},
+        volatile0_init::Union{Nothing,Vector{Float64}},
         Tbot_init_chk::Float64) where {G<:AbstractGeometry}
     pr = cfg.pr
     sq = ss.su
     cooldown_state = AmrCooldown()
-    for pass in 1:cfg.initial_refine
+    for _ in 1:cfg.initial_refine
         length(qt.leaves) < cfg.max_leaves || break
         if cfg.amr_indicator === :theta
             eta = semquad_gradient_jump(sq, qt, theta)
         elseif cfg.amr_indicator === :composite
             eta = _initial_refine_composite_eta(
                 sq, qt, pr, theta, cfg.amr_weights, tracers,
-                cfg.tracer_projection, cfg.tracer_clamp, dg_fields, pass,
+                cfg.tracer_projection, cfg.tracer_clamp, dg_init, comp_ev_init,
                 cfg.phases, cfg.material_model,
                 cfg.fs_active && cfg.fs_top, cfg.fs_active && cfg.fs_bot)
         else
@@ -463,11 +470,50 @@ end
             all(isfinite, theta) ||
                 throw(ArgumentError("theta_ic returned a non-finite value"))
         end
+        if dg_init !== nothing
+            for m in eachindex(dg_init)
+                dg_init[m] = transfer_dg_field(dg_init[m], sq, ss2.su, qt;
+                                               limit=cfg.dg_limit)
+            end
+        end
+        if comp_ev_init !== nothing
+            cons2 = cfg.comp_ev_clamp === nothing ? nothing : semquad_constraints(ss2.su, qt)
+            for m in eachindex(comp_ev_init)
+                v = transfer_semquad(sq, comp_ev_init[m], ss2.su;
+                                     mode=cfg.transfer_mode,
+                                     zero_walls=false, qt_new=qt)
+                if cfg.comp_ev_clamp !== nothing
+                    lo_c, hi_c = cfg.comp_ev_clamp
+                    _enforce_hanging_c0_bounded!(v, ss2.su, cons2, lo_c, hi_c)
+                end
+                comp_ev_init[m] = v
+            end
+        end
+        if grain_d0_init !== nothing
+            grain_d0_init = clamp.(transfer_semquad(sq, grain_d0_init, ss2.su;
+                                                    mode=cfg.transfer_mode,
+                                                    zero_walls=false, qt_new=qt),
+                                   pr.grain_min, pr.grain_max)
+        end
+        if porosity0_init !== nothing
+            porosity0_init = transfer_semquad(sq, porosity0_init, ss2.su;
+                                              mode=cfg.transfer_mode,
+                                              zero_walls=false, qt_new=qt)
+            if cfg.tp_active && (cfg.tp_model::TwoPhaseModel).porosity_clamp !== nothing
+                lo_p, hi_p = (cfg.tp_model::TwoPhaseModel).porosity_clamp
+                porosity0_init .= clamp.(porosity0_init, lo_p, hi_p)
+            end
+        end
+        if volatile0_init !== nothing
+            volatile0_init = max.(transfer_semquad(sq, volatile0_init, ss2.su;
+                                                   mode=cfg.transfer_mode,
+                                                   zero_walls=false, qt_new=qt), 0.0)
+        end
         ss = ss2
         sq = ss.su
         (cfg.linear === :mg || cfg.linear === :auto) && _semquad_mg_drop_tree_entries!()
     end
-    return ss, theta
+    return ss, theta, dg_init, comp_ev_init, grain_d0_init, porosity0_init, volatile0_init
 end
 
 @noinline function _run_config_from_cfg(cfg::_SimConfig, geom::AbstractGeometry)

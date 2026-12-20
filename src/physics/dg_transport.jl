@@ -420,6 +420,7 @@ function advance_dg_field!(dg::DGField, sq::SemQuad, qt::Quadtree,
                            bounds::Tuple{Real,Real}=dg.bounds,
                            inflow_fun::Union{Nothing,Function}=nothing,
                            closed_walls::Bool=(inflow_fun === nothing),
+                           sq_new::Union{Nothing,SemQuad}=nothing,
                            nthreads::Int=1)
     isfinite(dt) && dt >= 0.0 ||
         throw(ArgumentError("advance_dg_field!: dt must be finite and >= 0 (got $dt)"))
@@ -428,6 +429,13 @@ function advance_dg_field!(dg::DGField, sq::SemQuad, qt::Quadtree,
     length(ux) == sq.N && length(uz) == sq.N ||
         throw(ArgumentError("advance_dg_field!: velocity lengths ($(length(ux)), $(length(uz))) != sq.N ($(sq.N))"))
     dt == 0.0 && return dg
+    if sq_new !== nothing && !(sq.geom isa CartesianBox) && !(sq_new.geom isa CartesianBox)
+        return _advance_dg_field_ale!(dg, sq, sq_new, qt, ux, uz, dt;
+                                      cfl=cfl, limit=limit, bounds=bounds,
+                                      inflow_fun=inflow_fun,
+                                      closed_walls=closed_walls,
+                                      nthreads=nthreads)
+    end
 
     # Determine safe explicit DG substep count from local h_min and max |u|.
     umax = 0.0

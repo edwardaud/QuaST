@@ -337,4 +337,6 @@ using QuaST
     include("t_g321_r1_core_fixes.jl")
     # Campaign R, Stage R2: Solver, cache, Vanka, two-phase & VEP Newton closure (G322)
     include("t_g322_r2_solvers_cache.jl")
+    # Campaign R, Stage R3: ALE & dynamic AMR high-order transport conservation (G323)
+    include("t_g323_r3_transport_ale_amr.jl")
 end

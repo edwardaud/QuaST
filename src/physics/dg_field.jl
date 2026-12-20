@@ -333,19 +333,19 @@ function dg_to_semquad(dg::DGField, sq::SemQuad, qt::Quadtree;
     @inbounds for gid in 1:sq.N
         out[gid] = den[gid] > 0.0 ? num[gid] / den[gid] : 0.0
     end
-    # Enforce hanging-node conformity so continuous evaluations are smooth.
+    # Enforce hanging-node conformity (and strict bounds simultaneously when
+    # `clamp_bounds !== nothing`) so continuous evaluations stay C^0 and bounded.
     cons = semquad_constraints(sq, qt)
-    for (slave, (masters, weights)) in cons
-        s = 0.0
-        @inbounds for j in eachindex(masters)
-            s += weights[j] * out[masters[j]]
-        end
-        out[slave] = s
-    end
     if clamp_bounds !== nothing
         lo = Float64(clamp_bounds[1]); hi = Float64(clamp_bounds[2])
-        @inbounds for gid in eachindex(out)
-            out[gid] = clamp(out[gid], lo, hi)
+        _enforce_hanging_c0_bounded!(out, sq, cons, lo, hi)
+    else
+        for (slave, (masters, weights)) in cons
+            s = 0.0
+            @inbounds for j in eachindex(masters)
+                s += weights[j] * out[masters[j]]
+            end
+            out[slave] = s
         end
     end
     return out

@@ -154,12 +154,16 @@ function solve_semquad_composition_ev(sq::SemQuad, qt::Quadtree,
         throw(ArgumentError("dt must be finite and > 0 (got $dt)"))
     isfinite(kappa) && kappa >= 0.0 ||
         throw(ArgumentError("kappa must be finite and >= 0 (got $kappa)"))
+    has_ale = (ux_mesh !== nothing || uz_mesh !== nothing)
+    adv_div_w = (advection === :skew ? 0.5 : (advection === :conservative ? 1.0 : 0.0))
+    ale_div_u = has_ale && adv_div_w != 0.0
     ux_eff = ux_mesh === nothing ? ux : (ux .- ux_mesh)
     uz_eff = uz_mesh === nothing ? uz : (uz .- uz_mesh)
     nu_ev = _comp_ev_field(sq, C_n, C_nm1, ux_eff, uz_eff, dt_prev, ev, ev_cmax,
                            kappa, firststep)
 
     g = sq.geom
+    is_axisym = g isa AxisymmetricShell
     N = sq.N
     n = sq.p + 1
     nv = n * n
@@ -181,6 +185,8 @@ function solve_semquad_composition_ev(sq::SemQuad, qt::Quadtree,
         for qy in 1:fd.nq, qx in 1:fd.nq
             w = quad_measure(lm, fd, qx, qy)
             uxq = 0.0; uzq = 0.0
+            div_u = 0.0
+            uxp = 0.0
             for j in 1:n, i in 1:n
                 k = (j - 1) * n + i
                 phi[k] = fd.phi_v[i, qx] * fd.phi_v[j, qy]
@@ -188,12 +194,21 @@ function solve_semquad_composition_ev(sq::SemQuad, qt::Quadtree,
                 gid = ids[k]
                 uxq += ux_eff[gid] * phi[k]
                 uzq += uz_eff[gid] * phi[k]
+                if ale_div_u
+                    div_u += ux[gid] * gx[k] + uz[gid] * gz[k]
+                    is_axisym && (uxp += ux[gid] * phi[k])
+                end
+            end
+            if ale_div_u && is_axisym
+                xq, _ = quad_point(lm, sq, lf, fd, qx, qy)
+                div_u += uxp / xq
             end
             cK = w * k_eff
             for l in 1:nv
                 pl = phi[l]
                 xl = gx[l]; zl = gz[l]
                 cx = uxq * xl + uzq * zl
+                ale_div_u && (cx += adv_div_w * div_u * pl)
                 for k in 1:nv
                     pk = phi[k]
                     Me[k, l] += w * pk * pl
@@ -216,10 +231,12 @@ function solve_semquad_composition_ev(sq::SemQuad, qt::Quadtree,
     M = sparse(IM, JM, VM, N, N)
     K = sparse(IK, JK, VK, N, N)
     Cmat = sparse(IC, JC, VC, N, N)
-    if advection === :skew
-        Cmat = 0.5 * (Cmat - Cmat')
-    elseif advection === :conservative
-        Cmat = -Cmat'
+    if !has_ale
+        if advection === :skew
+            Cmat = 0.5 * (Cmat - Cmat')
+        elseif advection === :conservative
+            Cmat = -Cmat'
+        end
     end
 
     cons = semquad_constraints(sq, qt)
