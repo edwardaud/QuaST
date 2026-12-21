@@ -24,23 +24,45 @@ mutable struct SemQuadPressureCache
     s1solve::Symbol          # BFBT inner solve (:chol, :level, :cg_diag, :cg_ichol)
     s1tol::Float64           # its relative tolerance (CG kinds)
     s1maxit::Int             # its max iteration budget (CG kinds)
+    deviatoric::Bool         # whether K uses deviatoric 4/3 factor
+    kred_tag::UInt64         # structural hash of K_extra/Kgeo when precond uses Kred
+    s1minwork::Int           # level-schedule minwork (active only for :level)
+    s1chunk::Int             # level-schedule chunk (active only for :level)
+    s1nthreads::Int          # level-schedule threads (active only for :level)
+    auto_mode::Bool          # true when cached mode came from mode === :auto
     eta::Vector{Float64}     # eta sample the factors were built from
     Fp::Any                  # (kind=:bfbt, F1, S1solve, S2) or a Cholesky factorisation
     builds::Int
 end
 
-# Shared fingerprint for nonsymmetric / FSSA / SemDGP saddle operators in the
+# Structural fingerprint for nonsymmetric / SemDGP saddle operators in the
 # pressure-preconditioner cache key (returns `UInt64(0)` on standard symmetric
-# Boussinesq box/annulus solves with zero allocations).
-function _pressure_nonsym_tag(Bc, Bm, compress_block, K_extra, sp)::UInt64
-    if Bc === Bm && compress_block === nothing && K_extra === nothing && !(sp isa SemDGP)
+# Boussinesq box/annulus solves with zero allocations).  `K_extra` and `Kgeo`
+# are tracked separately via `_pressure_kred_tag` so `bfbt_s2=:free` (whose
+# cached `F1 = chol(Bs D^{-1} Bt)` depends only on `M_u(sqrt(eta))`) is not
+# thrashed by per-CFL-step FSSA updates.
+function _pressure_nonsym_tag(Bc, Bm, compress_block, sp)::UInt64
+    if Bc === Bm && compress_block === nothing && !(sp isa SemDGP)
         return UInt64(0)
     end
-    h_bc = Bc !== Bm ? hash(Bc.nzval) : UInt64(0)
-    h_cb = compress_block !== nothing ? hash(compress_block.nzval) : UInt64(0)
-    h_ke = K_extra !== nothing ? hash(K_extra.nzval) : UInt64(0)
-    return hash((Bc !== Bm, compress_block !== nothing, sp isa SemDGP,
-                 h_bc, h_cb, h_ke))
+    h_bc = Bc !== Bm ? _sparse_fingerprint(Bc) : UInt64(0)
+    h_cb = compress_block !== nothing ? _sparse_fingerprint(compress_block) : UInt64(0)
+    return hash((Bc !== Bm, compress_block !== nothing, sp isa SemDGP, h_bc, h_cb))
+end
+
+# Backward-compatible 5-arg shim (ignores `K_extra`, which belongs to `_pressure_kred_tag`).
+_pressure_nonsym_tag(Bc, Bm, compress_block, _K_extra, sp)::UInt64 =
+    _pressure_nonsym_tag(Bc, Bm, compress_block, sp)
+
+# Structural fingerprint of additive Kred perturbations (`K_extra`, `Kgeo`) for
+# preconditioners that directly factor/store `Kred` (`:lsc` and `bfbt_s2=:matrix`).
+function _pressure_kred_tag(K_extra, Kgeo)::UInt64
+    if K_extra === nothing && Kgeo === nothing
+        return UInt64(0)
+    end
+    h_ke = K_extra !== nothing ? _sparse_fingerprint(K_extra) : UInt64(0)
+    h_kg = Kgeo !== nothing ? _sparse_fingerprint(Kgeo) : UInt64(0)
+    return hash((K_extra !== nothing, h_ke, Kgeo !== nothing, h_kg))
 end
 
 """
@@ -166,6 +188,32 @@ end
 _semquad_eta_sample_count(N::Integer; nsamples::Int=0) =
     nsamples <= 0 ? Int(N) : length(1:max(1, Int(N) ÷ nsamples):Int(N))
 
+# Bounded O(1) (<= 257 evaluations, zero-allocation) nodal viscosity extrema
+# probe used only in the borderline [50, 100] GL contrast band when no warm
+# cache hit applies; always includes endpoints `1` and `N`.
+function _semquad_eta_extrema_bounded(su::SemQuad, eta_fun::Function;
+                                      nsamples::Int=256)
+    N = su.N
+    stride = max(1, N ÷ nsamples)
+    emin = Inf
+    emax = 0.0
+    last_g = 0
+    @inbounds for g in 1:stride:N
+        e = Float64(eta_fun(su.coords[g]...))
+        e > 0.0 || throw(ArgumentError("eta_fun returned $e <= 0"))
+        e < emin && (emin = e)
+        e > emax && (emax = e)
+        last_g = g
+    end
+    if last_g != N
+        e = Float64(eta_fun(su.coords[N]...))
+        e > 0.0 || throw(ArgumentError("eta_fun returned $e <= 0"))
+        e < emin && (emin = e)
+        e > emax && (emax = e)
+    end
+    return emin, emax
+end
+
 
 """
     semquad_mg_pressure_precond(ss, Cu, Cp, Bs, Bt, Kred, eta_fun; mode=:auto,
@@ -247,7 +295,9 @@ function semquad_mg_pressure_precond(ss::SemStokes, Cu, Cp, Bs, Bt, Kred,
                                      bfbt_s1_chunk::Int=0,
                                      nthreads::Int=1,
                                      applyK::Union{Nothing,Function}=nothing,
-                                     etav=nothing)
+                                     etav=nothing,
+                                     deviatoric::Bool=false,
+                                     kred_tag::UInt64=UInt64(0))
     bfbt_d === :auto && (bfbt_d = :exact)
     bfbt_d in (:leaf, :exact, :matrix) ||
         throw(ArgumentError("bfbt_d must be :auto, :leaf, :exact or :matrix"))
@@ -270,28 +320,63 @@ function semquad_mg_pressure_precond(ss::SemStokes, Cu, Cp, Bs, Bt, Kred,
     else
         Float64[]
     end
+    st = ctx.pressure_cache[]
+    is_level_s1 = (bfbt_s1 === :chol && bfbt_s1_solve === :level)
+    eff_s1minwork = is_level_s1 ? bfbt_s1_minwork : 0
+    eff_s1chunk = is_level_s1 ? bfbt_s1_chunk : 0
+    eff_s1nt = is_level_s1 ? nthreads : 1
     pmode = mode
     if pmode === :auto
         emin, emax = extrema(esamp)
-        # Strictly interior GL points (`etav`) slightly underestimate wall-to-wall
-        # contrast on boundary-peaked profiles right at the 100x threshold (e.g.
-        # `exp(-log(100)*(1-y))` in G152/G153); fold in GLL nodal extrema in the
-        # borderline band [50, 100] at zero cost elsewhere.
-        if etav !== nothing && 50.0 <= emax / emin <= 100.0
-            en_min, en_max = extrema(_semquad_eta_sample(ss.su, eta_fun))
-            emin = min(emin, en_min)
-            emax = max(emax, en_max)
+        ratio = emax / emin
+        if ratio > 100.0
+            pmode = :bfbt
+        elseif etav === nothing || ratio < 50.0
+            pmode = :mass
+        else
+            # Borderline [50, 100] GL band: check for a warm cache hit first
+            # (zero extra `eta_fun` calls!) before folding in bounded nodal
+            # extrema to catch wall-peaked 100x profiles (e.g. G152/G153).
+            reused_mode = :none
+            if use_cache && st !== nothing && st.auto_mode &&
+               st.key == key && st.deviatoric == deviatoric &&
+               st.weight === weight && st.dweight === bfbt_d &&
+               st.bfbt_s1 === bfbt_s1 && st.bfbt_s2 === bfbt_s2 &&
+               st.mf_path == mf_path && st.s1solve === bfbt_s1_solve &&
+               st.s1tol == bfbt_s1_tol && st.s1maxit == bfbt_s1_maxit &&
+               st.s1minwork == eff_s1minwork && st.s1chunk == eff_s1chunk &&
+               st.s1nthreads == eff_s1nt && length(st.eta) == length(esamp)
+                jump0 = 0.0
+                @inbounds for i in eachindex(esamp)
+                    jump0 = max(jump0, abs(esamp[i] / st.eta[i] - 1.0))
+                end
+                if jump0 == 0.0 || (jump0 <= eta_tol && st.mode === :bfbt)
+                    reused_mode = st.mode
+                end
+            end
+            if reused_mode !== :none
+                pmode = reused_mode
+            else
+                en_min, en_max = _semquad_eta_extrema_bounded(ss.su, eta_fun)
+                emin = min(emin, en_min)
+                emax = max(emax, en_max)
+                pmode = (emax / emin > 100.0) ? :bfbt : :mass
+            end
         end
-        pmode = (emax / emin > 100.0) ? :bfbt : :mass
     end
     pscale = scale == 0.0 ? (pmode === :lsc ? 0.1 : pmode === :bfbt ? 0.4 : 1.0) :
              scale
-    st = ctx.pressure_cache[]
+    uses_kred = (pmode === :lsc) ||
+                (pmode === :bfbt && bfbt_s2 === :matrix && Kred !== nothing)
+    eff_kred_tag = uses_kred ? kred_tag : UInt64(0)
     if use_cache && st !== nothing && st.key == key && st.mode === pmode &&
        st.weight === weight && st.dweight === bfbt_d && st.bfbt_s1 === bfbt_s1 &&
        st.bfbt_s2 === bfbt_s2 && st.mf_path == mf_path && st.pscale == pscale &&
        st.s1solve === bfbt_s1_solve && st.s1tol == bfbt_s1_tol &&
-       st.s1maxit == bfbt_s1_maxit && length(st.eta) == length(esamp)
+       st.s1maxit == bfbt_s1_maxit && st.deviatoric == deviatoric &&
+       st.kred_tag == eff_kred_tag && st.s1minwork == eff_s1minwork &&
+       st.s1chunk == eff_s1chunk && st.s1nthreads == eff_s1nt &&
+       length(st.eta) == length(esamp)
         jump = 0.0
         @inbounds for i in eachindex(esamp)
             jump = max(jump, abs(esamp[i] / st.eta[i] - 1.0))
@@ -303,7 +388,7 @@ function semquad_mg_pressure_precond(ss::SemStokes, Cu, Cp, Bs, Bt, Kred,
             Fp = st.Fp
             # Rebind current `applyK` or sparse `Kred` when S2 is matrix-free so
             # a cached preconditioner never holds a stale velocity operator alive.
-            if Fp isa NamedTuple && Fp.S2 === nothing
+            if Fp isa NamedTuple && haskey(Fp, :S2) && Fp.S2 === nothing
                 if applyK !== nothing
                     Fp = merge(Fp, (applyK=applyK, Kred=nothing))
                 elseif Kred !== nothing
@@ -328,12 +413,19 @@ function semquad_mg_pressure_precond(ss::SemStokes, Cu, Cp, Bs, Bt, Kred,
                                                  applyK=applyK)
     if use_cache
         n = st === nothing ? 1 : st.builds + 1
+        # Strip transient `applyK`/`Kred` closures from cached matrix-free BFBT
+        # tuples so old workspaces are eligible for GC between time steps.
+        Fp_store = (Fp isa NamedTuple && haskey(Fp, :S2) && Fp.S2 === nothing) ?
+                   merge(Fp, (applyK=nothing, Kred=nothing)) : Fp
         ctx.pressure_cache[] = SemQuadPressureCache(key, pmode, pscale,
                                                     weight, bfbt_d, bfbt_s1,
                                                     bfbt_s2, mf_path,
                                                     bfbt_s1_solve, bfbt_s1_tol,
-                                                    bfbt_s1_maxit, copy(esamp),
-                                                    Fp, n)
+                                                    bfbt_s1_maxit, deviatoric,
+                                                    eff_kred_tag, eff_s1minwork,
+                                                    eff_s1chunk, eff_s1nt,
+                                                    mode === :auto, copy(esamp),
+                                                    Fp_store, n)
     end
     ctx.pressure_builds[] += 1
     ctx.last_pressure_mode[] = Fp isa NamedTuple ? Fp.kind : pmode

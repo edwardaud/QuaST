@@ -45,13 +45,14 @@ function _validate_stokes_var_args(
         mg_vel_tol::Float64, mg_vel_maxit::Int,
         mg_restart::Int, mg_maxit::Int, mg_threads::Int, mg_diag::Symbol,
         mass_form::Symbol, schur_precond::Symbol,
-        assemble_threads::Int)::Tuple{NTuple{4,Symbol},Float64}
+        assemble_threads::Int;
+        allow_all_open::Bool=false)::Tuple{NTuple{4,Symbol},Float64}
     bc in (:free, :rigid) || throw(ArgumentError("bc must be :free or :rigid"))
     all(w -> w in (:same, :free, :rigid, :open), wall_bc) ||
         throw(ArgumentError("wall_bc entries must be :same, :free, :rigid or " *
                             ":open"))
-    resolved_wall_bc = ntuple(i -> wall_bc[i] === :same ? bc : wall_bc[i], 4)
     bs = boundaries(ss.su.geom)
+    resolved_wall_bc = _resolve_wall_bc(ss.su.geom, bc, wall_bc)
     for i in 1:4
         if bs[i].kind === :periodic
             (wall_u[i] === nothing && wall_un[i] === nothing &&
@@ -64,6 +65,22 @@ function _validate_stokes_var_args(
                                     "boundary walls.  Leave wall_u[$i], " *
                                     "wall_un[$i], wall_t[$i], and wall_tn[$i] " *
                                     "as `nothing`."))
+            continue
+        end
+        if bs[i].kind === :symmetry
+            (wall_bc[i] === :same || wall_bc[i] === :free) ||
+                throw(ArgumentError("wall_bc[$i] = :$(wall_bc[i]) is not " *
+                                    "allowed on symmetry axis :$(bs[i].side) of " *
+                                    "$(geometry_name(ss.su.geom)): a symmetry " *
+                                    "axis always enforces u_n = 0, tau_nt = 0.  " *
+                                    "Leave wall_bc[$i] as :same or :free."))
+            (wall_u[i] === nothing && wall_un[i] === nothing &&
+             wall_t[i] === nothing && wall_tn[i] === nothing) ||
+                throw(ArgumentError("wall boundary closure at slot $i " *
+                                    "(symmetry axis :$(bs[i].side)) is not " *
+                                    "allowed on $(geometry_name(ss.su.geom)): " *
+                                    "leave wall_u[$i], wall_un[$i], wall_t[$i], " *
+                                    "and wall_tn[$i] as `nothing`."))
             continue
         end
         wbc = resolved_wall_bc[i]
@@ -92,7 +109,8 @@ function _validate_stokes_var_args(
     end
     _semquad_validate_wall_traction(wall_t, resolved_wall_bc)
     _semquad_validate_wall_tnormal(wall_tn, resolved_wall_bc)
-    if all(i -> bs[i].kind !== :wall || resolved_wall_bc[i] === :open, 1:4)
+    if !allow_all_open &&
+       all(i -> bs[i].kind !== :wall || resolved_wall_bc[i] === :open, 1:4)
         _wall_label = count(i -> bs[i].kind === :wall, 1:4) == 4 ?
             "all four walls" : "all physical walls"
         throw(ArgumentError("$_wall_label are :open.  That is the pure " *

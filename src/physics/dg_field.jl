@@ -281,10 +281,39 @@ Compute the van Keken et al. (1997) entrainment diagnostic directly on a
 physical height `y_above` (i.e. `int_{h > y_above} C dV / int_Omega C dV`).
 """
 function dg_entrainment(dg::DGField, sq::SemQuad; y_above::Float64=0.2)
-    M = _dg_leaf_masses(sq, dg.leaves)
     g = sq.geom
-    rule = gll_rule_cached(dg.p)
     n = dg.n
+    if !(g isa CartesianBox)
+        # On mapped geometries (especially AxisymmetricShell at p=3,4 where
+        # polar row-sum lumped weights are strictly negative), integrate over
+        # interior Gauss-Legendre points with strictly positive quad_measure.
+        fd = make_fedata(dg.p, max(dg.p - 1, 1))
+        nq = fd.nq
+        num = 0.0
+        den = 0.0
+        @inbounds for li in eachindex(dg.leaves)
+            lf = dg.leaves[li]
+            lm = leaf_metric(g, sq, lf, fd)
+            for qy in 1:nq, qx in 1:nq
+                w = quad_measure(lm, fd, qx, qy)
+                cq = 0.0
+                for j in 1:n
+                    py = fd.phi_v[j, qy]
+                    off = (j - 1) * n
+                    for i in 1:n
+                        cq += dg.vals[off + i, li] * fd.phi_v[i, qx] * py
+                    end
+                end
+                mc = w * cq
+                den += mc
+                x, y = quad_point(lm, sq, lf, fd, qx, qy)
+                height(g, x, y) > y_above && (num += mc)
+            end
+        end
+        return abs(den) > 1.0e-30 ? num / den : 0.0
+    end
+    M = _dg_leaf_masses(sq, dg.leaves)
+    rule = gll_rule_cached(dg.p)
     num = 0.0
     den = 0.0
     @inbounds for li in eachindex(dg.leaves)
@@ -295,9 +324,8 @@ function dg_entrainment(dg::DGField, sq::SemQuad; y_above::Float64=0.2)
                 k = (j - 1) * n + i
                 m_val = M[k, li] * dg.vals[k, li]
                 den += m_val
-                x, y = element_map(g, sq, lf, rule.nodes[i], eta)
-                h = g isa CartesianBox ? y : height(g, x, y)
-                h > y_above && (num += m_val)
+                _, y = element_map(g, sq, lf, rule.nodes[i], eta)
+                y > y_above && (num += m_val)
             end
         end
     end
@@ -310,28 +338,68 @@ end
 
 Project a discontinuous [`DGField`](@ref) onto continuous `SemQuad` nodal values
 via lumped GLL mass averaging (preserving the global integral `sum_i M_i C_i`
-on conforming meshes).  Optional `clamp_bounds = (lo, hi)` clamps the projected
+on conforming meshes).  On `AxisymmetricShell` (where exact GL row-sum mass
+weights at polar nodes become strictly negative for `p >= 3`), uses strictly
+non-negative collocated GLL nodal weights with a positive bare-Jacobian
+fallback at `R = 0`.  Optional `clamp_bounds = (lo, hi)` clamps the projected
 nodal values.
 """
 function dg_to_semquad(dg::DGField, sq::SemQuad, qt::Quadtree;
                        clamp_bounds::Union{Nothing,Tuple{Real,Real}}=nothing)
-    M = _dg_leaf_masses(sq, dg.leaves)
-    num = zeros(Float64, sq.N)
-    den = zeros(Float64, sq.N)
+    g = sq.geom
     nv = dg.n * dg.n
-    @inbounds for li in eachindex(dg.leaves)
-        lf = dg.leaves[li]
-        ids = sq.elem[lf]
-        for k in 1:nv
-            gid = ids[k]
-            mk = M[k, li]
-            num[gid] += mk * dg.vals[k, li]
-            den[gid] += mk
-        end
-    end
     out = Vector{Float64}(undef, sq.N)
-    @inbounds for gid in 1:sq.N
-        out[gid] = den[gid] > 0.0 ? num[gid] / den[gid] : 0.0
+    if g isa AxisymmetricShell
+        rule = gll_rule_cached(dg.p)
+        n = dg.n
+        num = zeros(Float64, sq.N)
+        den = zeros(Float64, sq.N)
+        num_b = zeros(Float64, sq.N)
+        den_b = zeros(Float64, sq.N)
+        @inbounds for li in eachindex(dg.leaves)
+            lf = dg.leaves[li]
+            ids = sq.elem[lf]
+            for j in 1:n
+                eta = rule.nodes[j]
+                wj = rule.weights[j]
+                off = (j - 1) * n
+                for i in 1:n
+                    xi = rule.nodes[i]
+                    k = off + i
+                    gid = ids[k]
+                    _, dj = element_jacobian(g, sq, lf, xi, eta)
+                    x, y = element_map(g, sq, lf, xi, eta)
+                    wb = rule.weights[i] * wj * dj
+                    wm = wb * measure_weight(g, x, y)
+                    v = dg.vals[k, li]
+                    num[gid] += wm * v
+                    den[gid] += wm
+                    num_b[gid] += wb * v
+                    den_b[gid] += wb
+                end
+            end
+        end
+        @inbounds for gid in 1:sq.N
+            out[gid] = den[gid] > 0.0 ? (num[gid] / den[gid]) :
+                       (den_b[gid] > 0.0 ? (num_b[gid] / den_b[gid]) : 0.0)
+        end
+    else
+        M = _dg_leaf_masses(sq, dg.leaves)
+        num = zeros(Float64, sq.N)
+        den = zeros(Float64, sq.N)
+        @inbounds for li in eachindex(dg.leaves)
+            lf = dg.leaves[li]
+            ids = sq.elem[lf]
+            for k in 1:nv
+                gid = ids[k]
+                mk = M[k, li]
+                num[gid] += mk * dg.vals[k, li]
+                den[gid] += mk
+            end
+        end
+        @inbounds for gid in 1:sq.N
+            out[gid] = den[gid] > 0.0 ? num[gid] / den[gid] : 0.0
+        end
     end
     # Enforce hanging-node conformity (and strict bounds simultaneously when
     # `clamp_bounds !== nothing`) so continuous evaluations stay C^0 and bounded.

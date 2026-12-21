@@ -41,6 +41,14 @@ end
     return v
 end
 
+@inline _fssa_face_point(fm::MappedFaceMetric, ::AbstractGeometry,
+                         ::SemQuad, ::NTuple{3,Int}, ::Symbol,
+                         ::FEData, q::Int) = face_point(fm, q)
+@inline _fssa_face_point(::BoxFaceMetric, g::CartesianBox,
+                         su::SemQuad, lf::NTuple{3,Int}, side::Symbol,
+                         fd::FEData, q::Int) =
+    face_point(leaf_metric(g, su, lf), side, fd, q)
+
 """
     assemble_semquad_fssa(ss, qt; gamma_top=0.0, gamma_bot=0.0, theta_dt=0.0)
         -> SparseMatrixCSC{Float64,Int}
@@ -85,7 +93,7 @@ function assemble_semquad_fssa(ss::SemStokes, qt::Quadtree;
         return spzeros(Float64, Nu2, Nu2)
     end
     g = su.geom
-    is_ann = g isa FreeSurfaceAnnulus || g isa PolarAnnulus
+    is_ann = g isa FreeSurfaceAnnulus || g isa PolarAnnulus || g isa AxisymmetricShell
     n = su.p + 1
     fd = make_fedata(su.p, ss.q)
     phi = fd.phi_v
@@ -141,7 +149,7 @@ function assemble_semquad_fssa(ss::SemStokes, qt::Quadtree;
             end
             fm = face_metric(g, su, lf, side, fd)
             for q in 1:nq
-                xq, yq = face_point(fm, q)
+                xq, yq = _fssa_face_point(fm, g, su, lf, side, fd, q)
                 gam = _fssa_eval_gamma(gam_src, xq, yq)
                 gam == 0.0 && continue
                 wt = face_weight(fm, fd, q)

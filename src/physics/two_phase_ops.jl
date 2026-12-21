@@ -247,9 +247,11 @@ function _project_darcy_fluid_velocity(su::SemQuad, sp::SemQuad,
                                        p_f::Vector{Float64}, phi_src;
                                        k0::Float64, n_perm::Float64,
                                        eta_f::Float64,
-                                       rho_f_gx, rho_f_gy)
+                                       rho_f_gx, rho_f_gy,
+                                       qt::Union{Nothing,Quadtree}=nothing)
     g = su.geom
     is_box = g isa CartesianBox
+    use_consistent = g isa AxisymmetricShell
     Nu = su.N
     p = su.p
     n = p + 1
@@ -272,10 +274,17 @@ function _project_darcy_fluid_velocity(su::SemQuad, sp::SemQuad,
     phi_p = zeros(Float64, npv)
     gpx = zeros(Float64, npv)
     gpz = zeros(Float64, npv)
+    IM = Int[]; JM = Int[]; VM = Float64[]
+    if use_consistent
+        nnz_est = length(su.leaves) * nv * nv
+        sizehint!(IM, nnz_est); sizehint!(JM, nnz_est); sizehint!(VM, nnz_est)
+    end
+    Mloc = use_consistent ? Matrix{Float64}(undef, nv, nv) : Matrix{Float64}(undef, 0, 0)
 
     for lf in su.leaves
         uids = su.elem[lf]
         pids = sp.elem[lf]
+        use_consistent && fill!(Mloc, 0.0)
         if is_box
             hx = leaf_hx(su, lf[1]); hy = leaf_hy(su, lf[1])
             x0 = lf[2] * hx; y0 = lf[3] * hy
@@ -350,15 +359,59 @@ function _project_darcy_fluid_velocity(su::SemQuad, sp::SemQuad,
                 den[gid] += wk
                 num_x[gid] += wk * dvx
                 num_z[gid] += wk * dvz
+                if use_consistent
+                    for l in 1:nv
+                        Mloc[k, l] += wk * phi_u[l]
+                    end
+                end
+            end
+        end
+        if use_consistent
+            @inbounds for l in 1:nv
+                gl = uids[l]
+                for k in 1:nv
+                    push!(IM, uids[k]); push!(JM, gl); push!(VM, Mloc[k, l])
+                end
             end
         end
     end
     ux_f = copy(ux_s)
     uz_f = copy(uz_s)
-    @inbounds for i in 1:Nu
-        if den[i] > 0.0
-            ux_f[i] += num_x[i] / den[i]
-            uz_f[i] += num_z[i] / den[i]
+    if use_consistent
+        # Consistent L^2 projection via strictly SPD sparse mass matrix avoids
+        # negative polar row-sum lumped weights on AxisymmetricShell at p=3,4
+        # (and eliminates O(1) polar lumped error at p=2).
+        M = sparse(IM, JM, VM, Nu, Nu)
+        if qt !== nothing
+            cons = semquad_constraints(su, qt)
+            _, Cfree, _ = _affine_constraint(Nu, cons, Dict{Int,Float64}())
+            Mr = Cfree' * M * Cfree
+            F = cholesky(Symmetric(Mr))
+            ux_f .+= Cfree * (F \ (Cfree' * num_x))
+            uz_f .+= Cfree * (F \ (Cfree' * num_z))
+        else
+            F = cholesky(Symmetric(M))
+            ux_f .+= F \ num_x
+            uz_f .+= F \ num_z
+        end
+    else
+        @inbounds for i in 1:Nu
+            if den[i] > 0.0
+                ux_f[i] += num_x[i] / den[i]
+                uz_f[i] += num_z[i] / den[i]
+            end
+        end
+        if qt !== nothing
+            cons = semquad_constraints(su, qt)
+            for (slave, (ms, ws)) in cons
+                sx = 0.0; sz = 0.0
+                @inbounds for j in eachindex(ms)
+                    sx += ws[j] * ux_f[ms[j]]
+                    sz += ws[j] * uz_f[ms[j]]
+                end
+                ux_f[slave] = sx
+                uz_f[slave] = sz
+            end
         end
     end
     return ux_f, uz_f

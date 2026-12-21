@@ -63,10 +63,23 @@ handle it with their own eta-drift tolerance / iterative-refinement acceptance
 (that is the documented stale-factor design), so the geometry is the only
 silently-changing input this key was missing.
 """
+# Structural fingerprint for sparse matrices (includes dimensions, column
+# pointers, row indices and nonzero values so distinct sparsity patterns with
+# identical `.nzval` — e.g., top vs bottom FSSA — never collide).
+@inline function _sparse_fingerprint(M::SparseMatrixCSC)::UInt64
+    h = hash(size(M))
+    h = hash(M.colptr, h)
+    h = hash(M.rowval, h)
+    h = hash(M.nzval, h)
+    return h
+end
+@inline _sparse_fingerprint(M::AbstractMatrix)::UInt64 = hash(M)
+
 function _saddle_key(qt::Quadtree, geom::AbstractGeometry, p::Int, bc::Symbol,
                      nf::Int, nfp::Int;
                      wall_bc::NTuple{4,Symbol}=(:same, :same, :same, :same),
-                     nonsym_tag::UInt64=UInt64(0))
+                     nonsym_tag::UInt64=UInt64(0),
+                     deviatoric::Bool=false)
     h = hash((p, bc, nf, nfp, geometry_stamp(geom)))
     lvs = collect(qt.leaves)
     sort!(lvs)
@@ -78,6 +91,9 @@ function _saddle_key(qt::Quadtree, geom::AbstractGeometry, p::Int, bc::Symbol,
     end
     if nonsym_tag != UInt64(0)
         h = hash(nonsym_tag, h)
+    end
+    if deviatoric
+        h = hash(:deviatoric, h)
     end
     return h
 end

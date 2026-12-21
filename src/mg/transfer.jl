@@ -92,8 +92,10 @@ and a graded AMR tree one level per tree layer; `factor=2.0` additionally skips
 hierarchy steps that would coarsen by less than 2x.
 """
 function _mg_hierarchy_trees(qt::Quadtree; layers::Int=1, factor::Float64=1.0)
-    trees = Quadtree[qt]
-    q = qt
+    # Defensive copy of the finest tree so cached `SemQuadMGGeom.qts[end]` is
+    # never mutated in place by subsequent caller AMR operations.
+    q = _mg_copy_tree(qt)
+    trees = Quadtree[q]
     for _ in 1:(qt.maxlevel + 2)
         qc = _mg_coarsen_tree(q; layers=layers, factor=factor)
         length(qc.leaves) < length(q.leaves) || break
@@ -113,15 +115,68 @@ combinations and `_affine_constraint` skips a constrained node that coincides
 with a coarse node, so a single 1 identifies free rows unambiguously.
 """
 function _mg_free_rows(Cu::SparseMatrixCSC{Float64,Int}, N::Int)
-    count = zeros(Int, N)
-    onlyone = trues(N)
-    rows, _, vals = findnz(Cu)
-    for k in eachindex(rows)
-        i = rows[k]
-        count[i] += 1
-        abs(vals[k] - 1.0) > 1.0e-14 && (onlyone[i] = false)
+    nf = size(Cu, 2)
+    nf == 0 && return Int[]
+    row_nnz = zeros(Int, N)
+    row_col = zeros(Int, N)
+    row_val = zeros(Float64, N)
+    rv = rowvals(Cu)
+    nz = nonzeros(Cu)
+    @inbounds for col in 1:nf
+        for ptr in nzrange(Cu, col)
+            r = rv[ptr]
+            row_nnz[r] += 1
+            row_col[r] = col
+            row_val[r] = nz[ptr]
+        end
     end
-    return [i for i in 1:N if count[i] == 1 && onlyone[i]]
+    # Per-column singleton unit rows.  On curved `:free` walls at 3pi/4 and
+    # 7pi/4 (`n_x = -n_y`), both the free row and the eliminated partner row
+    # have a single `+1.0` entry in the same column; `_affine_constraint` builds
+    # `free` strictly ascending, so neighboring unique columns disambiguate them.
+    cands = [Int[] for _ in 1:nf]
+    @inbounds for i in 1:N
+        if row_nnz[i] == 1 && abs(row_val[i] - 1.0) <= 1.0e-14
+            push!(cands[row_col[i]], i)
+        end
+    end
+    free = zeros(Int, nf)
+    @inbounds for col in 1:nf
+        cs = cands[col]
+        if length(cs) == 1
+            free[col] = cs[1]
+        elseif isempty(cs)
+            throw(ArgumentError("_mg_free_rows: column $col of Cu has no unit " *
+                                "singleton row; pass `fine_free` explicitly"))
+        end
+    end
+    @inbounds for col in 1:nf
+        free[col] != 0 && continue
+        lo = 0
+        for j in (col - 1):-1:1
+            if free[j] != 0
+                lo = free[j]
+                break
+            end
+        end
+        hi = N + 1
+        for j in (col + 1):nf
+            if free[j] != 0
+                hi = free[j]
+                break
+            end
+        end
+        cs = cands[col]
+        picked = 0
+        for r in cs
+            if lo < r < hi
+                picked = r
+                break
+            end
+        end
+        free[col] = picked != 0 ? picked : cs[1]
+    end
+    return free
 end
 
 """
@@ -241,14 +296,27 @@ function _mg_prolongation_reduced(Pfull::SparseMatrixCSC{Float64,Int},
                                   f_free_rows::Vector{Int},
                                   c_Cu::SparseMatrixCSC{Float64,Int})
     nfull = size(f_Cu, 1)
+    nf_cu = size(f_Cu, 2)
     nf = length(f_free_rows)
+    nf == nf_cu || throw(ArgumentError(
+        "_mg_prolongation_reduced: length(f_free_rows) ($nf) != size(f_Cu, 2) ($nf_cu)"))
+    iseven(nfull) || throw(ArgumentError(
+        "_mg_prolongation_reduced: size(f_Cu, 1) ($nfull) must be even"))
+    size(Pfull, 1) == nfull && size(Pfull, 2) == size(c_Cu, 1) ||
+        throw(ArgumentError("_mg_prolongation_reduced: Pfull size $(size(Pfull)) " *
+                            "incompatible with f_Cu ($nfull) and c_Cu ($(size(c_Cu, 1)))"))
+    @inbounds for k in 1:nf
+        1 <= f_free_rows[k] <= nfull ||
+            throw(ArgumentError("_mg_prolongation_reduced: f_free_rows[$k] = " *
+                                "$(f_free_rows[k]) out of 1:$nfull"))
+    end
     Nf = nfull >> 1
     row_nnz = zeros(Int, nfull)
     row_col = zeros(Int, nfull)
     row_val = zeros(Float64, nfull)
     rv = rowvals(f_Cu)
     nz = nonzeros(f_Cu)
-    @inbounds for col in 1:nf
+    @inbounds for col in 1:nf_cu
         for ptr in nzrange(f_Cu, col)
             r = rv[ptr]
             row_nnz[r] += 1

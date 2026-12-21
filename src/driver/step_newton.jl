@@ -397,20 +397,21 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
                                       fine_mfop=c.sys.mfop,
                                       fine_mfeta=c.sys.mfetav,
                                       K_extra_red=c.sys.K_extra_red,
-                                      allow_x_gauge=!(c.sys.gauge === :none &&
-                                                      c.sys.K_extra !== nothing &&
-                                                      _geom_periodic_x(g)))
-            nonsym_tag = _pressure_nonsym_tag(c.sys.Bc, c.sys.Bm, Pcm,
-                                              c.sys.K_extra, ss.sp)
+                                      allow_x_gauge=c.sys.allow_x_gauge,
+                                      allow_rot_gauge=c.sys.allow_rot_gauge,
+                                      allow_y_free=c.sys.allow_y_free)
+            nonsym_tag = _pressure_nonsym_tag(c.sys.Bc, c.sys.Bm, Pcm, ss.sp)
             Fp_mg, pscale_mg = semquad_mg_pressure_precond(
                 ss, Cu, Cp, Bs, Bt, nothing, c.eta_fun;
                 key=_saddle_key(qt, g, ss.p, pr.bc, nf, nfp;
-                                wall_bc=pr.wall_bc, nonsym_tag=nonsym_tag),
+                                wall_bc=pr.wall_bc, nonsym_tag=nonsym_tag,
+                                deviatoric=pr.deviatoric),
                 eta_tol=mg_pressure_eta_tol,
                 bfbt_d=:exact,
                 nthreads=_semquad_mg_thread_count(mg_nt),
                 applyK=c.sys.mfapplyK,
-                etav=c.sys.mfetav)
+                etav=c.sys.mfetav,
+                deviatoric=pr.deviatoric)
             inner_sad_work = FGMRESWork(nf + nfp, min(40, 80))
             outer_fgmres_work = FGMRESWork(nf + nfp + nt + nw, min(restart, krylov))
             if c.kp_data !== nothing && c.kp_data.has_kp

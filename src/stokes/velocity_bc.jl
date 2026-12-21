@@ -209,7 +209,8 @@ if a future mesh rule breaks the simple coverage argument.
 """
 function _semquad_check_rigid_modes(ss::SemStokes,
                                     fixed::Dict{Int,Float64},
-                                    resolved_wall_bc)
+                                    resolved_wall_bc;
+                                    allow_y_free::Bool=false)
     G = _semquad_rigid_mode_gram(ss, fixed)
     E = eigen(Symmetric(G))
     lam = E.values
@@ -224,6 +225,11 @@ function _semquad_check_rigid_modes(ss::SemStokes,
         v ./= vmax
     else
         v .= (1.0, 0.0, 0.0)
+    end
+    if allow_y_free && isfinite(lamax) && lamax > 0.0 &&
+       lam[2] > 1.0e-10 * lamax &&
+       abs(v[1]) <= 1.0e-6 && abs(v[3]) <= 1.0e-6
+        return nothing
     end
     names = ("x-translation", "y-translation", "rigid rotation")
     imax = argmax(abs.(v))
@@ -343,6 +349,15 @@ non-zero) and only scales a round-off-level threshold, never an operator.
 # method boundary keeps the box path's compiled body identical in shape to the
 # cut-2 code.  Both methods return the same concrete tuple
 # `(fixed, cons2, u0, Cu, wd)`; `wd` is `_SEMQUAD_NO_WALLS` for the box.
+@inline function _resolve_wall_bc(geom::AbstractGeometry, bc::Symbol,
+                                  wall_bc::NTuple{4,Symbol})
+    bs = boundaries(geom)
+    return ntuple(4) do i
+        bs[i].kind === :symmetry && return :free
+        wall_bc[i] === :same ? bc : wall_bc[i]
+    end
+end
+
 @inline function _has_open_wall(geom::AbstractGeometry,
                                 resolved_wall_bc::NTuple{4,Symbol})::Bool
     bs = boundaries(geom)
@@ -358,7 +373,9 @@ function _semquad_velocity_boundary(ss::SemStokes, geom::CartesianBox,
                                     wall_u, wall_un, uDx::Function,
                                     uDz::Function, fd::FEData, n::Int,
                                     nu::Int, Nu2::Int,
-                                    allow_x_gauge::Bool=true)
+                                    allow_x_gauge::Bool=true,
+                                    allow_rot_gauge::Bool=true,
+                                    allow_y_free::Bool=false)
     fixed = Dict{Int,Float64}()
     _semquad_fill_fixed!(fixed, geom, su, bmask, resolved_wall_bc, wall_u,
                          wall_un, uDx, uDz)
@@ -387,8 +404,9 @@ function _semquad_velocity_boundary(ss::SemStokes, geom::CartesianBox,
         # all-`:open` pure-traction case was refused before the assembly).  With
         # every wall closed the historical normal Dirichlet data remove the
         # three modes, so the default path does not run this check.
-        if !(geom.seam === :periodic_x && !allow_x_gauge)
-            _semquad_check_rigid_modes(ss, fixed, resolved_wall_bc)
+        if !(geom.seam === :periodic_x && (!allow_x_gauge || (allow_y_free && !allow_rot_gauge)))
+            _semquad_check_rigid_modes(ss, fixed, resolved_wall_bc;
+                                       allow_y_free=allow_y_free)
         end
     else
     # Net-flux compatibility of the prescribed normal data (eq. 8).  When the
@@ -448,7 +466,9 @@ function _semquad_velocity_boundary(ss::SemStokes, geom::AbstractGeometry,
                                     wall_u, wall_un, uDx::Function,
                                     uDz::Function, fd::FEData, n::Int,
                                     nu::Int, Nu2::Int,
-                                    allow_x_gauge::Bool=true)
+                                    allow_x_gauge::Bool=true,
+                                    allow_rot_gauge::Bool=true,
+                                    allow_y_free::Bool=false)
     fixed = Dict{Int,Float64}()
     cons_hang = Dict{Int,Tuple{Vector{Int},Vector{Float64}}}()
     for (c, (ms, ws)) in semquad_constraints(su, qt)
@@ -457,7 +477,9 @@ function _semquad_velocity_boundary(ss::SemStokes, geom::AbstractGeometry,
     end
     wd = _semquad_mapped_wall_data(geom, su, bmask, resolved_wall_bc, wall_u,
                                    wall_un, uDx, uDz, cons_hang;
-                                   allow_x_gauge=allow_x_gauge)
+                                   allow_x_gauge=allow_x_gauge,
+                                   allow_rot_gauge=allow_rot_gauge,
+                                   allow_y_free=allow_y_free)
     for (k, v) in wd.fixed
         fixed[k] = v
     end

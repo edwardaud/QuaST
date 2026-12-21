@@ -56,7 +56,7 @@ function _solve_stokes_var_mg(
         K_extra_red::Union{Nothing,SparseMatrixCSC{Float64,Int}},
         mg_tol::Float64, mg_maxit::Int, mg_restart::Int,
         mg_vel_solver::Symbol, mg_vel_tol::Float64, mg_vel_maxit::Int,
-        allow_x_gauge::Bool, ctx)
+        allow_x_gauge::Bool, allow_rot_gauge::Bool, allow_y_free::Bool, ctx)
     uniform = length(unique(lf[1] for lf in qt.leaves)) == 1
     smoother = mg_smoother === :auto ? :jacobi : mg_smoother
     coarse = mg_coarse === :auto ? (uniform ? :rediscretize : :galerkin) :
@@ -76,7 +76,9 @@ function _solve_stokes_var_mg(
                          fine_mfop=mf_path ? mfop : nothing,
                          fine_mfeta=mf_path ? mfetav : nothing,
                          K_extra_red=K_extra_red,
-                         allow_x_gauge=allow_x_gauge)
+                         allow_x_gauge=allow_x_gauge,
+                         allow_rot_gauge=allow_rot_gauge,
+                         allow_y_free=allow_y_free)
     Fp === nothing &&
         throw(ArgumentError("linear=:mg requires the pressure mass " *
                             "preconditioner (schur_precond=:mass)"))
@@ -103,10 +105,13 @@ function _solve_stokes_var_lagged(
         Bt::SparseMatrixCSC{Float64,Int},
         fr::Vector{Float64}, gr::Vector{Float64},
         qt::Quadtree, geom::AbstractGeometry, p::Int, bc::Symbol,
-        is_dgp::Bool, nf::Int, nfp::Int, ctx)
+        is_dgp::Bool, nf::Int, nfp::Int, ctx;
+        wall_bc::NTuple{4,Symbol}=(:same, :same, :same, :same),
+        deviatoric::Bool=false)
     S = [Kred Bt; Bs spzeros(nfp, nfp)]
     rhs = vcat(fr, gr)
     key = _saddle_key(qt, geom, p, bc, nf, nfp;
+                      wall_bc=wall_bc, deviatoric=deviatoric,
                       nonsym_tag=(is_dgp ? UInt64(0x9e3779b97f4a7c15) : UInt64(0)))
     sol, rn = _lagged_solve!(S, rhs, key; tol=1.0e-8, maxit=25)
     ctx.last_regularized[] = false

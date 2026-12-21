@@ -1,3 +1,20 @@
+# Zero-allocation seam/gauge cache tag preserving the 12/13-field
+# `SemQuadMGLevelKey` layout while isolating every `(allow_x_gauge,
+# allow_rot_gauge, allow_y_free)` combination.
+@inline function _mg_seam_cache_tag(seam::Symbol, allow_x_gauge::Bool,
+                                    allow_rot_gauge::Bool,
+                                    allow_y_free::Bool)::Symbol
+    (allow_x_gauge && allow_rot_gauge && !allow_y_free) && return seam
+    (!allow_x_gauge && allow_rot_gauge && !allow_y_free) && return :periodic_x_nogauge
+    if allow_x_gauge && !allow_rot_gauge && !allow_y_free
+        return seam === :periodic ? :periodic_norot :
+               seam === :periodic_x ? :periodic_x_norot : :none_norot
+    end
+    return Symbol(seam, allow_x_gauge ? "" : "_nox",
+                  allow_rot_gauge ? "" : "_norot",
+                  allow_y_free ? "_yfree" : "")
+end
+
 # Build the geometric multigrid hierarchy: coarsen the tree, assemble each level and factor the coarsest.
 function _semquad_mg_geometry(ss::SemStokes, qt::Quadtree, p::Int,
                               bc::Symbol, deviatoric::Bool;
@@ -9,7 +26,9 @@ function _semquad_mg_geometry(ss::SemStokes, qt::Quadtree, p::Int,
                               fine_free::Union{Nothing,Vector{Int}}=nothing,
                               fine_ss::Union{Nothing,SemStokes}=nothing,
                               geom_assembly::Symbol=:minimal,
-                              allow_x_gauge::Bool=true)
+                              allow_x_gauge::Bool=true,
+                              allow_rot_gauge::Bool=true,
+                              allow_y_free::Bool=false)
     coarse_direct_max >= 0 ||
         throw(ArgumentError("MG coarse_direct_max must be >= 0"))
     geom_assembly in (:minimal, :full) ||
@@ -22,10 +41,16 @@ function _semquad_mg_geometry(ss::SemStokes, qt::Quadtree, p::Int,
     # different topologies (cross-seam constraints/prolongation).
     gstamp = geometry_stamp(ss.su.geom)
     pkind = _pressure_kind(ss)
-    seam_key = allow_x_gauge ? qt.seam : :periodic_x_nogauge
+    seam_key = _mg_seam_cache_tag(qt.seam, allow_x_gauge, allow_rot_gauge,
+                                  allow_y_free)
+    fine_cu_key = fine_Cu === nothing ? (0, UInt64(0), UInt64(0)) :
+                  (size(fine_Cu, 2), _sparse_fingerprint(fine_Cu),
+                   fine_free === nothing ? UInt64(0) : hash(fine_free))
+    # Keep `gstamp` at tuple index 10 for `evict_geometry_cache!`.
     key = (p, qt.nx0, qt.ny0, qt.Lx, bc, deviatoric, wall_bc,
            length(qt.leaves), hash(qt.leaves), gstamp, seam_key, pkind,
-           coarsen_layers, coarsen_factor, coarse_direct_max, geom_assembly)
+           coarsen_layers, coarsen_factor, coarse_direct_max, geom_assembly,
+           fine_cu_key)
     ctx = current_context()
     mg_cache = ctx.mg_cache
     if haskey(mg_cache, key)
@@ -59,7 +84,9 @@ function _semquad_mg_geometry(ss::SemStokes, qt::Quadtree, p::Int,
         if cacheable && reuse
             lkey = SemQuadMGLevelKey(idx, nleaf, stamps[idx], p, q.nx0, q.ny0,
                                      q.Lx, bc, deviatoric, wall_bc, gstamp,
-                                     allow_x_gauge ? q.seam : :periodic_x_nogauge,
+                                     _mg_seam_cache_tag(q.seam, allow_x_gauge,
+                                                        allow_rot_gauge,
+                                                        allow_y_free),
                                      pkind)
             got = get(mg_cache, lkey, nothing)
             if got isa SemQuadMGLevel
@@ -82,22 +109,33 @@ function _semquad_mg_geometry(ss::SemStokes, qt::Quadtree, p::Int,
                     throw(ArgumentError("fine_Cu has $(size(fine_Cu, 1)) rows, " *
                                         "expected $(2 * s.su.N); it does not belong " *
                                         "to the finest MG tree"))
+                if fine_free !== nothing
+                    length(fine_free) == size(fine_Cu, 2) ||
+                        throw(ArgumentError("fine_free has $(length(fine_free)) entries, " *
+                                            "expected $(size(fine_Cu, 2))"))
+                end
                 (fine_Cu, fine_free === nothing ?
                           _mg_free_rows(fine_Cu, 2 * s.su.N) : fine_free)
             else
                 _semquad_mg_level_Cu(q, s, bc, deviatoric, geom_assembly;
-                                     wall_bc=wall_bc, allow_x_gauge=allow_x_gauge)
+                                     wall_bc=wall_bc,
+                                     allow_x_gauge=allow_x_gauge,
+                                     allow_rot_gauge=allow_rot_gauge,
+                                     allow_y_free=allow_y_free)
             end
             lv = SemQuadMGLevel(idx, nleaf, stamps[idx], q, s, Cu,
                                 size(Cu, 2), free,
-                                nothing, (0, UInt64(0), 0, UInt64(0)))
+                                nothing,
+                                (0, UInt64(0), 0, UInt64(0), 0, 0, UInt64(0)))
             if cacheable
                 stats.misses += 1
                 push!(stats.last_rebuilt, idx)
                 reuse && _semquad_mg_level_cache_put!(
                     SemQuadMGLevelKey(idx, nleaf, stamps[idx], p, q.nx0, q.ny0,
                                       q.Lx, bc, deviatoric, wall_bc, gstamp,
-                                      allow_x_gauge ? q.seam : :periodic_x_nogauge,
+                                      _mg_seam_cache_tag(q.seam, allow_x_gauge,
+                                                         allow_rot_gauge,
+                                                         allow_y_free),
                                       pkind), lv)
             end
         end
@@ -123,8 +161,10 @@ function _semquad_mg_geometry(ss::SemStokes, qt::Quadtree, p::Int,
     for k in kcut:(nlev - 1)
         lv = levels[k]
         f = levels[k + 1]
-        pstamp = (lv.nleaf, lv.stamp, f.nleaf, f.stamp)
-        if reuse && lv.P !== nothing && lv.pstamp == pstamp
+        f_tag = hash(f.free_rows, _sparse_fingerprint(f.Cu))
+        pstamp = (lv.nleaf, lv.stamp, f.nleaf, f.stamp, lv.nf, f.nf, f_tag)
+        if reuse && lv.P !== nothing && lv.pstamp == pstamp &&
+           size(lv.P, 1) == f.nf && size(lv.P, 2) == lv.nf
             push!(Ps, lv.P)
         else
             Pfull = _mg_prolongation_full(f.ss.su, lv.ss.su, p)
@@ -267,7 +307,9 @@ function make_semquad_mg(ss::SemStokes, qt::Quadtree, p::Int, bc::Symbol,
                          fine_mfeta::Union{Nothing,AbstractVector{Float64}}=nothing,
                          wall_bc::NTuple{4,Symbol}=(:same, :same, :same, :same),
                          K_extra_red::Union{Nothing,SparseMatrixCSC{Float64,Int}}=nothing,
-                         allow_x_gauge::Bool=true)
+                         allow_x_gauge::Bool=true,
+                         allow_rot_gauge::Bool=true,
+                         allow_y_free::Bool=false)
     smoother in (:jacobi, :sgs, :vanka) ||
         throw(ArgumentError("MG smoother must be :jacobi, :sgs or :vanka"))
     coarse_operator in (:rediscretize, :galerkin) ||
@@ -304,7 +346,9 @@ function make_semquad_mg(ss::SemStokes, qt::Quadtree, p::Int, bc::Symbol,
                                coarse_direct_max=coarse_direct_max,
                                fine_Cu=fine_Cu, fine_free=fine_free,
                                fine_ss=ss, geom_assembly=geom_assembly,
-                               allow_x_gauge=allow_x_gauge)
+                               allow_x_gauge=allow_x_gauge,
+                               allow_rot_gauge=allow_rot_gauge,
+                               allow_y_free=allow_y_free)
     L = geo.L
     mfops = AnySemQuadKOp[]
     mfetas = SemQuadEtaLane[]
@@ -387,6 +431,8 @@ function make_semquad_mg(ss::SemStokes, qt::Quadtree, p::Int, bc::Symbol,
                                             bc=bc, wall_bc=wall_bc,
                                             deviatoric=deviatoric,
                                             allow_x_gauge=allow_x_gauge,
+                                            allow_rot_gauge=allow_rot_gauge,
+                                            allow_y_free=allow_y_free,
                                             assemble_only=true)
             A1 = SparseMatrixCSC{Float64,Int}(sparse(asm1.Kred))
             isempty(Kextra_all) || (A1 = SparseMatrixCSC{Float64,Int}(sparse(A1 + Kextra_all[1])))
@@ -423,6 +469,8 @@ function make_semquad_mg(ss::SemStokes, qt::Quadtree, p::Int, bc::Symbol,
                                                bc=bc, wall_bc=wall_bc,
                                                deviatoric=deviatoric,
                                                allow_x_gauge=allow_x_gauge,
+                                               allow_rot_gauge=allow_rot_gauge,
+                                               allow_y_free=allow_y_free,
                                                assemble_only=true)
                 Ak = SparseMatrixCSC{Float64,Int}(sparse(asm.Kred))
                 isempty(Kextra_all) || (Ak = SparseMatrixCSC{Float64,Int}(sparse(Ak + Kextra_all[k])))

@@ -75,7 +75,7 @@ cache entry.
 @inline function leaf_metric(g::AbstractGeometry, lay, lf::NTuple{3,Int},
                              fd::FEData)
     t = _geom_cache(g, lay, fd)
-    lm = t.lm
+    lm = @atomic :acquire t.lm
     lm === nothing && (lm = _ensure_leaf_metrics!(t))
     return (lm::Vector{MappedLeafMetric})[t.index[lf]]
 end

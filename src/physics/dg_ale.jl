@@ -19,8 +19,12 @@
 #      post-step `J_old/J_new` rescaling.
 
 # Assemble leaf mass matrix `M_e(tau)` and its `tau`-derivative `dM_e/dtau`
-# directly from the old/new leaf metrics at `tau in [0, 1]`.
+# directly from the old/new leaf metrics at `tau in [0, 1]`.  On
+# `AxisymmetricShell`, `lm.detJ` already folds `2*pi*R` whereas `lm.jinv` is
+# the bare 2-D inverse Jacobian, so we strip `2*pi*R` before reconstructing
+# `(x_xi, x_eta, y_xi, y_eta)` and apply `2*pi*x(tau)` exactly once.
 function _dg_ale_leaf_mass_and_dot!(Me::Matrix{Float64}, Mdot::Matrix{Float64},
+                                    phi::Vector{Float64},
                                     lm0::MappedLeafMetric, lm1::MappedLeafMetric,
                                     fd::FEData, tau::Float64, is_axisym::Bool)
     n = size(fd.phi_v, 1)
@@ -29,12 +33,15 @@ function _dg_ale_leaf_mass_and_dot!(Me::Matrix{Float64}, Mdot::Matrix{Float64},
     omt = 1.0 - tau
     fill!(Me, 0.0)
     fill!(Mdot, 0.0)
-    phi = Vector{Float64}(undef, nv)
     @inbounds for qy in 1:nq
         wy = fd.gl_w[qy]
         for qx in 1:nq
             kq = (qy - 1) * nq + qx
-            d0 = lm0.detJ[kq]; d1 = lm1.detJ[kq]
+            x0 = lm0.xq[kq]; x1 = lm1.xq[kq]
+            mw0 = is_axisym ? (2.0 * pi * x0) : 1.0
+            mw1 = is_axisym ? (2.0 * pi * x1) : 1.0
+            d0 = is_axisym ? (lm0.detJ[kq] / mw0) : lm0.detJ[kq]
+            d1 = is_axisym ? (lm1.detJ[kq] / mw1) : lm1.detJ[kq]
             xxi0 = d0 * lm0.jinv[4][kq]; xet0 = -d0 * lm0.jinv[3][kq]
             yxi0 = -d0 * lm0.jinv[2][kq]; yet0 = d0 * lm0.jinv[1][kq]
             xxi1 = d1 * lm1.jinv[4][kq]; xet1 = -d1 * lm1.jinv[3][kq]
@@ -48,7 +55,6 @@ function _dg_ale_leaf_mass_and_dot!(Me::Matrix{Float64}, Mdot::Matrix{Float64},
                     (xet1 - xet0) * yxi - xet * (yxi1 - yxi0)
             w_gl = fd.gl_w[qx] * wy
             if is_axisym
-                x0 = lm0.xq[kq]; x1 = lm1.xq[kq]
                 xt = omt * x0 + tau * x1
                 w_m = w_gl * (2.0 * pi * xt) * det_t
                 w_d = w_gl * (2.0 * pi) * ((x1 - x0) * det_t + xt * det_d)
@@ -78,10 +84,88 @@ function _dg_ale_leaf_mass_and_dot!(Me::Matrix{Float64}, Mdot::Matrix{Float64},
     return nothing
 end
 
+# Closed-form geometric substep upper bound `dtau_max` guaranteeing strictly
+# positive quadrature weights `w_1, w_2, w_3 >= 0.5 * w_min > 0` across all
+# three GCL-consistent SSP-RK3 stages while preserving exact `< 1e-14` GCL.
+function _dg_ale_max_dtau(lm0_list::Vector{MappedLeafMetric},
+                          lm1_list::Vector{MappedLeafMetric},
+                          nq::Int, is_axisym::Bool)::Float64
+    dtau_max = 1.0
+    n2 = nq * nq
+    @inbounds for li in eachindex(lm0_list)
+        lm0 = lm0_list[li]
+        lm1 = lm1_list[li]
+        for kq in 1:n2
+            x0 = lm0.xq[kq]; x1 = lm1.xq[kq]
+            mw0 = is_axisym ? (2.0 * pi * x0) : 1.0
+            mw1 = is_axisym ? (2.0 * pi * x1) : 1.0
+            d0 = is_axisym ? (lm0.detJ[kq] / mw0) : lm0.detJ[kq]
+            d1 = is_axisym ? (lm1.detJ[kq] / mw1) : lm1.detJ[kq]
+            xxi0 = d0 * lm0.jinv[4][kq]; xet0 = -d0 * lm0.jinv[3][kq]
+            yxi0 = -d0 * lm0.jinv[2][kq]; yet0 = d0 * lm0.jinv[1][kq]
+            xxi1 = d1 * lm1.jinv[4][kq]; xet1 = -d1 * lm1.jinv[3][kq]
+            yxi1 = -d1 * lm1.jinv[2][kq]; yet1 = d1 * lm1.jinv[1][kq]
+            dxxi = xxi1 - xxi0; dxet = xet1 - xet0
+            dyxi = yxi1 - yxi0; dyet = yet1 - yet0
+            a0 = xxi0 * yet0 - xet0 * yxi0
+            a1 = dxxi * yet0 + xxi0 * dyet - dxet * yxi0 - xet0 * dyxi
+            a2 = dxxi * dyet - dxet * dyxi
+            if is_axisym
+                dx = x1 - x0
+                c0 = x0 * a0
+                c1 = x0 * a1 + dx * a0
+                c2 = x0 * a2 + dx * a1
+                c3 = dx * a2
+            else
+                c0 = a0; c1 = a1; c2 = a2; c3 = 0.0
+            end
+            w_min = min(c0, c0 + c1 + c2 + c3)
+            if abs(c3) > 1.0e-15 * max(abs(c0), abs(c1), abs(c2), 1.0e-30)
+                disc = c2 * c2 - 3.0 * c3 * c1
+                if disc >= 0.0
+                    sd = sqrt(disc)
+                    for sgn in (-1.0, 1.0)
+                        ts = (-c2 + sgn * sd) / (3.0 * c3)
+                        if 0.0 < ts < 1.0
+                            wt = c0 + ts * (c1 + ts * (c2 + ts * c3))
+                            wt < w_min && (w_min = wt)
+                        end
+                    end
+                end
+            elseif abs(c2) > 1.0e-15 * max(abs(c0), abs(c1), 1.0e-30)
+                ts = -0.5 * c1 / c2
+                if 0.0 < ts < 1.0
+                    wt = c0 + ts * (c1 + ts * c2)
+                    wt < w_min && (w_min = wt)
+                end
+            end
+            w_min > 0.0 ||
+                throw(ArgumentError("advance_dg_field!: ALE mesh interpolation " *
+                                    "produces non-positive Jacobian (w_min=$w_min)"))
+            kp = max(0.0, c2, c2 + 3.0 * c3)
+            if kp > 1.0e-14 * w_min
+                dtau_max = min(dtau_max, sqrt(0.5 * w_min / kp))
+            end
+            k3 = max(0.0, -c3)
+            if k3 > 1.0e-14 * w_min
+                dtau_max = min(dtau_max, cbrt(2.0 * w_min / k3))
+            end
+        end
+    end
+    return dtau_max
+end
+
 # Evaluate the uninverted conservative DG ALE residual
-# `R_K(C, tau) = Vol_K(C, u - w; tau) - Surf_K(C, u - w; tau)` in place into `res`.
+# `R_K(C, tau) = Vol_K(C, u - w; tau) - Surf_K(C, u - w; tau)` in place into `res`,
+# using pre-fetched leaf/face metric tables (O(N_leaf), zero cache lookups/locks).
 function _dg_ale_rhs_uninverted!(res::Matrix{Float64}, C::Matrix{Float64},
-                                 dg::DGField, sq_old::SemQuad, sq_new::SemQuad,
+                                 dg::DGField, sq_old::SemQuad,
+                                 lm0_list::Vector{MappedLeafMetric},
+                                 lm1_list::Vector{MappedLeafMetric},
+                                 fm0_sides::NTuple{4,Vector{MappedFaceMetric}},
+                                 fm1_sides::NTuple{4,Vector{MappedFaceMetric}},
+                                 idx0::Vector{Int}, idx1::Vector{Int},
+                                 is_axisym::Bool,
                                  ux::Vector{Float64}, uz::Vector{Float64},
                                  dt::Float64, tau::Float64,
                                  fd::FEData, fps::Vector{FacePair},
@@ -93,9 +177,6 @@ function _dg_ale_rhs_uninverted!(res::Matrix{Float64}, C::Matrix{Float64},
                                  closed_walls::Bool;
                                  nthreads::Int=1)
     fill!(res, 0.0)
-    g0 = sq_old.geom
-    g1 = sq_new.geom
-    is_axisym = g0 isa AxisymmetricShell
     n = dg.n
     nl = length(dg.leaves)
     nq = fd.nq
@@ -105,18 +186,6 @@ function _dg_ale_rhs_uninverted!(res::Matrix{Float64}, C::Matrix{Float64},
     omt = 1.0 - tau
     inv_dt = 1.0 / dt
     nt_l = _par_thread_count(nthreads, nl)
-
-    if nt_l > 1
-        for (gg, sqg) in ((g0, sq_old), (g1, sq_new))
-            if !(gg isa CartesianBox)
-                tab = _geom_cache(gg, sqg, fd)
-                _ensure_leaf_metrics!(tab; nthreads=nt_l)
-                for side in LOGICAL_SIDES
-                    _ensure_face_metrics!(tab, side, fd.gl_x)
-                end
-            end
-        end
-    end
 
     # --- 1. Volume integral at blended geometry tau -------------------------
     _par_for_chunks!(nl, nt_l) do _, rng
@@ -130,8 +199,8 @@ function _dg_ale_rhs_uninverted!(res::Matrix{Float64}, C::Matrix{Float64},
         @inbounds for li in rng
             lf = dg.leaves[li]
             ids = sq_old.elem[lf]
-            lm0 = leaf_metric(g0, sq_old, lf, fd)::MappedLeafMetric
-            lm1 = leaf_metric(g1, sq_new, lf, fd)::MappedLeafMetric
+            lm0 = lm0_list[li]
+            lm1 = lm1_list[li]
             for j in 1:n
                 off = (j - 1) * n
                 for qx in 1:nq
@@ -160,16 +229,20 @@ function _dg_ale_rhs_uninverted!(res::Matrix{Float64}, C::Matrix{Float64},
                         uzq += p_jq * Tuz[qx, j]
                     end
                     kq = (qy - 1) * nq + qx
-                    wx_m = (lm1.xq[kq] - lm0.xq[kq]) * inv_dt
+                    x0 = lm0.xq[kq]; x1 = lm1.xq[kq]
+                    wx_m = (x1 - x0) * inv_dt
                     wy_m = (lm1.yq[kq] - lm0.yq[kq]) * inv_dt
                     fx = (uxq - wx_m) * cq
                     fz = (uzq - wy_m) * cq
-                    d0 = lm0.detJ[kq]; d1 = lm1.detJ[kq]
+                    mw0 = is_axisym ? (2.0 * pi * x0) : 1.0
+                    mw1 = is_axisym ? (2.0 * pi * x1) : 1.0
+                    d0 = is_axisym ? (lm0.detJ[kq] / mw0) : lm0.detJ[kq]
+                    d1 = is_axisym ? (lm1.detJ[kq] / mw1) : lm1.detJ[kq]
                     yet = omt * (d0 * lm0.jinv[1][kq]) + tau * (d1 * lm1.jinv[1][kq])
                     xet = omt * (-d0 * lm0.jinv[3][kq]) + tau * (-d1 * lm1.jinv[3][kq])
                     yxi = omt * (-d0 * lm0.jinv[2][kq]) + tau * (-d1 * lm1.jinv[2][kq])
                     xxi = omt * (d0 * lm0.jinv[4][kq]) + tau * (d1 * lm1.jinv[4][kq])
-                    mw = is_axisym ? (2.0 * pi * (omt * lm0.xq[kq] + tau * lm1.xq[kq])) : 1.0
+                    mw = is_axisym ? (2.0 * pi * (omt * x0 + tau * x1)) : 1.0
                     wq = glw[qx] * wy * mw
                     Fxi[qx, qy] = wq * (yet * fx - xet * fz)
                     Feta[qx, qy] = wq * (-yxi * fx + xxi * fz)
@@ -214,14 +287,20 @@ function _dg_ale_rhs_uninverted!(res::Matrix{Float64}, C::Matrix{Float64},
             edgeR[k] = _dg_face_local_idx(n, sideR, k)
         end
         idsR = sq_old.elem[lfR]
-        fm0 = face_metric(g0, sq_old, lfR, sideR, fd)::MappedFaceMetric
-        fm1 = face_metric(g1, sq_new, lfR, sideR, fd)::MappedFaceMetric
+        sR = _wall_index(sideR)
+        fm0 = fm0_sides[sR][idx0[iR]]
+        fm1 = fm1_sides[sR][idx1[iR]]
         for q in 1:nq
-            nsxL = -(omt * fm0.jac[q] * fm0.nx[q] + tau * fm1.jac[q] * fm1.nx[q])
-            nsyL = -(omt * fm0.jac[q] * fm0.ny[q] + tau * fm1.jac[q] * fm1.ny[q])
-            wx_f = (fm1.xq[q] - fm0.xq[q]) * inv_dt
+            xf0 = fm0.xq[q]; xf1 = fm1.xq[q]
+            mw_f0 = is_axisym ? (2.0 * pi * xf0) : 1.0
+            mw_f1 = is_axisym ? (2.0 * pi * xf1) : 1.0
+            j0 = is_axisym ? (mw_f0 > 0.0 ? fm0.jac[q] / mw_f0 : 0.0) : fm0.jac[q]
+            j1 = is_axisym ? (mw_f1 > 0.0 ? fm1.jac[q] / mw_f1 : 0.0) : fm1.jac[q]
+            nsxL = -(omt * j0 * fm0.nx[q] + tau * j1 * fm1.nx[q])
+            nsyL = -(omt * j0 * fm0.ny[q] + tau * j1 * fm1.ny[q])
+            wx_f = (xf1 - xf0) * inv_dt
             wy_f = (fm1.yq[q] - fm0.yq[q]) * inv_dt
-            mw = is_axisym ? (2.0 * pi * (omt * fm0.xq[q] + tau * fm1.xq[q])) : 1.0
+            mw = is_axisym ? (2.0 * pi * (omt * xf0 + tau * xf1)) : 1.0
             cL = 0.0; cR = 0.0; vx = 0.0; vz = 0.0
             for k in 1:n
                 pr = phi_full[k, q]
@@ -250,19 +329,25 @@ function _dg_ale_rhs_uninverted!(res::Matrix{Float64}, C::Matrix{Float64},
                 continue
             lf = dg.leaves[li]
             ids = sq_old.elem[lf]
+            i0 = idx0[li]; i1 = idx1[li]
             for (s_i, side) in enumerate(LOGICAL_SIDES)
                 bmask[b + s_i] != 0x00 || continue
                 for k in 1:n
                     edgeL[k] = _dg_face_local_idx(n, side, k)
                 end
-                fm0 = face_metric(g0, sq_old, lf, side, fd)::MappedFaceMetric
-                fm1 = face_metric(g1, sq_new, lf, side, fd)::MappedFaceMetric
+                fm0 = fm0_sides[s_i][i0]
+                fm1 = fm1_sides[s_i][i1]
                 for q in 1:nq
-                    nsx = omt * fm0.jac[q] * fm0.nx[q] + tau * fm1.jac[q] * fm1.nx[q]
-                    nsy = omt * fm0.jac[q] * fm0.ny[q] + tau * fm1.jac[q] * fm1.ny[q]
-                    wx_f = (fm1.xq[q] - fm0.xq[q]) * inv_dt
+                    xf0 = fm0.xq[q]; xf1 = fm1.xq[q]
+                    mw_f0 = is_axisym ? (2.0 * pi * xf0) : 1.0
+                    mw_f1 = is_axisym ? (2.0 * pi * xf1) : 1.0
+                    j0 = is_axisym ? (mw_f0 > 0.0 ? fm0.jac[q] / mw_f0 : 0.0) : fm0.jac[q]
+                    j1 = is_axisym ? (mw_f1 > 0.0 ? fm1.jac[q] / mw_f1 : 0.0) : fm1.jac[q]
+                    nsx = omt * j0 * fm0.nx[q] + tau * j1 * fm1.nx[q]
+                    nsy = omt * j0 * fm0.ny[q] + tau * j1 * fm1.ny[q]
+                    wx_f = (xf1 - xf0) * inv_dt
                     wy_f = (fm1.yq[q] - fm0.yq[q]) * inv_dt
-                    xq = omt * fm0.xq[q] + tau * fm1.xq[q]
+                    xq = omt * xf0 + tau * xf1
                     yq = omt * fm0.yq[q] + tau * fm1.yq[q]
                     mw = is_axisym ? (2.0 * pi * xq) : 1.0
                     cL = 0.0; vx = 0.0; vz = 0.0
@@ -352,9 +437,7 @@ function _advance_dg_field_ale!(dg::DGField, sq_old::SemQuad, sq_new::SemQuad,
         ur > umax && (umax = ur)
     end
     hmin = min(minimum_leaf_size(g0, qt), minimum_leaf_size(g1, qt))
-    nsub = umax == 0.0 ? 1 : max(1, ceil(Int, dt / (cfl * hmin / ((2 * p + 1) * umax))))
-    dtau = 1.0 / nsub
-    dts = dt * dtau
+    nsub_cfl = umax == 0.0 ? 1 : max(1, ceil(Int, dt / (cfl * hmin / ((2 * p + 1) * umax))))
 
     rule = gll_rule_cached(p)
     fd = make_fedata(p, max(p - 1, 1))
@@ -373,6 +456,26 @@ function _advance_dg_field_ale!(dg::DGField, sq_old::SemQuad, sq_new::SemQuad,
     fps = face_pairs(qt, g0)
     bmask = _semquad_boundary_face_mask(qt, sq_old)
 
+    # Fetch old/new geometry metric tables ONCE (zero per-leaf cache thrashing
+    # or geom_lock contention inside the substep/stage loops).
+    tab0 = _geom_cache(g0, sq_old, fd)
+    tab1 = _geom_cache(g1, sq_new, fd)
+    lm0_tab = _ensure_leaf_metrics!(tab0; nthreads=nthreads)::Vector{MappedLeafMetric}
+    lm1_tab = _ensure_leaf_metrics!(tab1; nthreads=nthreads)::Vector{MappedLeafMetric}
+    idx0 = Int[tab0.index[lf] for lf in dg.leaves]
+    idx1 = Int[tab1.index[lf] for lf in dg.leaves]
+    lm0_list = MappedLeafMetric[lm0_tab[idx0[li]] for li in 1:nl]
+    lm1_list = MappedLeafMetric[lm1_tab[idx1[li]] for li in 1:nl]
+    fm0_sides = ntuple(s -> _ensure_face_metrics!(tab0, LOGICAL_SIDES[s], fd.gl_x)::Vector{MappedFaceMetric}, 4)
+    fm1_sides = ntuple(s -> _ensure_face_metrics!(tab1, LOGICAL_SIDES[s], fd.gl_x)::Vector{MappedFaceMetric}, 4)
+
+    # Enforce geometric SPD substep bound so GCL stage masses M1, M2, M3 stay
+    # strictly positive definite even under severe nonlinear contraction.
+    dtau_max = _dg_ale_max_dtau(lm0_list, lm1_list, nq, is_axisym)
+    nsub = max(nsub_cfl, ceil(Int, 1.0 / dtau_max))
+    dtau = 1.0 / nsub
+    dts = dt * dtau
+
     # Preallocate per-leaf stage mass matrices & moment arrays
     M0 = [Matrix{Float64}(undef, nv, nv) for _ in 1:nl]
     M1 = [Matrix{Float64}(undef, nv, nv) for _ in 1:nl]
@@ -380,8 +483,7 @@ function _advance_dg_field_ale!(dg::DGField, sq_old::SemQuad, sq_new::SemQuad,
     M3 = [Matrix{Float64}(undef, nv, nv) for _ in 1:nl]
     Md_tmp = Matrix{Float64}(undef, nv, nv)
     Mc_tmp = Matrix{Float64}(undef, nv, nv)
-    lm0_list = [leaf_metric(g0, sq_old, lf, fd)::MappedLeafMetric for lf in dg.leaves]
-    lm1_list = [leaf_metric(g1, sq_new, lf, fd)::MappedLeafMetric for lf in dg.leaves]
+    phi_tmp = Vector{Float64}(undef, nv)
 
     C0 = dg.vals
     C1 = similar(C0)
@@ -394,7 +496,7 @@ function _advance_dg_field_ale!(dg::DGField, sq_old::SemQuad, sq_new::SemQuad,
 
     # Initialize M0 = M(0) and Q0 = M(0) * C0
     for li in 1:nl
-        _dg_ale_leaf_mass_and_dot!(M0[li], Md_tmp, lm0_list[li], lm1_list[li],
+        _dg_ale_leaf_mass_and_dot!(M0[li], Md_tmp, phi_tmp, lm0_list[li], lm1_list[li],
                                    fd, 0.0, is_axisym)
     end
     _dg_ale_moments_from_vals!(Q0, C0, M0)
@@ -407,18 +509,20 @@ function _advance_dg_field_ale!(dg::DGField, sq_old::SemQuad, sq_new::SemQuad,
         # Build GCL-consistent SSP-RK3 stage mass matrices M1, M2, M3 (= M(tau0+dtau))
         for li in 1:nl
             lm0 = lm0_list[li]; lm1 = lm1_list[li]
-            _dg_ale_leaf_mass_and_dot!(Mc_tmp, Md_tmp, lm0, lm1, fd, tau0, is_axisym)
+            _dg_ale_leaf_mass_and_dot!(Mc_tmp, Md_tmp, phi_tmp, lm0, lm1, fd, tau0, is_axisym)
             @. M1[li] = M0[li] + dtau * Md_tmp
-            _dg_ale_leaf_mass_and_dot!(Mc_tmp, Md_tmp, lm0, lm1, fd, tau_s1, is_axisym)
+            _dg_ale_leaf_mass_and_dot!(Mc_tmp, Md_tmp, phi_tmp, lm0, lm1, fd, tau_s1, is_axisym)
             @. M2[li] = 0.75 * M0[li] + 0.25 * (M1[li] + dtau * Md_tmp)
-            _dg_ale_leaf_mass_and_dot!(Mc_tmp, Md_tmp, lm0, lm1, fd, tau_s2, is_axisym)
+            _dg_ale_leaf_mass_and_dot!(Mc_tmp, Md_tmp, phi_tmp, lm0, lm1, fd, tau_s2, is_axisym)
             @. M3[li] = (1.0 / 3.0) * M0[li] + (2.0 / 3.0) * (M2[li] + dtau * Md_tmp)
         end
 
         # Stage 1
-        _dg_ale_rhs_uninverted!(res, C0, dg, sq_old, sq_new, ux, uz, dt, tau0,
-                                fd, fps, phi_full, phi_lo, phi_hi, bmask,
-                                inflow_fun, closed_walls; nthreads=nthreads)
+        _dg_ale_rhs_uninverted!(res, C0, dg, sq_old, lm0_list, lm1_list,
+                                fm0_sides, fm1_sides, idx0, idx1, is_axisym,
+                                ux, uz, dt, tau0, fd, fps, phi_full, phi_lo,
+                                phi_hi, bmask, inflow_fun, closed_walls;
+                                nthreads=nthreads)
         @. Q1 = Q0 + dts * res
         _dg_ale_solve_moments!(C1, m_stage, Q1, M1)
         if limit
@@ -428,9 +532,11 @@ function _advance_dg_field_ale!(dg::DGField, sq_old::SemQuad, sq_new::SemQuad,
         end
 
         # Stage 2
-        _dg_ale_rhs_uninverted!(res, C1, dg, sq_old, sq_new, ux, uz, dt, tau_s1,
-                                fd, fps, phi_full, phi_lo, phi_hi, bmask,
-                                inflow_fun, closed_walls; nthreads=nthreads)
+        _dg_ale_rhs_uninverted!(res, C1, dg, sq_old, lm0_list, lm1_list,
+                                fm0_sides, fm1_sides, idx0, idx1, is_axisym,
+                                ux, uz, dt, tau_s1, fd, fps, phi_full, phi_lo,
+                                phi_hi, bmask, inflow_fun, closed_walls;
+                                nthreads=nthreads)
         @. Q2 = 0.75 * Q0 + 0.25 * (Q1 + dts * res)
         _dg_ale_solve_moments!(C2, m_stage, Q2, M2)
         if limit
@@ -440,9 +546,11 @@ function _advance_dg_field_ale!(dg::DGField, sq_old::SemQuad, sq_new::SemQuad,
         end
 
         # Stage 3
-        _dg_ale_rhs_uninverted!(res, C2, dg, sq_old, sq_new, ux, uz, dt, tau_s2,
-                                fd, fps, phi_full, phi_lo, phi_hi, bmask,
-                                inflow_fun, closed_walls; nthreads=nthreads)
+        _dg_ale_rhs_uninverted!(res, C2, dg, sq_old, lm0_list, lm1_list,
+                                fm0_sides, fm1_sides, idx0, idx1, is_axisym,
+                                ux, uz, dt, tau_s2, fd, fps, phi_full, phi_lo,
+                                phi_hi, bmask, inflow_fun, closed_walls;
+                                nthreads=nthreads)
         @. Q0 = (1.0 / 3.0) * Q0 + (2.0 / 3.0) * (Q2 + dts * res)
         _dg_ale_solve_moments!(C0, m_stage, Q0, M3)
         dg.vals = C0

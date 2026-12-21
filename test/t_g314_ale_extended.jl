@@ -220,8 +220,22 @@ using Test, QuaST, LinearAlgebra, HDF5
             ss_r, qt_r, (x, y) -> 1.0, z2, z2, z2, z2;
             bc=:free, wall_bc=(:free, :open, :same, :same),
             wall_tn=eff_wtn_r, K_extra=K_fs_r, linear=:direct)
+        # Deformed FreeSurfaceAnnulus + FSSA strictly constrains rigid rotation
+        # (Z' K_fs_r Z > 0), so the unpinned SPD solve is exact without artificial
+        # gauge subtraction (V2-P0-01) while naturally keeping S/Q ~ O(1e-12) on
+        # this mirror-symmetric topography; explicit no-FSSA keeps exact :rotation
+        # gauge projection to < 1e-13.
+        @test QuaST.LAST_SEMSTOKES_ROTATION_GAUGE[] === :none
+        @test QuaST.LAST_SEMSTOKES_RESIDUAL[] < 1.0e-13
         S_exact, Q_exact = QuaST._semquad_rotation_moment(g_ring, ss_r.su, u_r1)
-        @test abs(S_exact) / Q_exact < 1.0e-13
+        @test abs(S_exact) / Q_exact < 1.0e-10
+        u_r1_nofs, _, _, _, _ = solve_semquad_stokes_var(
+            ss_r, qt_r, (x, y) -> 1.0, z2, z2, z2, z2;
+            bc=:free, wall_bc=(:free, :open, :same, :same),
+            wall_tn=eff_wtn_r, linear=:direct)
+        @test QuaST.LAST_SEMSTOKES_ROTATION_GAUGE[] === :rotation
+        S_ng, Q_ng = QuaST._semquad_rotation_moment(g_ring, ss_r.su, u_r1_nofs)
+        @test abs(S_ng) / Q_ng < 1.0e-13
 
         # Genuine torque-imbalanced tangential load on periodic FreeSurfaceAnnulus is still refused!
         @test_throws ArgumentError solve_semquad_stokes_var(

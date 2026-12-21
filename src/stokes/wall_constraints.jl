@@ -202,9 +202,12 @@ function _semquad_mapped_wall_data(g::AbstractGeometry, su::SemQuad,
                                    wall_u, wall_un,
                                    uDx::Function, uDz::Function,
                                    cons_hang::Dict{Int,Tuple{Vector{Int},Vector{Float64}}};
-                                   allow_x_gauge::Bool=true)
+                                   allow_x_gauge::Bool=true,
+                                   allow_rot_gauge::Bool=true,
+                                   allow_y_free::Bool=false)
     n = su.p + 1
     nu = su.N
+    bs = boundaries(g)
     conds = _semquad_wall_frames(g, su, bmask)
     fixed = Dict{Int,Float64}()
     cons = Dict{Int,Tuple{Vector{Int},Vector{Float64}}}()
@@ -222,11 +225,13 @@ function _semquad_mapped_wall_data(g::AbstractGeometry, su::SemQuad,
         elimw = 0.0
         elimoff = 0.0
         for c in cs
-            wbc = resolved_wall_bc[c.wi]
+            is_sym = bs[c.wi].kind === :symmetry
+            wbc = is_sym ? :free : resolved_wall_bc[c.wi]
             wbc === :open && continue
-            unv = wall_un[c.wi] === nothing ?
-                  (uDx(c.x, c.y) * c.nx + uDz(c.x, c.y) * c.ny) :
-                  Float64(wall_un[c.wi](c.x, c.y))
+            unv = is_sym ? 0.0 :
+                  (wall_un[c.wi] === nothing ?
+                   (uDx(c.x, c.y) * c.nx + uDz(c.x, c.y) * c.ny) :
+                   Float64(wall_un[c.wi](c.x, c.y)))
             un[c.wi][node] = unv
             umax = max(umax, abs(unv))
             if wbc === :rigid
@@ -296,7 +301,8 @@ function _semquad_mapped_wall_data(g::AbstractGeometry, su::SemQuad,
         end
         if !(fixx || fixy)
             for c in cs
-                resolved_wall_bc[c.wi] === :open && continue
+                wbc_r = bs[c.wi].kind === :symmetry ? :free : resolved_wall_bc[c.wi]
+                wbc_r === :open && continue
                 push!(rows, (c.nx, c.ny, -c.nx * c.y + c.ny * c.x))
             end
         end
@@ -319,11 +325,13 @@ function _semquad_mapped_wall_data(g::AbstractGeometry, su::SemQuad,
                 "cannot be a domain corner; the constraint system is ambiguous.  " *
                 "This is a bug in the wall-row pass, please report it."))
         c = cs[1]
-        wbc = resolved_wall_bc[c.wi]
+        is_sym = bs[c.wi].kind === :symmetry
+        wbc = is_sym ? :free : resolved_wall_bc[c.wi]
         wbc === :open && continue
-        unv = wall_un[c.wi] === nothing ?
-              (uDx(c.x, c.y) * c.nx + uDz(c.x, c.y) * c.ny) :
-              Float64(wall_un[c.wi](c.x, c.y))
+        unv = is_sym ? 0.0 :
+              (wall_un[c.wi] === nothing ?
+               (uDx(c.x, c.y) * c.nx + uDz(c.x, c.y) * c.ny) :
+               Float64(wall_un[c.wi](c.x, c.y)))
         un[c.wi][node] = unv
         umax = max(umax, abs(unv))
         if wbc === :rigid
@@ -395,7 +403,9 @@ function _semquad_mapped_wall_data(g::AbstractGeometry, su::SemQuad,
     gauge, gauge_dof = _semquad_wall_nullspace(g, rows, cand;
                                                x_pin=x_pin,
                                                rot_pin=rot_pin,
-                                               allow_x_gauge=allow_x_gauge)
+                                               allow_x_gauge=allow_x_gauge,
+                                               allow_rot_gauge=allow_rot_gauge,
+                                               allow_y_free=allow_y_free)
     if gauge === :rotation || gauge === :x_translation
         fixed[gauge_dof] = 0.0
     end
@@ -410,12 +420,14 @@ function _semquad_wall_nullspace(::AxisymmetricShell,
                                  rows::Vector{NTuple{3,Float64}},
                                  cand::Vector{Tuple{Int,Float64}};
                                  x_pin::Int=0, rot_pin::Int=0,
-                                 allow_x_gauge::Bool=true)
+                                 allow_x_gauge::Bool=true,
+                                 allow_rot_gauge::Bool=true,
+                                 allow_y_free::Bool=false)
     az = 0.0
     for r in rows
         az += r[2] * r[2]
     end
-    az > 1.0e-20 || throw(ArgumentError(
+    (az > 1.0e-20 || allow_y_free) || throw(ArgumentError(
         "the axisymmetric shell wall data leave axial z-translation (0, 1) " *
         "unconstrained, so the velocity is not unique.  Keep a Dirichlet " *
         "normal component (`:free` or `:rigid`) on the inner or outer spherical wall."))
@@ -426,11 +438,15 @@ _semquad_wall_nullspace(g::AbstractGeometry,
                         rows::Vector{NTuple{3,Float64}},
                         cand::Vector{Tuple{Int,Float64}};
                         x_pin::Int=0, rot_pin::Int=0,
-                        allow_x_gauge::Bool=true) =
+                        allow_x_gauge::Bool=true,
+                        allow_rot_gauge::Bool=true,
+                        allow_y_free::Bool=false) =
     _semquad_wall_nullspace(rows, cand;
                             periodic_x=_geom_periodic_x(g),
                             x_pin=x_pin, rot_pin=rot_pin,
-                            allow_x_gauge=allow_x_gauge)
+                            allow_x_gauge=allow_x_gauge,
+                            allow_rot_gauge=allow_rot_gauge,
+                            allow_y_free=allow_y_free)
 
 """
     _semquad_wall_nullspace(rows, cand) -> (gauge, gauge_dof)
@@ -447,7 +463,9 @@ function _semquad_wall_nullspace(rows::Vector{NTuple{3,Float64}},
                                  cand::Vector{Tuple{Int,Float64}};
                                  periodic_x::Bool=false,
                                  x_pin::Int=0, rot_pin::Int=0,
-                                 allow_x_gauge::Bool=true)
+                                 allow_x_gauge::Bool=true,
+                                 allow_rot_gauge::Bool=true,
+                                 allow_y_free::Bool=false)
     A = zeros(Float64, 3, 3)
     for r in rows
         A[1, 1] += r[1] * r[1]
@@ -461,11 +479,20 @@ function _semquad_wall_nullspace(rows::Vector{NTuple{3,Float64}},
     E = eigen(Symmetric(A))
     lam = E.values
     lamax = lam[3]
-    lamax > 0.0 || throw(ArgumentError("the mapped wall rows contain no " *
-        "constraint on the rigid-body modes, so the velocity is determined only " *
-        "up to an arbitrary rigid motion.  Leave at least one wall with a " *
-        "Dirichlet component (`wall_bc = :free` or `:rigid`); all-`:open` is " *
-        "refused before the assembly."))
+    if lamax <= 0.0
+        if periodic_x && allow_y_free && !allow_rot_gauge
+            allow_x_gauge || return (:none, 0)
+            x_pin > 0 || throw(ArgumentError("the periodic-x dual-FS boundary " *
+                "data admit a rigid x-translation but no free u_x dof was found " *
+                "to pin it; this is a bug in the wall-row pass, please report it."))
+            return (:x_translation, x_pin)
+        end
+        throw(ArgumentError("the mapped wall rows contain no " *
+            "constraint on the rigid-body modes, so the velocity is determined only " *
+            "up to an arbitrary rigid motion.  Leave at least one wall with a " *
+            "Dirichlet component (`wall_bc = :free` or `:rigid`); all-`:open` is " *
+            "refused before the assembly."))
+    end
     thresh = 1.0e-10 * lamax
     nulls = [k for k in 1:3 if lam[k] <= thresh]
     isempty(nulls) && return (:none, 0)
@@ -475,7 +502,9 @@ function _semquad_wall_nullspace(rows::Vector{NTuple{3,Float64}},
         vmax = maximum(abs, v)
         vmax > 0.0 && (v ./= vmax)
         if abs(v[1]) <= 1.0e-6 && abs(v[2]) <= 1.0e-6
-            # only the solid-body rotation is admissible: velocity gauge
+            # only the solid-body rotation is admissible: velocity gauge unless
+            # `K_extra` (e.g. deformed FSSA) already constrains rigid rotation
+            allow_rot_gauge || return (:none, 0)
             isempty(cand) && throw(ArgumentError("the boundary data admit a " *
                 "solid-body rotation but no free wall dof was found to pin it; " *
                 "this is a bug in the wall-row pass, please report it."))
@@ -494,6 +523,9 @@ function _semquad_wall_nullspace(rows::Vector{NTuple{3,Float64}},
                 "admit a rigid x-translation but no free u_x dof was found to " *
                 "pin it; this is a bug in the wall-row pass, please report it."))
             return (:x_translation, x_pin)
+        end
+        if allow_y_free && abs(v[1]) <= 1.0e-6 && abs(v[3]) <= 1.0e-6
+            return (:none, 0)
         end
         imax = argmax(abs.(v))
         motion = join([string(round(v[k]; digits=4)) * " * " * names[k]

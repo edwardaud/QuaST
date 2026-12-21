@@ -89,6 +89,8 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
                                   mg_diag::Symbol=:constrained,
                                   assemble_threads::Int=1,
                                   allow_x_gauge::Bool=true,
+                                  allow_rot_gauge::Bool=true,
+                                  allow_y_free::Bool=false,
                                   return_system::Bool=false,
                                   assemble_only::Union{Bool,Symbol}=false)
     isfinite(t) || throw(ArgumentError("t must be finite, got $t"))
@@ -102,6 +104,7 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
     wall_un = _bind_time_tuple(wall_un, t)
     wall_t = _bind_time_tuple(wall_t, t)
     wall_tn = _bind_time_tuple(wall_tn, t)
+    eff_allow_y_free = _semquad_eff_allow_y_free(K_extra, ss.su.N, allow_y_free)
     resolved_wall_bc, coarsen_factor = _validate_stokes_var_args(
         ss, bc, wall_bc, wall_u, wall_un, wall_t, wall_tn,
         stokes_scaling, geo_u, geo_coef, dp_u, dp_pfield, dp_coef,
@@ -114,7 +117,8 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
         mg_coarsen_layers, mg_coarsen_factor, mg_coarse_direct_max,
         mg_smoothing, mg_pre, mg_post, mg_omega, mg_operator,
         mg_vel_solver, mg_vel_tol, mg_vel_maxit, mg_restart, mg_maxit,
-        mg_threads, mg_diag, mass_form, schur_precond, assemble_threads)
+        mg_threads, mg_diag, mass_form, schur_precond, assemble_threads;
+        allow_all_open=(eff_allow_y_free && _geom_periodic_x(ss.su.geom)))
     # S6: resolve `linear=:auto` **before** the assembly, so an MG decision
     # never pays for or stores the sparse velocity operator.  The decision uses
     # only O(1) node counts and the fixed 33x33-grid eta sample (measured cost);
@@ -279,7 +283,7 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
     # per assembly (measured; 0 B per leaf) — avoided on the production path.
     asm = _semquad_assemble_blocks(
         geom, _semquad_asm_thread_count(assemble_threads), asm_cfg, su, sp,
-        eta_fun, fx, fz, fd, pleaves)
+        eta_fun, fx, fz, fd, pleaves, linear === :mg && !mf_path && !kfree)
     IK = asm.IK; JK = asm.JK; VK = asm.VK
     IB = asm.IB; JB = asm.JB; VB = asm.VB
     IG = asm.IG; JG = asm.JG; VG = asm.VG
@@ -360,9 +364,11 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
     # cut-2 values (the A/B measured +208 B per assembly when the branches were
     # in the core body).
     eff_allow_x_gauge = _semquad_eff_allow_x_gauge(geom, K_extra, nu, allow_x_gauge)
+    eff_allow_rot_gauge = _semquad_eff_allow_rot_gauge(geom, su, bmask, K_extra,
+                                                       allow_rot_gauge)
     fixed, cons2, u0, Cu, free, wd = _semquad_velocity_boundary(
         ss, geom, su, qt, bmask, resolved_wall_bc, wall_u, wall_un, uDx, uDz,
-        fd, n, nu, Nu2, eff_allow_x_gauge)
+        fd, n, nu, Nu2, eff_allow_x_gauge, eff_allow_rot_gauge, eff_allow_y_free)
     if wd.gauge !== :none
         _semquad_project_gauge_load_defect!(
             fv, geom, su, bmask, fd, nu, Nu2, elastic_stress, wall_tn,
@@ -530,7 +536,9 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
         # S3 stage A: cached by (tree fingerprint, nf, nfp) and reused while the
         # sampled viscosity moves by at most `mg_pressure_eta_tol` (the outer
         # FGMRES is flexible, so a stale Shat^{-1} is a valid preconditioner).
-        nonsym_tag = _pressure_nonsym_tag(Bc, Bm, compress_block, K_extra, sp)
+        nonsym_tag = _pressure_nonsym_tag(Bc, Bm, compress_block, sp)
+        kred_tag = _pressure_kred_tag(K_extra, Kgeo)
+        eta_for_p = mf_path ? mfetav : (isempty(asm.etaq) ? nothing : asm.etaq)
         Fp, pscale = semquad_mg_pressure_precond(ss, Cu, Cp, Bs, Bt, Kred,
                                                  eta_fun;
                                                  mode=pmode_arg,
@@ -538,7 +546,8 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
                                                  weight=pweight_arg,
                                                  key=_saddle_key(qt, geom, p, bc, nf, nfp;
                                                                  wall_bc=wall_bc,
-                                                                 nonsym_tag=nonsym_tag),
+                                                                 nonsym_tag=nonsym_tag,
+                                                                 deviatoric=deviatoric),
                                                  eta_tol=mg_pressure_eta_tol,
                                                  cache=mg_pressure_cache,
                                                  bfbt_d=bfbt_d,
@@ -551,7 +560,9 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
                                                  bfbt_s1_chunk=mg_pressure_bfbt_s1_chunk,
                                                  nthreads=_semquad_mg_thread_count(mg_threads),
                                                  applyK=mfapplyK,
-                                                 etav=mfetav)
+                                                 etav=eta_for_p,
+                                                 deviatoric=deviatoric,
+                                                 kred_tag=kred_tag)
     end
     if assemble_only !== false
         return (K=K, B=Bref, Bc=Bc, Bm=Bm, Bmm=Bmm, Cu=Cu, Cp=Cp, u0=u0, p0=p0,
@@ -559,7 +570,10 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
                 Kp_red=Kp_red, K_extra=K_extra, K_extra_red=K_extra_red,
                 free=free, pfree=pfree,
                 mfop=mfop, mfetav=mfetav, mfwork=mfwork, mfapplyK=mfapplyK,
-                mfpar=mfpar, gauge=wd.gauge, gauge_dof=wd.gauge_dof)
+                mfpar=mfpar, gauge=wd.gauge, gauge_dof=wd.gauge_dof,
+                allow_x_gauge=eff_allow_x_gauge,
+                allow_rot_gauge=eff_allow_rot_gauge,
+                allow_y_free=eff_allow_y_free)
     end
     nit = 0
     # Every solve resets the direct-path shift record, so it describes this
@@ -579,11 +593,12 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
             mg_coarse_direct_max, mg_smoothing, mg_pre, mg_post, mg_omega,
             mg_threads, mg_diag, mf_path, mfop, mfetav, mfapplyK,
             K_extra_red, mg_tol, mg_maxit, mg_restart, mg_vel_solver,
-            mg_vel_tol, mg_vel_maxit, eff_allow_x_gauge, ctx)
+            mg_vel_tol, mg_vel_maxit, eff_allow_x_gauge,
+            eff_allow_rot_gauge, eff_allow_y_free, ctx)
     elseif linear === :lagged
         ufree, pfree, nit = _solve_stokes_var_lagged(
             Kred, Bs, Bt, fr, gr, qt, geom, ss.su.p, bc, sp isa SemDGP,
-            nf, nfp, ctx)
+            nf, nfp, ctx; wall_bc=wall_bc, deviatoric=deviatoric)
     else
         ufree, pfree, nit = _solve_stokes_var_direct(
             Kred, Bs, Bt, fr, gr, nf, nfp, stokes_scaling,

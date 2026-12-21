@@ -123,13 +123,24 @@ function _semquad_check_rotation_load(su::SemQuad, fv::Vector{Float64},
         nz += zx * zx + zy * zy
         nf += fx * fx + fy * fy
     end
-    tol = 1.0e-6 * sqrt(nz) * sqrt(nf)
+    lmin = minimum(lf -> lf[1], su.leaves)
+    ny_min = su.ny0 * (1 << lmin)
+    g = su.geom
+    dphi = (g isa PolarAnnulus || g isa FreeSurfaceAnnulus) ?
+           (g.Φ / ny_min) : (1.0 / ny_min)
+    p1 = su.p + 1
+    fac = 1.0
+    for k in 2:min(p1, 20)
+        fac *= k
+    end
+    tol_rel = clamp((0.5 * dphi)^p1 / fac, 1.0e-6, 1.0e-3)
+    tol = tol_rel * sqrt(nz) * sqrt(nf)
     abs(ztf) <= tol && return nothing
     throw(ArgumentError("the boundary configuration admits a solid-body " *
         "rotation (a free-slip curved wall with an `:open` wall; the solver " *
         "removes it with the zero-net-angular-momentum gauge), but the " *
         "assembled load has a net torque about the origin of $ztf (threshold " *
-        "$tol = 1e-6 * |Z| * |f|; the mapped rotation mode is only " *
+        "$tol = $(tol_rel) * |Z| * |f|; the mapped rotation mode is only " *
         "approximated by the nodal field, so a smooth torque-free load has an " *
         "O(h^(p+1)) consistency defect).  A rigid rotation has zero strain rate and " *
         "zero divergence, so a torque imbalance cannot be balanced by a " *
@@ -158,7 +169,7 @@ function _semquad_elastic_load_mapped(g::AbstractGeometry, su::SemQuad,
     nu = su.N
     fv_el = zeros(Float64, 2 * nu)
     table = _geom_cache(g, su, fd)
-    lmvec = table.lm
+    lmvec = @atomic :acquire table.lm
     lmvec === nothing && (lmvec = _ensure_leaf_metrics!(table))
     metrics = if table.leaves == su.leaves
         lmvec::Vector{MappedLeafMetric}
@@ -285,6 +296,75 @@ function _sparse_xx_ones_quad(A::SparseMatrixCSC{Float64,Int}, nu::Int)::Float64
         end
     end
     return s
+end
+
+# Zero-allocation quadratic form `e_y' * A * e_y` on a `2*nu x 2*nu` sparse matrix.
+function _sparse_yy_ones_quad(A::SparseMatrixCSC{Float64,Int}, nu::Int)::Float64
+    s = 0.0
+    rv = rowvals(A)
+    nz = nonzeros(A)
+    n2 = 2 * nu
+    @inbounds for col in (nu + 1):n2
+        for ptr in nzrange(A, col)
+            rv[ptr] > nu && (s += nz[ptr])
+        end
+    end
+    return s
+end
+
+# Zero-allocation quadratic form `z' * A * z` for rigid rotation `z = [-y; x]`.
+function _sparse_rot_quad(A::SparseMatrixCSC{Float64,Int},
+                          coords::Vector{Tuple{Float64,Float64}},
+                          nu::Int)::Float64
+    s = 0.0
+    rv = rowvals(A)
+    nz = nonzeros(A)
+    n2 = 2 * nu
+    @inbounds for col in 1:n2
+        zc = col <= nu ? -coords[col][2] : coords[col - nu][1]
+        zc == 0.0 && continue
+        acc = 0.0
+        for ptr in nzrange(A, col)
+            r = rv[ptr]
+            zr = r <= nu ? -coords[r][2] : coords[r - nu][1]
+            acc += nz[ptr] * zr
+        end
+        s += zc * acc
+    end
+    return s
+end
+
+# Check whether sparse `A` has any nonzero diagonal entry on logical wall `wi`.
+function _sparse_has_wall_diag(A::SparseMatrixCSC{Float64,Int},
+                               su::SemQuad, bmask::Vector{UInt8},
+                               wi::Int)::Bool
+    n = su.p + 1
+    nu = su.N
+    rv = rowvals(A)
+    nz = nonzeros(A)
+    @inbounds for it in eachindex(su.leaves)
+        bmask[4 * (it - 1) + wi] != 0x00 || continue
+        uids = su.elem[su.leaves[it]]
+        for k in 1:n
+            nid = if wi == 1
+                uids[(k - 1) * n + 1]
+            elseif wi == 2
+                uids[(k - 1) * n + n]
+            elseif wi == 3
+                uids[k]
+            else
+                uids[(n - 1) * n + k]
+            end
+            for col in (nid, nu + nid)
+                for ptr in nzrange(A, col)
+                    if rv[ptr] == col && nz[ptr] != 0.0
+                        return true
+                    end
+                end
+            end
+        end
+    end
+    return false
 end
 
 # Zero-allocation sum of absolute diagonal entries of a sparse matrix.
@@ -437,6 +517,55 @@ end
     ex_k_ex = _sparse_xx_ones_quad(K_extra, nu)
     k_scale = max(1.0, _sparse_abs_diag_sum(K_extra))
     return !(ex_k_ex > 1.0e-8 * k_scale)
+end
+
+# Disable the `:rotation` gauge pin & post-projection whenever `K_extra` (e.g.
+# FSSA on a deformed `FreeSurfaceAnnulus`) strictly penalizes rigid rotation
+# (`Z' K_extra Z > 0`), while guarding against the O(h^{2p+2}) discrete nodal
+# normal artifact on exact flat circles (`PolarAnnulus` / undeformed annulus).
+@noinline function _semquad_eff_allow_rot_gauge(
+        geom::AbstractGeometry, su::SemQuad, bmask::Vector{UInt8},
+        K_extra::Union{Nothing,SparseMatrixCSC{Float64,Int}},
+        allow_rot_gauge::Bool)::Bool
+    (allow_rot_gauge && K_extra !== nothing &&
+     !(geom isa CartesianBox) && !(geom isa AxisymmetricShell)) ||
+        return allow_rot_gauge
+    k_diag = _sparse_abs_diag_sum(K_extra)
+    k_diag > 0.0 || return allow_rot_gauge
+    nu = su.N
+    r2_sum = 0.0
+    @inbounds for gid in 1:nu
+        c = su.coords[gid]
+        r2_sum += c[1] * c[1] + c[2] * c[2]
+    end
+    r2_mean = max(r2_sum / max(nu, 1), 1.0e-30)
+    z_k_z = _sparse_rot_quad(K_extra, su.coords, nu)
+    k_scale = max(1.0, k_diag) * r2_mean
+    z_k_z > 1.0e-8 * k_scale || return true
+    if geom isa PolarAnnulus
+        return !(z_k_z > 1.0e-2 * k_scale)
+    elseif geom isa FreeSurfaceAnnulus
+        top_def = (maximum(geom.top_h) - minimum(geom.top_h)) > 1.0e-10 * geom.R1
+        bot_def = (maximum(geom.bot_h) - minimum(geom.bot_h)) > 1.0e-10 * geom.R0
+        active_def = (top_def && _sparse_has_wall_diag(K_extra, su, bmask, 2)) ||
+                     (bot_def && _sparse_has_wall_diag(K_extra, su, bmask, 1))
+        active_def && return false
+        return !(z_k_z > 1.0e-2 * k_scale)
+    end
+    return false
+end
+
+# Dual free-surface box with FSSA (`K_extra`): vertical translation `(0, 1)` is
+# strictly penalized whenever `e_y' K_extra e_y > 0`, so `wall_bc = (:free, :free,
+# :open, :open)` (or periodic-x with open top/bottom) is well-posed.
+@noinline function _semquad_eff_allow_y_free(
+        K_extra::Union{Nothing,SparseMatrixCSC{Float64,Int}},
+        nu::Int, allow_y_free::Bool)::Bool
+    allow_y_free && return true
+    K_extra === nothing && return false
+    ey_k_ey = _sparse_yy_ones_quad(K_extra, nu)
+    k_scale = max(1.0, _sparse_abs_diag_sum(K_extra))
+    return ey_k_ey > 1.0e-8 * k_scale
 end
 
 @noinline function _semquad_project_gauge_load_defect!(

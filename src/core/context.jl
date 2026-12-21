@@ -38,7 +38,7 @@ between runs reusing the same context.
 mutable struct SolverContext
     # --- (A) Caches & reusable scratch pools (11 + 2 locks) -----------------
     geom_cache::Dict{GeometryCacheKey,GeometryCacheEntry}
-    geom_cache_last::Base.RefValue{Any}
+    geom_cache_last::_AtomicCacheLast
     geom_lock::ReentrantLock
     logical_face_pair_cache::Dict{Any,Vector{FacePair}}
     logical_face_lock::ReentrantLock
@@ -119,7 +119,7 @@ function SolverContext(;
     return SolverContext(
         # (A) Caches & scratch pools
         Dict{GeometryCacheKey,GeometryCacheEntry}(),
-        Ref{Any}(nothing),
+        _AtomicCacheLast(nothing),
         ReentrantLock(),
         Dict{Any,Vector{FacePair}}(),
         ReentrantLock(),

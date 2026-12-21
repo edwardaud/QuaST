@@ -234,7 +234,10 @@ function total_measure(g::AbstractGeometry, lay, fd::FEData)
     return s
 end
 function total_measure(g::AbstractGeometry, lay)
-    return total_measure(g, lay, make_fedata(lay.p, lay.p - 1))
+    fd = (lay isa Quadtree || !hasproperty(lay, :p) || lay.p < 2) ?
+         make_fedata(2, 1; nq=8) :
+         make_fedata(lay.p, lay.p - 1)
+    return total_measure(g, lay, fd)
 end
 
 """

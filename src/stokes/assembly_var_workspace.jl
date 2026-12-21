@@ -45,6 +45,7 @@ struct SemQuadAsmBuf
     JP::Vector{Int}
     VP::Vector{Float64}
     fv::Vector{Float64}
+    etaq::Vector{Float64}
     scr::SemQuadAsmScratch
 end
 
@@ -91,7 +92,8 @@ SemQuadAsmCfg(a2::Float64, deviatoric::Bool, mf_path::Bool,
                   dp_u, dp_pfield, dp_coef, nothing)
 
 function _semquad_asm_buf(nleaf::Int, nv::Int, npq::Int, Nu2::Int;
-                          has_K::Bool, has_geo::Bool, has_dp::Bool)
+                          has_K::Bool, has_geo::Bool, has_dp::Bool,
+                          nq::Int=0, has_eta::Bool=false)
     IK = Int[]; JK = Int[]; VK = Float64[]
     if has_K
         # Exact counts (4*nv^2 velocity entries per leaf); this is purely an
@@ -124,7 +126,8 @@ function _semquad_asm_buf(nleaf::Int, nv::Int, npq::Int, Nu2::Int;
                             zeros(Float64, npq, n2v),
                             zeros(Float64, n2v),
                             zeros(Float64, n2v, npq))
+    etaq = (has_eta && nq > 0) ? Vector{Float64}(undef, nleaf * nq * nq) : Float64[]
     return SemQuadAsmBuf(IK, JK, VK, IB, JB, VB, IG, JG, VG, IP, JP, VP,
-                         zeros(Float64, Nu2), scr)
+                         zeros(Float64, Nu2), etaq, scr)
 end
 

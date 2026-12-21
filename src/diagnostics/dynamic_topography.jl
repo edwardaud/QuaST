@@ -71,7 +71,8 @@ function semquad_cbf_normal_stress(ss::SemStokes, qt::Quadtree,
     nw = length(wb.nodes)
     rx = Float64[r[gid] for gid in wb.nodes]
     ry = Float64[r[nu + gid] for gid in wb.nodes]
-    if mass === :lumped
+    if mass === :lumped && !(su.geom isa AxisymmetricShell) &&
+       all(>(0.0), wb.w_node)
         tx = rx ./ wb.w_node
         ty = ry ./ wb.w_node
     else
@@ -94,7 +95,7 @@ function semquad_cbf_normal_stress(ss::SemStokes, qt::Quadtree,
     return (s=wb.s, x=wb.x, y=wb.y, sigma_nn=snn, sigma_nt=snt,
             nodes=wb.nodes, mean_sigma_nn=mean_snn,
             wall_length=wb.wall_length, w_node=wb.w_node,
-            nx=wb.nx, ny=wb.ny)
+            Mw=wb.Mw, nx=wb.nx, ny=wb.ny)
 end
 
 function semquad_cbf_normal_stress(ss::SemStokes, qt::Quadtree, pr::Params,
@@ -189,7 +190,9 @@ function semquad_dynamic_topography(ss::SemStokes, qt::Quadtree, pr::Params,
         h = (sgn / pr.Ra) .* cbf.sigma_nn
         units = :nondim
     end
-    h_rms = sqrt(dot(cbf.w_node, h .^ 2) / cbf.wall_length)
+    # Exact L^2 surface integral h' * M_w * h == int_Gamma h^2 dS >= 0 (strictly
+    # non-negative on AxisymmetricShell at p=3,4 where polar lumped `w_node < 0`).
+    h_rms = sqrt(max(dot(h, cbf.Mw * h), 0.0) / cbf.wall_length)
     return (s=cbf.s, x=cbf.x, y=cbf.y, h=h, h_rms=h_rms,
             h_min=minimum(h), h_max=maximum(h),
             sigma_nn=cbf.sigma_nn, mean_sigma_nn=cbf.mean_sigma_nn,

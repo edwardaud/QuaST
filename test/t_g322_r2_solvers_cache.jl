@@ -326,7 +326,10 @@ end
             z2 = (x, y) -> 0.0
             fz = (x, y) -> sinpi(x) * sinpi(y)
 
-            # Distinct K_extra matrices on matrix-free path must NOT collide in cache
+            # On matrix-free bfbt_s2=:free, F1 depends only on M_u(sqrt(eta)),
+            # so changing K_extra (e.g. CFL-adaptive FSSA) must REUSE F1 while
+            # rebinding applyK cleanly to match :direct; on :lsc / bfbt_s2=:matrix,
+            # changing K_extra MUST rebuild the cached factor.
             Nu = ss.su.N
             K1 = spdiagm(0 => fill(0.1, 2 * Nu))
             K2 = spdiagm(0 => fill(5.0, 2 * Nu))
@@ -334,11 +337,27 @@ end
                                      bc=:free, linear=:mg, mg_operator=:matrixfree,
                                      K_extra=K1, mg_tol=1.0e-8)
             b1 = ctx.pressure_builds[]
-            solve_semquad_stokes_var(ss, qt, eta_hi, z2, fz, z2, z2;
-                                     bc=:free, linear=:mg, mg_operator=:matrixfree,
-                                     K_extra=K2, mg_tol=1.0e-8)
+            u_k2_mg, _, _, _, _ = solve_semquad_stokes_var(
+                ss, qt, eta_hi, z2, fz, z2, z2;
+                bc=:free, linear=:mg, mg_operator=:matrixfree,
+                K_extra=K2, mg_tol=1.0e-8)
             b2 = ctx.pressure_builds[]
-            @test b2 > b1
+            @test b2 == b1
+            @test ctx.last_pressure_reused[]
+            u_k2_dir, _, _, _, _ = solve_semquad_stokes_var(
+                ss, qt, eta_hi, z2, fz, z2, z2;
+                bc=:free, linear=:direct, K_extra=K2)
+            @test norm(u_k2_mg - u_k2_dir) / norm(u_k2_dir) < 1.0e-6
+
+            solve_semquad_stokes_var(ss, qt, eta_hi, z2, fz, z2, z2;
+                                     bc=:free, linear=:mg, mg_operator=:sparse,
+                                     mg_pressure_mode=:lsc, K_extra=K1, mg_tol=1.0e-8)
+            bl1 = ctx.pressure_builds[]
+            solve_semquad_stokes_var(ss, qt, eta_hi, z2, fz, z2, z2;
+                                     bc=:free, linear=:mg, mg_operator=:sparse,
+                                     mg_pressure_mode=:lsc, K_extra=K2, mg_tol=1.0e-8)
+            @test ctx.pressure_builds[] > bl1
+            b2 = ctx.pressure_builds[]
 
             # bfbt_s1=:cg_diag must not crash and must not reuse :chol cache entry
             solve_semquad_stokes_var(ss, qt, eta_hi, z2, fz, z2, z2;

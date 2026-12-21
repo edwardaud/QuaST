@@ -26,6 +26,8 @@
     IG = buf.IG; JG = buf.JG; VG = buf.VG
     IP = buf.IP; JP = buf.JP; VP = buf.VP
     fv = buf.fv
+    etaq_buf = buf.etaq
+    eqi = 0
     scr = buf.scr
     phi = scr.phi; gx = scr.gx; gz = scr.gz
     Kloc = scr.Kloc; Kgloc = scr.Kgloc; Bloc = scr.Bloc; floc = scr.floc
@@ -58,6 +60,7 @@
                 # here (cold throw path, one branch per quadrature point) instead
                 # of silently producing NaN stiffness entries or a wrong field.
                 _require_eta!(etaq, x, y)
+                isempty(etaq_buf) || (etaq_buf[eqi += 1] = etaq)
             end
             for j in 1:n, i in 1:n
                 k = (j - 1) * n + i
@@ -316,6 +319,8 @@ end
     IG = buf.IG; JG = buf.JG; VG = buf.VG
     IP = buf.IP; JP = buf.JP; VP = buf.VP
     fv = buf.fv
+    etaq_buf = buf.etaq
+    eqi = 0
     scr = buf.scr
     phi = scr.phi; gx = scr.gx; gz = scr.gz
     Kloc = scr.Kloc; Kgloc = scr.Kgloc; Bloc = scr.Bloc; floc = scr.floc
@@ -341,6 +346,7 @@ end
             if !mf_path
                 etaq = eta_fun(x, y)
                 _require_eta!(etaq, x, y)
+                isempty(etaq_buf) || (etaq_buf[eqi += 1] = etaq)
             end
             for j in 1:n, i in 1:n
                 k = (j - 1) * n + i

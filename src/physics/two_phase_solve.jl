@@ -90,7 +90,7 @@ function solve_semquad_darcy_compaction(sq::SemQuad, qt::Quadtree,
     ux_f, uz_f = _project_darcy_fluid_velocity(
         sq, sq, ux_s, uz_s, p_f, phi;
         k0=k0f, n_perm=npf, eta_f=eff,
-        rho_f_gx=rho_f_gx, rho_f_gy=rho_f_gy)
+        rho_f_gx=rho_f_gx, rho_f_gy=rho_f_gy, qt=qt)
     return (p_c=p_c, p_f=p_f, ux_f=ux_f, uz_f=uz_f)
 end
 
@@ -282,7 +282,7 @@ function solve_semquad_two_phase_stokes(ss::SemStokes, qt::Quadtree,
     ux_f, uz_f = _project_darcy_fluid_velocity(
         su, sp, ux_s, uz_s, p_f, phi;
         k0=k0f, n_perm=npf, eta_f=eff,
-        rho_f_gx=rho_f_gx, rho_f_gy=rho_f_gy)
+        rho_f_gx=rho_f_gx, rho_f_gy=rho_f_gy, qt=qt)
     return (ux_s=ux_s, uz_s=uz_s, p_t=p_t, p_c=p_c, p_f=p_f,
             ux_f=ux_f, uz_f=uz_f, residual=relres)
 end

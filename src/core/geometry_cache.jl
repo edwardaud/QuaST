@@ -139,10 +139,30 @@ mutable struct GeometryCacheEntry
     leaves::Vector{NTuple{3,Int}}
     index::Dict{NTuple{3,Int},Int}
     nq::Int
-    lm::Union{Nothing,Vector{MappedLeafMetric}}
-    mc::Union{Nothing,Vector{MappedMapCurvature}}
+    @atomic lm::Union{Nothing,Vector{MappedLeafMetric}}
+    @atomic mc::Union{Nothing,Vector{MappedMapCurvature}}
     fm::Dict{Tuple{Symbol,Int},Any}   # (side, face-parameter count) => (qs, table)
 end
+
+# Immutable fast-path memo entry carrying the `Quadtree` mutation stamp so
+# in-place `refine!`/`coarsen!`/`balance!` invalidates `SEMQUAD_GEOM_CACHE_LAST`
+# immediately while remaining zero-allocation on warm hits.
+struct _GeomCacheLast
+    entry::GeometryCacheEntry
+    geom::AbstractGeometry
+    lay::Any
+    nq::Int
+    stamp::Int
+    nleaf::Int
+end
+
+# Zero-allocation acquire/release atomic slot eliminating unsynchronized
+# cross-thread read/write races on `ctx.geom_cache_last[]`.
+mutable struct _AtomicCacheLast
+    @atomic val::Any
+end
+@inline Base.getindex(a::_AtomicCacheLast) = @atomic :acquire a.val
+@inline Base.setindex!(a::_AtomicCacheLast, v) = (@atomic :release a.val = v; a)
 
 """
     SEMQUAD_GEOM_CACHE
@@ -153,7 +173,7 @@ see the section header for the key and the invalidation rule).
 per-leaf accessors; it is a pure memo, never a second source of truth.
 """
 const SEMQUAD_GEOM_CACHE = Dict{GeometryCacheKey,GeometryCacheEntry}()
-const SEMQUAD_GEOM_CACHE_LAST = Ref{Any}(nothing)
+const SEMQUAD_GEOM_CACHE_LAST = _AtomicCacheLast(nothing)
 
 """
     empty_semquad_geometry_cache!()
@@ -193,7 +213,7 @@ function evict_geometry_cache!(stamp::UInt64; ctx=current_context())
             end
         end
         last = ctx.geom_cache_last[]
-        if last isa GeometryCacheEntry && last.key.geom == stamp
+        if last isa _GeomCacheLast && last.entry.key.geom == stamp
             ctx.geom_cache_last[] = nothing
         end
     end
@@ -232,8 +252,8 @@ function semquad_geometry_cache_stats()
         n = length(ctx.geom_cache)
         nlm = 0; nmc = 0; nfm = 0; nleaf = 0
         for (_, e) in ctx.geom_cache
-            e.lm === nothing || (nlm += 1)
-            e.mc === nothing || (nmc += 1)
+            (@atomic :acquire e.lm) === nothing || (nlm += 1)
+            (@atomic :acquire e.mc) === nothing || (nmc += 1)
             nfm += length(e.fm)
             nleaf += length(e.leaves)
         end
@@ -253,9 +273,12 @@ end
 
 @inline function _geom_cache_nq(g::AbstractGeometry, lay, nq::Int)
     ctx = current_context()
-    t = ctx.geom_cache_last[]
-    if t isa GeometryCacheEntry && t.geom === g && t.lay === lay && t.nq == nq
-        return t::GeometryCacheEntry
+    last = ctx.geom_cache_last[]
+    if last isa _GeomCacheLast && last.geom === g && last.lay === lay &&
+       last.nq == nq &&
+       (!(lay isa Quadtree) ||
+        (last.stamp == lay.faces.stamp && last.nleaf == length(lay.leaves)))
+        return last.entry
     end
     return _geom_cache_slow(ctx, g, lay, nq)
 end
@@ -277,7 +300,9 @@ function _geom_cache_slow(ctx, g::AbstractGeometry, lay, nq::Int)
                                    nothing, Dict{Tuple{Symbol,Int},Any}())
             ctx.geom_cache[key] = t
         end
-        ctx.geom_cache_last[] = t
+        st = lay isa Quadtree ? lay.faces.stamp : -1
+        nl = lay isa Quadtree ? length(lay.leaves) : -1
+        ctx.geom_cache_last[] = _GeomCacheLast(t, g, lay, nq, st, nl)
         return t::GeometryCacheEntry
     end
 end
@@ -287,11 +312,12 @@ end
 _geom_rule(nq::Int) = make_fedata(2, 2; nq=nq)
 
 function _ensure_leaf_metrics!(t::GeometryCacheEntry; nthreads::Int=1)
-    lm0 = t.lm
+    lm0 = @atomic :acquire t.lm
     lm0 === nothing || return lm0
     ctx = current_context()
     return lock(ctx.geom_lock) do
-        t.lm === nothing || return t.lm
+        lm_cur = @atomic :acquire t.lm
+        lm_cur === nothing || return lm_cur
         fd = _geom_rule(t.nq)
         nl = length(t.leaves)
         lm = Vector{MappedLeafMetric}(undef, nl)
@@ -308,23 +334,24 @@ function _ensure_leaf_metrics!(t::GeometryCacheEntry; nthreads::Int=1)
                 end
             end
         end
-        t.lm = lm
+        @atomic :release t.lm = lm
         return lm
     end
 end
 
 function _ensure_map_curvatures!(t::GeometryCacheEntry)
-    mc0 = t.mc
+    mc0 = @atomic :acquire t.mc
     mc0 === nothing || return mc0
     ctx = current_context()
     return lock(ctx.geom_lock) do
-        t.mc === nothing || return t.mc
+        mc_cur = @atomic :acquire t.mc
+        mc_cur === nothing || return mc_cur
         fd = _geom_rule(t.nq)
         mc = Vector{MappedMapCurvature}(undef, length(t.leaves))
         @inbounds for li in eachindex(t.leaves)
             mc[li] = _build_mapped_map_curvature(t.geom, t.lay, t.leaves[li], fd)
         end
-        t.mc = mc
+        @atomic :release t.mc = mc
         return mc
     end
 end

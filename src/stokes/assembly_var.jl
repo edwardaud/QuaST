@@ -25,7 +25,8 @@ end
 @noinline function _semquad_assemble_blocks(::CartesianBox, nt::Int, cfg::SemQuadAsmCfg,
                                   su::SemQuad, sp::Union{SemQuad,SemDGP},
                                   eta_fun::Function, fx::Function, fz::Function,
-                                  fd::FEData, pleaves::Set{NTuple{3,Int}})
+                                  fd::FEData, pleaves::Set{NTuple{3,Int}},
+                                  record_eta::Bool=false)
     nleaf = length(su.leaves)
     n = su.p + 1
     nv = n * n
@@ -34,16 +35,18 @@ end
     has_K = !cfg.mf_path
     has_geo = cfg.geo_u !== nothing
     has_dp = cfg.dp_u !== nothing
+    has_eta = record_eta && has_K
     if nt <= 1
         buf = _semquad_asm_buf(nleaf, nv, npq, Nu2; has_K=has_K,
-                               has_geo=has_geo, has_dp=has_dp)
+                               has_geo=has_geo, has_dp=has_dp,
+                               nq=fd.nq, has_eta=has_eta)
         _semquad_assemble_block!(buf, cfg, su, sp, su.leaves, 1, nleaf,
                                  eta_fun, fx, fz, fd, pleaves)
         return (IK=buf.IK, JK=buf.JK, VK=buf.VK,
                 IB=buf.IB, JB=buf.JB, VB=buf.VB,
                 IG=buf.IG, JG=buf.JG, VG=buf.VG,
                 IP=buf.IP, JP=buf.JP, VP=buf.VP,
-                fv=buf.fv)
+                fv=buf.fv, etaq=buf.etaq)
     end
     bufs = Vector{SemQuadAsmBuf}(undef, nt)
     los = Vector{Int}(undef, nt)
@@ -56,7 +59,8 @@ end
         his[t] = off + cnt - 1
         off += cnt
         bufs[t] = _semquad_asm_buf(cnt, nv, npq, Nu2; has_K=has_K,
-                                   has_geo=has_geo, has_dp=has_dp)
+                                   has_geo=has_geo, has_dp=has_dp,
+                                   nq=fd.nq, has_eta=has_eta)
     end
     ctx = current_context()
     Threads.@threads for t in 1:nt
@@ -81,8 +85,9 @@ end
     IP = has_dp ? _semquad_concat_blocks([b.IP for b in bufs]) : Int[]
     JP = has_dp ? _semquad_concat_blocks([b.JP for b in bufs]) : Int[]
     VP = has_dp ? _semquad_concat_blocks([b.VP for b in bufs]) : Float64[]
+    etaq = has_eta ? _semquad_concat_blocks([b.etaq for b in bufs]) : Float64[]
     return (IK=IK, JK=JK, VK=VK, IB=IB, JB=JB, VB=VB,
-            IG=IG, JG=JG, VG=VG, IP=IP, JP=JP, VP=VP, fv=fv)
+            IG=IG, JG=JG, VG=VG, IP=IP, JP=JP, VP=VP, fv=fv, etaq=etaq)
 end
 
 # Mapped body of the block assembler: the leaf metric is built once per leaf
@@ -94,7 +99,8 @@ end
                                   cfg::SemQuadAsmCfg,
                                   su::SemQuad, sp::Union{SemQuad,SemDGP},
                                   eta_fun::Function, fx::Function, fz::Function,
-                                  fd::FEData, pleaves::Set{NTuple{3,Int}})
+                                  fd::FEData, pleaves::Set{NTuple{3,Int}},
+                                  record_eta::Bool=false)
     nleaf = length(su.leaves)
     n = su.p + 1
     nv = n * n
@@ -103,9 +109,10 @@ end
     has_K = !cfg.mf_path
     has_geo = cfg.geo_u !== nothing
     has_dp = cfg.dp_u !== nothing
+    has_eta = record_eta && has_K
     is_axisym = g isa AxisymmetricShell
     table = _geom_cache(g, su, fd)
-    lmvec = table.lm
+    lmvec = @atomic :acquire table.lm
     lmvec === nothing && (lmvec = _ensure_leaf_metrics!(table))
     metrics = if table.leaves == su.leaves
         lmvec::Vector{MappedLeafMetric}
@@ -114,7 +121,8 @@ end
     end
     if nt <= 1
         buf = _semquad_asm_buf(nleaf, nv, npq, Nu2; has_K=has_K,
-                               has_geo=has_geo, has_dp=has_dp)
+                               has_geo=has_geo, has_dp=has_dp,
+                               nq=fd.nq, has_eta=has_eta)
         _semquad_assemble_block_mapped!(buf, cfg, metrics, su, sp, su.leaves,
                                         1, nleaf, eta_fun, fx, fz, fd;
                                         is_axisym=is_axisym)
@@ -122,7 +130,7 @@ end
                 IB=buf.IB, JB=buf.JB, VB=buf.VB,
                 IG=buf.IG, JG=buf.JG, VG=buf.VG,
                 IP=buf.IP, JP=buf.JP, VP=buf.VP,
-                fv=buf.fv)
+                fv=buf.fv, etaq=buf.etaq)
     end
     bufs = Vector{SemQuadAsmBuf}(undef, nt)
     los = Vector{Int}(undef, nt)
@@ -135,7 +143,8 @@ end
         his[t] = off + cnt - 1
         off += cnt
         bufs[t] = _semquad_asm_buf(cnt, nv, npq, Nu2; has_K=has_K,
-                                   has_geo=has_geo, has_dp=has_dp)
+                                   has_geo=has_geo, has_dp=has_dp,
+                                   nq=fd.nq, has_eta=has_eta)
     end
     ctx = current_context()
     Threads.@threads for t in 1:nt
@@ -161,7 +170,8 @@ end
     IP = has_dp ? _semquad_concat_blocks([b.IP for b in bufs]) : Int[]
     JP = has_dp ? _semquad_concat_blocks([b.JP for b in bufs]) : Int[]
     VP = has_dp ? _semquad_concat_blocks([b.VP for b in bufs]) : Float64[]
+    etaq = has_eta ? _semquad_concat_blocks([b.etaq for b in bufs]) : Float64[]
     return (IK=IK, JK=JK, VK=VK, IB=IB, JB=JB, VB=VB,
-            IG=IG, JG=JG, VG=VG, IP=IP, JP=JP, VP=VP, fv=fv)
+            IG=IG, JG=JG, VG=VG, IP=IP, JP=JP, VP=VP, fv=fv, etaq=etaq)
 end
 

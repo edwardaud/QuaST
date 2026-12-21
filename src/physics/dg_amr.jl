@@ -272,16 +272,37 @@ function transfer_dg_field(dg_old::DGField, sq_old::SemQuad,
                 end
             end
         end
-        # Case 4: multi-level refinement fallback -> evaluate old polynomial at each new GLL node.
+        # Case 4: multi-level refinement fallback -> locate the unique
+        # containing old ancestor once per child leaf (exact bit-shift walk
+        # when base grids match, or interior center `(0, 0)` fallback) so
+        # boundary GLL nodes at `xi=+1`/`eta=+1` never cross into a neighboring
+        # old leaf across DG discontinuities.
+        lf_o = (0, 0, 0)
+        found_anc = false
+        if sq_old.nx0 == sq_new.nx0 && sq_old.ny0 == sq_new.ny0
+            for la in (l - 1):-1:0
+                sh = l - la
+                cand = (la, ix >> sh, iy >> sh)
+                if haskey(old_map, cand)
+                    lf_o = cand
+                    found_anc = true
+                    break
+                end
+            end
+        end
+        if !found_anc
+            Sc, Tc = global_logical(sq_new, lf, 0.0, 0.0)
+            lf_o = locate_leaf_logical(sq_old, Sc, Tc, old_set)
+        end
+        oi = old_map[lf_o]
         for j in 1:n
             eta = rule.nodes[j]
             for i in 1:n
                 xi = rule.nodes[i]
                 S, T = global_logical(sq_new, lf, xi, eta)
-                lf_o = locate_leaf_logical(sq_old, S, T, old_set)
                 xi_o, eta_o = leaf_ref(sq_old, lf_o, S, T)
                 vals_new[(j - 1) * n + i, li] = _dg_eval_leaf(
-                    dg_old.vals, old_map[lf_o], rule, n, xi_o, eta_o)
+                    dg_old.vals, oi, rule, n, xi_o, eta_o)
             end
         end
     end

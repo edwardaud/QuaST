@@ -130,11 +130,9 @@ end
 # because the mapped energy/EV path asks for one curvature per leaf per call.
 function map_curvature(g::AbstractGeometry, lay, lf::NTuple{3,Int}, fd::FEData)
     t = _geom_cache(g, lay, fd)
-    if t.mc === nothing
-        _ensure_map_curvatures!(t)
-    end
-    mc = t.mc::Vector{MappedMapCurvature}
-    return mc[t.index[lf]]
+    mc = @atomic :acquire t.mc
+    mc === nothing && (mc = _ensure_map_curvatures!(t))
+    return (mc::Vector{MappedMapCurvature})[t.index[lf]]
 end
 
 # Raw builder of one mapped map-curvature record.

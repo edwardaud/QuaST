@@ -343,4 +343,6 @@ using QuaST
     include("t_g324_r4_adjoint_consistency.jl")
     # Campaign R, Stage R5: Benchmark upgrades, cleanup & orthogonal matrix (G325)
     include("t_g325_r5_orthogonal_matrix.jl")
+    # Campaign S, Stage S1: Geometry, gauge, cache, AxisymmetricShell p=3,4 & DG ALE/AMR closure (G326)
+    include("t_g326_s1_geom_cache_ale.jl")
 end

@@ -385,7 +385,7 @@ function _semquad_kop_mapped(ss::SemStokes, qt::Quadtree, deviatoric::Bool)
     nq = fd.nq
     n2 = nq * nq
     table = _geom_cache(g, su, fd)
-    lm = table.lm
+    lm = @atomic :acquire table.lm
     lm === nothing && (lm = _ensure_leaf_metrics!(table))
     leaves = table.leaves
     nl = length(leaves)

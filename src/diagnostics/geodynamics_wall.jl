@@ -69,6 +69,16 @@ function _wall_boundary_info(sq::SemQuad, wall::Symbol)
         nodes = nodes[perm]
         R_wall = wall === :top ? g.R1 : g.R0
         s_coord = R_wall .* s_coord_raw[perm]
+    elseif g isa AxisymmetricShell
+        s_coord_raw = Vector{Float64}(undef, length(nodes))
+        for (k, gid) in enumerate(nodes)
+            c = sq.coords[gid]
+            s_coord_raw[k] = atan(c[2], max(c[1], 0.0))
+        end
+        perm = sortperm(s_coord_raw)
+        nodes = nodes[perm]
+        R_wall = wall === :top ? g.R1 : g.R0
+        s_coord = R_wall .* (s_coord_raw[perm] .- g.phi_min)
     else
         # Generic mapped boundary: sort by logical coordinate along wall
         sort!(nodes; by=gid -> begin
@@ -151,7 +161,7 @@ function _wall_boundary_info(sq::SemQuad, wall::Symbol)
     if g isa CartesianBox
         fill!(nx, 0.0)
         fill!(ny, wall === :top ? 1.0 : -1.0)
-    elseif g isa PolarAnnulus || g isa FreeSurfaceAnnulus
+    elseif g isa PolarAnnulus || g isa FreeSurfaceAnnulus || g isa AxisymmetricShell
         sgn = wall === :top ? 1.0 : -1.0
         for (k, gid) in enumerate(nodes)
             x, y = sq.coords[gid]
