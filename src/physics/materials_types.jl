@@ -120,6 +120,8 @@ function MaterialSpec(; name::AbstractString="mantle",
         throw(ArgumentError("MaterialSpec B must be finite, got $B"))
     (isfinite(shear_modulus) && shear_modulus >= 0.0) ||
         throw(ArgumentError("MaterialSpec shear_modulus must be >= 0, got $shear_modulus"))
+    (isfinite(eta_soft) && eta_soft >= 0.0) ||
+        throw(ArgumentError("MaterialSpec eta_soft must be finite and >= 0, got $eta_soft"))
     (yield_c > 0.0 || yield_c == Inf) ||
         throw(ArgumentError("MaterialSpec yield_c must be > 0 or Inf, got $yield_c"))
     (0.0 <= yield_phi < 0.5 * pi) ||
@@ -263,7 +265,7 @@ end
     if spec.eta_soft > 0.0 && isfinite(lo)
         s = spec.eta_soft
         z = (eta - lo) / s
-        e = lo + (z > 40.0 ? (eta - lo) : s * log1p(exp(z)))
+        e = z >= 0.0 ? (eta + s * log1p(exp(-z))) : (lo + s * log1p(exp(z)))
         return min(e, hi)
     end
     return clamp(eta, lo, hi)

@@ -109,6 +109,9 @@ function _semquad_energy_dissipation_jvp(sq::SemQuad, pr::Params,
                                          dchi_fun::Union{Nothing,Function}=nothing,
                                          pfull::Union{Nothing,Vector{Float64}}=nothing,
                                          sp::Union{Nothing,SemQuad,SemDGP}=nothing,
+                                         u_eta::Union{Nothing,Vector{Float64}}=nothing,
+                                         du_eta::Union{Nothing,Vector{Float64}}=nothing,
+                                         theta::Union{Nothing,Vector{Float64}}=nothing,
                                          dissipation_fun::Union{Nothing,Function}=nothing,
                                          dissipation_fun_p::Union{Nothing,Function}=nothing,
                                          dissipation_fun_m::Union{Nothing,Function}=nothing,
@@ -128,6 +131,14 @@ function _semquad_energy_dissipation_jvp(sq::SemQuad, pr::Params,
     is_box = g isa CartesianBox
     is_axisym = g isa AxisymmetricShell
     c_di = pr.Di / pr.Ra
+    u_s = u_eta === nothing ? ufull : u_eta
+    du_s = du_eta === nothing ? du : du_eta
+    same_u = (u_s === ufull)
+    same_du = (du_s === du)
+    need_default_dT = (deta_T_fun === nothing && dth !== nothing &&
+                       theta !== nothing &&
+                       pr.eta_law !== :const && pr.eta_law !== :tosi &&
+                       pr.eta_law !== :composite)
     diss_takes_ephi = is_axisym && dissipation_fun !== nothing &&
                       applicable(dissipation_fun, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
     need_p = (dp_fun !== nothing && dp !== nothing && pfull !== nothing &&
@@ -164,6 +175,9 @@ function _semquad_energy_dissipation_jvp(sq::SemQuad, pr::Params,
             duxdx = 0.0; duxdz = 0.0; duzdx = 0.0; duzdz = 0.0
             ddxdx = 0.0; ddxdz = 0.0; ddzdx = 0.0; ddzdz = 0.0
             uxq = 0.0; duxq = 0.0
+            suxx = 0.0; suxz = 0.0; suzx = 0.0; suzz = 0.0; suxq = 0.0
+            sdxx = 0.0; sdxz = 0.0; sdzx = 0.0; sdzz = 0.0; sdxq = 0.0
+            thq = 0.0
             dthq = 0.0; dchiq = 0.0
             for j in 1:n, i in 1:n
                 k = (j - 1) * n + i
@@ -187,6 +201,19 @@ function _semquad_energy_dissipation_jvp(sq::SemQuad, pr::Params,
                     uxq += uxk * phk
                     duxq += duxk * phk
                 end
+                if !same_u
+                    suxk = u_s[gid]; suzk = u_s[N + gid]
+                    suxx += suxk * gxk; suxz += suxk * gzk
+                    suzx += suzk * gxk; suzz += suzk * gzk
+                    is_axisym && (suxq += suxk * phk)
+                end
+                if !same_du
+                    sdxk = du_s[gid]; sdzk = du_s[N + gid]
+                    sdxx += sdxk * gxk; sdxz += sdxk * gzk
+                    sdzx += sdzk * gxk; sdzz += sdzk * gzk
+                    is_axisym && (sdxq += sdxk * phk)
+                end
+                need_default_dT && (thq += theta[gid] * phk)
                 dth === nothing || (dthq += dth[gid] * phk)
                 dchi === nothing || (dchiq += dchi[gid] * phk)
             end
@@ -250,13 +277,29 @@ function _semquad_energy_dissipation_jvp(sq::SemQuad, pr::Params,
             end
             eta_q = eta_fun(x, y)::Float64
             deta = 0.0
-            if deta_T_fun !== nothing && dth !== nothing
-                deta += deta_T_fun(x, y)::Float64 * dthq
+            if dth !== nothing
+                if deta_T_fun !== nothing
+                    deta += deta_T_fun(x, y)::Float64 * dthq
+                elseif need_default_dT
+                    hq = is_box ? y : height(g, x, y)
+                    deta += _semquad_default_deta_T(g, pr, x, y, hq, thq) * dthq
+                end
             end
-            edot = sqrt(max(0.5 * (duxdx * duxdx + duzdz * duzdz + ephi * ephi +
-                                   2.0 * exz * exz), 0.0))
+            if same_u
+                suxx = duxdx; suxz = duxdz; suzx = duzdx; suzz = duzdz; suxq = uxq
+            end
+            if same_du
+                sdxx = ddxdx; sdxz = ddxdz; sdzx = ddzdx; sdzz = ddzdz; sdxq = duxq
+            end
+            sexz = 0.5 * (suxz + suzx)
+            sephi = is_axisym ? (suxq / x) : 0.0
+            edot = sqrt(max(0.5 * (suxx * suxx + suzz * suzz + sephi * sephi +
+                                   2.0 * sexz * sexz), 0.0))
             if deta_eps_fun !== nothing && edot > 0.0
-                dedot = (0.5 * inner_e) / edot
+                sdexz = 0.5 * (sdxz + sdzx)
+                sdephi = is_axisym ? (sdxq / x) : 0.0
+                inner_s = suxx * sdxx + suzz * sdzz + sephi * sdephi + 2.0 * sexz * sdexz
+                dedot = (0.5 * inner_s) / edot
                 deta += deta_eps_fun(x, y, edot)::Float64 * dedot
             end
             if need_p
@@ -741,7 +784,8 @@ function semquad_step_jvp(ctx, theta::Vector{Float64}, ufull::Vector{Float64},
                 dp_fun=ctx.dp_fun,
                 dchi_fun=ctx.dchi_fun,
                 pfull=hasproperty(ctx, :pfull) ? ctx.pfull : nothing,
-                sp=hasproperty(ctx, :sp) ? ctx.sp : nothing)
+                sp=hasproperty(ctx, :sp) ? ctx.sp : nothing,
+                u_eta=ufull, du_eta=du, theta=theta)
             Fdu = Fdu .+ dF_diss
         end
     end

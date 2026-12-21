@@ -384,9 +384,10 @@ with `ed_d = k x ed`, `ed_s = x^n ed` from `composite_isostress_state`; both
 reduce to the isostrain values in the one-mechanism limits and coincide with
 the isostrain formulas at `n = 1`.
 
-(`deta_dT < 0`, `deta_deps < 0` for `n > 1`.)  Both are zero when the
-`eta_min/eta_max` clamp is active -- the one-sided value of a hard clamp, the
-same convention as `deta_dT_at`.  `deta_dT` is also zero while `comp_Tcut` is
+(`deta_dT < 0`, `deta_deps < 0` for `n > 1`.)  Both are zero when a hard
+`eta_min/eta_max` clamp is active, and carry the exact smooth-floor chain-rule
+factor `sigmoid((raw - eta_min) / eta_soft)` when `eta_soft > 0` below
+`eta_max` (the same convention as `deta_dT_at`).  `deta_dT` is also zero while `comp_Tcut` is
 active (the exponent is constant there) and `deta_deps` is zero for
 `edot <= comp_eps_min` (the strain-rate floor freezes the dislocation branch).
 `deta_deps` is the `Kgeo` coefficient of the tangent infrastructure
@@ -409,8 +410,9 @@ energy-coupling term of the analytic Newton.
             inv += inv_p
         end
         inv > 0.0 && isfinite(inv) || return 0.0, 0.0
-        eta, clipped = _clip_eta(1.0 / inv, pr)
-        clipped && return 0.0, 0.0
+        raw = 1.0 / inv
+        _, _, dclip = _clip_eta_with_deriv(raw, pr)
+        dclip == 0.0 && return 0.0, 0.0
         depth = 1.0 - z
         deta_dT = 0.0
         if !(pr.comp_Tcut > 0.0 && T + pr.eta_T0 <= pr.comp_Tcut)
@@ -419,7 +421,7 @@ energy-coupling term of the analytic Newton.
             if inv_p > 0.0 && isfinite(alpha_p) && alpha_p > 0.0
                 num_T += (qeff_p / alpha_p) * inv_p
             end
-            deta_dT = -(eta * eta) * num_T / (Tnd * Tnd)
+            deta_dT = -(raw * raw) * num_T / (Tnd * Tnd)
         end
         deta_deps = 0.0
         if edot > pr.comp_eps_min
@@ -429,29 +431,30 @@ energy-coupling term of the analytic Newton.
                 qp_inv = isfinite(alpha_p) ? (alpha_p > 0.0 ? (1.0 - 1.0 / alpha_p) : 0.0) : 1.0
                 num_e += qp_inv * inv_p
             end
-            deta_deps = -(eta * eta) * num_e / ed
+            deta_deps = -(raw * raw) * num_e / ed
         end
-        return deta_dT, deta_deps
+        return dclip == 1.0 ? (deta_dT, deta_deps) : (deta_dT * dclip, deta_deps * dclip)
     end
     st = composite_isostress_state(T, edot, z, pr; d_ratio=d_ratio)
-    eta, clipped = _clip_eta(st.eta, pr)
-    clipped && return 0.0, 0.0
+    raw = st.eta
+    _, _, dclip = _clip_eta_with_deriv(raw, pr)
+    dclip == 0.0 && return 0.0, 0.0
     _, _, Tnd, depth = composite_branch_inv(T, z, pr; d_ratio=d_ratio)
     if pr.peierls_A == 0.0 || st.ed_p == 0.0
         den = st.ed_d + pr.comp_n * st.ed_s
         deta_dT = 0.0
         if !(pr.comp_Tcut > 0.0 && T + pr.eta_T0 <= pr.comp_Tcut)
-            deta_dT = -eta * (st.ed_d * (pr.comp_Ed + pr.comp_Vd * depth) +
+            deta_dT = -raw * (st.ed_d * (pr.comp_Ed + pr.comp_Vd * depth) +
                               st.ed_s * (pr.comp_Es + pr.comp_Vs * depth)) /
                       (Tnd * Tnd * den)
         end
         deta_deps = 0.0
         if edot > pr.comp_eps_min
-            deta_deps = -(pr.comp_n - 1.0) * st.ed_s * eta / (edot * den)
+            deta_deps = -(pr.comp_n - 1.0) * st.ed_s * raw / (edot * den)
         end
-        return deta_dT, deta_deps
+        return dclip == 1.0 ? (deta_dT, deta_deps) : (deta_dT * dclip, deta_deps * dclip)
     end
-    tau = 2.0 * eta * st.ed
+    tau = 2.0 * raw * st.ed
     r = tau / pr.peierls_sigma
     QP = pr.peierls_E + pr.peierls_V * depth
     if r < 1.0
@@ -467,19 +470,20 @@ energy-coupling term of the analytic Newton.
     end
     if pr.peierls_n == 0.0 && r >= 1.0 && st.ed_d == 0.0 && st.ed_s == 0.0 && st.ed_p > 0.0
         # Pure Peierls n = 0 stress-cap limit: tau = sigma_P -> eta = sigma_P / (2 edot)
-        return 0.0, (edot > pr.comp_eps_min ? (-eta / edot) : 0.0)
+        de_raw = edot > pr.comp_eps_min ? (-raw / edot) : 0.0
+        return 0.0, (dclip == 1.0 ? de_raw : de_raw * dclip)
     end
     den = st.ed_d + pr.comp_n * st.ed_s + alpha_p * st.ed_p
     deta_dT = 0.0
     if !(pr.comp_Tcut > 0.0 && T + pr.eta_T0 <= pr.comp_Tcut) && den > 0.0
-        deta_dT = -eta * (st.ed_d * (pr.comp_Ed + pr.comp_Vd * depth) +
+        deta_dT = -raw * (st.ed_d * (pr.comp_Ed + pr.comp_Vd * depth) +
                           st.ed_s * (pr.comp_Es + pr.comp_Vs * depth) +
                           st.ed_p * qeff_p) / (Tnd * Tnd * den)
     end
     deta_deps = 0.0
     if edot > pr.comp_eps_min && den > 0.0
         deta_deps = -((pr.comp_n - 1.0) * st.ed_s + (alpha_p - 1.0) * st.ed_p) *
-                    eta / (edot * den)
+                    raw / (edot * den)
     end
-    return deta_dT, deta_deps
+    return dclip == 1.0 ? (deta_dT, deta_deps) : (deta_dT * dclip, deta_deps * dclip)
 end

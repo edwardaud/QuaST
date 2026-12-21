@@ -92,11 +92,9 @@ function _semquad_adj_ku_T(sq::SemQuad, q::Int, pr::Params,
             end
             deta = if deta_T_fun !== nothing
                 Float64(deta_T_fun(x, y))
-            elseif is_box
-                deta_dT_at(semquad_base_T(pr, y) + Tq, y, pr)
             else
-                h = height(g, x, y)
-                deta_dT_at(semquad_base_T(pr, g, x, y) + Tq, h, pr)
+                h = is_box ? y : height(g, x, y)
+                _semquad_default_deta_T(g, pr, x, y, h, Tq)
             end
             deta == 0.0 && continue
             ephi_u = is_axisym ? (uxq / x) : 0.0
@@ -121,7 +119,8 @@ end
 #   g_a = int 2 * (eps'(u) : eps(v)) * phi_a dV
 function _semquad_adj_eta_kernel(sq::SemQuad, q::Int, pr::Params,
                                  u::Vector{Float64}, v::Vector{Float64};
-                                 w_th::Union{Nothing,Vector{Float64}}=nothing)
+                                 w_th::Union{Nothing,Vector{Float64}}=nothing,
+                                 u_energy::Union{Nothing,Vector{Float64}}=nothing)
     N = sq.N
     p = sq.p
     n = p + 1
@@ -131,6 +130,7 @@ function _semquad_adj_eta_kernel(sq::SemQuad, q::Int, pr::Params,
     is_box = g isa CartesianBox
     is_axisym = g isa AxisymmetricShell
     has_diss = (w_th !== nothing && pr.Di > 0.0 && pr.heating_dissipation)
+    split_e = has_diss && u_energy !== nothing && (u_energy !== u)
     c_di = has_diss ? (pr.Di / pr.Ra) : 0.0
     phi = zeros(Float64, nv)
     out = zeros(Float64, N)
@@ -154,6 +154,7 @@ function _semquad_adj_eta_kernel(sq::SemQuad, q::Int, pr::Params,
             end
             uxx = 0.0; uxz = 0.0; uzx = 0.0; uzz = 0.0; uxq = 0.0
             vxx = 0.0; vxz = 0.0; vzx = 0.0; vzz = 0.0; vxq = 0.0
+            exx = 0.0; exz_g = 0.0; ezx = 0.0; ezz = 0.0; exq = 0.0
             wq = 0.0
             @inbounds for j in 1:n, i in 1:n
                 k = (j - 1) * n + i
@@ -176,6 +177,12 @@ function _semquad_adj_eta_kernel(sq::SemQuad, q::Int, pr::Params,
                     uxq += ukx * phk
                     vxq += vkx * phk
                 end
+                if split_e
+                    ekx = u_energy[gid]; ekz = u_energy[N + gid]
+                    exx += ekx * gxk; exz_g += ekx * gzk
+                    ezx += ekz * gxk; ezz += ekz * gzk
+                    is_axisym && (exq += ekx * phk)
+                end
                 has_diss && (wq += w_th[gid] * phk)
             end
             ephi_u = is_axisym ? (uxq / x) : 0.0
@@ -188,11 +195,21 @@ function _semquad_adj_eta_kernel(sq::SemQuad, q::Int, pr::Params,
             end
             if has_diss
                 # r_E = Cfree' (A theta - F_diss - ...), so d r_E / d eta_a = -Cfree' dF_diss/d eta_a,
-                # hence -lambda_theta' * (d r_E / d eta_a) = +int (Di/Ra) * 2 * eed(u) * lambda_theta * phi_a dV
-                eed = uxx * uxx + uzz * uzz + ephi_u * ephi_u + 2.0 * exz_u * exz_u
-                if pr.deviatoric
-                    tr_u = uxx + uzz + ephi_u
-                    eed -= (1.0 / 3.0) * tr_u * tr_u
+                # hence -lambda_theta' * (d r_E / d eta_a) = +int (Di/Ra) * 2 * eed(u_energy) * lambda_theta * phi_a dV
+                if split_e
+                    ephi_e = is_axisym ? (exq / x) : 0.0
+                    exz_e = 0.5 * (exz_g + ezx)
+                    eed = exx * exx + ezz * ezz + ephi_e * ephi_e + 2.0 * exz_e * exz_e
+                    if pr.deviatoric
+                        tr_e = exx + ezz + ephi_e
+                        eed -= (1.0 / 3.0) * tr_e * tr_e
+                    end
+                else
+                    eed = uxx * uxx + uzz * uzz + ephi_u * ephi_u + 2.0 * exz_u * exz_u
+                    if pr.deviatoric
+                        tr_u = uxx + uzz + ephi_u
+                        eed -= (1.0 / 3.0) * tr_u * tr_u
+                    end
                 end
                 s += c_di * 2.0 * eed * wq
             end
@@ -223,7 +240,9 @@ function _semquad_adj_energy_u_T(sq::SemQuad, pr::Params,
                                  phases::Vector{PhaseTransition}=PhaseTransition[],
                                  latent_implicit::Bool=false,
                                  rho_cp_fun::Union{Nothing,Function}=nothing,
-                                 alpha_rho_fun::Union{Nothing,Function}=nothing)
+                                 alpha_rho_fun::Union{Nothing,Function}=nothing,
+                                 u_stokes::Union{Nothing,Vector{Float64}}=nothing,
+                                 gauge_proj=nothing)
     N = sq.N
     p = sq.p
     n = p + 1
@@ -243,6 +262,12 @@ function _semquad_adj_energy_u_T(sq::SemQuad, pr::Params,
     lat_active = semquad_latent_active(pr, phases)
     lcoef = lat_active ? semquad_latent_coefficients(pr, phases) : Float64[]
     do_diss = (pr.Di > 0.0 && pr.heating_dissipation && eta_fun !== nothing)
+    u_s = u_stokes === nothing ? ufull : u_stokes
+    same_u = (u_s === ufull)
+    split_eps = (do_diss && deta_eps_fun !== nothing && gauge_proj !== nothing)
+    need_default_dT = (deta_T_fun === nothing &&
+                       pr.eta_law !== :const && pr.eta_law !== :tosi &&
+                       pr.eta_law !== :composite)
     need_p = (do_diss && dp_fun !== nothing && pfull !== nothing && sp !== nothing)
     is_dgp = need_p && (sp isa SemDGP)
     pvals = is_dgp ? Vector{Float64}(undef, (sp::SemDGP).nloc) : Float64[]
@@ -254,6 +279,7 @@ function _semquad_adj_energy_u_T(sq::SemQuad, pr::Params,
     gz = zeros(Float64, nv)
     tb_loc = nodal_weak_base ? Vector{Float64}(undef, nv) : Float64[]
     gu = zeros(Float64, 2 * N)
+    gu_s = split_eps ? zeros(Float64, 2 * N) : nothing
     gth_diss = zeros(Float64, N)
     gp_diss = need_p ? zeros(Float64, sp.N) : nothing
 
@@ -296,6 +322,7 @@ function _semquad_adj_energy_u_T(sq::SemQuad, pr::Params,
             dthx = 0.0; dthz = 0.0
             thn_q = 0.0; th_q = 0.0
             duxdx = 0.0; duxdz = 0.0; duzdx = 0.0; duzdz = 0.0; uxq = 0.0
+            suxx = 0.0; suxz = 0.0; suzx = 0.0; suzz = 0.0; suxq = 0.0
             @inbounds for j in 1:n, i in 1:n
                 k = (j - 1) * n + i
                 gid = ids[k]
@@ -319,6 +346,12 @@ function _semquad_adj_energy_u_T(sq::SemQuad, pr::Params,
                     duxdx += uxk * gxk; duxdz += uxk * gzk
                     duzdx += uzk * gxk; duzdz += uzk * gzk
                     is_axisym && (uxq += uxk * phk)
+                    if !same_u
+                        suxk = u_s[gid]; suzk = u_s[N + gid]
+                        suxx += suxk * gxk; suxz += suxk * gzk
+                        suzx += suzk * gxk; suzz += suzk * gzk
+                        is_axisym && (suxq += suxk * phk)
+                    end
                 end
             end
             wq == 0.0 && continue
@@ -408,15 +441,27 @@ function _semquad_adj_energy_u_T(sq::SemQuad, pr::Params,
                 if pr.deviatoric
                     eed -= (1.0 / 3.0) * tr_u * tr_u
                 end
+                if same_u
+                    suxx = duxdx; suxz = duxdz; suzx = duzdx; suzz = duzdz; suxq = uxq
+                end
+                sexz = 0.5 * (suxz + suzx)
+                sephi = is_axisym ? (suxq / x) : 0.0
+                edot_s = sqrt(max(0.5 * (suxx * suxx + suzz * suzz + sephi * sephi +
+                                         2.0 * sexz * sexz), 0.0))
                 eta_q = Float64(eta_fun(x, y))
-                # Coefficient multiplying `inner_e = duxdx*ddxdx + duzdz*ddzdz + ephi*dephi + 2*exz*dexz`
-                # and `-(2/3) tr_u * tr_du`:
-                #   dF_diss = c_di * (2 * eta_q * (2*inner_e - (2/3)*tr_u*tr_du) + 2*deta_eps*(0.5*inner_e/edot)*eed) * w
-                edot = sqrt(max(0.5 * (duxdx * duxdx + duzdz * duzdz + ephi * ephi +
-                                       2.0 * exz * exz), 0.0))
+                # Coefficient multiplying `inner_e = eps(u_e) : eps(du_e)` and
+                # `-(2/3) tr_u * tr_du` goes into `gu` (projected by P_gauge'),
+                # while `d(eta(edot(u_s)))/d(u_s)` goes into `gu_s` (unprojected)
+                # when a curved gauge projection is active.
                 ce_inner = 4.0 * eta_q
-                if deta_eps_fun !== nothing && edot > 0.0
-                    ce_inner += (Float64(deta_eps_fun(x, y, edot)) / edot) * eed
+                ce_s = 0.0
+                if deta_eps_fun !== nothing && edot_s > 0.0
+                    ce_eps = (Float64(deta_eps_fun(x, y, edot_s)) / edot_s) * eed
+                    if split_eps
+                        ce_s = ce_eps
+                    else
+                        ce_inner += ce_eps
+                    end
                 end
                 fac = -c_di * wq * w
                 # Contribution from ce_inner * inner_e - (4/3)*eta_q*tr_u*tr_du:
@@ -432,10 +477,30 @@ function _semquad_adj_energy_u_T(sq::SemQuad, pr::Params,
                     gu[gid] += sxx * gxk + sxz * gzk + (is_axisym ? sphi * phi[k] : 0.0)
                     gu[N + gid] += sxz * gxk + szz * gzk
                 end
+                if split_eps && ce_s != 0.0
+                    sxx_s = fac * (ce_s * suxx)
+                    szz_s = fac * (ce_s * suzz)
+                    sxz_s = fac * (ce_s * sexz)
+                    sphi_s = is_axisym ? (fac * (ce_s * sephi) / x) : 0.0
+                    @inbounds for k in 1:nv
+                        gid = ids[k]
+                        gxk = gx[k]; gzk = gz[k]
+                        gu_s[gid] += sxx_s * gxk + sxz_s * gzk + (is_axisym ? sphi_s * phi[k] : 0.0)
+                        gu_s[N + gid] += sxz_s * gxk + szz_s * gzk
+                    end
+                end
                 if deta_T_fun !== nothing
                     cth = fac * (2.0 * Float64(deta_T_fun(x, y)) * eed)
                     @inbounds for k in 1:nv
                         gth_diss[ids[k]] += cth * phi[k]
+                    end
+                elseif need_default_dT
+                    dT_def = _semquad_default_deta_T(g, pr, x, y, h, th_q)
+                    if dT_def != 0.0
+                        cth = fac * (2.0 * dT_def * eed)
+                        @inbounds for k in 1:nv
+                            gth_diss[ids[k]] += cth * phi[k]
+                        end
                     end
                 end
                 if need_p
@@ -445,7 +510,7 @@ function _semquad_adj_energy_u_T(sq::SemQuad, pr::Params,
                         @inbounds for lp in 1:length(pvals)
                             pq += pfull[pids[lp]] * pvals[lp]
                         end
-                        cp_q = fac * (2.0 * Float64(dp_fun(x, y, edot, pq)) * eed)
+                        cp_q = fac * (2.0 * Float64(dp_fun(x, y, edot_s, pq)) * eed)
                         @inbounds for lp in 1:length(pvals)
                             gp_diss[pids[lp]] += cp_q * pvals[lp]
                         end
@@ -454,7 +519,7 @@ function _semquad_adj_energy_u_T(sq::SemQuad, pr::Params,
                             lp = (b - 1) * q1 + a
                             pq += pfull[pids[lp]] * fd.phi_p[a, qx] * fd.phi_p[b, qy]
                         end
-                        cp_q = fac * (2.0 * Float64(dp_fun(x, y, edot, pq)) * eed)
+                        cp_q = fac * (2.0 * Float64(dp_fun(x, y, edot_s, pq)) * eed)
                         @inbounds for b in 1:q1, a in 1:q1
                             lp = (b - 1) * q1 + a
                             gp_diss[pids[lp]] += cp_q * fd.phi_p[a, qx] * fd.phi_p[b, qy]
@@ -464,7 +529,11 @@ function _semquad_adj_energy_u_T(sq::SemQuad, pr::Params,
             end
         end
     end
-    return gu, gth_diss, gp_diss
+    gu_out = gauge_proj === nothing ? gu : _semquad_apply_gauge_proj_T(gauge_proj, gu)
+    if gu_s !== nothing
+        gu_out .+= gu_s
+    end
+    return gu_out, gth_diss, gp_diss
 end
 
 # Shared Stage R4 (P0-15) explicit validator refusing physics modes whose
@@ -497,8 +566,14 @@ function _validate_adjoint_physics(pr::Params;
     if isfinite(pr.H_half_life)
         throw(ArgumentError("discrete adjoint does not support time-dependent radiogenic decay (H_half_life)"))
     end
-    if _has_time_dep_closures(pr)
+    if _has_time_dep_closures(pr) || _is_time_fn(pr.eta_custom)
         throw(ArgumentError("discrete adjoint does not support time-dependent (x, y, t) closures"))
+    end
+    if grain_active(pr)
+        throw(ArgumentError("discrete adjoint does not support grain-size evolution (grain_active(pr))"))
+    end
+    if pr.comp_B != 0.0 || pr.deta_C != 1.0
+        throw(ArgumentError("discrete adjoint does not support compositional buoyancy/viscosity coupling (comp_B != 0 or deta_C != 1)"))
     end
     if ale_hooks !== nothing || moving_ale
         throw(ArgumentError("discrete adjoint does not support moving-mesh ALE free-surface evolution"))
@@ -510,11 +585,16 @@ end
     semquad_adjoint_jtvp(ctx, theta, ufull, lambda, Mv;
                          N, sq, q, pr, Kred=nothing, applyKtan_T=nothing,
                          Mv_x=nothing, Mv_phase=nothing, Mv_buoy=nothing,
-                         rho_cp_fun=nothing, alpha_rho_fun=nothing) -> Vector{Float64}
+                         rho_cp_fun=nothing, alpha_rho_fun=nothing,
+                         steady_thn=false) -> Vector{Float64}
 
 Exact matrix-free transpose Jacobian-vector product `J' * lambda` corresponding
 to `semquad_step_jvp` at the nonlinear state that produced `ctx`, with
 `lambda = [lu; lp; lth]` in the reduced `(u, p, theta)` unknowns (`nf + nfp + nt`).
+
+When `steady_thn=true` (used by steady-state solves with `theta_n === theta`),
+also includes the steady-state `(d r_E / d theta_n)'` contribution and mass-term
+cancellation so `J_steady' * lambda` matches the full steady-state Jacobian.
 
 Satisfies the discrete adjoint dot-product identity `<J v, w> == <v, J' w>` to
 machine precision (`< 1e-13`) on both `CartesianBox` and mapped geometries.
@@ -529,7 +609,8 @@ function semquad_adjoint_jtvp(ctx, theta::Vector{Float64},
                               Mv_phase::Union{Nothing,Any}=nothing,
                               Mv_buoy::Union{Nothing,Any}=nothing,
                               rho_cp_fun::Union{Nothing,Function}=nothing,
-                              alpha_rho_fun::Union{Nothing,Function}=nothing)
+                              alpha_rho_fun::Union{Nothing,Function}=nothing,
+                              steady_thn::Bool=false)
     ctx.latent_implicit && throw(ArgumentError(
         "semquad_adjoint_jtvp does not support latent_scheme=:implicit; " *
         "build ctx with latent_scheme=:lagged"))
@@ -537,9 +618,28 @@ function semquad_adjoint_jtvp(ctx, theta::Vector{Float64},
         throw(ArgumentError(
             "semquad_adjoint_jtvp does not support 4-block strain weakening (ctx.weak=true)"))
     end
+    if hasproperty(ctx, :make_elastic) && ctx.make_elastic !== nothing
+        throw(ArgumentError(
+            "semquad_adjoint_jtvp does not support Maxwell viscoelasticity / VEP (ctx.make_elastic !== nothing)"))
+    end
+    if hasproperty(ctx, :deta_u_corr_fun) && ctx.deta_u_corr_fun !== nothing
+        throw(ArgumentError(
+            "semquad_adjoint_jtvp does not support VEP return-mapping tangent (ctx.deta_u_corr_fun !== nothing)"))
+    end
+    mf_ctx = hasproperty(ctx, :mass_form) ? ctx.mass_form : :anelastic
+    adv_ctx = hasproperty(ctx, :advection) ? ctx.advection : :galerkin
+    ev_ctx = hasproperty(ctx, :ev) ? ctx.ev : 0.0
+    ale_ctx = hasproperty(ctx, :ale_hooks) ? ctx.ale_hooks : nothing
+    mov_ale = (hasproperty(ctx, :ux_mesh) && ctx.ux_mesh !== nothing) ||
+              (hasproperty(ctx, :uz_mesh) && ctx.uz_mesh !== nothing)
     _validate_adjoint_physics(pr;
+                              mass_form=mf_ctx,
+                              advection=adv_ctx,
+                              ev=ev_ctx,
                               phases=hasproperty(ctx, :phases) ? ctx.phases : PhaseTransition[],
-                              latent_scheme=:lagged)
+                              latent_scheme=:lagged,
+                              ale_hooks=ale_ctx,
+                              moving_ale=mov_ale)
     if hasproperty(ctx, :dissipation_fun) && ctx.dissipation_fun !== nothing &&
        pr.Di > 0.0 && pr.heating_dissipation
         throw(ArgumentError(
@@ -593,9 +693,9 @@ function semquad_adjoint_jtvp(ctx, theta::Vector{Float64},
         pfull=hasproperty(ctx, :pfull) ? ctx.pfull : nothing,
         sp=hasproperty(ctx, :sp) ? ctx.sp : nothing,
         phases=ctx.phases, latent_implicit=ctx.latent_implicit,
-        rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun)
-    gu_E_use = gp_ctx === nothing ? gu_E : _semquad_apply_gauge_proj_T(gp_ctx, gu_E)
-    yu = -Ktlu - (transpose(ctx.sys.Bs) * lp) + (Cu' * gu_E_use)
+        rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
+        u_stokes=ufull, gauge_proj=gp_ctx)
+    yu = -Ktlu - (transpose(ctx.sys.Bs) * lp) + (Cu' * gu_E)
 
     # 2. Row p of J' * lambda:
     #    -(Bt + Kp)' * lu + (d r_E / d p)' * lth
@@ -638,5 +738,18 @@ function semquad_adjoint_jtvp(ctx, theta::Vector{Float64},
     g_ku = _semquad_adj_ku_T(sq, q, pr, theta, ufull, v_u;
                              deta_T_fun=ctx.deta_T_fun)
     yth = Cfree' * (g_buoy .- g_ku .+ gth_diss) + (transpose(ctx.parts.Ar) * lth)
+    if steady_thn
+        hs_ctx = hasproperty(ctx, :heating_scale) ? Float64(ctx.heating_scale) : 1.0
+        g_lag = _semquad_adj_energy_thn_T(
+            sq, pr, theta, ctx.theta_n, ctx.theta_nm1, u_e, w_th,
+            ctx.parts.ca, ctx.parts.cb, ctx.parts.cc;
+            phases=ctx.phases, rho_cp_fun=rho_cp_fun,
+            alpha_rho_fun=alpha_rho_fun, heating_scale=hs_ctx)
+        g_lag === nothing || (yth .-= Cfree' * g_lag)
+        c_m = ctx.parts.cb - ctx.parts.cc
+        if c_m != 0.0
+            yth .-= c_m .* (Cfree' * (transpose(ctx.parts.M) * w_th))
+        end
+    end
     return vcat(yu, yp, yth)
 end

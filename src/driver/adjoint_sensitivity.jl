@@ -9,7 +9,8 @@ function _semquad_adj_eta_dH(sq::SemQuad, q::Int, pr::Params,
                              u_energy::Vector{Float64},
                              v::Vector{Float64},
                              w_th::Vector{Float64},
-                             deta_T_fun::Function)::Float64
+                             deta_T_fun::Union{Nothing,Function};
+                             theta::Union{Nothing,Vector{Float64}}=nothing)::Float64
     N = sq.N
     p = sq.p
     n = p + 1
@@ -18,6 +19,10 @@ function _semquad_adj_eta_dH(sq::SemQuad, q::Int, pr::Params,
     is_box = g isa CartesianBox
     is_axisym = g isa AxisymmetricShell
     has_diss = pr.Di > 0.0 && pr.heating_dissipation
+    use_default_dT = (deta_T_fun === nothing && theta !== nothing &&
+                      pr.eta_law !== :const && pr.eta_law !== :tosi &&
+                      pr.eta_law !== :composite)
+    (deta_T_fun === nothing && !use_default_dT) && return 0.0
     c_di = has_diss ? (pr.Di / pr.Ra) : 0.0
     inv_2dm = 0.5 / dm
     tot = 0.0
@@ -43,11 +48,15 @@ function _semquad_adj_eta_dH(sq::SemQuad, q::Int, pr::Params,
                 dTb_dH = (semquad_base_T(pr_p, g, x, y) - semquad_base_T(pr_m, g, x, y)) * inv_2dm
             end
             dTb_dH == 0.0 && continue
-            deta_dH = Float64(deta_T_fun(x, y)) * dTb_dH
-            deta_dH == 0.0 && continue
+            deta_dH = 0.0
+            if deta_T_fun !== nothing
+                deta_dH = Float64(deta_T_fun(x, y)) * dTb_dH
+                deta_dH == 0.0 && continue
+            end
             uxx = 0.0; uxz = 0.0; uzx = 0.0; uzz = 0.0; uxq = 0.0
             vxx = 0.0; vxz = 0.0; vzx = 0.0; vzz = 0.0; vxq = 0.0
             exx = 0.0; exz_g = 0.0; ezx = 0.0; ezz = 0.0; exq = 0.0; wq = 0.0
+            thq = 0.0
             @inbounds for j in 1:n, i in 1:n
                 k = (j - 1) * n + i
                 gid = ids[k]
@@ -75,6 +84,12 @@ function _semquad_adj_eta_dH(sq::SemQuad, q::Int, pr::Params,
                     is_axisym && (exq += ekx * phk)
                     wq += w_th[gid] * phk
                 end
+                use_default_dT && (thq += theta[gid] * phk)
+            end
+            if use_default_dT
+                hq = is_box ? y : height(g, x, y)
+                deta_dH = _semquad_default_deta_T(g, pr, x, y, hq, thq) * dTb_dH
+                deta_dH == 0.0 && continue
             end
             ephi_u = is_axisym ? (uxq / x) : 0.0
             ephi_v = is_axisym ? (vxq / x) : 0.0
@@ -145,6 +160,9 @@ function semquad_sensitivity_gradient(ss::SemStokes, qt::Quadtree, pr::Params,
     _validate_adjoint_physics(pr; mass_form=mass_form, phases=phases)
     param in (:Ra, :H, :Twall_bot, :eta_field) ||
         throw(ArgumentError("semquad_sensitivity_gradient: param must be :Ra, :H, :Twall_bot, or :eta_field (got :$param)"))
+    if make_buoy !== nothing && param in (:Ra, :H)
+        throw(ArgumentError("semquad_sensitivity_gradient does not support :$param sensitivity with make_buoy !== nothing (custom buoyancy closure does not see perturbed Params)"))
+    end
     st_list = states isa AbstractVector ? states : [states]
     adj_list = adjoints isa AbstractVector ? adjoints : [adjoints]
     Nsteps = length(st_list)
@@ -163,8 +181,9 @@ function semquad_sensitivity_gradient(ss::SemStokes, qt::Quadtree, pr::Params,
             st = st_list[n]; adj = adj_list[n]
             uf = vcat(st.ux, st.uz)
             u_s = _semquad_unproject_gauge(uf, sq, adj.ctx.sys.gauge, adj.ctx.sys.gauge_dof)
+            u_e = hasproperty(adj.ctx, :u_energy) ? adj.ctx.u_energy : uf
             grad .+= _semquad_adj_eta_kernel(sq, ss.q, pr, u_s, adj.lambda_u;
-                                             w_th=adj.lambda_theta)
+                                             w_th=adj.lambda_theta, u_energy=u_e)
         end
         return grad
     end
@@ -187,26 +206,47 @@ function semquad_sensitivity_gradient(ss::SemStokes, qt::Quadtree, pr::Params,
     pr_m = _perturb_pr(pr, -dm)
     mk_p = make_eta_for_pr === nothing ? make_eta : make_eta_for_pr(pr_p)
     mk_m = make_eta_for_pr === nothing ? make_eta : make_eta_for_pr(pr_m)
+    theta0_eff = theta0 !== nothing ? theta0 :
+                 (Nsteps >= 1 && hasproperty(adj_list[1].ctx, :theta_n) ?
+                  adj_list[1].ctx.theta_n : nothing)
     total = Float64(dPhi_dm_partial)
     for n in 1:Nsteps
         st = st_list[n]; adj = adj_list[n]
         uf_raw = vcat(st.ux, st.uz)
         uf = _semquad_unproject_gauge(uf_raw, sq, adj.ctx.sys.gauge, adj.ctx.sys.gauge_dof)
-        is_trans = hasproperty(st, :dt)
-        dt_n = is_trans ? Float64(st.dt) : 1.0e30
-        dt_prev = (is_trans && n > 1) ? Float64(st_list[n - 1].dt) : dt_n
-        firststep = (n == 1)
+        ctx_dt = hasproperty(adj.ctx, :dt) ? Float64(adj.ctx.dt) : nothing
+        is_trans = hasproperty(st, :dt) || (ctx_dt !== nothing && ctx_dt < 1.0e20)
+        dt_n = hasproperty(st, :dt) ? Float64(st.dt) : (ctx_dt !== nothing ? ctx_dt : 1.0e30)
+        dt_prev = if hasproperty(st, :dt) && n > 1
+            Float64(st_list[n - 1].dt)
+        elseif hasproperty(adj.ctx, :dt_prev)
+            Float64(adj.ctx.dt_prev)
+        else
+            dt_n
+        end
+        firststep = if hasproperty(adj.ctx, :parts) && hasproperty(adj.ctx.parts, :cc)
+            adj.ctx.parts.cc == 0.0
+        else
+            (n == 1)
+        end
+        hs_n = hasproperty(adj.ctx, :heating_scale) ? Float64(adj.ctx.heating_scale) : 1.0
         th_n = if !is_trans
             st.theta
         elseif n == 1
-            theta0 === nothing ? st.theta : theta0
+            theta0_eff === nothing ? st.theta : theta0_eff
         else
             st_list[n - 1].theta
         end
         th_nm1 = if !is_trans
             st.theta
-        elseif n <= 2
-            theta0 === nothing ? st.theta : theta0
+        elseif n == 1
+            if theta0 === nothing && hasproperty(adj.ctx, :theta_nm1)
+                adj.ctx.theta_nm1
+            else
+                theta0_eff === nothing ? st.theta : theta0_eff
+            end
+        elseif n == 2
+            theta0_eff === nothing ? st.theta : theta0_eff
         else
             st_list[n - 2].theta
         end
@@ -216,14 +256,14 @@ function semquad_sensitivity_gradient(ss::SemStokes, qt::Quadtree, pr::Params,
             mass_form=mass_form, phases=phases, latent_scheme=:lagged,
             comp_buoy=comp_buoy, make_buoy=make_buoy,
             rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
-            K_extra=K_extra, use_mg=false)
+            K_extra=K_extra, heating_scale=hs_n, use_mg=false)
         cm = _semquad_step_residual_ctx(
             ss, qt, pr_m, th_nm1, th_n, st.theta, uf, st.pv, mk_m, leaves;
             dt=dt_n, dt_prev=dt_prev, firststep=firststep,
             mass_form=mass_form, phases=phases, latent_scheme=:lagged,
             comp_buoy=comp_buoy, make_buoy=make_buoy,
             rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
-            K_extra=K_extra, use_mg=false)
+            K_extra=K_extra, heating_scale=hs_n, use_mg=false)
         if param === :Twall_bot || (param === :H && pr.side_thermal === :fixed)
             # For inhomogeneous Dirichlet BC `theta = u0(m) + Cfree * x_th`,
             # holding the reduced unknowns `x_th` fixed means shifting the
@@ -250,24 +290,26 @@ function semquad_sensitivity_gradient(ss::SemStokes, qt::Quadtree, pr::Params,
                 mass_form=mass_form, phases=phases, latent_scheme=:lagged,
                 comp_buoy=comp_buoy, make_buoy=make_buoy,
                 rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
-                K_extra=K_extra, use_mg=false)
+                K_extra=K_extra, heating_scale=hs_n, use_mg=false)
             cm = _semquad_step_residual_ctx(
                 ss, qt, pr_m, thnm1_m, thn_m, th_m, uf, st.pv, mk_m, leaves;
                 dt=dt_n, dt_prev=dt_prev, firststep=firststep,
                 mass_form=mass_form, phases=phases, latent_scheme=:lagged,
                 comp_buoy=comp_buoy, make_buoy=make_buoy,
                 rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
-                K_extra=K_extra, use_mg=false)
+                K_extra=K_extra, heating_scale=hs_n, use_mg=false)
         end
         rp = semquad_step_residual(cp, st.theta)
         rm = semquad_step_residual(cm, st.theta)
         dR_dm = (rp .- rm) ./ (2.0 * dm)
         total -= dot(adj.lambda, dR_dm)
-        if param === :H && make_eta_for_pr === nothing && adj.ctx.deta_T_fun !== nothing
+        if param === :H && make_eta_for_pr === nothing &&
+           (adj.ctx.deta_T_fun !== nothing ||
+            !(pr.eta_law in (:const, :tosi, :composite)))
             u_e = hasproperty(adj.ctx, :u_energy) ? adj.ctx.u_energy : uf
             total += _semquad_adj_eta_dH(sq, ss.q, pr, pr_p, pr_m, dm,
                                          uf, u_e, adj.lambda_u, adj.lambda_theta,
-                                         adj.ctx.deta_T_fun)
+                                         adj.ctx.deta_T_fun; theta=st.theta)
         end
     end
     return total

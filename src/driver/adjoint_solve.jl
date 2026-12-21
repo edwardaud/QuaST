@@ -245,20 +245,44 @@ function _semquad_adj_energy_thn_T(sq::SemQuad, pr::Params,
     return out
 end
 
-# Factorize transpose saddle `[Kred' Bs'; (Bt+Kp)' 0]` with shift ladder
-# `(1e-12, 1e-10, 1e-8)` so near-singular pressure blocks do not abort.
-function _adjoint_saddle_lu(ST::SparseMatrixCSC{Float64,Int})
+# Factorize transpose saddle `[Kred' Bs'; (Bt+Kp)' 0]` with extended shift
+# ladder `(0, 1e-12, ..., 1e-1)` and factorization solve-residual verification
+# so near-singular / strongly yielded pressure blocks do not abort or return
+# garbage from pivot blowup.
+function _adjoint_saddle_lu(ST::SparseMatrixCSC{Float64,Int};
+                            b::Union{Nothing,Vector{Float64}}=nothing,
+                            rtol::Float64=1.0e-8)
+    n = size(ST, 1)
     dmax = maximum(abs, diag(ST)) + 1.0
+    b_chk = if b !== nothing && length(b) == n && norm(b) > 0.0
+        b
+    else
+        Float64[sin(1.7 * i) for i in 1:n]
+    end
+    bn = max(norm(b_chk), 1.0e-30)
+    best_F = nothing
+    best_res = Inf
     last_err = nothing
-    for sh in (1.0e-12, 1.0e-10, 1.0e-8)
+    for sh in (0.0, 1.0e-12, 1.0e-10, 1.0e-8, 1.0e-6, 1.0e-4, 1.0e-2, 1.0e-1)
+        S_sh = sh == 0.0 ? ST : (ST + (sh * dmax) * I)
         try
-            return lu(ST + (sh * dmax) * I)
+            F = lu(S_sh)
+            x_chk = F \ b_chk
+            if all(isfinite, x_chk)
+                res_fac = norm(S_sh * x_chk - b_chk) / bn
+                if res_fac < best_res
+                    best_F = F
+                    best_res = res_fac
+                end
+                res_fac <= rtol && return F
+            end
         catch err
             err isa SingularException || rethrow()
             last_err = err
         end
     end
-    throw(last_err)
+    best_F !== nothing && return best_F
+    throw(last_err === nothing ? SingularException(1) : last_err)
 end
 
 function _check_adjoint_forward_residual(ctx, theta::Vector{Float64},
@@ -278,7 +302,7 @@ end
 """
     solve_semquad_adjoint_steady(ss, qt, pr, theta, ux, uz, pv, make_eta,
                                  dPhi_du, dPhi_dp, dPhi_dtheta;
-                                 theta_n=theta, theta_nm1=theta,
+                                 theta_n=nothing, theta_nm1=nothing,
                                  dt=1.0e30, dt_prev=dt, firststep=true,
                                  tol=1.0e-10, krylov=80, restart=30,
                                  mass_form=:anelastic,
@@ -297,9 +321,12 @@ state `(theta, ux, uz, pv)` using upper block-triangular preconditioned GMRES
 `dPhi_du` (length `2 * sq.N`), `dPhi_dp` (length `ss.sp.N`), and `dPhi_dtheta`
 (length `sq.N`) are the partial derivatives of the scalar objective `Phi` w.r.t.
 the full nodal fields `(u, p, theta)`; they are automatically restricted to the
-conforming reduced space via `(Cu', Cp', Cfree')`.  Pass a large `dt` (default
-`1e30`) for steady-state solves or the exact time-step `(dt, dt_prev, firststep,
-theta_n, theta_nm1)` for single-step adjoints.
+conforming reduced space via `(Cu', Cp', Cfree')`.  When `theta_n` and
+`theta_nm1` are omitted (`nothing`) with a steady-state `dt >= 1e20` (default
+`1e30`), the steady-state Jacobian automatically includes `(d r_E / d theta_n)'`
+(for adiabatic heating, `k_fun(x,y,T)`, `rho_cp`, `rho_cp_fun`, and lagged
+latent heat).  Pass explicit `(dt, dt_prev, firststep, theta_n, theta_nm1)` for
+single-step transient adjoints.
 """
 function solve_semquad_adjoint_steady(ss::SemStokes, qt::Quadtree, pr::Params,
                                       theta::Vector{Float64},
@@ -309,8 +336,8 @@ function solve_semquad_adjoint_steady(ss::SemStokes, qt::Quadtree, pr::Params,
                                       dPhi_du::Vector{Float64},
                                       dPhi_dp::Vector{Float64},
                                       dPhi_dtheta::Vector{Float64};
-                                      theta_n::Vector{Float64}=theta,
-                                      theta_nm1::Vector{Float64}=theta,
+                                      theta_n::Union{Nothing,Vector{Float64}}=nothing,
+                                      theta_nm1::Union{Nothing,Vector{Float64}}=nothing,
                                       dt::Float64=1.0e30,
                                       dt_prev::Float64=dt,
                                       firststep::Bool=true,
@@ -332,9 +359,12 @@ function solve_semquad_adjoint_steady(ss::SemStokes, qt::Quadtree, pr::Params,
     length(dPhi_dp) == ss.sp.N || throw(ArgumentError("dPhi_dp must have length sp.N = $(ss.sp.N)"))
     length(dPhi_dtheta) == N || throw(ArgumentError("dPhi_dtheta must have length N = $N"))
 
+    steady_mode = (theta_n === nothing) && (theta_nm1 === nothing) && (dt >= 1.0e20)
+    th_n_use = theta_n === nothing ? theta : theta_n
+    th_nm1_use = theta_nm1 === nothing ? th_n_use : theta_nm1
     leaves = Set(qt.leaves)
     ctx, ufull = _semquad_adjoint_step_ctx(
-        ss, qt, pr, theta_nm1, theta_n, theta, ux, uz, pv, make_eta, leaves;
+        ss, qt, pr, th_nm1_use, th_n_use, theta, ux, uz, pv, make_eta, leaves;
         dt=dt, dt_prev=dt_prev, firststep=firststep,
         mass_form=mass_form, phases=phases,
         comp_buoy=comp_buoy, make_buoy=make_buoy,
@@ -346,7 +376,8 @@ function solve_semquad_adjoint_steady(ss::SemStokes, qt::Quadtree, pr::Params,
                                    dPhi_dtheta_raw=dPhi_dtheta,
                                    tol=tol, krylov=krylov, restart=restart,
                                    rho_cp_fun=rho_cp_fun,
-                                   alpha_rho_fun=alpha_rho_fun)
+                                   alpha_rho_fun=alpha_rho_fun,
+                                   steady_thn=steady_mode)
 end
 
 function _solve_adjoint_from_ctx(ctx, ss::SemStokes, qt::Quadtree, pr::Params,
@@ -358,7 +389,8 @@ function _solve_adjoint_from_ctx(ctx, ss::SemStokes, qt::Quadtree, pr::Params,
                                  tol::Float64=1.0e-10,
                                  krylov::Int=80, restart::Int=30,
                                  rho_cp_fun::Union{Nothing,Function}=nothing,
-                                 alpha_rho_fun::Union{Nothing,Function}=nothing)
+                                 alpha_rho_fun::Union{Nothing,Function}=nothing,
+                                 steady_thn::Bool=false)
     sq = ss.su
     N = sq.N
     g = sq.geom
@@ -399,14 +431,15 @@ function _solve_adjoint_from_ctx(ctx, ss::SemStokes, qt::Quadtree, pr::Params,
     Bt_jac = ctx.sys.Kp_red === nothing ? ctx.sys.Bt : (ctx.sys.Bt + ctx.sys.Kp_red)
     ST = [transpose(ctx.sys.Kred) transpose(ctx.sys.Bs);
           transpose(Bt_jac) spzeros(Float64, nfp, nfp)]
-    ST_lu = _adjoint_saddle_lu(ST)
+    ST_lu = _adjoint_saddle_lu(ST; b=vcat(-rhs_u, -rhs_p))
     FArT = lu(SparseMatrixCSC{Float64,Int}(transpose(ctx.parts.Ar)))
 
     jtvp = x -> semquad_adjoint_jtvp(ctx, theta, ufull, x, Mv;
                                      N=N, sq=sq, q=ss.q, pr=pr,
                                      Mv_x=Mv_x, Mv_phase=Mv_phase, Mv_buoy=Mv_buoy,
                                      rho_cp_fun=rho_cp_fun,
-                                     alpha_rho_fun=alpha_rho_fun)
+                                     alpha_rho_fun=alpha_rho_fun,
+                                     steady_thn=steady_thn)
     # Upper block-triangular preconditioner:
     #   1) solve Ar' * z_th = b_th
     #   2) solve -S' * [z_u; z_p] = [b_u - (d r_E / du)' z_th; b_p]
@@ -422,11 +455,11 @@ function _solve_adjoint_from_ctx(ctx, ss::SemStokes, qt::Quadtree, pr::Params,
             pfull=hasproperty(ctx, :pfull) ? ctx.pfull : nothing,
             sp=hasproperty(ctx, :sp) ? ctx.sp : nothing,
             phases=ctx.phases, latent_implicit=ctx.latent_implicit,
-            rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun)
-        gu_E_p = gp_ctx === nothing ? gu_E : _semquad_apply_gauge_proj_T(gp_ctx, gu_E)
+            rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
+            u_stokes=ufull, gauge_proj=gp_ctx)
         rhs_p_adj = gp_diss === nothing ? -b[(nf + 1):(nf + nfp)] :
                     -(b[(nf + 1):(nf + nfp)] .- Cp' * gp_diss)
-        rhs_sad = vcat(-(b[1:nf] .- Cu' * gu_E_p), rhs_p_adj)
+        rhs_sad = vcat(-(b[1:nf] .- Cu' * gu_E), rhs_p_adj)
         sol_s = ST_lu \ rhs_sad
         z[1:nf] = sol_s[1:nf]
         z[(nf + 1):(nf + nfp)] = sol_s[(nf + 1):end]
@@ -470,10 +503,10 @@ Returns:
   term at step 2.
 - `max_rel`: maximum relative GMRES residual across all reverse steps.
 
-Note: lagged-`theta_n` energy-operator coefficients (`heating_adiabatic`,
-`rho_cp`, `rho_heating`, `T`-dependent `k_fun`, or lagged phase latent heat)
-are treated as frozen per step in the reverse sweep (exact for constant-property
-Boussinesq convection and temperature-/strain-rate-dependent viscosity).
+Note: lagged-`theta_n` energy-operator dependencies (`heating_adiabatic`,
+`rho_cp`, `rho_heating`, `rho_cp_fun`, `alpha_rho_fun`, `T`-dependent `k_fun`,
+and lagged phase latent heat) are propagated automatically across reverse steps
+to second-order discrete consistency.
 """
 function solve_semquad_adjoint_transient(ss::SemStokes, qt::Quadtree, pr::Params,
                                          theta0::Vector{Float64},

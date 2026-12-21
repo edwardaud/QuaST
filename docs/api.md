@@ -217,7 +217,7 @@ Stable in 0.2.x; geometry dispatch interface and physical constitutive closures.
 | `dTbar` | function | Vertical derivative `dTbar/dz = -1 + (H / 2) * (1 - 2z)` of `Tbar`. |
 | `depth` | function | Physical nondimensional depth `1 - height(g, x, y)` measured downward from the top/outer boundary. |
 | `deta_composite_at` | function | Analytic derivatives of `:composite`, in the same nondimensional units as `eta_composite_at`. The two combination rules have different derivatives. |
-| `deta_dT_at` | function | Derivative `d eta / d T` of the temperature-dependent viscosity laws, used by the analytic tangent-linear Newton map (`driver/step_newton.jl`). |
+| `deta_dT_at` | function | Derivative `d eta / d T` of the temperature-dependent viscosity laws, used by the analytic tangent-linear Newton map (`driver/step_newton.jl`) and discrete adjoint. |
 | `dg_entrainment` | function | Compute the van Keken et al. (1997) entrainment diagnostic directly on a `DGField`: the fraction of total compositional mass residing above physical height `y_above` (i.e.… |
 | `dg_limit_bounds!` | function | Apply the Zhang & Shu (2010, JCP 229:3091–3120) positivity/bound-preserving scaling limiter to every leaf of `dg`: |
 | `dg_mass` | function | Compute the exact integrated total mass `int_Omega C dV` (or density-weighted mass `int_Omega rho(x, y) C dV` when `rho_fun !== nothing`) of `dg` on `sq`. |

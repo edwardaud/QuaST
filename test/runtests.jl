@@ -347,4 +347,6 @@ using QuaST
     include("t_g326_s1_geom_cache_ale.jl")
     # Campaign S, Stage S2: Nonlinear rheology, VEP, TALA/ALA transport, two-phase & core Anderson (G327)
     include("t_g327_s2_rheology_vep_anderson.jl")
+    # Campaign S, Stage S3: Discrete adjoint & inversion closure (G328)
+    include("t_g328_s3_adjoint_closure.jl")
 end

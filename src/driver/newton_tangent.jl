@@ -5,6 +5,21 @@
 # sparse assembly.  It was written for the steady Newton and is the only piece of
 # that machinery the time-stepping Newton still needs, so it lives on its own.
 
+# Unified default `d eta / d T` fallback when `deta_T_fun === nothing`, shared
+# across forward JVP (`_semquad_jvp_ku`, `_semquad_energy_dissipation_jvp`),
+# adjoint JTVP (`_semquad_adj_ku_T`, `_semquad_adj_energy_u_T`), and `:H`
+# sensitivity (`_semquad_adj_eta_dH`).
+@inline function _semquad_default_deta_T(g::AbstractGeometry, pr::Params,
+                                         x::Float64, y::Float64, h::Float64,
+                                         thq::Float64)::Float64
+    (pr.eta_law === :const || pr.eta_law === :tosi || pr.eta_law === :composite) && return 0.0
+    T = (g isa CartesianBox ? semquad_base_T(pr, y) : semquad_base_T(pr, g, x, y)) + thq
+    d = deta_dT_at(T, h, pr)
+    pr.eta_multiplier === nothing || (d *= Float64(pr.eta_multiplier(x, y)))
+    pr.eta_ref == 1.0 || (d /= pr.eta_ref)
+    return d
+end
+
 """
     _semquad_jvp_ku(sq, q, pr, theta, v, u)
 
@@ -62,12 +77,13 @@ function _semquad_jvp_ku(sq::SemQuad, q::Int, pr::Params,
                 Tq += theta[ids[k]] * phi[k]
                 dTq += v[ids[k]] * phi[k]
             end
-            T = semquad_base_T(pr, y) + Tq
+            x = x0 + 0.5 * (fd.gl_x[qx] + 1.0) * hx
             # `deta_T_fun` overrides the built-in d eta/d T of the temperature
             # laws (the composite/strain-rate-dependent laws need their own
             # derivative, which also has to see the strain rate).
-            deta = deta_T_fun === nothing ? deta_dT_at(T, y, pr) :
-                   deta_T_fun(x0 + 0.5 * (fd.gl_x[qx] + 1.0) * hx, y)
+            deta = deta_T_fun === nothing ?
+                   _semquad_default_deta_T(sq.geom, pr, x, y, y, Tq) :
+                   deta_T_fun(x, y)
             etaq = deta * dTq
             if pr.deviatoric
                 for k in 1:nv, l in 1:nv
@@ -146,13 +162,10 @@ function _semquad_jvp_ku_mapped(g::AbstractGeometry, sq::SemQuad, q::Int,
                 Tq += theta[ids[k]] * phi[k]
                 dTq += v[ids[k]] * phi[k]
             end
-            # Stage 0.5b1: the geometry's conductive base state (the annulus's
-            # radial log/H profile; the box-in-height validation maps keep the
-            # historical `Tbar(h,H)`).
-            T = semquad_base_T(pr, g, x, y) + Tq
             # `deta_T_fun` overrides the built-in d eta/d T of the temperature
             # laws; it is a function of the physical point on both paths.
-            deta = deta_T_fun === nothing ? deta_dT_at(T, h, pr) :
+            deta = deta_T_fun === nothing ?
+                   _semquad_default_deta_T(g, pr, x, y, h, Tq) :
                    deta_T_fun(x, y)
             etaq = deta * dTq
             if is_axisym

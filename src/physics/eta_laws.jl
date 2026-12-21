@@ -185,10 +185,11 @@ function semquad_deta_dp(T::Float64, y::Float64, edot::Float64, p::Float64,
     eta_pl = tau / (2.0 * ed)
     eta_pl < eta_v || return 0.0
     eta_b = _damper_blend(eta_v, eta_pl, pr)
-    _, clipped = _clip_eta(min(eta_v, eta_b), pr)
-    clipped && return 0.0
+    _, _, dclip = _clip_eta_with_deriv(min(eta_v, eta_b), pr)
+    dclip == 0.0 && return 0.0
     # the damper divides by D = 1 + eta_d/eta_v (eta_v does not depend on p)
-    return (dtau_dp / (2.0 * ed)) / (1.0 + pr.yield_damper / eta_v)
+    d_raw = (dtau_dp / (2.0 * ed)) / (1.0 + pr.yield_damper / eta_v)
+    return dclip == 1.0 ? d_raw : d_raw * dclip
 end
 
 semquad_deta_dp(T::Float64, y::Float64, edot::Float64, p::Float64,
@@ -225,9 +226,10 @@ function semquad_deta_chi(T::Float64, y::Float64, edot::Float64, p::Float64,
     eta_pl = tau / (2.0 * ed)
     eta_pl < eta_v || return 0.0
     eta_b = _damper_blend(eta_v, eta_pl, pr)
-    _, clipped = _clip_eta(min(eta_v, eta_b), pr)
-    clipped && return 0.0
-    return (dtau_dchi / (2.0 * ed)) / (1.0 + pr.yield_damper / eta_v)
+    _, _, dclip = _clip_eta_with_deriv(min(eta_v, eta_b), pr)
+    dclip == 0.0 && return 0.0
+    d_raw = (dtau_dchi / (2.0 * ed)) / (1.0 + pr.yield_damper / eta_v)
+    return dclip == 1.0 ? d_raw : d_raw * dclip
 end
 
 """
@@ -258,9 +260,10 @@ function semquad_deta_dp_eps(T::Float64, y::Float64, edot::Float64, p::Float64,
     eta_pl = tau_y / (2.0 * edot)
     eta_pl < eta_v || return 0.0
     eta_b = _damper_blend(eta_v, eta_pl, pr)
-    _, clipped = _clip_eta(min(eta_v, eta_b), pr)
-    clipped && return 0.0
-    return (-eta_pl / edot) / (1.0 + pr.yield_damper / eta_v)
+    _, _, dclip = _clip_eta_with_deriv(min(eta_v, eta_b), pr)
+    dclip == 0.0 && return 0.0
+    d_raw = (-eta_pl / edot) / (1.0 + pr.yield_damper / eta_v)
+    return dclip == 1.0 ? d_raw : d_raw * dclip
 end
 
 semquad_deta_dp_eps(T::Float64, y::Float64, edot::Float64, p::Float64,
@@ -281,18 +284,20 @@ function semquad_dp_deta_T(T::Float64, y::Float64, edot::Float64, p::Float64,
     # plastic branch wins
     if eta_pl < eta_v
         eta_b = _damper_blend(eta_v, eta_pl, pr)
-        _, clipped = _clip_eta(min(eta_v, eta_b), pr)
-        clipped && return 0.0
+        _, _, dclip = _clip_eta_with_deriv(min(eta_v, eta_b), pr)
+        dclip == 0.0 && return 0.0
         # eta_b = (eta_d + eta_pl)/(1 + eta_d/eta_v): the denominator carries
         # eta_v(T), so the damper gives the yielded branch a T dependence
         (pr.yield_damper > 0.0) || return 0.0
         D = 1.0 + pr.yield_damper / eta_v
-        return (pr.yield_damper + eta_pl) * pr.yield_damper *
-               deta_dT_at(T, y, pr) / (eta_v^2 * D^2)
+        d_raw = (pr.yield_damper + eta_pl) * pr.yield_damper *
+                deta_dT_at(T, y, pr) / (eta_v^2 * D^2)
+        return dclip == 1.0 ? d_raw : d_raw * dclip
     end
-    _, clipped = _clip_eta(min(eta_v, eta_pl), pr)
-    clipped && return 0.0
-    return deta_dT_at(T, y, pr)
+    _, _, dclip = _clip_eta_with_deriv(min(eta_v, eta_pl), pr)
+    dclip == 0.0 && return 0.0
+    d_raw = deta_dT_at(T, y, pr)
+    return dclip == 1.0 ? d_raw : d_raw * dclip
 end
 
 semquad_dp_deta_T(T::Float64, y::Float64, edot::Float64, p::Float64,

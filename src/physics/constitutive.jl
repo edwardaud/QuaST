@@ -1,22 +1,42 @@
-"""Apply the viscosity bounds (hard or smooth floor, hard ceiling)."""
-@inline function _clip_eta(eta::Float64, pr::Params)
+"""Apply the viscosity bounds (hard or smooth floor, hard ceiling) and return `(eta, clipped, dclip)`."""
+@inline function _clip_eta_with_deriv(eta::Float64, pr::Params)
     clipped = false
+    dclip = 1.0
     if isfinite(pr.eta_min)
         if pr.eta_soft > 0.0
-            # smooth floor: eta_min + w*log(1+exp((eta-eta_min)/w))
-            t = (eta - pr.eta_min) / pr.eta_soft
-            eta = pr.eta_min + pr.eta_soft * log1p(exp(min(t, 50.0)))
-            clipped = t < 0.0
+            # Exact overflow-free softplus smooth floor:
+            #   eta_s(raw) = eta_min + s * log(1 + exp((raw - eta_min) / s))
+            #   d(eta_s)/d(raw) = sigmoid((raw - eta_min) / s)
+            s = pr.eta_soft
+            t = (eta - pr.eta_min) / s
+            if t >= 0.0
+                em = exp(-t)
+                eta = eta + s * log1p(em)
+                dclip = 1.0 / (1.0 + em)
+            else
+                ep = exp(t)
+                eta = pr.eta_min + s * log1p(ep)
+                dclip = ep / (1.0 + ep)
+                clipped = true
+            end
         elseif eta < pr.eta_min
             eta = pr.eta_min
             clipped = true
+            dclip = 0.0
         end
     end
-    if isfinite(pr.eta_max) && eta > pr.eta_max
+    if isfinite(pr.eta_max) && (eta > pr.eta_max || (pr.eta_soft > 0.0 && pr.eta_min == pr.eta_max))
         eta = pr.eta_max
         clipped = true
+        dclip = 0.0
     end
-    return eta, clipped
+    return eta, clipped, dclip
+end
+
+"""Apply the viscosity bounds (hard or smooth floor, hard ceiling)."""
+@inline function _clip_eta(eta::Float64, pr::Params)
+    e, c, _ = _clip_eta_with_deriv(eta, pr)
+    return e, c
 end
 
 """
@@ -83,11 +103,12 @@ end
     deta_dT_at(T, z, pr)
 
 Derivative `d eta / d T` of the temperature-dependent viscosity laws, used by
-the analytic tangent-linear Newton map (`driver/step_newton.jl`).  The hard/smooth
-viscosity bounds are not differentiated: at a bound the derivative is returned
-as zero, which is the correct one-sided value for a hard clamp (and a deliberate
-approximation for the smooth floor).  `:tosi` is rejected because its viscosity
-also depends on the strain rate.
+the analytic tangent-linear Newton map (`driver/step_newton.jl`) and discrete
+adjoint.  At a hard clamp (`eta_soft == 0`) or upper ceiling (`eta_max`), the
+derivative is returned as zero; when the smooth floor (`eta_soft > 0`) is
+active and below `eta_max`, the exact chain-rule factor
+`sigmoid((raw - eta_min) / eta_soft)` is applied.  `:tosi` is rejected because
+its viscosity also depends on the strain rate.
 """
 @inline function deta_dT_at(T::Float64, z::Float64, pr::Params)
     pr.eta_law === :tosi &&
@@ -98,20 +119,23 @@ also depends on the strain rate.
                             "use deta_composite_at(T, edot, z, pr)"))
     if pr.eta_law === :expTz
         raw = exp(-pr.eta_b * T + pr.eta_c * (1.0 - z))
-        eta, clipped = _clip_eta(raw, pr)
-        clipped && return 0.0
-        return -pr.eta_b * eta
+        _, _, dclip = _clip_eta_with_deriv(raw, pr)
+        dclip == 0.0 && return 0.0
+        d_raw = -pr.eta_b * raw
+        return dclip == 1.0 ? d_raw : d_raw * dclip
     elseif pr.eta_law === :arrhenius
         raw = exp(pr.eta_E * (1.0 / (T + pr.eta_T0) -
                               1.0 / (1.0 + pr.eta_T0)))
-        eta, clipped = _clip_eta(raw, pr)
-        clipped && return 0.0
-        return eta * (-pr.eta_E / (T + pr.eta_T0)^2)
+        _, _, dclip = _clip_eta_with_deriv(raw, pr)
+        dclip == 0.0 && return 0.0
+        d_raw = raw * (-pr.eta_E / (T + pr.eta_T0)^2)
+        return dclip == 1.0 ? d_raw : d_raw * dclip
     elseif pr.eta_law === :expT
         raw = exp(-log(pr.deta_T) * T)
-        eta, clipped = _clip_eta(raw, pr)
-        clipped && return 0.0
-        return -log(pr.deta_T) * eta
+        _, _, dclip = _clip_eta_with_deriv(raw, pr)
+        dclip == 0.0 && return 0.0
+        d_raw = -log(pr.deta_T) * raw
+        return dclip == 1.0 ? d_raw : d_raw * dclip
     end
     return 0.0
 end

@@ -230,7 +230,8 @@ function Params(; Ra::Real=1.0e4, H::Real=0.0, H_half_life::Real=Inf,
                                 "that pair."))
         end
     end
-    eta_soft >= 0 || throw(ArgumentError("eta_soft must be >= 0"))
+    (isfinite(eta_soft) && eta_soft >= 0) ||
+        throw(ArgumentError("eta_soft must be finite and >= 0"))
     div_penalty >= 0 || throw(ArgumentError("div_penalty must be >= 0"))
     if eta_law === :expT
         deta_T > 0 || throw(ArgumentError("deta_T must be > 0"))

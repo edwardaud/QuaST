@@ -15,8 +15,9 @@ function _wolfe_zoom(f_and_g::Function, x::Vector{Float64}, d::Vector{Float64},
         aj = 0.5 * (a_lo + a_hi)
         @. xt = x + aj * d
         fj, gj = f_and_g(xt)
-        dgj = dot(gj, d)
-        if !isfinite(fj) || fj > f0 + c1 * aj * dg0 || fj >= f_lo
+        valid_j = isfinite(fj) && all(isfinite, gj)
+        dgj = valid_j ? dot(gj, d) : NaN
+        if !valid_j || fj > f0 + c1 * aj * dg0 || fj >= f_lo
             a_hi = aj
             f_hi = fj
         else
@@ -35,7 +36,8 @@ function _wolfe_zoom(f_and_g::Function, x::Vector{Float64}, d::Vector{Float64},
     end
     @. xt = x + a_lo * d
     fl, gl = f_and_g(xt)
-    return (alpha=a_lo, x=copy(xt), f=fl, g=gl, ok=(fl <= f0))
+    return (alpha=a_lo, x=copy(xt), f=fl, g=gl,
+            ok=(isfinite(fl) && all(isfinite, gl) && fl <= f0))
 end
 
 # Strong Wolfe line search (Nocedal & Wright Alg. 3.5) with Armijo fallback.
@@ -48,20 +50,24 @@ function _strong_wolfe_ls(f_and_g::Function, x::Vector{Float64},
     dg0 < 0.0 || return (alpha=0.0, x=copy(x), f=f0, g=copy(g0), ok=false, evals=0)
     a_prev = 0.0
     f_prev = f0
+    g_prev = g0
     dg_prev = dg0
     a_cur = alpha0
+    a_hi_inf = Inf
     xt = similar(x)
     evals = 0
-    for it in 1:max_evals
+    for _ in 1:max_evals
         @. xt = x + a_cur * d
         f_cur, g_cur = f_and_g(xt)
         evals += 1
-        if !isfinite(f_cur)
-            a_cur *= 0.5
+        if !isfinite(f_cur) || !all(isfinite, g_cur)
+            a_hi_inf = min(a_hi_inf, a_cur)
+            a_cur = 0.5 * (a_prev + a_cur)
+            abs(a_cur - a_prev) <= 1.0e-14 * max(1.0, abs(a_prev)) && break
             continue
         end
         dg_cur = dot(g_cur, d)
-        if f_cur > f0 + c1 * a_cur * dg0 || (it > 1 && f_cur >= f_prev)
+        if f_cur > f0 + c1 * a_cur * dg0 || (a_prev > 0.0 && f_cur >= f_prev)
             zm = _wolfe_zoom(f_and_g, x, d, f0, dg0,
                              a_prev, f_prev, dg_prev, a_cur, f_cur,
                              c1, c2, 10)
@@ -78,16 +84,25 @@ function _strong_wolfe_ls(f_and_g::Function, x::Vector{Float64},
         end
         a_prev = a_cur
         f_prev = f_cur
+        g_prev = g_cur
         dg_prev = dg_cur
-        a_cur = min(2.0 * a_cur, alpha_max)
+        a_cur = isfinite(a_hi_inf) ? (0.5 * (a_prev + a_hi_inf)) : min(2.0 * a_cur, alpha_max)
+        abs(a_cur - a_prev) <= 1.0e-14 * max(1.0, abs(a_prev)) && break
+    end
+    # Prefer the best valid Armijo-satisfying point already bracketed before backtracking
+    if a_prev > 0.0 && isfinite(f_prev) && all(isfinite, g_prev) &&
+       f_prev <= f0 + c1 * a_prev * dg0
+        @. xt = x + a_prev * d
+        return (alpha=a_prev, x=copy(xt), f=f_prev, g=g_prev, ok=true, evals=evals)
     end
     # Armijo backtracking safeguard if curvature not met within max_evals
-    a_bt = alpha0
+    a_bt = min(alpha0, a_cur)
     for _ in 1:12
+        a_bt <= 0.0 && break
         @. xt = x + a_bt * d
         f_bt, g_bt = f_and_g(xt)
         evals += 1
-        if isfinite(f_bt) && f_bt <= f0 + c1 * a_bt * dg0
+        if isfinite(f_bt) && all(isfinite, g_bt) && f_bt <= f0 + c1 * a_bt * dg0
             return (alpha=a_bt, x=copy(xt), f=f_bt, g=g_bt, ok=true, evals=evals)
         end
         a_bt *= 0.5

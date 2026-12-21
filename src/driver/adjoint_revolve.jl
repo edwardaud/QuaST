@@ -241,11 +241,13 @@ function _revolve_step_param_sens(ss::SemStokes, qt::Quadtree, pr::Params,
     rp = semquad_step_residual(cp, st.theta)
     rm = semquad_step_residual(cm, st.theta)
     val -= dot(adj.lambda, (rp .- rm) ./ (2.0 * dm))
-    if param === :H && make_eta_for_pr === nothing && adj.ctx.deta_T_fun !== nothing
+    if param === :H && make_eta_for_pr === nothing &&
+       (adj.ctx.deta_T_fun !== nothing ||
+        !(pr.eta_law in (:const, :tosi, :composite)))
         u_e = hasproperty(adj.ctx, :u_energy) ? adj.ctx.u_energy : uf
         val += _semquad_adj_eta_dH(ss.su, ss.q, pr, pr_p, pr_m, dm,
                                    uf, u_e, adj.lambda_u, adj.lambda_theta,
-                                   adj.ctx.deta_T_fun)
+                                   adj.ctx.deta_T_fun; theta=st.theta)
     end
     return val
 end
@@ -305,6 +307,9 @@ function solve_semquad_adjoint_revolve(ss::SemStokes, qt::Quadtree, pr::Params,
     for p_sym in sens_params
         p_sym in (:Ra, :H, :Twall_bot, :eta_field) ||
             throw(ArgumentError("solve_semquad_adjoint_revolve: unsupported sens_param :$p_sym"))
+        if make_buoy !== nothing && p_sym in (:Ra, :H)
+            throw(ArgumentError("solve_semquad_adjoint_revolve does not support :$p_sym sensitivity with make_buoy !== nothing (custom buoyancy closure does not see perturbed Params)"))
+        end
     end
     sq = ss.su
     N = sq.N
@@ -404,7 +409,8 @@ function solve_semquad_adjoint_revolve(ss::SemStokes, qt::Quadtree, pr::Params,
             for p_sym in sens_params
                 if p_sym === :eta_field
                     sens[:eta_field] .+= _semquad_adj_eta_kernel(
-                        sq, ss.q, pr, ufull, adj.lambda_u; w_th=adj.lambda_theta)
+                        sq, ss.q, pr, ufull, adj.lambda_u;
+                        w_th=adj.lambda_theta, u_energy=ctx.u_energy)
                 else
                     sens[p_sym] += _revolve_step_param_sens(
                         ss, qt, pr, make_eta, p_sym, n, dt_n, dt_p,

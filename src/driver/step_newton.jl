@@ -370,6 +370,7 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
                 Fdu = Fdu .+ _semquad_energy_dissipation_jvp(
                     sq, pr, c.u_energy, du_e, c.eta_fun;
                     deta_eps_fun=c.deta_eps_fun,
+                    u_eta=ufull, du_eta=du,
                     dissipation_fun=c.dissipation_fun)
             end
             Cfree' * (Cd * theta - Fdu)
@@ -633,7 +634,7 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
         end
         push!(hist, chg)
         converged = (chg <= tol) && (res <= tol)
-        verbose && @printf("  step-newton %2d: change=%.3e res=%.3e (rS=%.2e rC=%.2e rE=%.2e) alpha=%.2g kgeo=%.2g gmres=%d rel=%.1e\n", it, chg, res, norm(c.rS) / wS, norm(c.rC) / wC, norm(c.rE) / wE, alpha, s_last, nit, rel)
+        verbose && @printf("  step-newton %2d: change=%.3e res=%.3e (rS=%.2e rC=%.2e rE=%.2e) alpha=%.2g kgeo=%.2g gmres=%d rel=%.1e\n", it, chg, res, norm(c.rS) / wS, norm(c.rC) / wC, norm(c.rE) / wE, alpha_last, s_last, nit, rel)
     end
     u_out = c.u_energy
     return (theta=theta, ux=u_out[1:N], uz=u_out[(N + 1):(2N)], pv=pfull,
