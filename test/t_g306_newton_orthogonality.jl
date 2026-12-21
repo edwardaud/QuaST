@@ -192,12 +192,12 @@ using Test, QuaST, LinearAlgebra, SparseArrays
             mk_fd = (th, uf, pf=nothing) -> begin
                 ux_b = uf[1:N]; uz_b = uf[(N + 1):(2N)]
                 inv_ref = 1.0 / pr_fd.eta_ref
-                T_at(x, y) = (g isa CartesianBox ? Tbar(y, pr_fd.H) :
+                T_at(x, y) = (g isa CartesianBox ? semquad_base_T(pr_fd, y) :
                               semquad_base_T(pr_fd, g, x, y)) +
                              QuaST._semquad_eval_at(sq_fd, th, x, y, lvs)
                 h_at(x, y) = g isa CartesianBox ? y : height(g, x, y)
                 ed_at(x, y) = semquad_strain_rate_at(sq_fd, ux_b, uz_b, x, y, lvs)
-                p_at(x, y) = QuaST._semquad_eval_at(ss_fd.sp, pf, x, y, lvs)
+                p_at(x, y) = QuaST._semquad_eval_at(ss_fd.sp, pf, x, y, lvs) * pr_fd.eta_ref
                 ef = (x, y) -> semquad_visco_plastic_eta(
                     T_at(x, y), h_at(x, y), ed_at(x, y), p_at(x, y), pr_fd) * inv_ref
                 dTf = (x, y) -> semquad_dp_deta_T(
@@ -205,7 +205,7 @@ using Test, QuaST, LinearAlgebra, SparseArrays
                 def = (x, y, ed) -> semquad_deta_dp_eps(
                     T_at(x, y), h_at(x, y), ed, p_at(x, y), pr_fd) * inv_ref
                 dpf = (x, y, ed, p) -> semquad_deta_dp(
-                    T_at(x, y), h_at(x, y), ed, p, pr_fd) * inv_ref
+                    T_at(x, y), h_at(x, y), ed, p * pr_fd.eta_ref, pr_fd)
                 (ef, dTf, def, dpf)
             end
 
@@ -319,12 +319,12 @@ using Test, QuaST, LinearAlgebra, SparseArrays
         r_ap = run_semquad_simulation(
             qt_ann, pr_ann, copy(th_ann0); p=2, geom=g_ann, maxsteps=2,
             tstop=2.0e-3, dt0=1.0e-3, dtmax=1.0e-3, cfl=0.0, linear=:direct,
-            mass_form=:anelastic, maxpic=30, pic_tol=1.0e-9,
+            mass_form=:anelastic, maxpic=35, pic_tol=1.0e-10,
             pic_mode=:picard, verbose=false)
         r_an = run_semquad_simulation(
             qt_ann, pr_ann, copy(th_ann0); p=2, geom=g_ann, maxsteps=2,
             tstop=2.0e-3, dt0=1.0e-3, dtmax=1.0e-3, cfl=0.0, linear=:mg,
-            mass_form=:anelastic, maxpic=20, pic_tol=1.0e-9,
+            mass_form=:anelastic, maxpic=20, pic_tol=1.0e-10,
             pic_mode=:newton, pic_diag=true, verbose=false)
         @test all(d -> !d.fallback, SEMQUAD_PIC_DIAG[])
         @test maximum(abs, r_an.theta .- r_ap.theta) < 1.0e-7

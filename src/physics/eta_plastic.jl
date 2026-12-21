@@ -256,14 +256,14 @@ function semquad_plastic_strain_rate_field(sq::SemQuad, sp::Union{SemQuad,SemDGP
         local h, T
         if g isa CartesianBox
             h = y
-            T = Tbar(y, pr.H) + _semquad_eval_at(sq, theta, x, y, leaves)
+            T = semquad_base_T(pr, y) + _semquad_eval_at(sq, theta, x, y, leaves)
         else
             h = height(g, x, y)
             T = semquad_base_T(pr, g, x, y) +
                 _semquad_eval_at(sq, theta, x, y, leaves)
         end
         ed = semquad_strain_rate_at(sq, ux, uz, x, y, leaves)
-        p = _semquad_eval_at(sp, pv, x, y, leaves)
+        p = _semquad_eval_at(sp, pv, x, y, leaves) * pr.eta_ref
         c = _semquad_eval_at(sq, chi, x, y, leaves)
         out[gid] = semquad_plastic_strain_rate(T, h, ed, p, c, pr)
     end

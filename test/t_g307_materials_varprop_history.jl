@@ -51,12 +51,15 @@ using Test, LinearAlgebra, QuaST
         @test material_mix_H(mm_arith, w) ≈ 0.75 * 0.5 + 0.25 * 3.5
         @test material_mix_B(mm_arith, w) ≈ -0.1
 
-        # Mixed viscous (G=0) + viscoelastic (G=100) averaging never divides by zero
+        # Mixed viscous (G=0, rigid compliance 1/G=0) + viscoelastic (G=100)
+        # Maxwell compliance mixing: G_eff = G_active / w_el = 100 / 0.25 = 400
+        # so G_eff -> +Inf smoothly as w_el -> 0+ without a soft lubricating layer.
         @test material_mix_G(mm_harm, [1.0, 0.0]) == 0.0
         @test material_mix_G(mm_harm, [0.0, 1.0]) ≈ 100.0
-        @test material_mix_G(mm_harm, w) ≈ 25.0
-        @test material_mix_G(mm_geom, w) ≈ 25.0
-        @test material_mix_G(mm_arith, w) ≈ 25.0
+        @test material_mix_G(mm_harm, w) ≈ 400.0
+        @test material_mix_G(mm_geom, w) ≈ 400.0
+        @test material_mix_G(mm_arith, w) ≈ 400.0
+        @test material_mix_G(mm_harm, [1.0 - 1.0e-6, 1.0e-6]) ≈ 1.0e8 rtol=1e-10
 
         # Composite creep + Drucker-Prager yielding + strain weakening on one MaterialSpec
         m_vp = MaterialSpec(name="lith", eta_law=:composite,

@@ -344,11 +344,15 @@ function solve_semquad_porosity_step(sq::SemQuad, qt::Quadtree,
                                      advection::Symbol=:conservative,
                                      clamp_bounds::Union{Nothing,Tuple{Real,Real}}=(0.0, 0.5),
                                      ux_mesh::Union{Nothing,Vector{Float64}}=nothing,
-                                     uz_mesh::Union{Nothing,Vector{Float64}}=nothing)
+                                     uz_mesh::Union{Nothing,Vector{Float64}}=nothing,
+                                     phi_xi::Union{Nothing,Vector{Float64}}=nothing)
     N = sq.N
     length(phi_n) == N && length(phi_nm1) == N &&
         length(ux_s) == N && length(uz_s) == N ||
         throw(ArgumentError("solve_semquad_porosity_step: field lengths must match sq.N ($N)"))
+    if phi_xi !== nothing && length(phi_xi) != N
+        throw(ArgumentError("solve_semquad_porosity_step: phi_xi length ($(length(phi_xi))) != sq.N ($N)"))
+    end
     scheme in (:cn, :bdf2, :be) ||
         throw(ArgumentError("scheme must be :cn, :bdf2, or :be, got :$scheme"))
     advection in (:conservative, :galerkin, :skew) ||
@@ -380,10 +384,11 @@ function solve_semquad_porosity_step(sq::SemQuad, qt::Quadtree,
                            evf, cmaxf, kapf, firststep)
     comp_phi_w = advection === :conservative ? 0.0 : (advection === :skew ? 0.5 : 1.0)
 
+    phi_xi_src = phi_xi === nothing ? phi_n : phi_xi
     src_fn = (lf, qx, qy, xq, yq, phi_b, ids) -> begin
         phiq = 0.0
         @inbounds for k in eachindex(ids)
-            phiq += phi_n[ids[k]] * phi_b[k]
+            phiq += phi_xi_src[ids[k]] * phi_b[k]
         end
         phiq_pos = max(phiq, 0.0)
         pcq = 0.0
@@ -420,9 +425,8 @@ function solve_semquad_porosity_step(sq::SemQuad, qt::Quadtree,
                                   dt, dt_prev, firststep, scheme)
     if clamp_bounds !== nothing
         lo = Float64(clamp_bounds[1]); hi = Float64(clamp_bounds[2])
-        @inbounds for i in eachindex(phi_new)
-            phi_new[i] = clamp(phi_new[i], lo, hi)
-        end
+        cons = semquad_constraints(sq, qt)
+        _enforce_hanging_c0_bounded!(phi_new, sq, cons, lo, hi)
     end
     return phi_new
 end
@@ -516,9 +520,8 @@ function solve_semquad_volatile_step(sq::SemQuad, qt::Quadtree,
                                 dt, dt_prev, firststep, scheme)
     if clamp_bounds !== nothing
         lo = Float64(clamp_bounds[1]); hi = Float64(clamp_bounds[2])
-        @inbounds for i in eachindex(X_new)
-            X_new[i] = clamp(X_new[i], lo, hi)
-        end
+        cons = semquad_constraints(sq, qt)
+        _enforce_hanging_c0_bounded!(X_new, sq, cons, lo, hi)
     end
     return X_new
 end
@@ -592,7 +595,8 @@ end
 
 # Interpolate pressure vector `pv` from `ss.sp` (`SemQuad` or `SemDGP`) onto the
 # velocity/scalar space `ss.su` (used by operator-split two-phase Darcy-Stokes).
-function _tp_interp_p_to_su(ss::SemStokes, pv::Vector{Float64})
+function _tp_interp_p_to_su(ss::SemStokes, pv::Vector{Float64};
+                            qt::Union{Nothing,Quadtree}=nothing)
     su = ss.su
     sp = ss.sp
     Nu = su.N
@@ -634,6 +638,16 @@ function _tp_interp_p_to_su(ss::SemStokes, pv::Vector{Float64})
     end
     @inbounds for i in 1:Nu
         cnt[i] > 0 && (out[i] /= cnt[i])
+    end
+    if qt !== nothing
+        cons = semquad_constraints(su, qt)
+        for (slave, (masters, weights)) in cons
+            s = 0.0
+            @inbounds for j in eachindex(masters)
+                s += weights[j] * out[masters[j]]
+            end
+            out[slave] = s
+        end
     end
     return out
 end

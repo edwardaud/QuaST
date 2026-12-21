@@ -85,9 +85,12 @@ end
         @test r_amr.leaves > 24 * 6
         @test r_amr.converged
         @test r_amr.stokes_res < 1.0e-4
-        # With Perzyna damper 1e21 Pa s + 10 MPa Rankine cutoff, tension is
-        # bounded well above the undamped/uncutoff ~-40 MPa peak.
-        @test r_amr.p_min_MPa >= -25.0
+        # With core ASPECT/Perzyna damper 1e21 Pa s + 10 MPa Rankine cutoff
+        # (Stage S2 V2-P1-08: exact `semquad_visco_plastic_eta` instead of the
+        # softer 0.5x harmonic onset blend), tension stays bounded well above
+        # the undamped/uncutoff ~-50 MPa peak (measured -27.45 MPa vs -22.2 MPa
+        # for harmonic).
+        @test r_amr.p_min_MPa >= -30.0
         @test r_amr.loc_ratio > 8.0
     end
 

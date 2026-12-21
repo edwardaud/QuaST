@@ -45,6 +45,7 @@
                  comp_fields !== nothing
     melt_m_n = has_melt_n ? (cfg.melt_model::KatzMeltingModel) : nothing
     melt_phi_n = has_melt_n ? comp_fields[st.melt_idx_phi] : nothing
+    has_prev_tau_n = txx !== nothing && !(all(iszero, txx) && all(iszero, tyy) && all(iszero, txy))
     if vep_rm_active
         G_vep_n = G_fun_n !== nothing ? G_fun_n : pr_step.shear_modulus
         newton_eta_cb, newton_make_el = _ss_vep_newton_factories(
@@ -52,7 +53,7 @@
             G_vep_n, material_model, comp_fields, mm_nmat,
             grain_d, comp_eta_active, log_deta_C_vec, lvs_n;
             chi_frozen=chi_frozen_n, melt_model=melt_m_n, melt_phi=melt_phi_n)
-    elseif G_fun_n !== nothing
+    elseif G_fun_n !== nothing && has_prev_tau_n
         G_nodes_n = Float64[G_fun_n(x, y) for (x, y) in sq.coords]
         N_el = sq.N
         newton_make_el = (th_e, uf_e, pf_e, cv_e) -> begin
@@ -67,7 +68,7 @@
                                      _nodal_eta(eta_mat, sq), dt,
                                      G_nodes_n)
         end
-    elseif pr_step.shear_modulus > 0.0
+    elseif pr_step.shear_modulus > 0.0 && has_prev_tau_n
         G_sc_n = pr_step.shear_modulus
         N_el = sq.N
         newton_make_el = (th_e, uf_e, pf_e, cv_e) -> begin
@@ -191,6 +192,9 @@
                               chi_nm1=(cfg.weak ? chi_prev : nothing),
                               weak_ev=weak_ev,
                               weak_ev_cmax=weak_ev_cmax,
+                              material_model=(has_mm ? material_model : nothing),
+                              comp_fields=(has_mm ? comp_fields : nothing),
+                              grain_d=grain_d,
                               mass_form=mass_form,
                               K_extra=K_fs_n,
                               ale_hooks=ale_hooks_n,
@@ -275,8 +279,8 @@ end
         th::Vector{Float64}, ufull::Vector{Float64},
         pfull::Union{Nothing,Vector{Float64}}=nothing,
         chi_v::Union{Nothing,Vector{Float64}}=nothing) where {G<:AbstractGeometry}
-    pr = cfg.pr
     pr_step = st.pr_step
+    pr = pr_step
     ss = st.ss
     sq = st.sq
     lvs = Set(sq.leaves)
@@ -284,7 +288,7 @@ end
     uxv = ufull[1:Nn]
     uzv = ufull[(Nn + 1):(2Nn)]
     if cur_geom isa CartesianBox
-        T_at = (x, y) -> Tbar(y, pr.H) + _semquad_eval_at(sq, th, x, y, lvs)
+        T_at = (x, y) -> semquad_base_T(pr, y) + _semquad_eval_at(sq, th, x, y, lvs)
         h_at = (x, y) -> y
     else
         T_at = (x, y) -> semquad_base_T(pr, cur_geom, x, y) +
@@ -302,7 +306,7 @@ end
         dr_mm_at = gd_mm_n === nothing ? ((x, y) -> 1.0) :
                    ((x, y) -> clamp(_semquad_eval_at(sq, gd_mm_n, x, y, lvs), dmin_mm_n, dmax_mm_n) * inv_d0_mm_n)
         p_at = (x, y) -> pfull === nothing ? 0.0 :
-                         _ss_eval_p(ss, pfull, x, y, lvs)
+                         _ss_eval_p(ss, pfull, x, y, lvs) * pr.eta_ref
         chi_use = chi_v === nothing ? st.chi : chi_v
         c_at = chi_use === nothing ? ((x, y) -> 0.0) :
                ((x, y) -> _semquad_eval_at(sq, chi_use, x, y, lvs))
@@ -334,18 +338,23 @@ end
             dp_f = (x, y, ed, pq) -> begin
                 w = _eval_mm_weights(sq, cf_mm, x, y, lvs, nm_mm)
                 Tv = T_at(x, y); hv = h_at(x, y); cv = c_at(x, y); dr = dr_mm_at(x, y)
-                hp = max(1.0e-6 * max(abs(pq), 1.0), 1.0e-8)
-                (material_mix_eta(mm_loc, w, Tv, hv, ed, pq + hp, cv; d_ratio=dr) -
-                 material_mix_eta(mm_loc, w, Tv, hv, ed, pq - hp, cv; d_ratio=dr)) / (2.0 * hp)
+                pq_law = pq * pr.eta_ref
+                hp_law = max(1.0e-6 * max(abs(pq_law), 1.0), 1.0e-8)
+                ((material_mix_eta(mm_loc, w, Tv, hv, ed, pq_law + hp_law, cv; d_ratio=dr) -
+                  material_mix_eta(mm_loc, w, Tv, hv, ed, pq_law - hp_law, cv; d_ratio=dr)) /
+                 (2.0 * hp_law)) * pr.eta_ref
             end
             dchi_f = _model_has_weak(mm_loc) ?
                 ((x, y, ed) -> begin
-                    w = _eval_mm_weights(sq, cf_mm, x, y, lvs, nm_mm)
-                    Tv = T_at(x, y); hv = h_at(x, y)
-                    pvq = p_at(x, y); cv = c_at(x, y); dr = dr_mm_at(x, y)
+                    cv = c_at(x, y)
+                    (cv <= 0.0 || cv >= 1.0) && return 0.0
                     hc = 1.0e-5
                     c_lo = max(cv - hc, 0.0)
                     c_hi = min(cv + hc, 1.0)
+                    c_hi <= c_lo && return 0.0
+                    w = _eval_mm_weights(sq, cf_mm, x, y, lvs, nm_mm)
+                    Tv = T_at(x, y); hv = h_at(x, y)
+                    pvq = p_at(x, y); dr = dr_mm_at(x, y)
                     (material_mix_eta(mm_loc, w, Tv, hv, ed, pvq, c_hi; d_ratio=dr) -
                      material_mix_eta(mm_loc, w, Tv, hv, ed, pvq, c_lo; d_ratio=dr)) / (c_hi - c_lo)
                 end) : nothing
@@ -377,7 +386,7 @@ end
         (eta_f, dT_f, de_f)
     elseif yield_active(pr)
         p_at = (x, y) -> pfull === nothing ? 0.0 :
-                         _ss_eval_p(ss, pfull, x, y, lvs)
+                         _ss_eval_p(ss, pfull, x, y, lvs) * pr.eta_ref
         chi_use = chi_v === nothing ? st.chi : chi_v
         c_at = chi_use === nothing ? ((x, y) -> 0.0) :
                 ((x, y) -> _semquad_eval_at(sq, chi_use, x, y, lvs))
@@ -388,8 +397,9 @@ end
                                            p_at(x, y), c_at(x, y), pr)
         de_f = (x, y, ed) -> semquad_deta_dp_eps(T_at(x, y), h_at(x, y), ed,
                                                  p_at(x, y), c_at(x, y), pr)
-        dp_f = (x, y, ed, pq) -> semquad_deta_dp(T_at(x, y), h_at(x, y), ed, pq,
-                                                 c_at(x, y), pr)
+        dp_f = (x, y, ed, pq) -> semquad_deta_dp(T_at(x, y), h_at(x, y), ed,
+                                                 pq * pr.eta_ref,
+                                                 c_at(x, y), pr) * pr.eta_ref
         dchi_f = (x, y, ed) -> semquad_deta_chi(T_at(x, y), h_at(x, y), ed,
                                                 p_at(x, y), c_at(x, y), pr)
         (eta_f, dT_f, de_f, dp_f, dchi_f)
@@ -445,5 +455,5 @@ end
         G_f = _step_G_fun(cfg, st, Set(st.sq.leaves))
         G_f !== nothing && return _ve_soften_eta_factory(mk, G_f, st.dt)
     end
-    return _ve_soften_eta_factory(mk, cfg.pr.shear_modulus, st.dt)
+    return _ve_soften_eta_factory(mk, st.pr_step.shear_modulus, st.dt)
 end

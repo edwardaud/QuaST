@@ -55,6 +55,7 @@ struct _SimConfig
     pic_div_window::Int
     pic_div_factor::Float64
     pic_mode::Symbol
+    anderson_m::Int
     pic_reject::Bool
     pic_reject_clamp::Float64
     pic_reject_res::Float64
@@ -234,6 +235,8 @@ mutable struct _SimLoopState
     p_c::Union{Nothing,Vector{Float64}}
     p_f::Union{Nothing,Vector{Float64}}
     melt_gamma_step::Union{Nothing,Vector{Float64}}
+    melt_depletion::Union{Nothing,Vector{Float64}}
+    melt_depletion_prev::Union{Nothing,Vector{Float64}}
     edot_field::Union{Nothing,Vector{Float64}}
     eta_for_energy::Any
     diss_for_energy::Union{Nothing,Function}

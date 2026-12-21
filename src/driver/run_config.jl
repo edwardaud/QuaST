@@ -143,6 +143,7 @@ function _run_config(pr::Params;
                      pic_tol::Float64,
                      pic_relax::Float64,
                      pic_mode::Symbol,
+                     anderson_m::Int=5,
                      pic_reject::Bool,
                      cfl::Float64,
                      dtmax::Float64,
@@ -431,6 +432,9 @@ function _run_config(pr::Params;
     if fs_ale_smoothing !== :linear
         run_config["fs_ale_smoothing"] = fs_ale_smoothing
         run_config["fs_ale_stiff_wall"] = fs_ale_stiff_wall
+    end
+    if pic_mode === :anderson
+        run_config["anderson_m"] = anderson_m
     end
     if core_cooling === nothing
         run_config["core_cooling"] = "none"

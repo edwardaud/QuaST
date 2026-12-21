@@ -79,7 +79,7 @@ function _semquad_adj_energy_thn_T(sq::SemQuad, pr::Params,
     weak_base = (pr.k_fun !== nothing) || _geom_weak_base(g)
     nodal_weak_base = weak_base && (g isa FreeSurfaceAnnulus)
     rho_ref = (pr.rho_ref_weight && pr.refstate !== nothing) ?
-              (y -> semquad_rho(pr.refstate, y) * pr.refstate.cp) : nothing
+              (y -> semquad_rho(pr.refstate, y) * semquad_cp(pr.refstate, y)) : nothing
     lcoef = lat_active ? semquad_latent_coefficients(pr, phases) : Float64[]
     phi = zeros(Float64, nv)
     gx = zeros(Float64, nv)
@@ -207,7 +207,9 @@ function _semquad_adj_energy_thn_T(sq::SemQuad, pr::Params,
                     ((Float64(alpha_rho_fun(x, y, Tq + hT)) * (Tq + hT)) -
                      (Float64(alpha_rho_fun(x, y, Tq - hT)) * (Tq - hT))) * inv_2hT
                 else
-                    pr.refstate === nothing ? 1.0 : Float64(semquad_rho(pr.refstate, h))
+                    pr.refstate === nothing ? 1.0 :
+                        Float64(semquad_rho(pr.refstate, h) *
+                                semquad_alpha(pr.refstate, h))
                 end
                 dL_dT += pr.Di * darT_dT * ugh * wq
             end

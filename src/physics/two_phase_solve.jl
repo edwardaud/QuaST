@@ -145,6 +145,11 @@ function solve_semquad_two_phase_stokes(ss::SemStokes, qt::Quadtree,
                                         wall_t::NTuple{4,Any}=(nothing,nothing,nothing,nothing),
                                         wall_tn::NTuple{4,Any}=(nothing,nothing,nothing,nothing),
                                         deviatoric::Bool=true,
+                                        mass_rho::Union{Nothing,Function}=nothing,
+                                        mass_form::Symbol=:anelastic,
+                                        mass_drho::Union{Nothing,Function}=nothing,
+                                        mass_rho_mult::Union{Nothing,Function}=nothing,
+                                        compress_block::Union{Nothing,SparseMatrixCSC{Float64,Int}}=nothing,
                                         pc_dirichlet_walls::AbstractVector{Symbol}=Symbol[])
     ss.sp isa SemQuad ||
         throw(ArgumentError("solve_semquad_two_phase_stokes requires continuous Taylor-Hood pressure (pressure=:continuous)"))
@@ -166,8 +171,11 @@ function solve_semquad_two_phase_stokes(ss::SemStokes, qt::Quadtree,
                                    t=t, elastic_stress=elastic_stress, K_extra=K_extra,
                                    bc=bc, wall_bc=wall_bc, wall_u=wall_u,
                                    wall_un=wall_un, wall_t=wall_t, wall_tn=wall_tn,
-                                   deviatoric=deviatoric, linear=:direct,
-                                   assemble_only=true)
+                                   deviatoric=deviatoric,
+                                   mass_rho=mass_rho, mass_form=mass_form,
+                                   mass_drho=mass_drho, mass_rho_mult=mass_rho_mult,
+                                   compress_block=compress_block,
+                                   linear=:direct, assemble_only=true)
     A_D, M_xi, rhs_D, active = _assemble_darcy_compaction_ops(
         sp, qt, phi;
         k0=k0f, n_perm=npf, eta_f=eff, eta_s=esf, xi_fun=xi_fun, phi_min=pmf,
@@ -211,6 +219,12 @@ function solve_semquad_two_phase_stokes(ss::SemStokes, qt::Quadtree,
         ux_s = ufull[1:Nu]; uz_s = ufull[(Nu + 1):(2 * Nu)]
         return (ux_s=ux_s, uz_s=uz_s, p_t=p_t, p_c=p_c, p_f=copy(p_t),
                 ux_f=copy(ux_s), uz_f=copy(uz_s), residual=relres)
+    end
+    if mass_rho !== nothing && mass_form === :anelastic
+        throw(ArgumentError("solve_semquad_two_phase_stokes: coupled Darcy-Stokes with " *
+                            "active porosity (phi > 0) does not yet support compressible " *
+                            "anelastic continuity (mass_form=:anelastic); use Boussinesq or " *
+                            "TALA (mass_form=:boussinesq)"))
     end
 
     # Compaction pressure constraints: hanging nodes + pin non-slave inactive

@@ -97,6 +97,77 @@ CompositeIsoState(eta::Float64, x::Float64, ed_d::Float64, ed_s::Float64,
     CompositeIsoState(eta, x, ed_d, ed_s, inv_diff, inv_disl, ed, iters,
                       converged, 0.0)
 
+# Internal 2-mechanism isostress solver (diffusion + dislocation).
+@inline function _composite_isostress_2mech(ed::Float64, n::Float64,
+                                            inv_diff::Float64,
+                                            inv_disl::Float64)
+    if inv_disl == 0.0
+        # pure diffusion (comp_As == 0, or its exponent underflowed)
+        return CompositeIsoState(1.0 / inv_diff, 0.0, ed, 0.0, inv_diff, 0.0,
+                                 ed, 0, true)
+    elseif inv_diff == 0.0
+        # pure dislocation (comp_Ad == 0, or its exponent underflowed)
+        return CompositeIsoState(1.0 / inv_disl, 1.0, 0.0, ed, 0.0, inv_disl,
+                                 ed, 0, true)
+    elseif n == 1.0
+        # Both branches are linear, so the isostress partition and the
+        # harmonic (isostrain) mean are the same function of edot.
+        eta = 1.0 / (inv_diff + inv_disl)
+        return CompositeIsoState(eta, eta * inv_disl, eta * inv_diff * ed,
+                                 eta * inv_disl * ed, inv_diff, inv_disl, ed,
+                                 0, true)
+    end
+    k = inv_diff / inv_disl
+    if !isfinite(k)
+        # inv_diff overflowed relative to inv_disl: the diffusion branch carries
+        # the whole rate (x <= k^(-1/n) is below the representable range).
+        return CompositeIsoState(1.0 / inv_diff, 0.0, ed, 0.0, inv_diff,
+                                 inv_disl, ed, 0, true)
+    end
+    # bracket: g(0+) = -1 < 0 and g(1) = k >= 0 for any n > 0.  For the physical
+    # n >= 1 the tighter bound 1/(1+k) is also valid (g(1/(1+k)) <= 0), so it is
+    # used as the lower end; for n < 1 only [0, 1] is guaranteed and the
+    # bisection safeguard falls back to it.
+    x = 1.0 / (1.0 + k)
+    lo = n >= 1.0 ? x : 0.0
+    hi = 1.0
+    x = x > 0.0 ? x : 0.5          # k = Inf is handled above; guard round-off
+    it = 0
+    ok = false
+    while it < COMP_ISO_MAXIT
+        it += 1
+        xn = x^n
+        g = k * x + xn - 1.0
+        if abs(g) <= COMP_ISO_TOL
+            ok = true
+            break
+        end
+        if g < 0.0
+            lo = x
+        else
+            hi = x
+        end
+        # Newton step, safeguarded by the bracket (bisection when the step
+        # leaves it, is not finite, or the derivative is not positive)
+        dg = k + n * xn / x
+        xnew = isfinite(dg) && dg > 0.0 ? x - g / dg : NaN
+        if !isfinite(xnew) || xnew <= lo || xnew >= hi
+            xnew = 0.5 * (lo + hi)
+        end
+        if abs(xnew - x) <= 4.0 * eps(x)
+            x = xnew
+            ok = true
+            break
+        end
+        x = xnew
+    end
+    # ed_d and ed_s are the stable products of the partition (never a
+    # difference ed - ed_d, which would cancel at the one-mechanism limits)
+    xn = x^n
+    return CompositeIsoState(x / inv_disl, x, (k * x) * ed, xn * ed,
+                             inv_diff, inv_disl, ed, it, ok)
+end
+
 # Internal 3-mechanism isostress solver (diffusion + dislocation + Peierls).
 @inline function _composite_isostress_peierls(T::Float64, ed::Float64,
                                               z::Float64, pr::Params,
@@ -108,9 +179,18 @@ CompositeIsoState(eta::Float64, x::Float64, ed_d::Float64, ed_s::Float64,
     if inv_diff == 0.0 && inv_disl == 0.0
         return CompositeIsoState(eta_p, 0.0, 0.0, 0.0, 0.0, 0.0, ed, 0, true, ed)
     end
+    nP = pr.peierls_n
+    if nP == 0.0 && !isfinite(tau_p)
+        # Kameyama Peierls inactive at ed <= A_P exp(-Q_P / T_nd): solve 2-mech
+        return _composite_isostress_2mech(ed, n, inv_diff, inv_disl)
+    end
+    Tnd = composite_Tnd(T, pr)
+    QP = pr.peierls_E + pr.peierls_V * (1.0 - z)
+    q_over_T = QP / Tnd
     tau_d = inv_diff > 0.0 ? (2.0 * ed / inv_diff) : Inf
     tau_s = inv_disl > 0.0 ? (2.0 * ed / inv_disl) : Inf
-    tau_hi = min(tau_d, min(tau_s, tau_p))
+    tau_p_hi = (nP == 0.0 && (ed >= pr.peierls_A || q_over_T <= 0.0)) ? Inf : tau_p
+    tau_hi = min(tau_d, min(tau_s, tau_p_hi))
     if tau_hi <= 0.0
         return CompositeIsoState(0.0, 0.0, 0.0, 0.0, inv_diff, inv_disl, ed, 0, true, ed)
     end
@@ -119,23 +199,28 @@ CompositeIsoState(eta::Float64, x::Float64, ed_d::Float64, ed_s::Float64,
     tau_s3 = inv_disl > 0.0 ? (tau_s * (1.0 / 3.0)^(1.0 / n)) : Inf
     tau_p3, _, _, _ = _peierls_solve_tau(T, ed3, z, pr)
     tau_lo = min(tau_d3, min(tau_s3, tau_p3))
-    if tau_lo <= 0.0
-        # Only possible if peierls_n == 0 and ed/3 <= A_P exp(-Q_P/T_nd)
+    if tau_lo <= 0.0 || !isfinite(tau_lo)
         tau_lo = 1.0e-12 * tau_hi
     end
-    Tnd = composite_Tnd(T, pr)
-    QP = pr.peierls_E + pr.peierls_V * (1.0 - z)
-    q_over_T = QP / Tnd
     sigP = pr.peierls_sigma
     pP = pr.peierls_p
     qP = pr.peierls_q
-    nP = pr.peierls_n
     log_ed = log(ed)
     tol_g = max(COMP_ISO_TOL, 16.0 * eps(1.0) * max(1.0, abs(log_ed)))
     # Pad bracket slightly so ULP roundoff in `_peierls_solve_tau` never puts
     # the true root 1-2 ULPs outside `[s_lo, s_hi]`.
     s_lo = log(tau_lo) - 1.0e-10
     s_hi = log(tau_hi) + 1.0e-10
+    if nP == 0.0
+        for _ in 1:32
+            t_l = exp(s_lo)
+            etot_l = 0.5 * inv_diff * t_l +
+                     (inv_disl_unit > 0.0 ? (0.5 * inv_disl_unit * t_l)^n : 0.0) +
+                     peierls_strain_rate(t_l, T, z, pr)
+            etot_l <= ed && break
+            s_lo -= 4.0
+        end
+    end
     # Start near the upper bound `log(tau_hi)` where the dominant mechanism
     # already balances `ed` closely, giving 1-5 Newton iterations even when one
     # branch carries >99.99% of the strain rate.
@@ -228,71 +313,7 @@ combination rules coincide).
         return _composite_isostress_peierls(T, ed, z, pr, inv_diff,
                                             inv_disl_unit, inv_disl)
     end
-    if inv_disl == 0.0
-        # pure diffusion (comp_As == 0, or its exponent underflowed)
-        return CompositeIsoState(1.0 / inv_diff, 0.0, ed, 0.0, inv_diff, 0.0,
-                                 ed, 0, true)
-    elseif inv_diff == 0.0
-        # pure dislocation (comp_Ad == 0, or its exponent underflowed)
-        return CompositeIsoState(1.0 / inv_disl, 1.0, 0.0, ed, 0.0, inv_disl,
-                                 ed, 0, true)
-    elseif n == 1.0
-        # Both branches are linear, so the isostress partition and the
-        # harmonic (isostrain) mean are the same function of edot.
-        eta = 1.0 / (inv_diff + inv_disl)
-        return CompositeIsoState(eta, eta * inv_disl, eta * inv_diff * ed,
-                                 eta * inv_disl * ed, inv_diff, inv_disl, ed,
-                                 0, true)
-    end
-    k = inv_diff / inv_disl
-    if !isfinite(k)
-        # inv_diff overflowed relative to inv_disl: the diffusion branch carries
-        # the whole rate (x <= k^(-1/n) is below the representable range).
-        return CompositeIsoState(1.0 / inv_diff, 0.0, ed, 0.0, inv_diff,
-                                 inv_disl, ed, 0, true)
-    end
-    # bracket: g(0+) = -1 < 0 and g(1) = k >= 0 for any n > 0.  For the physical
-    # n >= 1 the tighter bound 1/(1+k) is also valid (g(1/(1+k)) <= 0), so it is
-    # used as the lower end; for n < 1 only [0, 1] is guaranteed and the
-    # bisection safeguard falls back to it.
-    x = 1.0 / (1.0 + k)
-    lo = n >= 1.0 ? x : 0.0
-    hi = 1.0
-    x = x > 0.0 ? x : 0.5          # k = Inf is handled above; guard round-off
-    it = 0
-    ok = false
-    while it < COMP_ISO_MAXIT
-        it += 1
-        xn = x^n
-        g = k * x + xn - 1.0
-        if abs(g) <= COMP_ISO_TOL
-            ok = true
-            break
-        end
-        if g < 0.0
-            lo = x
-        else
-            hi = x
-        end
-        # Newton step, safeguarded by the bracket (bisection when the step
-        # leaves it, is not finite, or the derivative is not positive)
-        dg = k + n * xn / x
-        xnew = isfinite(dg) && dg > 0.0 ? x - g / dg : NaN
-        if !isfinite(xnew) || xnew <= lo || xnew >= hi
-            xnew = 0.5 * (lo + hi)
-        end
-        if abs(xnew - x) <= 4.0 * eps(x)
-            x = xnew
-            ok = true
-            break
-        end
-        x = xnew
-    end
-    # ed_d and ed_s are the stable products of the partition (never a
-    # difference ed - ed_d, which would cancel at the one-mechanism limits)
-    xn = x^n
-    return CompositeIsoState(x / inv_disl, x, (k * x) * ed, xn * ed,
-                             inv_diff, inv_disl, ed, it, ok)
+    return _composite_isostress_2mech(ed, n, inv_diff, inv_disl)
 end
 
 """
@@ -329,7 +350,7 @@ the prefactors here).
         inv = inv_diff + inv_disl
         if pr.peierls_A > 0.0
             _, eta_p, _, _ = _peierls_solve_tau(T, ed, z, pr)
-            inv += (eta_p > 0.0 ? 1.0 / eta_p : Inf)
+            inv += (eta_p > 0.0 ? 1.0 / eta_p : 0.0)
         end
         # inv == 0 can only happen for A_d = A_s = A_P = 0 (rejected by Params) or
         # when all exponents underflow; eta = Inf then hits a finite eta_max.
@@ -384,7 +405,7 @@ energy-coupling term of the analytic Newton.
         qeff_p = 0.0
         if pr.peierls_A > 0.0
             _, eta_p, alpha_p, qeff_p = _peierls_solve_tau(T, ed, z, pr)
-            inv_p = eta_p > 0.0 ? 1.0 / eta_p : Inf
+            inv_p = eta_p > 0.0 ? 1.0 / eta_p : 0.0
             inv += inv_p
         end
         inv > 0.0 && isfinite(inv) || return 0.0, 0.0
@@ -416,7 +437,7 @@ energy-coupling term of the analytic Newton.
     eta, clipped = _clip_eta(st.eta, pr)
     clipped && return 0.0, 0.0
     _, _, Tnd, depth = composite_branch_inv(T, z, pr; d_ratio=d_ratio)
-    if pr.peierls_A == 0.0
+    if pr.peierls_A == 0.0 || st.ed_p == 0.0
         den = st.ed_d + pr.comp_n * st.ed_s
         deta_dT = 0.0
         if !(pr.comp_Tcut > 0.0 && T + pr.eta_T0 <= pr.comp_Tcut)
@@ -441,11 +462,11 @@ energy-coupling term of the analytic Newton.
                   (pr.peierls_q == 1.0 ? 1.0 : om^(pr.peierls_q - 1.0))
         qeff_p = QP * bar
     else
-        alpha_p = pr.peierls_n == 0.0 ? Inf : pr.peierls_n
+        alpha_p = pr.peierls_n
         qeff_p = 0.0
     end
-    if !isfinite(alpha_p) && st.ed_p > 0.0
-        # Peierls n = 0 stress-cap limit: tau = sigma_P -> eta = sigma_P / (2 edot)
+    if pr.peierls_n == 0.0 && r >= 1.0 && st.ed_d == 0.0 && st.ed_s == 0.0 && st.ed_p > 0.0
+        # Pure Peierls n = 0 stress-cap limit: tau = sigma_P -> eta = sigma_P / (2 edot)
         return 0.0, (edot > pr.comp_eps_min ? (-eta / edot) : 0.0)
     end
     den = st.ed_d + pr.comp_n * st.ed_s + alpha_p * st.ed_p

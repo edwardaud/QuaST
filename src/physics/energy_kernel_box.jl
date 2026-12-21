@@ -220,7 +220,8 @@ function _semquad_assemble_energy_block!(buf::SemQuadEnergyBuf,
                         src -= pr.Di * ar_ad * Tfull * uzq
                     else
                         rho_ad = (pr.refstate === nothing ? 1.0 :
-                                  semquad_rho(pr.refstate, y))::Float64
+                                  semquad_rho(pr.refstate, y) *
+                                  semquad_alpha(pr.refstate, y))::Float64
                         src -= pr.Di * rho_ad * Tfull * uzq
                     end
                 end

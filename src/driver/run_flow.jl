@@ -44,12 +44,6 @@ end
     phi_flow = (cfg.maxpic > 1 && st.porosity_iter !== nothing) ?
                (0.5 .* (st.porosity .+ st.porosity_iter)) : (st.porosity::Vector{Float64})
     eta_use::Function = eta_in
-    if tp_m.alpha_melt > 0.0
-        am_tp = tp_m.alpha_melt
-        eta_use = (x, y) -> eta_in(x, y) * exp(-am_tp * clamp(_semquad_eval_at(sq, phi_flow, x, y, leaves), 0.0, 1.0))
-        st.eta_for_energy = eta_use
-        st.eta_probe = eta_use
-    end
     fx_tp, fz_tp, rf_gx, rf_gy = _tp_buoyancy_closures(
         cur_geom, sq, phi_flow, tp_m.drho_melt, fx_in, fz_in, leaves)
     if tp_m.mode === :coupled
@@ -75,6 +69,11 @@ end
             wall_u=pr_loc.wall_u, wall_un=pr_loc.wall_un,
             wall_t=pr_loc.wall_t, wall_tn=eff_wall_tn,
             deviatoric=pr_loc.deviatoric,
+            mass_rho=mass_rho_fun(pr_loc),
+            mass_form=cfg.mass_form,
+            mass_drho=mass_drho_fun(pr_loc),
+            mass_rho_mult=pr_loc.rho_multiplier,
+            compress_block=compress_block_fun(st.ss, st.qt, pr_loc),
             pc_dirichlet_walls=tp_m.pc_dirichlet_walls)
         st.ux_f = tps.ux_f
         st.uz_f = tps.uz_f
@@ -111,7 +110,7 @@ end
         mg_threads=cfg.mg_threads,
         assemble_threads=cfg.assemble_threads,
         mg_tol=cfg.mg_tol)
-    p_su = _tp_interp_p_to_su(st.ss, pp)
+    p_su = _tp_interp_p_to_su(st.ss, pp; qt=st.qt)
     dcs = solve_semquad_darcy_compaction(
         sq, st.qt, u[1:sq.N], u[(sq.N + 1):end], p_su, phi_flow;
         k0=tp_m.k0, n_perm=tp_m.n_perm,
@@ -132,6 +131,7 @@ end
                                        t_eval::Float64=st.t) where {G<:AbstractGeometry}
     pr = cfg.pr
     pr_loc = cfg.has_tdep ? _bind_params_time(pr, t_eval) : pr
+    cfg.cc_active && (pr_loc = _copy_params(pr_loc; Twall_bot=st.T_cmb_cur))
     qt = st.qt
     ss = st.ss
     sq = st.sq
@@ -145,6 +145,11 @@ end
     local eta_fun
     elastic_stress = nothing
     G_fun_loc = cfg.has_G_fun ? _step_G_fun(cfg, st, leaves) : nothing
+    tp_alpha_loc = cfg.tp_active ? (cfg.tp_model::TwoPhaseModel).alpha_melt : 0.0
+    tp_phi_flow = (cfg.tp_active && tp_alpha_loc > 0.0) ?
+                  ((cfg.maxpic > 1 && st.porosity_iter !== nothing) ?
+                   (0.5 .* (st.porosity .+ st.porosity_iter)) : (st.porosity::Vector{Float64})) :
+                  nothing
     if cfg.vep_rm_active
         has_melt_v = cfg.melt_active && (cfg.melt_model::KatzMeltingModel).alpha_melt > 0.0 &&
                      st.comp_fields !== nothing
@@ -154,7 +159,9 @@ end
                                         st.comp_eta_active, st.log_deta_C_vec,
                                         leaves;
                                         melt_model=has_melt_v ? cfg.melt_model : nothing,
-                                        melt_phi=has_melt_v ? st.comp_fields[st.melt_idx_phi] : nothing)
+                                        melt_phi=has_melt_v ? st.comp_fields[st.melt_idx_phi] : nothing,
+                                        tp_alpha_melt=tp_alpha_loc,
+                                        tp_phi=tp_phi_flow)
         st.eta_base_probe = eta_visc
         G_use = G_fun_loc !== nothing ? G_fun_loc : pr_loc.shear_modulus
         eta_fun, elastic_stress = _ss_vep_flow_closures(
@@ -168,7 +175,7 @@ end
             nm_mm = cfg.mm_nmat
             chi_mm = st.chi_iter
             gd_mm = st.grain_d
-            inv_d0_mm = 1.0 / pr.grain_d0
+            inv_d0_mm = 1.0 / pr_loc.grain_d0
             if cfg.pic_eta_relax < 1.0
                 ed_new = semquad_strain_rate_field(sq, ux, uz)
                 st.edot_field = st.edot_field === nothing ? ed_new :
@@ -178,21 +185,21 @@ end
             eta_fun = (x, y) -> begin
                 local T, h
                 if cur_geom isa CartesianBox
-                    T = Tbar(y, pr.H) + _semquad_eval_at(sq, th, x, y, leaves)
+                    T = semquad_base_T(pr_loc, y) + _semquad_eval_at(sq, th, x, y, leaves)
                     h = y
                 else
-                    T = semquad_base_T(pr, cur_geom, x, y) +
+                    T = semquad_base_T(pr_loc, cur_geom, x, y) +
                         _semquad_eval_at(sq, th, x, y, leaves)
                     h = height(cur_geom, x, y)
                 end
                 ed = ed_fld_mm === nothing ?
                      semquad_strain_rate_at(sq, ux, uz, x, y, leaves) :
                      _semquad_eval_at(sq, ed_fld_mm, x, y, leaves)
-                pq = _ss_eval_p(ss, pv, x, y, leaves)
+                pq = _ss_eval_p(ss, pv, x, y, leaves) * pr_loc.eta_ref
                 chiv = chi_mm === nothing ? 0.0 :
                        _semquad_eval_at(sq, chi_mm, x, y, leaves)
                 dr = gd_mm === nothing ? 1.0 :
-                     clamp(_semquad_eval_at(sq, gd_mm, x, y, leaves), pr.grain_min, pr.grain_max) * inv_d0_mm
+                     clamp(_semquad_eval_at(sq, gd_mm, x, y, leaves), pr_loc.grain_min, pr_loc.grain_max) * inv_d0_mm
                 w = _eval_mm_weights(sq, cf_mm, x, y, leaves, nm_mm)
                 material_mix_eta(mm_loc, w, T, h, ed, pq, chiv; d_ratio=dr)
             end
@@ -201,16 +208,16 @@ end
                 eta_fun = (x, y) -> begin
                     local T, h
                     if cur_geom isa CartesianBox
-                        T = Tbar(y, pr.H) +
+                        T = semquad_base_T(pr_loc, y) +
                             _semquad_eval_at(sq, th, x, y, leaves)
                         h = y
                     else
-                        T = semquad_base_T(pr, cur_geom, x, y) +
+                        T = semquad_base_T(pr_loc, cur_geom, x, y) +
                             _semquad_eval_at(sq, th, x, y, leaves)
                         h = height(cur_geom, x, y)
                     end
                     ed = semquad_strain_rate_at(sq, ux, uz, x, y, leaves)
-                    semquad_eta_tosi(T, ed, h, pr.tosi)[1]
+                    semquad_eta_tosi(T, ed, h, pr_loc.tosi)[1]
                 end
             else
                 ed_new = semquad_strain_rate_field(sq, ux, uz)
@@ -220,54 +227,54 @@ end
                 eta_fun = (x, y) -> begin
                     local T, h
                     if cur_geom isa CartesianBox
-                        T = Tbar(y, pr.H) +
+                        T = semquad_base_T(pr_loc, y) +
                             _semquad_eval_at(sq, th, x, y, leaves)
                         h = y
                     else
-                        T = semquad_base_T(pr, cur_geom, x, y) +
+                        T = semquad_base_T(pr_loc, cur_geom, x, y) +
                             _semquad_eval_at(sq, th, x, y, leaves)
                         h = height(cur_geom, x, y)
                     end
                     ed = _semquad_eval_at(sq, ed_fld_t, x, y, leaves)
-                    semquad_eta_tosi(T, ed, h, pr.tosi)[1]
+                    semquad_eta_tosi(T, ed, h, pr_loc.tosi)[1]
                 end
             end
         elseif cfg.yielding
             chi_loc = st.chi_iter
             if cfg.pic_eta_relax >= 1.0
                 eta_fun = (x, y) -> _ss_eta_at_vel(sq, th, ux, uz, pv, ss,
-                                                   chi_loc, x, y, pr, leaves)
+                                                   chi_loc, x, y, pr_loc, leaves)
             else
                 ed_new = semquad_strain_rate_field(sq, ux, uz)
                 st.edot_field = st.edot_field === nothing ? ed_new :
                                 blend_field(st.edot_field, ed_new, cfg.pic_eta_relax)
                 ed_fld_y = st.edot_field
                 eta_fun = (x, y) -> _ss_eta_at_edot(sq, th, ed_fld_y, pv,
-                                                    ss, chi_loc, x, y, pr,
+                                                    ss, chi_loc, x, y, pr_loc,
                                                     leaves)
             end
         elseif cfg.composite
-            gd_c = (st.grain_d !== nothing && pr.grain_m > 0.0) ? st.grain_d : nothing
-            inv_d0_c = 1.0 / pr.grain_d0
+            gd_c = (st.grain_d !== nothing && pr_loc.grain_m > 0.0) ? st.grain_d : nothing
+            inv_d0_c = 1.0 / pr_loc.grain_d0
             pic_diag_c = cfg.pic_diag
             rctx_c = cfg.run_ctx
             if cfg.pic_eta_relax >= 1.0
                 eta_fun = (x, y) -> begin
                     local T, h
                     if cur_geom isa CartesianBox
-                        T = Tbar(y, pr.H) +
+                        T = semquad_base_T(pr_loc, y) +
                             _semquad_eval_at(sq, th, x, y, leaves)
                         h = y
                     else
-                        T = semquad_base_T(pr, cur_geom, x, y) +
+                        T = semquad_base_T(pr_loc, cur_geom, x, y) +
                             _semquad_eval_at(sq, th, x, y, leaves)
                         h = height(cur_geom, x, y)
                     end
                     ed = semquad_strain_rate_at(sq, ux, uz, x, y, leaves)
-                    e, cl = gd_c === nothing ? eta_composite_at(T, ed, h, pr) :
-                            eta_composite_at(T, ed, h, pr;
+                    e, cl = gd_c === nothing ? eta_composite_at(T, ed, h, pr_loc) :
+                            eta_composite_at(T, ed, h, pr_loc;
                                              d_ratio=clamp(_semquad_eval_at(sq, gd_c, x, y, leaves),
-                                                           pr.grain_min, pr.grain_max) * inv_d0_c)
+                                                           pr_loc.grain_min, pr_loc.grain_max) * inv_d0_c)
                     pic_diag_c && _count_eta_clamp(cl, rctx_c)
                     e
                 end
@@ -279,25 +286,25 @@ end
                 eta_fun = (x, y) -> begin
                     local T, h
                     if cur_geom isa CartesianBox
-                        T = Tbar(y, pr.H) +
+                        T = semquad_base_T(pr_loc, y) +
                             _semquad_eval_at(sq, th, x, y, leaves)
                         h = y
                     else
-                        T = semquad_base_T(pr, cur_geom, x, y) +
+                        T = semquad_base_T(pr_loc, cur_geom, x, y) +
                             _semquad_eval_at(sq, th, x, y, leaves)
                         h = height(cur_geom, x, y)
                     end
                     ed = _semquad_eval_at(sq, ed_fld_c, x, y, leaves)
-                    e, cl = gd_c === nothing ? eta_composite_at(T, ed, h, pr) :
-                            eta_composite_at(T, ed, h, pr;
+                    e, cl = gd_c === nothing ? eta_composite_at(T, ed, h, pr_loc) :
+                            eta_composite_at(T, ed, h, pr_loc;
                                              d_ratio=clamp(_semquad_eval_at(sq, gd_c, x, y, leaves),
-                                                           pr.grain_min, pr.grain_max) * inv_d0_c)
+                                                           pr_loc.grain_min, pr_loc.grain_max) * inv_d0_c)
                     pic_diag_c && _count_eta_clamp(cl, rctx_c)
                     e
                 end
             end
         else
-            eta_fun = (x, y) -> semquad_eta_at(sq, th, x, y, pr, leaves)
+            eta_fun = (x, y) -> semquad_eta_at(sq, th, x, y, pr_loc, leaves)
         end
         if pr_loc.eta_multiplier !== nothing
             base_eta = eta_fun
@@ -325,15 +332,23 @@ end
             phi_mlt = st.comp_fields[st.melt_idx_phi]
             eta_fun = (x, y) -> base_meta(x, y) * eta_melt_factor(mm_mlt, _semquad_eval_at(sq, phi_mlt, x, y, leaves))
         end
-        if (st.comp_eta_active || has_melt_eta) &&
-           (isfinite(pr.eta_min) || isfinite(pr.eta_max))
+        has_tp_melt_eta = tp_phi_flow !== nothing
+        if has_tp_melt_eta
+            base_tp_meta = eta_fun
+            am_tp_loc = tp_alpha_loc
+            phi_tp_loc = tp_phi_flow::Vector{Float64}
+            eta_fun = (x, y) -> base_tp_meta(x, y) *
+                exp(-am_tp_loc * clamp(_semquad_eval_at(sq, phi_tp_loc, x, y, leaves), 0.0, 1.0))
+        end
+        if (st.comp_eta_active || has_melt_eta || has_tp_melt_eta) &&
+           (isfinite(pr_loc.eta_min) || isfinite(pr_loc.eta_max))
             base_cl = eta_fun
-            emin_c = pr.eta_min; emax_c = pr.eta_max
+            emin_c = pr_loc.eta_min; emax_c = pr_loc.eta_max
             eta_fun = (x, y) -> clamp(base_cl(x, y), emin_c, emax_c)
         end
-        if pr.eta_ref != 1.0
+        if pr_loc.eta_ref != 1.0
             base_ref = eta_fun
-            eta_ref_value = pr.eta_ref
+            eta_ref_value = pr_loc.eta_ref
             eta_fun = (x, y) -> base_ref(x, y) / eta_ref_value
         end
         if G_fun_loc !== nothing
@@ -343,7 +358,7 @@ end
             eta_fun = (x, y) -> begin
                 e = base_ve(x, y)
                 Gv = G_cl(x, y)::Float64
-                Gv <= 0.0 ? e : 1.0 / (1.0 / e + 1.0 / (Gv * dt_loc))
+                (Gv <= 0.0 || !isfinite(Gv)) ? e : 1.0 / (1.0 / e + 1.0 / (Gv * dt_loc))
             end
             G_nodes = Float64[G_cl(x, y) for (x, y) in sq.coords]
             if pr_loc.maxwell_corot_load
@@ -355,10 +370,10 @@ end
                 elastic_stress = maxwell_force_stress(
                     st.txx, st.tyy, st.txy, _nodal_eta(base_ve, sq), dt_loc, G_nodes)
             end
-        elseif pr.shear_modulus > 0.0
+        elseif pr_loc.shear_modulus > 0.0
             st.eta_base_probe = eta_fun
             base_ve = eta_fun
-            Gv = pr.shear_modulus
+            Gv = pr_loc.shear_modulus
             eta_fun = (x, y) -> begin
                 e = base_ve(x, y)
                 1.0 / (1.0 / e + 1.0 / (Gv * dt_loc))

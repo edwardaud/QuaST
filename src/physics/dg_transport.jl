@@ -30,6 +30,7 @@ function _dg_rhs!(rhs::Matrix{Float64}, C::Matrix{Float64},
                   bmask::Vector{UInt8},
                   inflow_fun::Union{Nothing,Function},
                   closed_walls::Bool;
+                  rho_fun::Union{Nothing,Function}=nothing,
                   nthreads::Int=1)
     fill!(rhs, 0.0)
     g = sq.geom
@@ -64,8 +65,12 @@ function _dg_rhs!(rhs::Matrix{Float64}, C::Matrix{Float64},
             @inbounds for li in rng
                 lf = dg.leaves[li]
                 ids = sq.elem[lf]
-                hhx = 0.5 * leaf_hx(sq, lf[1])
-                hhy = 0.5 * leaf_hy(sq, lf[1])
+                hx = leaf_hx(sq, lf[1])
+                hy = leaf_hy(sq, lf[1])
+                x0 = lf[2] * hx
+                y0 = lf[3] * hy
+                hhx = 0.5 * hx
+                hhy = 0.5 * hy
                 for j in 1:n
                     off = (j - 1) * n
                     for qx in 1:nq
@@ -85,6 +90,7 @@ function _dg_rhs!(rhs::Matrix{Float64}, C::Matrix{Float64},
                 end
                 for qy in 1:nq
                     wy = glw[qy]
+                    yq_b = rho_fun === nothing ? 0.0 : (y0 + 0.5 * (fd.gl_x[qy] + 1.0) * hy)
                     for qx in 1:nq
                         cq = 0.0; uxq = 0.0; uzq = 0.0
                         for j in 1:n
@@ -94,6 +100,10 @@ function _dg_rhs!(rhs::Matrix{Float64}, C::Matrix{Float64},
                             uzq += p_jq * Tuz[qx, j]
                         end
                         wq = glw[qx] * wy * cq
+                        if rho_fun !== nothing
+                            xq_b = x0 + 0.5 * (fd.gl_x[qx] + 1.0) * hx
+                            wq *= Float64(rho_fun(xq_b, yq_b))
+                        end
                         Fxi[qx, qy] = hhy * wq * uxq
                         Feta[qx, qy] = hhx * wq * uzq
                     end
@@ -158,6 +168,10 @@ function _dg_rhs!(rhs::Matrix{Float64}, C::Matrix{Float64},
                         uzq += p_jq * Tuz[qx, j]
                     end
                     w = quad_measure(lm, fd, qx, qy)
+                    if rho_fun !== nothing
+                        xq_m, yq_m = quad_point(lm, sq, lf, fd, qx, qy)
+                        w *= Float64(rho_fun(xq_m, yq_m))
+                    end
                     kq = (qy - 1) * nq + qx
                     fx = uxq * cq
                     fz = uzq * cq
@@ -233,6 +247,10 @@ function _dg_rhs!(rhs::Matrix{Float64}, C::Matrix{Float64},
                     vz += pr * uz[gidR]
                 end
                 un = vx * nxL + vz * nyL
+                if rho_fun !== nothing
+                    xq_f, yq_f = face_point(g, sq, lfR, sideR, fd, q)
+                    un *= Float64(rho_fun(xq_f, yq_f))
+                end
                 fn = un >= 0.0 ? (un * cL) : (un * cR)
                 wfn = wt * fn
                 for k in 1:n
@@ -276,6 +294,10 @@ function _dg_rhs!(rhs::Matrix{Float64}, C::Matrix{Float64},
                         vz += pr * uz[gidR]
                     end
                     un = vx * nxL + vz * nyL
+                    if rho_fun !== nothing
+                        xq_f, yq_f = face_point(g, sq, lfR, sideR, fd, q)
+                        un *= Float64(rho_fun(xq_f, yq_f))
+                    end
                     fn = un >= 0.0 ? (un * cL) : (un * cR)
                     wfn_all[q, f] = wt * fn
                 end
@@ -335,8 +357,14 @@ function _dg_rhs!(rhs::Matrix{Float64}, C::Matrix{Float64},
                     end
                     un = vx * nx + vz * ny
                     abs(un) <= 1.0e-15 && continue
-                    c_ext = (un < 0.0 && inflow_fun !== nothing) ?
-                            Float64(inflow_fun(face_point(g, sq, lf, side, fd, q)...)) : cL
+                    if rho_fun !== nothing || (un < 0.0 && inflow_fun !== nothing)
+                        xq_f, yq_f = face_point(g, sq, lf, side, fd, q)
+                        rho_fun !== nothing && (un *= Float64(rho_fun(xq_f, yq_f)))
+                        c_ext = (un < 0.0 && inflow_fun !== nothing) ?
+                                Float64(inflow_fun(xq_f, yq_f)) : cL
+                    else
+                        c_ext = cL
+                    end
                     fn = un >= 0.0 ? (un * cL) : (un * c_ext)
                     wfn = wt * fn
                     for k in 1:n
@@ -348,7 +376,7 @@ function _dg_rhs!(rhs::Matrix{Float64}, C::Matrix{Float64},
     end
 
     # --- 4. Apply exact per-leaf mass-matrix inverse M_e^{-1} ---------------
-    if g isa CartesianBox
+    if g isa CartesianBox && rho_fun === nothing
         _par_for_chunks!(nl, nt_l) do _, rng
             tmp_m = Matrix{Float64}(undef, n, n)
             @inbounds for li in rng
@@ -421,6 +449,7 @@ function advance_dg_field!(dg::DGField, sq::SemQuad, qt::Quadtree,
                            inflow_fun::Union{Nothing,Function}=nothing,
                            closed_walls::Bool=(inflow_fun === nothing),
                            sq_new::Union{Nothing,SemQuad}=nothing,
+                           rho_fun::Union{Nothing,Function}=nothing,
                            nthreads::Int=1)
     isfinite(dt) && dt >= 0.0 ||
         throw(ArgumentError("advance_dg_field!: dt must be finite and >= 0 (got $dt)"))
@@ -434,6 +463,7 @@ function advance_dg_field!(dg::DGField, sq::SemQuad, qt::Quadtree,
                                       cfl=cfl, limit=limit, bounds=bounds,
                                       inflow_fun=inflow_fun,
                                       closed_walls=closed_walls,
+                                      rho_fun=rho_fun,
                                       nthreads=nthreads)
     end
 
@@ -457,10 +487,15 @@ function advance_dg_field!(dg::DGField, sq::SemQuad, qt::Quadtree,
     rule = gll_rule_cached(p)
     fd = make_fedata(p, max(p - 1, 1))
     _, Minv1d = _dg_mass_1d(fd)
-    Minv_mapped = sq.geom isa CartesianBox ? nothing :
-                  Matrix{Float64}[Matrix{Float64}(inv(Symmetric(_dg_mapped_mass_matrix(sq.geom, sq, lf, fd))))
-                                  for lf in dg.leaves]
-    M = _dg_leaf_masses(sq, dg.leaves)
+    Minv_mapped = if rho_fun !== nothing
+        _dg_weighted_mass_inv(sq, dg.leaves, fd, rho_fun)
+    elseif sq.geom isa CartesianBox
+        nothing
+    else
+        Matrix{Float64}[Matrix{Float64}(inv(Symmetric(_dg_mapped_mass_matrix(sq.geom, sq, lf, fd))))
+                        for lf in dg.leaves]
+    end
+    M = _dg_leaf_masses(sq, dg.leaves; rho_fun=rho_fun)
     nq = fd.nq
     phi_full = copy(fd.phi_v)
     phi_lo = Matrix{Float64}(undef, n, nq)
@@ -487,7 +522,7 @@ function advance_dg_field!(dg::DGField, sq::SemQuad, qt::Quadtree,
         # Stage 1: U1 = U0 + dts * R(U0)
         _dg_rhs!(rhs, U0, dg, sq, qt, ux, uz, Minv1d, Minv_mapped, fd, fps,
                  phi_full, phi_lo, phi_hi, bmask, inflow_fun, closed_walls;
-                 nthreads=nthreads)
+                 rho_fun=rho_fun, nthreads=nthreads)
         @. U1 = U0 + dts * rhs
         if limit
             dg.vals = U1
@@ -497,7 +532,7 @@ function advance_dg_field!(dg::DGField, sq::SemQuad, qt::Quadtree,
         # Stage 2: U2 = 3/4 U0 + 1/4 (U1 + dts * R(U1))
         _dg_rhs!(rhs, U1, dg, sq, qt, ux, uz, Minv1d, Minv_mapped, fd, fps,
                  phi_full, phi_lo, phi_hi, bmask, inflow_fun, closed_walls;
-                 nthreads=nthreads)
+                 rho_fun=rho_fun, nthreads=nthreads)
         @. U2 = 0.75 * U0 + 0.25 * (U1 + dts * rhs)
         if limit
             dg.vals = U2
@@ -507,7 +542,7 @@ function advance_dg_field!(dg::DGField, sq::SemQuad, qt::Quadtree,
         # Stage 3: U0 = 1/3 U0 + 2/3 (U2 + dts * R(U2))
         _dg_rhs!(rhs, U2, dg, sq, qt, ux, uz, Minv1d, Minv_mapped, fd, fps,
                  phi_full, phi_lo, phi_hi, bmask, inflow_fun, closed_walls;
-                 nthreads=nthreads)
+                 rho_fun=rho_fun, nthreads=nthreads)
         @. U0 = (1.0 / 3.0) * U0 + (2.0 / 3.0) * (U2 + dts * rhs)
         dg.vals = U0
         if limit

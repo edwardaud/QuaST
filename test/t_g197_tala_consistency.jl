@@ -179,7 +179,13 @@ using Test, QuaST, LinearAlgebra, SparseArrays
     @test abs((rA.history[end][3] - rT.history[end][3]) /
               rT.history[end][3]) < 1.0e-5     # measured 2.0e-7 (Nu)
     du = uA - uT
-    @test maximum(abs, du) > 10.0              # measured 26.0 (max|u| 180)
+    # Stage S2 (V2-P0-14): CartesianBox with refstate now evaluates viscosity
+    # at the true adiabatic base state `semquad_base_T(pr, y)` = `Tad(y)`
+    # (consistent with mapped geometries) instead of the conductive `Tbar(y)`.
+    # The interior composite viscosity is higher and the velocity scale lower,
+    # while the relative ALA-vs-TALA difference remains ~14%.
+    @test maximum(abs, du) > 1.0
+    @test maximum(abs, du) / maximum(abs, uT) > 0.05
 
     # with rho == 1 the two forms agree to round-off, and :boussinesq with a
     # constant rho is bitwise the no-rho_fun run

@@ -11,7 +11,8 @@ function _solve_semquad_scalar_cn(sq::SemQuad, qt::Quadtree,
                                   advection::Symbol=:galerkin,
                                   clamp_bounds::Union{Nothing,Tuple{Float64,Float64}}=nothing,
                                   ux_mesh::Union{Nothing,Vector{Float64}}=nothing,
-                                  uz_mesh::Union{Nothing,Vector{Float64}}=nothing)
+                                  uz_mesh::Union{Nothing,Vector{Float64}}=nothing,
+                                  rho_fun::Union{Nothing,Function}=nothing)
     has_ale = (ux_mesh !== nothing || uz_mesh !== nothing)
     adv_div_w = (advection === :skew ? 0.5 : (advection === :conservative ? 1.0 : 0.0))
     ale_div_u = has_ale && adv_div_w != 0.0
@@ -41,7 +42,7 @@ function _solve_semquad_scalar_cn(sq::SemQuad, qt::Quadtree,
         for qy in 1:fd.nq, qx in 1:fd.nq
             w = quad_measure(lm, fd, qx, qy)
             uxq = 0.0; uzq = 0.0
-            div_u = 0.0; uxp = 0.0
+            div_u = 0.0; uxp = 0.0; uzp = 0.0
             for j in 1:n, i in 1:n
                 k = (j - 1) * n + i
                 phi[k] = fd.phi_v[i, qx] * fd.phi_v[j, qy]
@@ -51,13 +52,26 @@ function _solve_semquad_scalar_cn(sq::SemQuad, qt::Quadtree,
                 uzq += uz_eff[gid] * phi[k]
                 if ale_div_u
                     div_u += ux[gid] * gx[k] + uz[gid] * gz[k]
-                    is_axisym && (uxp += ux[gid] * phi[k])
+                    if is_axisym || rho_fun !== nothing
+                        uxp += ux[gid] * phi[k]
+                        uzp += uz[gid] * phi[k]
+                    end
                 end
             end
-            if ale_div_u && is_axisym
+            rq = 1.0
+            if rho_fun !== nothing
+                xq_r, yq_r = quad_point(lm, sq, lf, fd, qx, qy)
+                rq = Float64(rho_fun(xq_r, yq_r))
+                if ale_div_u
+                    is_axisym && (div_u += uxp / xq_r)
+                    drx, dry = _rho_grad_at(rho_fun, g, xq_r, yq_r)
+                    div_u = div_u + (uxp * drx + uzp * dry) / rq
+                end
+            elseif ale_div_u && is_axisym
                 xq, _ = quad_point(lm, sq, lf, fd, qx, qy)
                 div_u += uxp / xq
             end
+            w_m = w * rq
             cK = w * k_eff
             for l in 1:nv
                 pl = phi[l]
@@ -66,9 +80,9 @@ function _solve_semquad_scalar_cn(sq::SemQuad, qt::Quadtree,
                 ale_div_u && (cx += adv_div_w * div_u * pl)
                 for k in 1:nv
                     pk = phi[k]
-                    Me[k, l] += w * pk * pl
+                    Me[k, l] += w_m * pk * pl
                     Ke[k, l] += cK * (gx[k] * xl + gz[k] * zl)
-                    Ce[k, l] += w * pk * cx
+                    Ce[k, l] += w_m * pk * cx
                 end
             end
         end
@@ -102,9 +116,7 @@ function _solve_semquad_scalar_cn(sq::SemQuad, qt::Quadtree,
     s_new = u0 + Cfree * (Ar \ br)
     if clamp_bounds !== nothing
         lo, hi = clamp_bounds
-        @inbounds for i in eachindex(s_new)
-            s_new[i] = clamp(s_new[i], lo, hi)
-        end
+        _enforce_hanging_c0_bounded!(s_new, sq, cons, lo, hi)
     end
     return s_new
 end
@@ -150,7 +162,8 @@ function solve_semquad_grain_size(sq::SemQuad, qt::Quadtree, pr::Params,
                                   ux_mesh::Union{Nothing,Vector{Float64}}=nothing,
                                   uz_mesh::Union{Nothing,Vector{Float64}}=nothing,
                                   work_rate::Union{Nothing,Vector{Float64}}=nothing,
-                                  eta_fun::Union{Nothing,Function}=nothing)
+                                  eta_fun::Union{Nothing,Function}=nothing,
+                                  rho_fun::Union{Nothing,Function}=nothing)
     N = sq.N
     (length(d_n) == N && length(d_nm1) == N && length(theta) == N &&
      length(ux) == N && length(uz) == N) ||
@@ -175,7 +188,7 @@ function solve_semquad_grain_size(sq::SemQuad, qt::Quadtree, pr::Params,
     @inbounds for gid in 1:N
         x, y = sq.coords[gid]
         h = is_box ? y : height(g, x, y)
-        T = (is_box ? Tbar(y, pr.H) : semquad_base_T(pr, g, x, y)) + theta[gid]
+        T = (is_box ? semquad_base_T(pr, y) : semquad_base_T(pr, g, x, y)) + theta[gid]
         Gg = grain_growth_rate(T, h, pr)
         Rw = pr.grain_recryst * max(psi[gid], 0.0)
         G_vec[gid] = Gg
@@ -212,7 +225,8 @@ function solve_semquad_grain_size(sq::SemQuad, qt::Quadtree, pr::Params,
                                      ev=ev, ev_cmax=ev_cmax, kappa=kappa,
                                      advection=advection,
                                      clamp_bounds=(log_lo, log_hi),
-                                     ux_mesh=ux_mesh, uz_mesh=uz_mesh)
+                                     ux_mesh=ux_mesh, uz_mesh=uz_mesh,
+                                     rho_fun=rho_fun)
         else
             solve_semquad_composition_ev(sq, qt, s_half, s_prev, ux, uz,
                                          dt, dt_prev,
@@ -220,7 +234,8 @@ function solve_semquad_grain_size(sq::SemQuad, qt::Quadtree, pr::Params,
                                          ev=ev, ev_cmax=ev_cmax, kappa=kappa,
                                          advection=advection,
                                          clamp_bounds=(log_lo, log_hi),
-                                         ux_mesh=ux_mesh, uz_mesh=uz_mesh)
+                                         ux_mesh=ux_mesh, uz_mesh=uz_mesh,
+                                         rho_fun=rho_fun)
         end
         d_adv = Vector{Float64}(undef, N)
         @inbounds for gid in 1:N

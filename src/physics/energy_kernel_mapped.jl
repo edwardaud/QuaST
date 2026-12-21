@@ -203,16 +203,42 @@ function _semquad_assemble_energy_block_mapped!(buf::SemQuadEnergyBuf,
                                         "the phase transitions"))
                 end
             end
+            div_eff = 0.0
+            if ale_div_u
+                duxdx_a = 0.0; duzdz_a = 0.0
+                for k in 1:nv
+                    duxdx_a += ux[ids[k]] * gx[k]
+                    duzdz_a += uz[ids[k]] * gz[k]
+                end
+                div_eff = duxdx_a + duzdz_a + (g isa AxisymmetricShell ? (uxq / x) : 0.0)
+                if pr.refstate !== nothing && cfg.mass_form === :anelastic
+                    rs_a = pr.refstate
+                    div_eff += ugh * (semquad_drho_dz(rs_a, h) / semquad_rho(rs_a, h))
+                end
+                if pr.rho_multiplier !== nothing && cfg.mass_form === :anelastic
+                    rmf = pr.rho_multiplier::Function
+                    rmv = Float64(rmf(x, y))
+                    if rmv > 0.0
+                        drx_m, dry_m = _rho_grad_at(rmf, g, x, y)
+                        div_eff += (uxq * drx_m + uzq * dry_m) / rmv
+                    end
+                end
+            end
             dTb_x = 0.0; dTb_y = 0.0
             if nodal_weak_base
+                Tb_q = 0.0
                 @inbounds for k in 1:nv
                     tbk = tb_loc[k]
                     dTb_x += tbk * gx[k]
                     dTb_y += tbk * gz[k]
+                    ale_div_u && (Tb_q += tbk * phi[k])
                 end
-                src = -rho * (ux_adv * dTb_x + uz_adv * dTb_y) + lat_src
+                src = -rho * (ux_adv * dTb_x + uz_adv * dTb_y +
+                              (ale_div_u ? adv_div_w * div_eff * Tb_q : 0.0)) + lat_src
             else
-                src = -rho * ugh_adv * semquad_base_gradient(pr, g, x, y) + lat_src
+                Tb_q = ale_div_u ? semquad_base_T(pr, g, x, y) : 0.0
+                src = -rho * (ugh_adv * semquad_base_gradient(pr, g, x, y) +
+                              (ale_div_u ? adv_div_w * div_eff * Tb_q : 0.0)) + lat_src
             end
             if weak_base
                 H_eff = var_H ? (H_fun::Function)(x, y)::Float64 :
@@ -274,7 +300,8 @@ function _semquad_assemble_energy_block_mapped!(buf::SemQuadEnergyBuf,
                         src -= pr.Di * ar_ad * Tfull * ugh
                     else
                         rho_ad = (pr.refstate === nothing ? 1.0 :
-                                  semquad_rho(pr.refstate, h))::Float64
+                                  semquad_rho(pr.refstate, h) *
+                                  semquad_alpha(pr.refstate, h))::Float64
                         src -= pr.Di * rho_ad * Tfull * ugh
                     end
                 end
@@ -310,22 +337,13 @@ function _semquad_assemble_energy_block_mapped!(buf::SemQuadEnergyBuf,
                     F[ids[k]] += ws * phi[k]
                 end
             end
-            div_u_ale = 0.0
-            if ale_div_u
-                duxdx_a = 0.0; duzdz_a = 0.0
-                for k in 1:nv
-                    duxdx_a += ux[ids[k]] * gx[k]
-                    duzdz_a += uz[ids[k]] * gz[k]
-                end
-                div_u_ale = duxdx_a + duzdz_a + (g isa AxisymmetricShell ? (uxq / x) : 0.0)
-            end
             for l in 1:nv
                 pl = phi[l]
                 xl = gx[l]
                 zl = gz[l]
                 cx = ux_adv * xl + uz_adv * zl
                 if ale_div_u
-                    cx += adv_div_w * div_u_ale * pl
+                    cx += adv_div_w * div_eff * pl
                 end
                 @simd for k in 1:nv
                     pk = phi[k]

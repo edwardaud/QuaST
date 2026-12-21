@@ -54,14 +54,14 @@ function semquad_weakening_source_g(sq::SemQuad, sp::Union{SemQuad,SemDGP}, qt::
         local h, T
         if g isa CartesianBox
             h = y
-            T = Tbar(y, pr.H) + _semquad_eval_at(sq, theta, x, y, leaves)
+            T = semquad_base_T(pr, y) + _semquad_eval_at(sq, theta, x, y, leaves)
         else
             h = height(g, x, y)
             T = semquad_base_T(pr, g, x, y) +
                 _semquad_eval_at(sq, theta, x, y, leaves)
         end
         ed = semquad_strain_rate_at(sq, ux, uz, x, y, leaves)
-        p = _semquad_eval_at(sp, pv, x, y, pleaves)
+        p = _semquad_eval_at(sp, pv, x, y, pleaves) * pr.eta_ref
         c = _semquad_eval_at(sq, chi, x, y, leaves)
         semquad_plastic_strain_rate(T, h, ed, p, c, pr) * inv_ref
     end
@@ -101,8 +101,12 @@ function semquad_weakening_parts(sq::SemQuad, sp::Union{SemQuad,SemDGP}, qt::Qua
                                  ux_mesh::Union{Nothing,Vector{Float64}}=nothing,
                                  uz_mesh::Union{Nothing,Vector{Float64}}=nothing,
                                  weak_ev::Float64=0.0,
-                                 weak_ev_cmax::Float64=0.052)
-    weak_active(pr) ||
+                                 weak_ev_cmax::Float64=0.052,
+                                 material_model::Union{Nothing,MaterialModel}=nothing,
+                                 comp_fields::Union{Nothing,Vector{Vector{Float64}}}=nothing,
+                                 grain_d::Union{Nothing,Vector{Float64}}=nothing)
+    mm_weak = material_model !== nothing && _model_has_weak(material_model)
+    (weak_active(pr) || mm_weak) ||
         throw(ArgumentError("semquad_weakening_parts called with weakening off"))
     (isfinite(weak_ev) && weak_ev >= 0.0) ||
         throw(ArgumentError("weak_ev must be finite and >= 0 (got $weak_ev)"))
@@ -118,9 +122,6 @@ function semquad_weakening_parts(sq::SemQuad, sp::Union{SemQuad,SemDGP}, qt::Qua
                                          heating_adiabatic=false,
                                          heating_dissipation=false,
                                          ux_mesh=ux_mesh, uz_mesh=uz_mesh)
-    g = semquad_weakening_source_g(sq, sp, qt, pr, theta, ux, uz, pv, chi_src)
-    # Same quadrature as `M`: p+2 Gauss points (the pressure-mass default).
-    Mg = assemble_semquad_pressure_mass(sq; weight=g, nq=sq.p + 2)
     one = ones(Float64, N)
     if firststep
         ca = 1.0 / dt
@@ -135,11 +136,68 @@ function semquad_weakening_parts(sq::SemQuad, sp::Union{SemQuad,SemDGP}, qt::Qua
         cb = b / dt
         cc = c / dt
     end
-    heal = isfinite(pr.weak_heal_time) ? 1.0 / pr.weak_heal_time : 0.0
-    if pr.weak_mode === :rate
-        A = (ca + heal) * M + C + Mg
+    local g, Mg, A
+    if mm_weak
+        mm = material_model::MaterialModel
+        mats = mm.materials
+        nmat = length(mats)
+        leaves = Set(qt.leaves)
+        pleaves = Set(sp.leaves)
+        geom = sq.geom
+        is_box = geom isa CartesianBox
+        inv_d0 = pr.grain_d0 > 0.0 ? (1.0 / pr.grain_d0) : 1.0
+        wbuf = zeros(Float64, nmat)
+        cbuf = comp_fields === nothing ? Float64[] : Vector{Float64}(undef, length(comp_fields))
+        eval_mm_rates = (x::Float64, y::Float64) -> begin
+            h = is_box ? y : height(geom, x, y)
+            T = (is_box ? semquad_base_T(pr, y) : semquad_base_T(pr, geom, x, y)) +
+                _semquad_eval_at(sq, theta, x, y, leaves)
+            ed = semquad_strain_rate_at(sq, ux, uz, x, y, leaves)
+            p = _semquad_eval_at(sp, pv, x, y, pleaves) * pr.eta_ref
+            c = _semquad_eval_at(sq, chi_src, x, y, leaves)
+            dr = grain_d === nothing ? 1.0 :
+                 clamp(_semquad_eval_at(sq, grain_d, x, y, leaves),
+                       pr.grain_min, pr.grain_max) * inv_d0
+            if comp_fields === nothing
+                fill!(wbuf, 0.0)
+                wbuf[1] = 1.0
+            else
+                @inbounds for m in eachindex(cbuf)
+                    cbuf[m] = _semquad_eval_at(sq, comp_fields[m], x, y, leaves)
+                end
+                material_weights!(wbuf, cbuf, nmat)
+            end
+            rhs_r = 0.0
+            lhs_r = 0.0
+            @inbounds for i in eachindex(mats)
+                wi = wbuf[i]
+                wi == 0.0 && continue
+                mi = mats[i]
+                _spec_weak_active(mi) || continue
+                epl = material_plastic_strain_rate(mi, T, h, ed, p, c; d_ratio=dr)
+                src = epl / mi.weak_eps_ref
+                rhs_r += wi * src
+                if mi.weak_mode === :rate
+                    lhs_r += wi * (src + (isfinite(mi.weak_heal_time) ? 1.0 / mi.weak_heal_time : 0.0))
+                end
+            end
+            return (rhs_r, lhs_r)
+        end
+        g = (x, y) -> eval_mm_rates(Float64(x), Float64(y))[1]
+        g_lhs = (x, y) -> eval_mm_rates(Float64(x), Float64(y))[2]
+        Mg = assemble_semquad_pressure_mass(sq; weight=g, nq=sq.p + 2)
+        Mg_lhs = assemble_semquad_pressure_mass(sq; weight=g_lhs, nq=sq.p + 2)
+        A = ca * M + C + Mg_lhs
     else
-        A = ca * M + C
+        g = semquad_weakening_source_g(sq, sp, qt, pr, theta, ux, uz, pv, chi_src)
+        # Same quadrature as `M`: p+2 Gauss points (the pressure-mass default).
+        Mg = assemble_semquad_pressure_mass(sq; weight=g, nq=sq.p + 2)
+        heal = isfinite(pr.weak_heal_time) ? 1.0 / pr.weak_heal_time : 0.0
+        if pr.weak_mode === :rate
+            A = (ca + heal) * M + C + Mg
+        else
+            A = ca * M + C
+        end
     end
     if weak_ev > 0.0 && weak_ev_cmax > 0.0
         ux_eff = ux_mesh === nothing ? ux : (ux .- ux_mesh)
@@ -180,12 +238,18 @@ function solve_semquad_weakening(sq::SemQuad, sp::Union{SemQuad,SemDGP}, qt::Qua
                                  uz_mesh::Union{Nothing,Vector{Float64}}=nothing,
                                  weak_ev::Float64=0.0,
                                  weak_ev_cmax::Float64=0.052,
+                                 material_model::Union{Nothing,MaterialModel}=nothing,
+                                 comp_fields::Union{Nothing,Vector{Vector{Float64}}}=nothing,
+                                 grain_d::Union{Nothing,Vector{Float64}}=nothing,
                                  return_parts::Bool=false)
     parts = semquad_weakening_parts(sq, sp, qt, pr, chi_n, chi_nm1, theta, ux,
                                     uz, pv, dt, dt_prev, firststep;
                                     advection=advection, chi_src=chi_src,
                                     ux_mesh=ux_mesh, uz_mesh=uz_mesh,
-                                    weak_ev=weak_ev, weak_ev_cmax=weak_ev_cmax)
+                                    weak_ev=weak_ev, weak_ev_cmax=weak_ev_cmax,
+                                    material_model=material_model,
+                                    comp_fields=comp_fields,
+                                    grain_d=grain_d)
     return_parts && return parts
     br = parts.Cfree' * (parts.rhs - parts.A * parts.u0)
     ur = parts.Ar \ br

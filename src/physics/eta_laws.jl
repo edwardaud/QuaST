@@ -33,7 +33,7 @@ function semquad_eta_at(sq::SemQuad, theta::Vector{Float64}, x::Float64,
     # reached on a mapped space (where the driver refuses a reference state).
     g = sq.geom
     if g isa CartesianBox
-        T = Tbar(y, pr.H) + _semquad_eval_at(sq, theta, x, y, leaves)
+        T = semquad_base_T(pr, y) + _semquad_eval_at(sq, theta, x, y, leaves)
         return eta_at(T, y, pr)[1]
     end
     h = height(g, x, y)
@@ -57,14 +57,14 @@ function semquad_eta_at(sq::SemQuad, theta::Vector{Float64},
     local h, T
     if g isa CartesianBox
         h = y
-        T = Tbar(y, pr.H) + _semquad_eval_at(sq, theta, x, y, leaves)
+        T = semquad_base_T(pr, y) + _semquad_eval_at(sq, theta, x, y, leaves)
     else
         h = height(g, x, y)
         T = semquad_base_T(pr, g, x, y) +
             _semquad_eval_at(sq, theta, x, y, leaves)
     end
     edot = _semquad_eval_at(sq, edot_field, x, y, leaves)
-    p = _semquad_eval_at(sp, pv, x, y, leaves)
+    p = _semquad_eval_at(sp, pv, x, y, leaves) * pr.eta_ref
     return semquad_visco_plastic_eta(T, h, edot, p, pr)
 end
 
@@ -84,7 +84,7 @@ function semquad_eta_at(sq::SemQuad, theta::Vector{Float64},
     local h, T
     if g isa CartesianBox
         h = y
-        T = Tbar(y, pr.H) + _semquad_eval_at(sq, theta, x, y, leaves)
+        T = semquad_base_T(pr, y) + _semquad_eval_at(sq, theta, x, y, leaves)
     else
         h = height(g, x, y)
         T = semquad_base_T(pr, g, x, y) +
@@ -92,7 +92,7 @@ function semquad_eta_at(sq::SemQuad, theta::Vector{Float64},
     end
     yield_active(pr) || return eta_at(T, h, pr)[1]
     edot = semquad_strain_rate_at(sq, ux, uz, x, y, leaves)
-    p = _semquad_eval_at(sp, pv, x, y, leaves)
+    p = _semquad_eval_at(sp, pv, x, y, leaves) * pr.eta_ref
     return semquad_visco_plastic_eta(T, h, edot, p, pr)
 end
 
@@ -117,7 +117,7 @@ function semquad_eta_at(sq::SemQuad, theta::Vector{Float64},
     local h, T
     if g isa CartesianBox
         h = y
-        T = Tbar(y, pr.H) + _semquad_eval_at(sq, theta, x, y, leaves)
+        T = semquad_base_T(pr, y) + _semquad_eval_at(sq, theta, x, y, leaves)
     else
         h = height(g, x, y)
         T = semquad_base_T(pr, g, x, y) +
@@ -125,7 +125,7 @@ function semquad_eta_at(sq::SemQuad, theta::Vector{Float64},
     end
     yield_active(pr) || return eta_at(T, h, pr)[1]
     edot = semquad_strain_rate_at(sq, ux, uz, x, y, leaves)
-    p = _semquad_eval_at(sp, pv, x, y, leaves)
+    p = _semquad_eval_at(sp, pv, x, y, leaves) * pr.eta_ref
     c = _semquad_eval_at(sq, chi, x, y, leaves)
     return semquad_visco_plastic_eta(T, h, edot, p, c, pr)
 end
@@ -142,14 +142,14 @@ function semquad_eta_at(sq::SemQuad, theta::Vector{Float64},
     local h, T
     if g isa CartesianBox
         h = y
-        T = Tbar(y, pr.H) + _semquad_eval_at(sq, theta, x, y, leaves)
+        T = semquad_base_T(pr, y) + _semquad_eval_at(sq, theta, x, y, leaves)
     else
         h = height(g, x, y)
         T = semquad_base_T(pr, g, x, y) +
             _semquad_eval_at(sq, theta, x, y, leaves)
     end
     edot = _semquad_eval_at(sq, edot_field, x, y, leaves)
-    p = _semquad_eval_at(sp, pv, x, y, leaves)
+    p = _semquad_eval_at(sp, pv, x, y, leaves) * pr.eta_ref
     c = _semquad_eval_at(sq, chi, x, y, leaves)
     return semquad_visco_plastic_eta(T, h, edot, p, c, pr)
 end
@@ -210,6 +210,7 @@ negative (a strongly negative dynamic pressure), so the sign is not hard-wired.
 function semquad_deta_chi(T::Float64, y::Float64, edot::Float64, p::Float64,
                           chi::Float64, pr::Params)
     weak_active(pr) || return 0.0
+    (0.0 < chi && chi < 1.0) || return 0.0
     tau, branch = _semquad_yield_stress_and_branch(p, y, chi, pr)
     (branch === :dp || branch === :tensile) || return 0.0
     dtau_dchi = if branch === :tensile
@@ -305,6 +306,8 @@ semquad_dp_deta_T(T::Float64, y::Float64, edot::Float64, p::Float64,
 
 Port of ASPECT `Utilities::compute_spd_factor`: returns alpha in (0,1] that
 scales the geometric Jacobian term so the effective viscous modulus stays SPD.
+For the symmetric rank-2 tangent `0.5 * (a b' + b a')`, the minimum eigenvalue
+is `0.5 * (a' b - ||a|| ||b||) = -0.5 * (1 - cos theta) * ||a|| ||b||`.
 `deta` is d eta / d edot; `(exx,ezz,exz)` is the full strain rate,
 `(dxd,dzd,dexz)` its deviator.
 """
@@ -321,7 +324,7 @@ function spd_factor(eta::Float64, deta::Float64, edot::Float64,
     norm_ab = sqrt(ee) * bnorm
     norm_ab <= 1e-30 && return 1.0
     one_minus = 1.0 - bdot / norm_ab
-    denom = one_minus^2 * norm_ab
+    denom = 0.5 * one_minus * norm_ab
     denom <= safety * 2.0 * eta && return 1.0
     return max(0.0, safety * (2.0 * eta) / denom)
 end
@@ -340,7 +343,7 @@ function _spd_factor_3d(eta::Float64, deta::Float64, edot::Float64,
     norm_ab = sqrt(ee) * bnorm
     norm_ab <= 1e-30 && return 1.0
     one_minus = 1.0 - bdot / norm_ab
-    denom = one_minus^2 * norm_ab
+    denom = 0.5 * one_minus * norm_ab
     denom <= safety * 2.0 * eta && return 1.0
     return max(0.0, safety * (2.0 * eta) / denom)
 end

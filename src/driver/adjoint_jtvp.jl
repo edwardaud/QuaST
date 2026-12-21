@@ -93,7 +93,7 @@ function _semquad_adj_ku_T(sq::SemQuad, q::Int, pr::Params,
             deta = if deta_T_fun !== nothing
                 Float64(deta_T_fun(x, y))
             elseif is_box
-                deta_dT_at(Tbar(y, pr.H) + Tq, y, pr)
+                deta_dT_at(semquad_base_T(pr, y) + Tq, y, pr)
             else
                 h = height(g, x, y)
                 deta_dT_at(semquad_base_T(pr, g, x, y) + Tq, h, pr)
@@ -237,7 +237,7 @@ function _semquad_adj_energy_u_T(sq::SemQuad, pr::Params,
     nodal_weak_base = weak_base && (g isa FreeSurfaceAnnulus)
     rho_cp_eff = pr.rho_cp || pr.rho_heating
     rho_ref = (pr.rho_ref_weight && pr.refstate !== nothing) ?
-              (y -> semquad_rho(pr.refstate, y) * pr.refstate.cp) : nothing
+              (y -> semquad_rho(pr.refstate, y) * semquad_cp(pr.refstate, y)) : nothing
     has_rcp_fun = rho_cp_fun !== nothing
     has_ar_fun = alpha_rho_fun !== nothing
     lat_active = semquad_latent_active(pr, phases)
@@ -381,7 +381,9 @@ function _semquad_adj_energy_u_T(sq::SemQuad, pr::Params,
             # Adiabatic heating: F_ad = -Di * rho_ad * Tq * ugh -> -F_ad adds +Di * rho_ad * Tq * ugh
             if do_adiab
                 rho_ad = has_ar_fun ? Float64(alpha_rho_fun(x, y, Tq)) :
-                         (pr.refstate === nothing ? 1.0 : Float64(semquad_rho(pr.refstate, h)))
+                         (pr.refstate === nothing ? 1.0 :
+                          Float64(semquad_rho(pr.refstate, h) *
+                                  semquad_alpha(pr.refstate, h)))
                 cad = pr.Di * rho_ad * Tq * wq * w
                 if is_box
                     fz_u += cad

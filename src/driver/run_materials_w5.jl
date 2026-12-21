@@ -75,7 +75,7 @@ end
 # TwoPhaseModel porosity and volatile (`X_H2O`) fields (no tracers required).
 @noinline function _w5_preview_melting_eulerian(
         sq::SemQuad, pr::Params, cur_g::AbstractGeometry,
-        theta::Vector{Float64}, porosity::Vector{Float64},
+        theta::Vector{Float64}, depletion::Vector{Float64},
         volatile::Union{Nothing,Vector{Float64}}, dt::Float64,
         mm::KatzMeltingModel, sc::MantleScales, X_H2O_def::Float64)
     N = sq.N
@@ -89,7 +89,7 @@ end
         Tb = is_box ? semquad_base_T(pr, h) : semquad_base_T(pr, cur_g, xi, yi)
         xh = volatile === nothing ? X_H2O_def : max(volatile[i], 0.0)
         F_eq = nondim_melt_state(mm, sc, pr, Tb + theta[i], h; X_H2O=xh).F
-        df = max(F_eq - clamp(porosity[i], 0.0, 1.0), 0.0)
+        df = max(F_eq - clamp(depletion[i], 0.0, 1.0), 0.0)
         if df > 0.0 && inv_dt > 0.0
             gamma_nodal[i] = df * inv_dt
             any_melt = true

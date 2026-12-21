@@ -55,10 +55,11 @@ function solve_semquad_energy(sq::SemQuad, qt::Quadtree, pr::Params,
                               rho_cp_fun::Union{Nothing,Function}=nothing,
                               alpha_rho_fun::Union{Nothing,Function}=nothing,
                               dissipation_fun::Union{Nothing,Function}=nothing,
+                              mass_form::Symbol=:anelastic,
                               assemble_threads::Int=1,
                               return_parts::Bool=false)
     rho_ref = (pr.rho_ref_weight && pr.refstate !== nothing) ?
-              (y -> semquad_rho(pr.refstate, y) * pr.refstate.cp) : nothing
+              (y -> semquad_rho(pr.refstate, y) * semquad_cp(pr.refstate, y)) : nothing
     # Cut 3: the entropy-viscosity globals are evaluated on the physical
     # geometry; the box call is the historical one (static), the mapped method
     # of `semquad_ev_globals` reads the mapped coordinates/height.
@@ -104,6 +105,7 @@ function solve_semquad_energy(sq::SemQuad, qt::Quadtree, pr::Params,
                                          rho_cp_fun=rho_cp_fun,
                                          alpha_rho_fun=alpha_rho_fun,
                                          dissipation_fun=dissipation_fun,
+                                         mass_form=mass_form,
                                          assemble_threads=assemble_threads)
     fixed = Dict{Int,Float64}()
     side_fixed = pr.side_thermal === :fixed

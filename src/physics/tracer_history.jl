@@ -93,7 +93,7 @@ function advance_tracer_stress!(swarm::TracerSwarm, sq::SemQuad,
                                 dt::Float64, eta_eval, G_eval;
                                 corotation::Symbol=:exact,
                                 tau_y_eval=nothing,
-                                eta_damper::Float64=0.0,
+                                eta_damper=0.0,
                                 leaves::Union{Nothing,Set{NTuple{3,Int}}}=nothing,
                                 nthreads::Int=1)
     swarm.txx !== nothing ||
@@ -116,7 +116,7 @@ function _advance_tracer_stress_typed!(swarm::TracerSwarm, g::G, sq::SemQuad,
                                        ux::Vector{Float64}, uz::Vector{Float64},
                                        dt::Float64, eta_eval, G_eval,
                                        use_exact::Bool,
-                                       tau_y_eval, eta_damper::Float64,
+                                       tau_y_eval, eta_damper,
                                        leaves::Set{NTuple{3,Int}},
                                        nthreads::Int=1) where {G<:AbstractGeometry}
     np = length(swarm.x)
@@ -171,9 +171,10 @@ function _advance_tracer_stress_typed!(swarm::TracerSwarm, g::G, sq::SemQuad,
                 txy[k] = maxwell_stress_step(rxy, exz, dt, etak, Gk)
             else
                 tyk = _eval_particle_scalar(tau_y_eval, xk, yk, k)
+                edk = _eval_particle_scalar(eta_damper, xk, yk, k)
                 rm = vep_return_map(exx - tr / 3.0, ezz - tr / 3.0, exz,
                                     rxx, ryy, rxy, etak, Gk, dt, tyk;
-                                    eta_damper=eta_damper)
+                                    eta_damper=edk)
                 txx[k] = rm.tau_xx
                 tyy[k] = rm.tau_yy
                 txy[k] = rm.tau_xy
@@ -269,10 +270,11 @@ function _advance_tracer_chi_typed!(swarm::TracerSwarm, g::G, sq::SemQuad,
                 edot = sqrt(0.5 * (exx * exx + ezz * ezz + 2.0 * exz * exz))
             end
             thk = _semquad_eval_ref!(w_u, sq, theta, xi, eta, lf)
-            pk = is_dgp ?
-                 _dgp_eval_leaf(sp::SemDGP, pv, (sp::SemDGP).leaf_index[lf], xk, yk, dgp_vals) :
-                 _semquad_eval_ref!(w_p::SemQuadEvalWork, sp::SemQuad, pv, xi, eta, lf)
-            Tk = (g isa CartesianBox ? Tbar(yk, pr.H) : semquad_base_T(pr, g, xk, yk)) + thk
+            pk = (is_dgp ?
+                  _dgp_eval_leaf(sp::SemDGP, pv, (sp::SemDGP).leaf_index[lf], xk, yk, dgp_vals) :
+                  _semquad_eval_ref!(w_p::SemQuadEvalWork, sp::SemQuad, pv, xi, eta, lf)) *
+                 pr.eta_ref
+            Tk = (g isa CartesianBox ? semquad_base_T(pr, yk) : semquad_base_T(pr, g, xk, yk)) + thk
             hk = g isa CartesianBox ? yk : height(g, xk, yk)
             chik = pchi[k]
             P_lin = 0.0

@@ -6,7 +6,7 @@ docstrings by `julia --project=. scripts/check_api.jl --write` and verified by
 
 ## Stability tiers and compatibility
 
-All 430 historical exports remain exported across the `0.2.x` line
+All 434 historical exports remain exported across the `0.2.x` line
 so no existing caller breaks. Exports are partitioned into five explicit
 stability tiers in `QuaST.API_TIERS`, and 7 non-exported
 qualified-access bindings are listed in `QuaST.PUBLIC_QUALIFIED_SYMBOLS` and
@@ -21,9 +21,9 @@ semantic-versioning and 1-minor-release deprecation rules, and
 
 | Surface | Access | Count | Stability contract |
 |---|---|---:|---|
-| `:core` (Tier 1: Core) | `export` | 99 | Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` entry. |
+| `:core` (Tier 1: Core) | `export` | 100 | Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` entry. |
 | `:geometry_physics` (Tier 2: Geometry and physics) | `export` | 213 | Stable in 0.2.x; geometry dispatch interface and physical constitutive closures. |
-| `:advanced` (Tier 3: Advanced) | `export` | 73 | Supported for library extensions and verification; lower-level assembly, KOp, AMR and cache helpers. |
+| `:advanced` (Tier 3: Advanced) | `export` | 76 | Supported for library extensions and verification; lower-level assembly, KOp, AMR and cache helpers. |
 | `:diagnostics_state` (Tier 4: Diagnostics and state) | `export` | 38 | Constants, caches and process-global diagnostic `Ref`s (read-only after calls; not thread-safe across concurrent solves). |
 | `:legacy_deprecated` (Tier 5: Legacy and deprecated) | `export` | 7 | Kept exported across 0.2.x for backward compatibility; deprecated names follow a 1-minor-release removal window. |
 | Qualified `public` | `QuaST.<name>` | 7 | Documented qualified API (`Base.ispublic` on Julia 1.11+); not brought into scope by `using QuaST`. |
@@ -52,7 +52,7 @@ after at least one minor release:
 | `QuaST.check_seam_compat` | function | Refuse a tree/geometry pair whose seam topologies disagree (`:none`, `:periodic` in logical `T` for closed rings, or `:periodic_x` in logical `S` for horizontally periodic boxes). |
 | `QuaST.quad_measure` | function | The fully weighted quadrature volume measure `\|det J\| * gl_w[qx] * gl_w[qy]` — the single quantity a volume quadrature loop sums. |
 
-## Tier 1: Core (`:core`, 99 exports)
+## Tier 1: Core (`:core`, 100 exports)
 
 Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` entry.
 
@@ -149,6 +149,7 @@ Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` ent
 | `solve_semquad_darcy_compaction` | function | Operator-split SPD Darcy–compaction elliptic solver on the conforming `Q_p` quadtree space `sq` (McKenzie 1984; Dannberg & Heister 2016): |
 | `solve_semquad_energy` | function | One implicit BDF2 (or backward-Euler) step of |
 | `solve_semquad_porosity_step` | function | Advance the continuous `Q_p` porosity field `phi` over one time step `dt` using the solid-frame two-phase conservation equation (Dannberg & Heister 2016): |
+| `solve_semquad_stokes_anderson` | function | Solve a steady nonlinear variable-viscosity Stokes problem where the viscosity closure depends on `(u, p)` (`make_eta(u, p) -> eta_fun(x, y)`) using Walker & Ni (2011)… |
 | `solve_semquad_stokes_var` | function | Variable-viscosity quadtree Taylor-Hood Stokes solve. The weak form is |
 | `solve_semquad_two_phase_stokes` | function | Coupled 2-D three-field `(u_s, p_t, p_c)` Taylor–Hood Darcy–Stokes compaction solver (McKenzie 1984; Dannberg & Heister 2016) on a continuous-pressure `SemStokes` space (`ss.sp`… |
 | `solve_semquad_volatile_step` | function | Advance a bulk equilibrium volatile concentration `X` (e.g. `X_H2O`) in two-phase flow with solid/melt partition coefficient `D_part = X_s / X_f > 0`: |
@@ -219,7 +220,7 @@ Stable in 0.2.x; geometry dispatch interface and physical constitutive closures.
 | `deta_dT_at` | function | Derivative `d eta / d T` of the temperature-dependent viscosity laws, used by the analytic tangent-linear Newton map (`driver/step_newton.jl`). |
 | `dg_entrainment` | function | Compute the van Keken et al. (1997) entrainment diagnostic directly on a `DGField`: the fraction of total compositional mass residing above physical height `y_above` (i.e.… |
 | `dg_limit_bounds!` | function | Apply the Zhang & Shu (2010, JCP 229:3091–3120) positivity/bound-preserving scaling limiter to every leaf of `dg`: |
-| `dg_mass` | function | Compute the exact GLL-integrated total mass `int_Omega C dV` of `dg` on `sq`. |
+| `dg_mass` | function | Compute the exact integrated total mass `int_Omega C dV` (or density-weighted mass `int_Omega rho(x, y) C dV` when `rho_fun !== nothing`) of `dg` on `sq`. |
 | `dg_to_semquad` | function | Project a discontinuous `DGField` onto continuous `SemQuad` nodal values via lumped GLL mass averaging (preserving the global integral `sum_i M_i C_i` on conforming meshes). |
 | `dissipation_number` | function | Dissipation number `Di = alpha * g * D / cp`. |
 | `element_inverse` | function | The inverse map. The 5-argument form is the leaf-reference one the point evaluation/transfer use (the caller knows the leaf); the 4-argument form is the global logical one used… |
@@ -362,7 +363,7 @@ Stable in 0.2.x; geometry dispatch interface and physical constitutive closures.
 | `solve_semquad_grain_size` | function | Advance the nodal microphysical grain-size field `d` over one time step `dt` using positivity-preserving Strang splitting: |
 | `solve_semquad_maxwell_advect` | function | Advance the three nodal deviatoric Maxwell stress components `(txx, tyy, txy)` over one Eulerian advection step of size `dt` on `CartesianBox` (bounded or horizontally periodic)… |
 | `solve_semquad_weakening` | function | One implicit BDF2 step of the strain-weakening field: returns the clamped `chi` of the new time level, or the assembled parts when `return_parts=true` (the per-step Newton needs… |
-| `spd_factor` | function | Port of ASPECT `Utilities::compute_spd_factor`: returns alpha in (0,1] that scales the geometric Jacobian term so the effective viscous modulus stays SPD. `deta` is d eta / d… |
+| `spd_factor` | function | Port of ASPECT `Utilities::compute_spd_factor`: returns alpha in (0,1] that scales the geometric Jacobian term so the effective viscous modulus stays SPD. |
 | `thermo_eval` | function | Evaluate thermodynamic properties and density partial derivatives at SI temperature `T` (K) and pressure `P` (Pa) from `tbl`. |
 | `thermo_table_from_functions` | function | Construct a `ThermoTable` by sampling analytical SI closures `f(T_K, P_Pa)` on grids `T_grid` (K) and `P_grid` (Pa). |
 | `total_measure` | function | Physical measure of the whole domain (area in 2-D). |
@@ -378,13 +379,14 @@ Stable in 0.2.x; geometry dispatch interface and physical constitutive closures.
 | `weak_zone_factor` | function | Multiplier on the viscosity for a straight weak zone between the points `a` and `b`, the cheap stand-in for a plate boundary: material within `halfwidth` of the segment keeps… |
 | `yield_active` | function | True when any Drucker-Prager parameter is set (all defaults are inert). |
 
-## Tier 3: Advanced (`:advanced`, 73 exports)
+## Tier 3: Advanced (`:advanced`, 76 exports)
 
 Supported for library extensions and verification; lower-level assembly, KOp, AMR and cache helpers.
 
 | Symbol | Kind | Summary |
 |---|---|---|
 | `AbstractSemQuadKOp` | type | Supertype of the leaf-local matrix-free velocity operators: |
+| `AndersonState` | type | Mutable state for Walker & Ni (2011) QR-orthogonalized Type-II Anderson acceleration of a fixed-point map `x_{k+1} = g(x_k)`. |
 | `FEData` | type | Precomputed 1-D reference-element tables on `[-1, 1]` for a `Q_p` / `Q_q` Taylor–Hood element pair: the velocity and pressure GLL rules (`gll_v`, `gll_p`), `nq`-point… |
 | `GLLRule` | type | 1-D Gauss–Lobatto–Legendre (GLL) nodal rule of polynomial degree `p` (`p + 1` nodes on `[-1, 1]`), storing `p`, the sorted `nodes`, quadrature `weights`, and barycentric… |
 | `LocalBalance` | type | Reusable work-queue state of `rebalance_local!`: the FIFO of leaf ids (parallel to `QuadFaceTable.ids`), a `queued` bit per live id, a reusable neighbour buffer, the parents of… |
@@ -392,6 +394,8 @@ Supported for library extensions and verification; lower-level assembly, KOp, AM
 | `SemQuadKOp` | type | Leaf-local geometry and 1-D basis data for the matrix-free velocity stiffness. `ids[:, lf]` are the velocity-node ids of leaf `lf` in the assembler's `(j-1)*n + i` order,… |
 | `SemQuadKOpMapped` | type | Leaf-local data of the mapped matrix-free velocity stiffness (cut 5). |
 | `SemQuadKWork` | type | Preallocated scratch for `semquad_apply_K!`; one per operator, reused by every smoother sweep so the apply does not allocate. |
+| `anderson_reset!` | function | Clear the stored secant history and best-residual tracker of `st` while keeping its configuration (`m`, `beta`, `droptol`, `max_gamma`, `safeguard`) and cumulative diagnostic… |
+| `anderson_update!` | function | Compute the next iterate from current iterate `xk` and fixed-point evaluation `gk = g(xk)` using Walker & Ni (2011) QR-orthogonalized Type-II Anderson acceleration. |
 | `assemble_semquad_energy` | function | Assemble `M` (mass), `K` (diffusion), `C` (advection of theta) and `F` (base state `-u_z dTbar/dz`) on the quadtree. `ux,uz` live on the same Q_p quadtree space as theta;… |
 | `assemble_semquad_energy_latent_jvp` | function | Directional derivative of the latent-heat part of `assemble_semquad_energy` in the temperature direction `dtheta`, at the temperature `theta` (the apparent heat capacity is `1 +`… |
 | `assemble_semquad_fssa` | function | Assemble the symmetric positive semi-definite implicit Free-Surface Stabilization Algorithm (FSSA; Kaus et al. 2010; Rose et al. 2017) velocity boundary matrix on the full… |

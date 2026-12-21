@@ -492,9 +492,16 @@ Optional Stage R5 controls (all backward compatible with default values):
   `h -> 0` (Duretz et al. 2018; Spiegelman et al. 2016).
 - `refine_center = 0`: number of 2:1 AMR passes refining the central shear-band
   zone `x in [1, 3], y in [0, 1]`.
-- `solver = :picard`: nonlinear solver (`:picard`, `:anderson` Type-II
-  acceleration on `log(eta)`, or `:newton` quadrature-point consistent tangent
-  with Fraters et al. 2019 SPD stabilization and residual backtracking).
+- `solver = :picard`: nonlinear solver (`:picard`, `:anderson` Walker–Ni QR
+  Type-II acceleration in scaled `(u, p)` space via
+  [`solve_semquad_stokes_anderson`](@ref), or `:newton` quadrature-point
+  consistent tangent with Fraters et al. 2019 SPD stabilization, continuation,
+  and residual backtracking on both `:direct` and matrix-free `:mg`).
+- `viscoplastic_blend = :auto`: `:perzyna` uses QuaST's core ASPECT/Perzyna
+  [`semquad_visco_plastic_eta`](@ref) (selected by default whenever
+  `yield_damper_Pa_s > 0`); `:harmonic` uses Spiegelman, May & Wilson (2016)
+  Eq. (5) harmonic blending `1 / (1/eta_bg + 1/eta_pl)` (selected by default
+  when `yield_damper_Pa_s == 0`).
 """
 function run_spiegelman2016_brick(; cells_x::Int=24, cells_y::Int=6,
                                   phi_deg::Real=30.0, cohesion_MPa::Real=40.0,
@@ -504,11 +511,16 @@ function run_spiegelman2016_brick(; cells_x::Int=24, cells_y::Int=6,
                                   linear::Symbol=:direct,
                                   yield_damper_Pa_s::Real=0.0,
                                   refine_center::Int=0,
-                                  solver::Symbol=:picard)
+                                  solver::Symbol=:picard,
+                                  viscoplastic_blend::Symbol=:auto)
     mode in (:compression, :extension) ||
         throw(ArgumentError("mode must be :compression or :extension, got :$mode"))
     solver in (:picard, :anderson, :newton) ||
         throw(ArgumentError("solver must be :picard, :anderson, or :newton, got :$solver"))
+    viscoplastic_blend in (:auto, :perzyna, :harmonic) ||
+        throw(ArgumentError("viscoplastic_blend must be :auto, :perzyna, or :harmonic, got :$viscoplastic_blend"))
+    use_perzyna = viscoplastic_blend === :perzyna ||
+                  (viscoplastic_blend === :auto && Float64(yield_damper_Pa_s) > 0.0)
     (cells_x >= 8 && cells_y >= 2) ||
         throw(ArgumentError("cells_x >= 8 and cells_y >= 2 required"))
     (isfinite(yield_damper_Pa_s) && yield_damper_Pa_s >= 0.0) ||
@@ -575,6 +587,9 @@ function run_spiegelman2016_brick(; cells_x::Int=24, cells_y::Int=6,
 
     @inline function _brick_eta_val(xi::Float64, yi::Float64, ed::Float64, pq::Float64)
         in_notch(xi, yi) && return eta_min
+        if use_perzyna
+            return semquad_visco_plastic_eta(0.0, yi, ed, pq, 0.0, pr)
+        end
         tau_y = max(semquad_yield_stress(pq, yi, pr), 1.0e-6)
         eta_pl = tau_y / (2.0 * max(ed, pr.yield_eps_min)) + damper_nd
         return clamp(1.0 / (1.0 / eta_bg + 1.0 / eta_pl), eta_min, eta_max)
@@ -595,15 +610,16 @@ function run_spiegelman2016_brick(; cells_x::Int=24, cells_y::Int=6,
         return eta_tgt
     end
 
+    use_mg_brick = (linear === :mg) ||
+                   (linear === :auto &&
+                    semquad_choose_linear(2 * N + ss.sp.N, eta_max / eta_min) === :mg)
+
     function _brick_stokes_res(eta_fn_eval::Function,
                                uv::Vector{Float64}, pvv::Vector{Float64})
-        sys = solve_semquad_stokes_var(
-            ss, qt, eta_fn_eval, z2, fz_fn, z2, z2;
+        return QuaST._semquad_stokes_nonlinear_residual(
+            ss, qt, eta_fn_eval, z2, fz_fn, z2, z2, uv, pvv;
             bc=pr.bc, wall_bc=pr.wall_bc, wall_un=pr.wall_un,
-            deviatoric=true, linear=:direct, assemble_only=true)
-        rS = sys.Cu' * (sys.fv .- sys.K * uv .+ sys.Bm' * pvv)
-        rC = sys.Cp' * (sys.Bc * uv)
-        return max(norm(rS), norm(rC)) / max(norm(sys.fr), norm(sys.gr), 1.0)
+            deviatoric=true, linear=(use_mg_brick ? :mg : :direct)).res
     end
 
     eta_nodal = Float64[in_notch(sq.coords[i][1], sq.coords[i][2]) ? eta_min : 1.0
@@ -617,96 +633,31 @@ function run_spiegelman2016_brick(; cells_x::Int=24, cells_y::Int=6,
     stokes_res = 1.0
 
     if solver === :anderson
-        # Walker & Ni (2011) QR Type-II Anderson acceleration on the exact
-        # quadrature-point Stokes fixed-point map `g(u, p) = S(eta_qp(u, p))^-1 f`
-        # (matching ASPECT / Spiegelman 2016: same discrete fixed point as :newton,
-        # compatible with both `:direct` and `:mg`).
-        aa_m = 5
-        aa_beta = 0.5
-        X_hist = Vector{Vector{Float64}}()
-        F_hist = Vector{Vector{Float64}}()
-        x_prev = Float64[]
-        f_prev = Float64[]
-        best_fk = Inf
-        # Initial Stokes solve from uniform background viscosity
-        u, pv, _, _, _ = solve_semquad_stokes_var(
-            ss, qt, (x, y) -> in_notch(x, y) ? eta_min : 1.0, z2, fz_fn, z2, z2;
-            bc=pr.bc, wall_bc=pr.wall_bc, wall_un=pr.wall_un,
-            deviatoric=true, linear=linear)
-        Np_b = ss.sp.N
-        for it in 1:maxiter
-            iters = it
-            uxv = u[1:N]; uzv = u[(N + 1):end]
-            ef_qp(x, y) = _brick_eta_val(x, y,
+        # Delegate to core Walker & Ni (2011) QR Type-II Anderson solver with
+        # fixed pressure scale `ps`, verified final iterate, and zero sparse `K`
+        # assemblies on `linear=:mg`.
+        make_eta_aa = (uv, pvv) -> begin
+            uxv = uv[1:N]; uzv = uv[(N + 1):end]
+            (x, y) -> _brick_eta_val(x, y,
                 semquad_strain_rate_at(sq, uxv, uzv, x, y, lvs),
-                QuaST._semquad_eval_at(ss.sp, pv, x, y, lvs))
-            u_g, pv_g, _, _, _ = solve_semquad_stokes_var(
-                ss, qt, ef_qp, z2, fz_fn, z2, z2;
-                bc=pr.bc, wall_bc=pr.wall_bc, wall_un=pr.wall_un,
-                deviatoric=true, linear=linear)
-            du = norm(u_g .- u) / max(norm(u_g), 1.0e-30)
-            if (du < 5.0 * tol && it > 2) || it == maxiter
-                uxg = u_g[1:N]; uzg = u_g[(N + 1):end]
-                ef_chk(x, y) = _brick_eta_val(x, y,
-                    semquad_strain_rate_at(sq, uxg, uzg, x, y, lvs),
-                    QuaST._semquad_eval_at(ss.sp, pv_g, x, y, lvs))
-                stokes_res = _brick_stokes_res(ef_chk, u_g, pv_g)
-                if stokes_res < tol && it > 2
-                    u = u_g; pv = pv_g
-                    converged = true
-                    break
-                end
-            end
-            # Scale pressure by 1/max(||p||, 1) relative to ||u|| so QR treats u & p evenly
-            ps = max(norm(u_g), 1.0) / max(norm(pv_g), 1.0)
-            xk = vcat(u, ps .* pv)
-            gk = vcat(u_g, ps .* pv_g)
-            fk = gk .- xk
-            nfk = norm(fk)
-            if nfk > 2.0 * best_fk && !isempty(F_hist)
-                empty!(X_hist); empty!(F_hist)
-                best_fk = nfk
-            else
-                best_fk = min(best_fk, nfk)
-                if !isempty(x_prev)
-                    push!(X_hist, xk .- x_prev)
-                    push!(F_hist, fk .- f_prev)
-                    if length(X_hist) > aa_m
-                        popfirst!(X_hist); popfirst!(F_hist)
-                    end
-                end
-            end
-            x_prev = xk; f_prev = fk
-            x_next = xk .+ aa_beta .* fk
-            while !isempty(F_hist)
-                dF = hcat(F_hist...)
-                F_qr = qr(dF)
-                R = UpperTriangular(F_qr.R)
-                rdiag = abs.(diag(R))
-                rmin = minimum(rdiag); rmax = maximum(rdiag)
-                if length(F_hist) > 1 && (rmin <= 1.0e-6 * max(rmax, 1.0e-30))
-                    popfirst!(X_hist); popfirst!(F_hist)
-                    continue
-                end
-                if rmin > 1.0e-12 * max(rmax, 1.0e-30)
-                    dX = hcat(X_hist...)
-                    gam = R \ (Matrix(F_qr.Q)' * fk)
-                    if all(isfinite, gam) && norm(gam) < 10.0
-                        x_cand = (xk .- dX * gam) .+ aa_beta .* (fk .- dF * gam)
-                        if all(isfinite, x_cand)
-                            x_next = x_cand
-                        end
-                    end
-                end
-                break
-            end
-            u = x_next[1:(2 * N)]
-            pv = x_next[(2 * N + 1):(2 * N + Np_b)] ./ ps
+                QuaST._semquad_eval_at(ss.sp, pvv, x, y, lvs))
         end
+        aa_res = solve_semquad_stokes_anderson(
+            ss, qt, make_eta_aa, z2, fz_fn, z2, z2;
+            eta0=(x, y) -> in_notch(x, y) ? eta_min : 1.0,
+            maxiter=maxiter, tol=tol, m=5, beta=0.5, linear=linear,
+            bc=pr.bc, wall_bc=pr.wall_bc, wall_un=pr.wall_un, deviatoric=true)
+        u = aa_res.u
+        pv = aa_res.pv
+        converged = aa_res.converged
+        iters = aa_res.iters
+        du = aa_res.du
+        stokes_res = aa_res.stokes_res
         _brick_target_nodal!(eta_nodal, u, pv)
     elseif solver === :newton
         # Warm-up with 4 damped Picard sweeps, then quadrature-point consistent
-        # Newton (K + K_geo_spd + K_p) with Armijo residual backtracking.
+        # Newton (K + s * K_geo_spd + K_p) with continuation & Armijo residual
+        # backtracking on both `:direct` and matrix-free `:mg`.
         nw = min(4, maxiter)
         for it in 1:nw
             iters = it
@@ -729,76 +680,181 @@ function run_spiegelman2016_brick(; cells_x::Int=24, cells_y::Int=6,
                 QuaST._semquad_eval_at(ss.sp, pvv, x, y, lvs))
             def(x, y, ed) = begin
                 in_notch(x, y) && return 0.0
-                ed <= pr.yield_eps_min && return 0.0
                 pq = QuaST._semquad_eval_at(ss.sp, pvv, x, y, lvs)
+                if use_perzyna
+                    return semquad_deta_dp_eps(0.0, y, ed, pq, 0.0, pr)
+                end
+                ed <= pr.yield_eps_min && return 0.0
                 tau_y = max(semquad_yield_stress(pq, y, pr), 1.0e-6)
-                eta_pl = tau_y / (2.0 * ed)
-                denom = eta_pl + damper_nd
-                e_raw = 1.0 / (1.0 / eta_bg + 1.0 / denom)
-                (e_raw <= eta_min || e_raw >= eta_max) && return 0.0
-                s = (e_raw / denom)^2
-                return -s * (eta_pl / ed)
+                eta_pl = tau_y / (2.0 * ed) + damper_nd
+                eta_raw = 1.0 / (1.0 / eta_bg + 1.0 / eta_pl)
+                (eta_raw <= eta_min || eta_raw >= eta_max) && return 0.0
+                return -(eta_raw / eta_pl)^2 * (tau_y / (2.0 * ed * ed))
             end
             dpf(x, y, ed, pq) = begin
                 in_notch(x, y) && return 0.0
+                if use_perzyna
+                    return semquad_deta_dp(0.0, y, ed, pq, 0.0, pr)
+                end
                 tau_y, br = QuaST._semquad_yield_stress_and_branch(pq, y, 0.0, pr)
-                tau_y <= 1.0e-6 && return 0.0
-                dtau_dp = br === :dp ? sin(phi_rad) : (br === :tensile ? 1.0 : 0.0)
+                (tau_y <= 1.0e-6 || (br !== :dp && br !== :tensile)) && return 0.0
+                dtau_dp = br === :tensile ? 1.0 : sin(phi_rad)
                 dtau_dp == 0.0 && return 0.0
                 ed_eff = max(ed, pr.yield_eps_min)
-                eta_pl = tau_y / (2.0 * ed_eff)
-                denom = eta_pl + damper_nd
-                e_raw = 1.0 / (1.0 / eta_bg + 1.0 / denom)
-                (e_raw <= eta_min || e_raw >= eta_max) && return 0.0
-                s = (e_raw / denom)^2
-                return s * dtau_dp / (2.0 * ed_eff)
+                eta_pl = tau_y / (2.0 * ed_eff) + damper_nd
+                eta_raw = 1.0 / (1.0 / eta_bg + 1.0 / eta_pl)
+                (eta_raw <= eta_min || eta_raw >= eta_max) && return 0.0
+                return (eta_raw / eta_pl)^2 * (dtau_dp / (2.0 * ed_eff))
             end
             return ef, def, dpf
         end
         ef_cur, def_cur, dpf_cur = _qp_eval_closures(u, pv)
         stokes_res = _brick_stokes_res(ef_cur, u, pv)
+        ew_eta = 1.0e-2
         for it in (nw + 1):maxiter
             iters = it
-            sys = solve_semquad_stokes_var(
-                ss, qt, ef_cur, z2, fz_fn, z2, z2;
-                bc=pr.bc, wall_bc=pr.wall_bc, wall_un=pr.wall_un,
-                deviatoric=true, linear=:direct, assemble_only=true,
-                geo_u=u, geo_coef=def_cur, geo_spd_safety=0.95,
-                dp_u=u, dp_pfield=pv, dp_coef=dpf_cur)
-            nf = size(sys.Cu, 2); nfp = size(sys.Cp, 2)
-            rS = sys.Cu' * (sys.fv .- sys.K * u .+ sys.Bm' * pv)
-            rC = sys.Cp' * (sys.Bc * u)
-            rden = max(norm(sys.fr), norm(sys.gr), 1.0)
-            stokes_res = max(norm(rS), norm(rC)) / rden
-            if stokes_res < tol
-                converged = true
-                break
-            end
-            Bt_j = sys.Kp_red === nothing ? sys.Bt : (sys.Bt + sys.Kp_red)
-            J = [sys.Kred Bt_j; sys.Bs spzeros(nfp, nfp)]
-            sol = try
-                J \ vcat(rS, rC)
-            catch
-                (J + 1.0e-10 * I) \ vcat(rS, rC)
-            end
-            du_f = sys.Cu * sol[1:nf]
-            dp_f = sys.Cp * sol[(nf + 1):(nf + nfp)]
-            # Armijo backtracking on true nonlinear Stokes residual
-            alpha = 1.0
             accepted = false
             best_res = stokes_res
             best_u = u; best_pv = pv
-            for _ in 1:8
-                ut = u .+ alpha .* du_f
-                pt = pv .+ alpha .* dp_f
-                eft, _, _ = _qp_eval_closures(ut, pt)
-                rt = _brick_stokes_res(eft, ut, pt)
-                if rt < (1.0 - 1.0e-4 * alpha) * stokes_res
-                    best_res = rt; best_u = ut; best_pv = pt
-                    accepted = true
+            if use_mg_brick
+                sys = solve_semquad_stokes_var(
+                    ss, qt, ef_cur, z2, fz_fn, z2, z2;
+                    bc=pr.bc, wall_bc=pr.wall_bc, wall_un=pr.wall_un,
+                    deviatoric=true, linear=:mg, mg_operator=:matrixfree,
+                    assemble_only=:mg)
+                nf = size(sys.Cu, 2); nfp = size(sys.Cp, 2)
+                Ku_full = zeros(Float64, 2 * N)
+                if sys.mfpar !== nothing
+                    QuaST._semquad_apply_K_raw_threaded!(Ku_full, sys.mfop, sys.mfetav, u, sys.mfpar)
+                else
+                    QuaST._semquad_apply_K_raw!(Ku_full, sys.mfop, sys.mfetav, u, sys.mfwork)
+                end
+                rS = sys.Cu' * (sys.fv .- Ku_full .+ sys.Bm' * pv)
+                rC = sys.Cp' * (sys.Bc * u)
+                rden = max(norm(sys.fr), norm(sys.gr), 1.0)
+                stokes_res = max(norm(rS), norm(rC)) / rden
+                if stokes_res < tol
+                    converged = true
                     break
                 end
-                alpha *= 0.5
+                geo_data = semquad_kgeo_data(sys.mfop, u, def_cur;
+                                             etav=sys.mfetav, geo_spd_safety=0.90)
+                kp_data = QuaST._semquad_kp_data(sys.mfop, ss.sp, u, pv, dpf_cur)
+                mg_hier = QuaST.make_semquad_mg(
+                    ss, qt, ss.p, pr.bc, true, ef_cur, nothing;
+                    wall_bc=pr.wall_bc, smoother=:jacobi,
+                    coarse_operator=:rediscretize, operator=:matrixfree,
+                    fine_Cu=sys.Cu, fine_free=sys.free,
+                    fine_mfop=sys.mfop, fine_mfeta=sys.mfetav,
+                    allow_x_gauge=sys.allow_x_gauge,
+                    allow_rot_gauge=sys.allow_rot_gauge,
+                    allow_y_free=sys.allow_y_free)
+                nonsym_tag = QuaST._pressure_nonsym_tag(sys.Bc, sys.Bm, nothing, ss.sp)
+                Fp_mg, pscale_mg = QuaST.semquad_mg_pressure_precond(
+                    ss, sys.Cu, sys.Cp, sys.Bs, sys.Bt, nothing, ef_cur;
+                    key=QuaST._saddle_key(qt, sq.geom, ss.p, pr.bc, nf, nfp;
+                                          wall_bc=pr.wall_bc,
+                                          nonsym_tag=nonsym_tag,
+                                          deviatoric=true),
+                    eta_tol=0.25, bfbt_d=:exact,
+                    applyK=sys.mfapplyK, etav=sys.mfetav, deviatoric=true)
+                applyKp_fn = kp_data.has_kp ?
+                    ((out_u, vp) -> QuaST._semquad_apply_Kp_red!(
+                        out_u, sys.mfop, sys.Cu, sys.Cp, kp_data, vp; zero_out=true)) :
+                    nothing
+                rhs_sad = vcat(rS, rC)
+                ew_tol = clamp(ew_eta, min(1.0e-6, 0.1 * Float64(tol)), 0.1)
+                s_list = (geo_data.has_geo || kp_data.has_kp) ? (1.0, 0.5, 0.25, 0.0) : (0.0,)
+                for s in s_list
+                    s_val = s
+                    applyK_tan = (out_u, vu) -> semquad_apply_Ktan_red!(
+                        out_u, sys.mfop, sys.Cu, sys.mfetav, geo_data, vu,
+                        sys.mfwork; scale=s_val, par=sys.mfpar)
+                    applyKp_s = (kp_data.has_kp && s_val != 0.0) ?
+                        ((out_u, vp) -> begin
+                            QuaST._semquad_apply_Kp_red!(
+                                out_u, sys.mfop, sys.Cu, sys.Cp, kp_data, vp; zero_out=true)
+                            s_val != 1.0 && rmul!(out_u, s_val)
+                            out_u
+                        end) : nothing
+                    sol, rel_lin, _, _ = QuaST.semquad_mg_saddle_solve(
+                        nothing, sys.Bs, sys.Bt, Fp_mg, pscale_mg, rhs_sad,
+                        mg_hier; tol=ew_tol, maxit=150, restart=50,
+                        vel_solver=:vcycle, applyK=applyK_tan,
+                        precond_applyK=sys.mfapplyK, applyKp=applyKp_s,
+                        stagnation=1.2)
+                    (!all(isfinite, sol) || rel_lin > max(0.25, 5.0 * ew_tol)) && continue
+                    du_f = sys.Cu * sol[1:nf]
+                    dp_f = sys.Cp * sol[(nf + 1):(nf + nfp)]
+                    alpha = 1.0
+                    s_acc = false
+                    for _ in 1:8
+                        ut = u .+ alpha .* du_f
+                        pt = pv .+ alpha .* dp_f
+                        eft, _, _ = _qp_eval_closures(ut, pt)
+                        rt = _brick_stokes_res(eft, ut, pt)
+                        if rt < (1.0 - 1.0e-4 * alpha) * stokes_res
+                            s_acc = true
+                            if !accepted || rt < best_res
+                                best_res = rt; best_u = ut; best_pv = pt
+                                ew_eta = clamp(0.9 * (rt / max(stokes_res, 1.0e-30))^2,
+                                               min(1.0e-6, 0.1 * Float64(tol)), 0.1)
+                                accepted = true
+                            end
+                            break
+                        end
+                        alpha *= 0.5
+                    end
+                    s_acc && (s == 0.0 || alpha >= 0.25 || best_res <= 0.5 * stokes_res) && break
+                end
+            else
+                sys = solve_semquad_stokes_var(
+                    ss, qt, ef_cur, z2, fz_fn, z2, z2;
+                    bc=pr.bc, wall_bc=pr.wall_bc, wall_un=pr.wall_un,
+                    deviatoric=true, linear=:direct, assemble_only=true,
+                    geo_u=u, geo_coef=def_cur, geo_spd_safety=0.90,
+                    dp_u=u, dp_pfield=pv, dp_coef=dpf_cur)
+                nf = size(sys.Cu, 2); nfp = size(sys.Cp, 2)
+                rS = sys.Cu' * (sys.fv .- sys.K * u .+ sys.Bm' * pv)
+                rC = sys.Cp' * (sys.Bc * u)
+                rden = max(norm(sys.fr), norm(sys.gr), 1.0)
+                stokes_res = max(norm(rS), norm(rC)) / rden
+                if stokes_res < tol
+                    converged = true
+                    break
+                end
+                rhs_sad = vcat(rS, rC)
+                s_list = (sys.Kgeo !== nothing || sys.Kp_red !== nothing) ? (1.0, 0.5, 0.25, 0.0) : (0.0,)
+                for s in s_list
+                    Kred_s = (s == 1.0 || sys.Kgeo === nothing) ? sys.Kred :
+                             (sys.Cu' * (sys.K + s * sys.Kgeo) * sys.Cu)
+                    Kp_s = (sys.Kp_red === nothing || s == 0.0) ? nothing :
+                           (s == 1.0 ? sys.Kp_red : (s * sys.Kp_red))
+                    sad = QuaST._semquad_step_saddle(Kred_s, sys.Bt, sys.Bs;
+                                                     b=rhs_sad, Kp=Kp_s)
+                    sol = sad.solve(rhs_sad)
+                    all(isfinite, sol) || continue
+                    du_f = sys.Cu * sol[1:nf]
+                    dp_f = sys.Cp * sol[(nf + 1):(nf + nfp)]
+                    alpha = 1.0
+                    s_acc = false
+                    for _ in 1:8
+                        ut = u .+ alpha .* du_f
+                        pt = pv .+ alpha .* dp_f
+                        eft, _, _ = _qp_eval_closures(ut, pt)
+                        rt = _brick_stokes_res(eft, ut, pt)
+                        if rt < (1.0 - 1.0e-4 * alpha) * stokes_res
+                            s_acc = true
+                            if !accepted || rt < best_res
+                                best_res = rt; best_u = ut; best_pv = pt
+                                accepted = true
+                            end
+                            break
+                        end
+                        alpha *= 0.5
+                    end
+                    s_acc && (s == 0.0 || alpha >= 0.25 || best_res <= 0.5 * stokes_res) && break
+                end
             end
             if !accepted
                 # Fallback damped Picard step at quadrature-point viscosity

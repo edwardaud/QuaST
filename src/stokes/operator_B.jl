@@ -93,7 +93,7 @@ function _semquad_stokes_B(::CartesianBox, ss, qt::Quadtree;
                 # analytic/finite-difference derivative above)
                 x = x0 + 0.5 * (fd.gl_x[qx] + 1.0) * hx
                 rho0 = rho
-                xp = min(x + hd, 1.0); xm = max(x - hd, 0.0)
+                xp = min(x + hd, su.Lx); xm = max(x - hd, 0.0)
                 yp = min(y + hd, 1.0); ym = max(y - hd, 0.0)
                 dmx = (rho_mult(xp, y) - rho_mult(xm, y)) / (xp - xm)
                 dmy = (rho_mult(x, yp) - rho_mult(x, ym)) / (yp - ym)
@@ -165,7 +165,7 @@ function _semquad_stokes_B_box_dgp(su::SemQuad, sp::SemDGP;
             drho_dy = drho0 === nothing ? 0.0 : drho0(y)
             if rho_mult !== nothing
                 rho0 = rho
-                xp = min(x + hd, 1.0); xm = max(x - hd, 0.0)
+                xp = min(x + hd, su.Lx); xm = max(x - hd, 0.0)
                 yp = min(y + hd, 1.0); ym = max(y - hd, 0.0)
                 dmx = (rho_mult(xp, y) - rho_mult(xm, y)) / (xp - xm)
                 dmy = (rho_mult(x, yp) - rho_mult(x, ym)) / (yp - ym)

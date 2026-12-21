@@ -8,7 +8,8 @@
 # `_run_semquad_simulation`'s LLVM compile unit (`V4-BUG-011`).
 @noinline function _driver_step_porosity(cfg::_SimConfig, st::_SimLoopState,
                                          ux_mesh_step, uz_mesh_step, t_mid::Float64,
-                                         melt_gamma::Union{Nothing,Vector{Float64}}=nothing)
+                                         melt_gamma::Union{Nothing,Vector{Float64}}=nothing;
+                                         phi_xi::Union{Nothing,Vector{Float64}}=nothing)
     tp_m = cfg.tp_model::TwoPhaseModel
     sp_pc = (tp_m.mode === :coupled && st.ss.sp isa SemQuad) ? (st.ss.sp::SemQuad) : nothing
     gam_fn::Function = if tp_m.gamma_fun !== nothing && melt_gamma !== nothing
@@ -44,7 +45,8 @@
             ev_cmax=tp_m.porosity_ev_cmax, kappa=tp_m.porosity_kappa,
             advection=tp_m.porosity_advection,
             clamp_bounds=tp_m.porosity_clamp,
-            ux_mesh=ux_mesh_step, uz_mesh=uz_mesh_step)
+            ux_mesh=ux_mesh_step, uz_mesh=uz_mesh_step,
+            phi_xi=phi_xi)
         phi_prev = phi_cur
         phi_cur = phi_next
     end
@@ -63,8 +65,10 @@ end
 
 @noinline function _driver_tp_picard_step!(cfg::_SimConfig, st::_SimLoopState,
                                            ux_mesh_step, uz_mesh_step)::Float64
+    phi_flow = 0.5 .* (st.porosity .+ st.porosity_iter)
     phi_target = _driver_step_porosity(cfg, st, ux_mesh_step, uz_mesh_step,
-                                       st.t + 0.5 * st.dt, st.melt_gamma_step)
+                                       st.t + 0.5 * st.dt, st.melt_gamma_step;
+                                       phi_xi=phi_flow)
     phi_change = norm(phi_target .- st.porosity_iter) /
                  max(norm(phi_target), 1.0e-30)
     st.porosity_iter = (1.0 - st.pic_relax) .* st.porosity_iter .+
@@ -85,6 +89,20 @@ end
     uz = st.uz
     pv = st.pv
     dt = st.dt
+    # Density weight for compressible anelastic (`div(rho_bar u) = 0`) Eulerian
+    # scalar/stress/grain transport (`V2-P0-08`).
+    rho_tr = if pr_step.refstate !== nothing && cfg.mass_form === :anelastic
+        rs_t = pr_step.refstate
+        is_box_t = cur_geom isa CartesianBox
+        rmul_t = pr_step.rho_multiplier
+        (x::Float64, y::Float64) -> begin
+            h = is_box_t ? y : height(cur_geom, x, y)
+            r = semquad_rho(rs_t, h)
+            rmul_t === nothing ? r : r * Float64(rmul_t(x, y))
+        end
+    else
+        nothing
+    end
     if cfg.weak
         st.chi_prev = st.chi
         st.chi = clamp.(st.chi_iter, 0.0, 1.0)
@@ -115,11 +133,14 @@ end
                 ty_eval_ts = _ss_vep_tracer_yield_fn(
                     sq, ss, pr_step, cur_geom, pv, st.chi_iter,
                     cfg.material_model, st.comp_fields, cfg.mm_nmat, lvs_ts)
+                dm_eval_ts = _ss_vep_tracer_damper_fn(
+                    sq, ss, pr_step, cur_geom, pv, st.chi_iter,
+                    cfg.material_model, st.comp_fields, cfg.mm_nmat, lvs_ts)
                 advance_tracer_stress!(st.swarm, sq, ux, uz, dt,
                                        st.eta_base_probe, G_part_eval;
                                        corotation=pr.maxwell_corotation,
                                        tau_y_eval=ty_eval_ts,
-                                       eta_damper=pr.yield_damper / pr.eta_ref,
+                                       eta_damper=dm_eval_ts,
                                        nthreads=cfg.tracer_threads)
             else
                 advance_tracer_stress!(st.swarm, sq, ux, uz, dt,
@@ -140,7 +161,8 @@ end
                     scheme=cfg.w5_hooks.maxwell_advection, ev=cfg.w5_hooks.maxwell_ev,
                     ev_cmax=cfg.w5_hooks.maxwell_ev_cmax, kappa=cfg.w5_hooks.maxwell_kappa,
                     advection=cfg.advection,
-                    ux_mesh=ux_mesh_step, uz_mesh=uz_mesh_step)
+                    ux_mesh=ux_mesh_step, uz_mesh=uz_mesh_step,
+                    rho_fun=rho_tr)
                 copyto!(st.txx, txx_a)
                 copyto!(st.tyy, tyy_a)
                 copyto!(st.txy, txy_a)
@@ -214,12 +236,12 @@ end
             ev=cfg.grain_ev, ev_cmax=cfg.ev_cmax, kappa=cfg.grain_kappa,
             advection=cfg.advection, adv_scheme=cfg.grain_adv_scheme,
             ux_mesh=ux_mesh_step, uz_mesh=uz_mesh_step,
-            eta_fun=st.eta_for_energy)
+            eta_fun=st.eta_for_energy, rho_fun=rho_tr)
         st.grain_d_prev = gd_old
     end
     if cfg.tracer_history_weak && st.swarm !== nothing
         _ss_advance_tracer_plastic!(st.swarm, sq, ss, ux, uz, pv,
-                                    st.theta, pr, dt;
+                                    st.theta, pr_step, dt;
                                     material_model=cfg.material_model,
                                     nthreads=cfg.tracer_threads)
     end
@@ -258,6 +280,7 @@ end
                                   cfl=cfg.dg_cfl, limit=cfg.dg_limit,
                                   closed_walls=dg_closed,
                                   sq_new=ss_next_ale.su,
+                                  rho_fun=rho_tr,
                                   nthreads=cfg.dg_threads)
             end
             dg_ale_done = true
@@ -268,6 +291,7 @@ end
                 advance_dg_field!(f, sq, qt, ux_dg, uz_dg, dt;
                                   cfl=cfg.dg_cfl, limit=cfg.dg_limit,
                                   closed_walls=dg_closed,
+                                  rho_fun=rho_tr,
                                   nthreads=cfg.dg_threads)
             end
         end
@@ -280,7 +304,8 @@ end
                 ev=cfg.comp_ev_c, ev_cmax=cfg.comp_ev_cmax,
                 kappa=cfg.comp_kappa,
                 advection=cfg.advection, clamp_bounds=cfg.comp_ev_clamp,
-                ux_mesh=ux_mesh_step, uz_mesh=uz_mesh_step)
+                ux_mesh=ux_mesh_step, uz_mesh=uz_mesh_step,
+                rho_fun=rho_tr)
             st.comp_ev_prev[m] = c_old
             st.comp_fields[m] = c_new
         end
@@ -296,6 +321,25 @@ end
                                             st.t + 0.5 * dt, st.melt_gamma_step)
             st.porosity_prev = phi_old
             st.porosity = phi_new
+        end
+        if st.melt_depletion !== nothing
+            dep_old = st.melt_depletion::Vector{Float64}
+            dep_new = solve_semquad_composition_ev(
+                sq, qt, dep_old, st.melt_depletion_prev::Vector{Float64},
+                ux, uz, dt, st.dt_prev, st.step == 0;
+                ev=tp_m.porosity_ev, ev_cmax=tp_m.porosity_ev_cmax,
+                kappa=tp_m.porosity_kappa, advection=tp_m.porosity_advection,
+                clamp_bounds=(0.0, 1.0), ux_mesh=ux_mesh_step,
+                uz_mesh=uz_mesh_step, rho_fun=rho_tr)
+            if st.melt_gamma_step !== nothing
+                gam_d = st.melt_gamma_step::Vector{Float64}
+                @inbounds for i in eachindex(dep_new)
+                    dep_new[i] += dt * gam_d[i]
+                end
+                _enforce_hanging_c0_bounded!(dep_new, sq, semquad_constraints(sq, qt), 0.0, 1.0)
+            end
+            st.melt_depletion_prev = dep_old
+            st.melt_depletion = dep_new
         end
         if st.volatile !== nothing
             X_old = st.volatile::Vector{Float64}
@@ -401,6 +445,7 @@ end
         st.grain_d_prev = amr.grain_size_prev
         if cfg.tp_active
             tp_m_a = cfg.tp_model::TwoPhaseModel
+            cons_tp = semquad_constraints(st.sq, st.qt)
             st.porosity = transfer_semquad(sq_pre_amr, st.porosity, st.sq;
                                            mode=cfg.transfer_mode,
                                            zero_walls=false, qt_new=st.qt)
@@ -409,17 +454,31 @@ end
                                                 zero_walls=false, qt_new=st.qt)
             if tp_m_a.porosity_clamp !== nothing
                 lo_p, hi_p = tp_m_a.porosity_clamp
-                st.porosity .= clamp.(st.porosity, lo_p, hi_p)
-                st.porosity_prev .= clamp.(st.porosity_prev, lo_p, hi_p)
+                _enforce_hanging_c0_bounded!(st.porosity, st.sq, cons_tp,
+                                             Float64(lo_p), Float64(hi_p))
+                _enforce_hanging_c0_bounded!(st.porosity_prev, st.sq, cons_tp,
+                                             Float64(lo_p), Float64(hi_p))
             end
             st.porosity_iter = copy(st.porosity)
             if st.volatile !== nothing
-                st.volatile = max.(transfer_semquad(sq_pre_amr, st.volatile, st.sq;
+                st.volatile = transfer_semquad(sq_pre_amr, st.volatile, st.sq;
+                                               mode=cfg.transfer_mode,
+                                               zero_walls=false, qt_new=st.qt)
+                st.volatile_prev = transfer_semquad(sq_pre_amr, st.volatile_prev, st.sq;
                                                     mode=cfg.transfer_mode,
-                                                    zero_walls=false, qt_new=st.qt), 0.0)
-                st.volatile_prev = max.(transfer_semquad(sq_pre_amr, st.volatile_prev, st.sq;
-                                                         mode=cfg.transfer_mode,
-                                                         zero_walls=false, qt_new=st.qt), 0.0)
+                                                    zero_walls=false, qt_new=st.qt)
+                _enforce_hanging_c0_bounded!(st.volatile, st.sq, cons_tp, 0.0, Inf)
+                _enforce_hanging_c0_bounded!(st.volatile_prev, st.sq, cons_tp, 0.0, Inf)
+            end
+            if st.melt_depletion !== nothing
+                st.melt_depletion = transfer_semquad(sq_pre_amr, st.melt_depletion, st.sq;
+                                                     mode=cfg.transfer_mode,
+                                                     zero_walls=false, qt_new=st.qt)
+                st.melt_depletion_prev = transfer_semquad(sq_pre_amr, st.melt_depletion_prev, st.sq;
+                                                          mode=cfg.transfer_mode,
+                                                          zero_walls=false, qt_new=st.qt)
+                _enforce_hanging_c0_bounded!(st.melt_depletion, st.sq, cons_tp, 0.0, 1.0)
+                _enforce_hanging_c0_bounded!(st.melt_depletion_prev, st.sq, cons_tp, 0.0, 1.0)
             end
             st.ux_f = zeros(Float64, st.sq.N)
             st.uz_f = zeros(Float64, st.sq.N)

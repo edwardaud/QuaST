@@ -94,17 +94,18 @@ function _dg_mapped_mass_matrix(g::AbstractGeometry, sq::SemQuad,
     return Me
 end
 
-# Exact per-leaf nodal integral weights `M[k, li] = int_{K_li} phi_k dV` so that
-# `sum_k M[k, li] * C[k, li] == int_{K_li} C dV == 1^T M_e C` to machine precision
-# on both `CartesianBox` and every curved/mapped geometry.
-function _dg_leaf_masses(sq::SemQuad, leaves::Vector{NTuple{3,Int}})
+# Exact per-leaf nodal integral weights `M[k, li] = int_{K_li} rho(x,y) phi_k dV`
+# so that `sum_k M[k, li] * C[k, li] == int_{K_li} rho * C dV == 1^T M_{e,rho} C`
+# to machine precision on both `CartesianBox` and every curved/mapped geometry.
+function _dg_leaf_masses(sq::SemQuad, leaves::Vector{NTuple{3,Int}};
+                         rho_fun::Union{Nothing,Function}=nothing)
     g = sq.geom
     rule = gll_rule_cached(sq.p)
     n = sq.p + 1
     nv = n * n
     nl = length(leaves)
     M = Matrix{Float64}(undef, nv, nl)
-    if g isa CartesianBox
+    if g isa CartesianBox && rho_fun === nothing
         @inbounds for li in 1:nl
             lf = leaves[li]
             wfac = 0.25 * leaf_hx(sq, lf[1]) * leaf_hy(sq, lf[1])
@@ -116,22 +117,117 @@ function _dg_leaf_masses(sq::SemQuad, leaves::Vector{NTuple{3,Int}})
         fd = make_fedata(sq.p, max(sq.p - 1, 1))
         nq = fd.nq
         fill!(M, 0.0)
-        @inbounds for li in 1:nl
-            lf = leaves[li]
-            lm = leaf_metric(g, sq, lf, fd)
-            for qy in 1:nq, qx in 1:nq
-                w = quad_measure(lm, fd, qx, qy)
-                for j in 1:n
-                    wy = w * fd.phi_v[j, qy]
-                    off = (j - 1) * n
-                    for i in 1:n
-                        M[off + i, li] += wy * fd.phi_v[i, qx]
+        if g isa CartesianBox
+            rf = rho_fun::Function
+            @inbounds for li in 1:nl
+                lf = leaves[li]
+                hx = leaf_hx(sq, lf[1]); hy = leaf_hy(sq, lf[1])
+                x0 = lf[2] * hx; y0 = lf[3] * hy
+                wfac = 0.25 * hx * hy
+                for qy in 1:nq
+                    yq = y0 + 0.5 * (fd.gl_x[qy] + 1.0) * hy
+                    wy = wfac * fd.gl_w[qy]
+                    for qx in 1:nq
+                        xq = x0 + 0.5 * (fd.gl_x[qx] + 1.0) * hx
+                        w = wy * fd.gl_w[qx] * Float64(rf(xq, yq))
+                        for j in 1:n
+                            wjy = w * fd.phi_v[j, qy]
+                            off = (j - 1) * n
+                            for i in 1:n
+                                M[off + i, li] += wjy * fd.phi_v[i, qx]
+                            end
+                        end
+                    end
+                end
+            end
+        else
+            @inbounds for li in 1:nl
+                lf = leaves[li]
+                lm = leaf_metric(g, sq, lf, fd)
+                for qy in 1:nq, qx in 1:nq
+                    w = quad_measure(lm, fd, qx, qy)
+                    if rho_fun !== nothing
+                        xq, yq = quad_point(lm, sq, lf, fd, qx, qy)
+                        w *= Float64(rho_fun(xq, yq))
+                    end
+                    for j in 1:n
+                        wy = w * fd.phi_v[j, qy]
+                        off = (j - 1) * n
+                        for i in 1:n
+                            M[off + i, li] += wy * fd.phi_v[i, qx]
+                        end
                     end
                 end
             end
         end
     end
     return M
+end
+
+# Exact per-leaf density-weighted inverse mass matrices `M_{K,rho}^{-1}` for
+# compressible anelastic (`div(rho_bar u) = 0`) DG transport (`V2-P0-08`).
+function _dg_weighted_mass_inv(sq::SemQuad, leaves::Vector{NTuple{3,Int}},
+                               fd::FEData, rho_fun::Function)
+    g = sq.geom
+    is_box = g isa CartesianBox
+    n = sq.p + 1
+    nv = n * n
+    nq = fd.nq
+    nl = length(leaves)
+    out = Vector{Matrix{Float64}}(undef, nl)
+    Me = Matrix{Float64}(undef, nv, nv)
+    phi = Vector{Float64}(undef, nv)
+    @inbounds for li in 1:nl
+        lf = leaves[li]
+        fill!(Me, 0.0)
+        if is_box
+            hx = leaf_hx(sq, lf[1]); hy = leaf_hy(sq, lf[1])
+            x0 = lf[2] * hx; y0 = lf[3] * hy
+            wfac = 0.25 * hx * hy
+            for qy in 1:nq
+                yq = y0 + 0.5 * (fd.gl_x[qy] + 1.0) * hy
+                wy = wfac * fd.gl_w[qy]
+                for qx in 1:nq
+                    xq = x0 + 0.5 * (fd.gl_x[qx] + 1.0) * hx
+                    w = wy * fd.gl_w[qx] * Float64(rho_fun(xq, yq))
+                    for j in 1:n
+                        py = fd.phi_v[j, qy]
+                        off = (j - 1) * n
+                        for i in 1:n
+                            phi[off + i] = fd.phi_v[i, qx] * py
+                        end
+                    end
+                    for l in 1:nv
+                        wl = w * phi[l]
+                        for k in 1:nv
+                            Me[k, l] += wl * phi[k]
+                        end
+                    end
+                end
+            end
+        else
+            lm = leaf_metric(g, sq, lf, fd)
+            for qy in 1:nq, qx in 1:nq
+                xq, yq = quad_point(lm, sq, lf, fd, qx, qy)
+                w = quad_measure(lm, fd, qx, qy) * Float64(rho_fun(xq, yq))
+                for j in 1:n
+                    py = fd.phi_v[j, qy]
+                    off = (j - 1) * n
+                    for i in 1:n
+                        phi[off + i] = fd.phi_v[i, qx] * py
+                    end
+                end
+                for l in 1:nv
+                    wl = w * phi[l]
+                    for k in 1:nv
+                        Me[k, l] += wl * phi[k]
+                    end
+                end
+            end
+        end
+        out[li] = Matrix{Float64}(inv(Symmetric(Me)))
+    end
+    return out
 end
 
 """
@@ -260,12 +356,14 @@ function init_dg_field(sq::SemQuad, init_fun::Function;
 end
 
 """
-    dg_mass(dg::DGField, sq::SemQuad) -> Float64
+    dg_mass(dg::DGField, sq::SemQuad; rho_fun=nothing) -> Float64
 
-Compute the exact GLL-integrated total mass `int_Omega C dV` of `dg` on `sq`.
+Compute the exact integrated total mass `int_Omega C dV` (or density-weighted
+mass `int_Omega rho(x, y) C dV` when `rho_fun !== nothing`) of `dg` on `sq`.
 """
-function dg_mass(dg::DGField, sq::SemQuad)
-    M = _dg_leaf_masses(sq, dg.leaves)
+function dg_mass(dg::DGField, sq::SemQuad;
+                 rho_fun::Union{Nothing,Function}=nothing)
+    M = _dg_leaf_masses(sq, dg.leaves; rho_fun=rho_fun)
     tot = 0.0
     @inbounds for idx in eachindex(M)
         tot += M[idx] * dg.vals[idx]

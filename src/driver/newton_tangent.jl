@@ -62,7 +62,7 @@ function _semquad_jvp_ku(sq::SemQuad, q::Int, pr::Params,
                 Tq += theta[ids[k]] * phi[k]
                 dTq += v[ids[k]] * phi[k]
             end
-            T = Tbar(y, pr.H) + Tq
+            T = semquad_base_T(pr, y) + Tq
             # `deta_T_fun` overrides the built-in d eta/d T of the temperature
             # laws (the composite/strain-rate-dependent laws need their own
             # derivative, which also has to see the strain rate).

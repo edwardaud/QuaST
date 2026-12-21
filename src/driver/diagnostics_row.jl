@@ -195,7 +195,7 @@ function _step_diagnostics(sq::SemQuad, qt::Quadtree, pr::Params,
             ntc, nbc = NaN, NaN
         else
             rho_ref_cbf = (pr.rho_ref_weight && pr.refstate !== nothing) ?
-                          (y -> semquad_rho(pr.refstate, y) * pr.refstate.cp) : nothing
+                          (y -> semquad_rho(pr.refstate, y) * semquad_cp(pr.refstate, y)) : nothing
             ntc, nbc = semquad_nu_cbf(sq, qt, pr, theta, ux, uz;
                                       advection=advection,
                                       ev_field=ev_field,

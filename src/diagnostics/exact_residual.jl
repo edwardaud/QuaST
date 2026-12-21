@@ -73,7 +73,7 @@ function semquad_exact_residual(sq::SemQuad, qt::Quadtree, pr::Params,
                                 eta_fun::Union{Nothing,Function}=nothing,
                                 dissipation_fun::Union{Nothing,Function}=nothing)
     rho_ref = (pr.rho_ref_weight && pr.refstate !== nothing) ?
-              (y -> semquad_rho(pr.refstate, y) * pr.refstate.cp) : nothing
+              (y -> semquad_rho(pr.refstate, y) * semquad_cp(pr.refstate, y)) : nothing
     M, K, C, F = assemble_semquad_energy(sq, qt, pr, ux, uz;
                                          advection=advection,
                                          theta=theta_n,

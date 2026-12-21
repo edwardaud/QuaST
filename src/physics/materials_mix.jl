@@ -180,50 +180,28 @@ function _material_mix_yield_stress(model::MaterialModel,
                                     weights::AbstractVector{Float64},
                                     p::Float64, h::Float64, chi::Float64)
     mats = model.materials
-    avg = model.eta_averaging
     s_y = 0.0
     s_d = 0.0
     w_y = 0.0
-    any_zero = false
+    w_tot = 0.0
     @inbounds for i in eachindex(mats)
         wi = weights[i]
         wi == 0.0 && continue
+        w_tot += wi
         if _spec_yield_active(mats[i])
             tyi = _spec_yield_stress(p, h, chi, mats[i])
             w_y += wi
             s_d += wi * mats[i].yield_damper
-            if tyi <= 0.0
-                any_zero = true
-            elseif avg === :harmonic
-                s_y += wi / tyi
-            elseif avg === :geometric
-                s_y += wi * log(tyi)
-            else
-                s_y += wi * tyi
-            end
+            s_y += wi * tyi
         end
     end
     w_y <= 0.0 && return (Inf, 0.0)
-    damper = s_d / w_y
-    # Exact hard-limit (`tau_y = Inf` for non-yielding phases) dual of
-    # `material_mix_G` (soft limit `G = 0`): scales the active-phase average by
-    # `1 / w_y`, so `tau_y_eff -> Inf` continuously as `w_y -> 0+` and recovers
-    # the exact weighted average at `w_y = 1`.  Under `:harmonic`, this equals
-    # `(sum_{i in Y} w_i / tau_yi)^(-1)` identically (Reuss iso-stress limit).
-    if any_zero
-        if avg === :arithmetic
-            return (s_y / (w_y * w_y), damper)
-        else
-            return (0.0, damper)
-        end
-    end
-    tau_eff = if avg === :harmonic
-        1.0 / s_y
-    elseif avg === :geometric
-        exp(s_y / w_y) / w_y
-    else
-        s_y / (w_y * w_y)
-    end
+    damper = w_tot > 0.0 ? (s_d / w_tot) : 0.0
+    # Yield stress uses monotone arithmetic mixing across active yielding
+    # phases scaled by `1 / w_y` (hard-limit `tau_y = Inf` for non-yielding
+    # phases): continuous and monotone in both `weights` and `p`, preventing
+    # trace tensile-cutoff fractions from collapsing intact rock strength to 0.
+    tau_eff = s_y / (w_y * w_y)
     return (tau_eff, damper)
 end
 
@@ -293,12 +271,13 @@ end
     material_mix_G(model::MaterialModel, weights) -> Float64
 
 Evaluate the averaged Maxwell shear modulus `G` across `model`.  Lithologies
-with `G == 0` are treated as purely viscous: when all active lithologies have
-`G == 0`, returns `0.0`; under `:harmonic` or `:geometric` averaging, if any
-active lithology has `G > 0` and another has `G == 0`, returns `0.0` only when
-the elastic fraction is zero (otherwise combines positive-`G` weights in Reuss
-series / weighted geometric average scaled by active elastic weight so mixed
-viscous/viscoelastic domains never divide by zero).
+with `G == 0` are purely viscous (rigid elastic spring, compliance `1/G = 0`):
+when all active lithologies have `G == 0`, returns `0.0`; otherwise blends the
+elastic compliances (`G_eff = G_active / w_el`, where `w_el` is the total
+elastic volume fraction), so `G_eff -> +Inf` continuously as `w_el -> 0+`
+(smooth Maxwell recovery of the purely viscous limit without an artificial soft
+lubricating layer).  Subnormal `w_el` overflowing `G_eff` to `Inf` maps cleanly
+to the purely viscous sentinel `0.0`.
 """
 function material_mix_G(model::MaterialModel, weights::AbstractVector{Float64})
     mats = model.materials
@@ -310,21 +289,24 @@ function material_mix_G(model::MaterialModel, weights::AbstractVector{Float64})
         end
     end
     w_el <= 0.0 && return 0.0
-    if rule === :arithmetic
+    G_eff = if rule === :arithmetic
         s = 0.0
         @inbounds for i in eachindex(mats)
-            s += weights[i] * mats[i].shear_modulus
+            wi = weights[i]
+            Gi = mats[i].shear_modulus
+            (wi > 0.0 && Gi > 0.0) || continue
+            s += wi * Gi
         end
-        return s
+        s / (w_el * w_el)
     elseif rule === :harmonic
         s = 0.0
         @inbounds for i in eachindex(mats)
             wi = weights[i]
             Gi = mats[i].shear_modulus
             (wi > 0.0 && Gi > 0.0) || continue
-            s += (wi / w_el) / Gi
+            s += wi / Gi
         end
-        return w_el * (1.0 / s)
+        1.0 / s
     else
         s = 0.0
         @inbounds for i in eachindex(mats)
@@ -333,8 +315,9 @@ function material_mix_G(model::MaterialModel, weights::AbstractVector{Float64})
             (wi > 0.0 && Gi > 0.0) || continue
             s += (wi / w_el) * log(Gi)
         end
-        return w_el * exp(s)
+        exp(s) / w_el
     end
+    return isfinite(G_eff) ? G_eff : 0.0
 end
 
 # Predicates for MaterialModel driver wiring

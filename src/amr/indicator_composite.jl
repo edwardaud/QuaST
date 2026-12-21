@@ -106,7 +106,7 @@ function semquad_plastic_indicator(sq::SemQuad, qt::Quadtree;
                 end
                 Tq = (g isa CartesianBox ? semquad_base_T(pr, h) :
                       semquad_base_T(pr, g, x, y)) + thq
-                pq = _semquad_eval_at(sp, pv, x, y, lvs)
+                pq = _semquad_eval_at(sp, pv, x, y, lvs) * pr.eta_ref
                 epl = if has_mm_y
                     if comp_fields === nothing
                         wbuf[1] = 1.0

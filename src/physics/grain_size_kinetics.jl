@@ -205,7 +205,7 @@ function grain_dislocation_work(sq::SemQuad, pr::Params,
     @inbounds for gid in 1:N
         x, y = sq.coords[gid]
         h = is_box ? y : height(g, x, y)
-        T = (is_box ? Tbar(y, pr.H) : semquad_base_T(pr, g, x, y)) + theta[gid]
+        T = (is_box ? semquad_base_T(pr, y) : semquad_base_T(pr, g, x, y)) + theta[gid]
         ed = ed_field[gid]
         ed > 0.0 || continue
         dr = clamp(grain_d[gid], pr.grain_min, pr.grain_max) * inv_d0
@@ -222,7 +222,7 @@ function grain_dislocation_work(sq::SemQuad, pr::Params,
                 inv_tot = inv_d + inv_s
                 if pr.peierls_A > 0.0
                     _, eta_p, _, _ = _peierls_solve_tau(T, ed_u, h, pr)
-                    inv_tot += (eta_p > 0.0 ? 1.0 / eta_p : Inf)
+                    inv_tot += (eta_p > 0.0 ? 1.0 / eta_p : 0.0)
                 end
                 if inv_tot > 0.0 && isfinite(inv_tot) && inv_s > 0.0
                     eta_c, _ = _clip_eta(1.0 / inv_tot, pr)

@@ -230,6 +230,7 @@ include("stokes/solve_var_linear.jl")
 include("stokes/solve_var_core.jl")
 include("stokes/solve_var_fallback.jl")
 include("stokes/solve_var.jl")
+include("stokes/anderson.jl")
 include("physics/two_phase_ops.jl")
 include("physics/two_phase_solve.jl")
 include("physics/two_phase_transient.jl")
@@ -362,7 +363,8 @@ export run_semquad_simulation, Params, PhaseTransition, TosiLaw,
        write_history_csv, make_postprocess_callback, run_toml_card,
        SolverContext, with_solver_context, current_context,
        reset_solver_context!,
-       solve_semquad_stokes_var, solve_semquad_energy,
+       solve_semquad_stokes_var, solve_semquad_stokes_anderson,
+       solve_semquad_energy,
        amr_cycle_balanced!, AmrCooldown, semquad_amr_passes!,
        refine_wall_to_min!, semquad_enforce_leaf_budget!,
        semquad_nu_walls, semquad_nu_cbf, semquad_nu_energy, semquad_vrms,
@@ -481,7 +483,8 @@ export GLLRule, gll_rule, gauss_legendre, legendre_with_derivs,
        semquad_composition_indicator, semquad_plastic_indicator,
        semquad_phase_indicator, semquad_free_surface_indicator,
        semquad_composite_indicator,
-       semquad_step_newton, blend_field, picard_diverging, picard_adapt_relax,
+       semquad_step_newton, AndersonState, anderson_update!, anderson_reset!,
+       blend_field, picard_diverging, picard_adapt_relax,
        assemble_semquad_fssa, evict_geometry_cache!,
        empty_semquad_geometry_cache!, semquad_geometry_cache_stats,
        semquad_mg_level_cache_stats, semquad_mg_level_cache_bytes,
@@ -541,7 +544,8 @@ const API_TIERS = (
         :write_history_csv, :make_postprocess_callback, :run_toml_card,
         :SolverContext, :with_solver_context, :current_context,
         :reset_solver_context!,
-        :solve_semquad_stokes_var, :solve_semquad_energy,
+        :solve_semquad_stokes_var, :solve_semquad_stokes_anderson,
+        :solve_semquad_energy,
         :amr_cycle_balanced!, :AmrCooldown, :semquad_amr_passes!,
         :refine_wall_to_min!, :semquad_enforce_leaf_budget!,
         :semquad_nu_walls, :semquad_nu_cbf, :semquad_nu_energy, :semquad_vrms,
@@ -658,7 +662,8 @@ const API_TIERS = (
         :semquad_gradient_jump, :semquad_velocity_jump,
         :semquad_combined_jump, :semquad_composition_indicator,
         :semquad_plastic_indicator, :semquad_phase_indicator,
-        :semquad_free_surface_indicator, :semquad_composite_indicator, :semquad_step_newton, :blend_field,
+        :semquad_free_surface_indicator, :semquad_composite_indicator, :semquad_step_newton,
+        :AndersonState, :anderson_update!, :anderson_reset!, :blend_field,
         :picard_diverging, :picard_adapt_relax,
         :assemble_semquad_fssa, :evict_geometry_cache!,
         :empty_semquad_geometry_cache!, :semquad_geometry_cache_stats,

@@ -95,7 +95,7 @@ end
         end
         y = -log(ed / AP) / q_over_T
         if y >= 1.0
-            return 0.0, 0.0, 0.0, QP
+            return Inf, Inf, 0.0, 0.0
         end
         rp = 1.0 - y^(1.0 / qP)
         r = rp^(1.0 / pP)

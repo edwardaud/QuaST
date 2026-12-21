@@ -116,6 +116,9 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
                              chi_nm1::Union{Nothing,Vector{Float64}}=nothing,
                              weak_ev::Float64=0.0,
                              weak_ev_cmax::Float64=0.052,
+                             material_model::Union{Nothing,MaterialModel}=nothing,
+                             comp_fields::Union{Nothing,Vector{Vector{Float64}}}=nothing,
+                             grain_d::Union{Nothing,Vector{Float64}}=nothing,
                              elastic_stress::Union{Nothing,NTuple{3,Vector{Float64}}}=nothing,
                              make_elastic::Union{Nothing,Function}=nothing,
                              make_dissipation::Union{Nothing,Function}=nothing,
@@ -202,6 +205,7 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
         geo_spd_safety=geo_spd_safety, phases=phases,
         latent_scheme=latent_scheme, chi=cv, chi_n=chi_n, chi_nm1=chi_nm1,
         weak_ev=weak_ev, weak_ev_cmax=weak_ev_cmax,
+        material_model=material_model, comp_fields=comp_fields, grain_d=grain_d,
         elastic_stress=elastic_stress, make_elastic=make_elastic,
         make_dissipation=make_dissipation,
         comp_buoy=comp_buoy,
@@ -272,7 +276,7 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
     ew_eta = 1.0e-2
     eta_min = min(1.0e-8, 0.1 * tol)
     rho_ref = (pr.rho_ref_weight && pr.refstate !== nothing) ?
-              (y -> semquad_rho(pr.refstate, y) * pr.refstate.cp) : nothing
+              (y -> semquad_rho(pr.refstate, y) * semquad_cp(pr.refstate, y)) : nothing
     rho_cp_eff = pr.rho_cp || pr.rho_heating
     while !converged && it < maxit
         it += 1
@@ -317,6 +321,7 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
                 heating_adiabatic=pr.heating_adiabatic,
                 rho_ref=rho_ref,
                 rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
+                mass_form=mass_form,
                 ev=ev, ev_cmax=ev_cmax,
                 ev_alpha=ev_alpha, ev_timestep=ev_timestep,
                 ev_field=c.parts.ev_field, phases=phases,
@@ -336,6 +341,7 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
                     heating_adiabatic=pr.heating_adiabatic,
                     rho_ref=rho_ref,
                     rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
+                    mass_form=mass_form,
                     ev=ev, ev_cmax=ev_cmax,
                     ev_alpha=ev_alpha, ev_timestep=ev_timestep,
                     ev_field=c.parts.ev_field, phases=phases,
@@ -353,6 +359,7 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
                     rho_ref=rho_ref,
                     rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
                     ux_mesh=dux_mc, uz_mesh=duz_mc,
+                    mass_form=mass_form,
                     ev=ev, ev_cmax=ev_cmax,
                     ev_alpha=ev_alpha, ev_timestep=ev_timestep,
                     ev_field=c.parts.ev_field, phases=phases,
@@ -433,12 +440,13 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
         accepted = false
         th_t = theta; uf_t = ufull; pf_t = pfull; cw_t = chi_v
         c_t = c; chg_t = chg; res_t = res
-        alpha = 1.0
-        rel = NaN
-        nit = 0
+        alpha_best = 1.0
+        rel_best = NaN
+        nit_best = 0
         s_last = 0.0
         s_list = (use_mg ? (c.geo_data !== nothing && c.geo_data.has_geo) :
-                  (c.sys.Kgeo !== nothing)) ? (1.0, 0.5, 0.25, 0.1, 0.0) : (0.0,)
+                  (c.sys.Kgeo !== nothing)) || c.deta_u_corr_fun !== nothing ?
+                 (1.0, 0.5, 0.25, 0.1, 0.0) : (0.0,)
         for s in s_list
             if use_mg
                 op_mf = c.sys.mfop
@@ -474,7 +482,8 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
                                             rho_cp_fun=rho_cp_fun,
                                             alpha_rho_fun=alpha_rho_fun,
                                             ale_hooks=ale_hooks,
-                                            assemble_threads=assemble_threads)
+                                            assemble_threads=assemble_threads,
+                                            geo_scale=s)
                 ew_tol = clamp(ew_eta, eta_min, 0.1)
                 inner_tol = clamp(0.25 * ew_tol, clamp(mg_tol, 1.0e-12, 5.0e-2), 5.0e-2)
                 precond = b -> begin
@@ -530,7 +539,8 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
                                             rho_cp_fun=rho_cp_fun,
                                             alpha_rho_fun=alpha_rho_fun,
                                             ale_hooks=ale_hooks,
-                                            assemble_threads=assemble_threads)
+                                            assemble_threads=assemble_threads,
+                                            geo_scale=s)
                 precond = b -> begin
                     z = zeros(Float64, nf + nfp + nt + nw)
                     sol = solver.solve(vcat(-b[1:nf], -b[(nf + 1):(nf + nfp)]))
@@ -553,6 +563,7 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
                 rel > 1.0e-4 && (verbose && @printf("  step-newton %2d: kgeo=%.2g linear rel=%.1e (%d krylov vectors) -> damp\n", it, s, rel, nit); continue)
             end
             alpha = 1.0
+            s_acc = false
             for _ in 1:ls_halvings
                 th1 = theta .+ alpha .* (Cfree * dx[(nf + nfp + 1):(nf + nfp + nt)])
                 uf1 = ufull .+ alpha .* (Cu * dx[1:nf])
@@ -576,29 +587,40 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
                          wC
                 chg1, res1 = _semquad_step_change(c1, th1, wS, wC_use, wE)
                 if res1 < (1.0 - 1.0e-4 * alpha) * res
-                    th_t, uf_t, pf_t = th1, uf1, pf1
-                    cw_t = cw1
-                    c_t, chg_t, res_t = c1, chg1, res1
-                    if wC_zero_init && wC_use > 1.0e-30
-                        wC = wC_use
-                        wC_zero_init = false
+                    s_acc = true
+                    if !accepted || res1 < res_t
+                        th_t, uf_t, pf_t = th1, uf1, pf1
+                        cw_t = cw1
+                        c_t, chg_t, res_t = c1, chg1, res1
+                        if wC_zero_init && wC_use > 1.0e-30
+                            wC = wC_use
+                            wC_zero_init = false
+                        end
+                        alpha_best = alpha
+                        rel_best = rel
+                        nit_best = nit
+                        s_last = s
+                        accepted = true
                     end
-                    accepted = true
-                    s_last = s
                     break
                 end
                 alpha *= 0.5
             end
-            accepted && break
+            # Accept immediately unless `s > 0` stalled in a severe micro-step
+            # (`alpha <= 1/64` and `< 10%` residual drop), in which case let
+            # damped `Kgeo` / Picard tangent (`s -> 0`) try to escape the kink.
+            s_acc && (s == 0.0 || alpha > 0.02 || res_t <= 0.90 * res) && break
         end
         if !accepted
-            verbose && @printf("  step-newton %2d: line search failed (res=%.3e, gmres rel=%.1e)\n", it, res, rel)
+            verbose && @printf("  step-newton %2d: line search failed (res=%.3e, gmres rel=%.1e)\n", it, res, rel_best)
             break
         end
         res_prev = res
         theta, ufull, pfull, chi_v = th_t, uf_t, pf_t, cw_t
         c, chg, res = c_t, chg_t, res_t
-        alpha_last = alpha
+        alpha_last = alpha_best
+        rel = rel_best
+        nit = nit_best
         if use_mg
             # Eisenstat-Walker Choice 2 forcing update with safeguard
             eta_a = 0.9 * (res / max(res_prev, 1.0e-30))^2

@@ -147,7 +147,8 @@ function solve_semquad_composition_ev(sq::SemQuad, qt::Quadtree,
                                       advection::Symbol=:galerkin,
                                       clamp_bounds::Union{Nothing,Tuple{Real,Real}}=(0.0, 1.0),
                                       ux_mesh::Union{Nothing,Vector{Float64}}=nothing,
-                                      uz_mesh::Union{Nothing,Vector{Float64}}=nothing)
+                                      uz_mesh::Union{Nothing,Vector{Float64}}=nothing,
+                                      rho_fun::Union{Nothing,Function}=nothing)
     advection in (:galerkin, :skew, :conservative) ||
         throw(ArgumentError("advection must be :galerkin, :skew, or :conservative (got :$advection)"))
     isfinite(dt) && dt > 0.0 ||
@@ -186,7 +187,7 @@ function solve_semquad_composition_ev(sq::SemQuad, qt::Quadtree,
             w = quad_measure(lm, fd, qx, qy)
             uxq = 0.0; uzq = 0.0
             div_u = 0.0
-            uxp = 0.0
+            uxp = 0.0; uzp = 0.0
             for j in 1:n, i in 1:n
                 k = (j - 1) * n + i
                 phi[k] = fd.phi_v[i, qx] * fd.phi_v[j, qy]
@@ -196,13 +197,26 @@ function solve_semquad_composition_ev(sq::SemQuad, qt::Quadtree,
                 uzq += uz_eff[gid] * phi[k]
                 if ale_div_u
                     div_u += ux[gid] * gx[k] + uz[gid] * gz[k]
-                    is_axisym && (uxp += ux[gid] * phi[k])
+                    if is_axisym || rho_fun !== nothing
+                        uxp += ux[gid] * phi[k]
+                        uzp += uz[gid] * phi[k]
+                    end
                 end
             end
-            if ale_div_u && is_axisym
+            rq = 1.0
+            if rho_fun !== nothing
+                xq_r, yq_r = quad_point(lm, sq, lf, fd, qx, qy)
+                rq = Float64(rho_fun(xq_r, yq_r))
+                if ale_div_u
+                    is_axisym && (div_u += uxp / xq_r)
+                    drx, dry = _rho_grad_at(rho_fun, g, xq_r, yq_r)
+                    div_u += (uxp * drx + uzp * dry) / rq
+                end
+            elseif ale_div_u && is_axisym
                 xq, _ = quad_point(lm, sq, lf, fd, qx, qy)
                 div_u += uxp / xq
             end
+            w_m = w * rq
             cK = w * k_eff
             for l in 1:nv
                 pl = phi[l]
@@ -211,9 +225,9 @@ function solve_semquad_composition_ev(sq::SemQuad, qt::Quadtree,
                 ale_div_u && (cx += adv_div_w * div_u * pl)
                 for k in 1:nv
                     pk = phi[k]
-                    Me[k, l] += w * pk * pl
+                    Me[k, l] += w_m * pk * pl
                     Ke[k, l] += cK * (gx[k] * xl + gz[k] * zl)
-                    Ce[k, l] += w * pk * cx
+                    Ce[k, l] += w_m * pk * cx
                 end
             end
         end
@@ -257,9 +271,7 @@ function solve_semquad_composition_ev(sq::SemQuad, qt::Quadtree,
     C_new = u0 + Cfree * (Ar \ br)
     if clamp_bounds !== nothing
         lo = Float64(clamp_bounds[1]); hi = Float64(clamp_bounds[2])
-        @inbounds for i in eachindex(C_new)
-            C_new[i] = clamp(C_new[i], lo, hi)
-        end
+        _enforce_hanging_c0_bounded!(C_new, sq, cons, lo, hi)
     end
     return C_new
 end

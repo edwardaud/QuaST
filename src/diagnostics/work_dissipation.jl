@@ -68,7 +68,8 @@ function semquad_work_dissipation(sq::SemQuad, qt::Quadtree, pr::Params,
             # point boxes `W += ...` (measured: 5.04 MB per 5 blob steps,
             # `--track-allocation=user`, semquaddiagnostics.jl:244).
             rho_w = (pr.refstate === nothing ? 1.0 :
-                     semquad_rho(pr.refstate, y))::Float64
+                     semquad_rho(pr.refstate, y) *
+                     semquad_alpha(pr.refstate, y))::Float64
             # Density hook: the buoyancy work must use the density the load used
             # (a uniform multiplier c then gives W -> c*W, keeping Ra*W = U).
             rho_multiplier === nothing || (rho_w *= rho_multiplier(x, y))
@@ -144,7 +145,8 @@ function _semquad_work_dissipation_mapped(g::AbstractGeometry, sq::SemQuad,
             # the annulus; the historical quadratic on the validation maps).
             T = semquad_base_T(pr, g, x, y) + thq
             rho_w = (pr.refstate === nothing ? 1.0 :
-                     semquad_rho(pr.refstate, h))::Float64
+                     semquad_rho(pr.refstate, h) *
+                     semquad_alpha(pr.refstate, h))::Float64
             rho_multiplier === nothing || (rho_w *= rho_multiplier(x, y))
             ugh = upward_velocity(g, x, y, uxq, uzq)
             W += w * rho_w * T * ugh

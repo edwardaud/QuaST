@@ -313,6 +313,193 @@ temperature direction: see `assemble_semquad_energy_latent_jvp`.  `Mv_phase` may
 be supplied by the caller (the Newton builds it once per iteration); otherwise
 it is assembled here from `theta` and `ctx.phases`.
 """
+# Exact linear elastic stress load `-int tau : eps(v) dV` (matching
+# `assembly_var_box.jl` / `assembly_var_mapped.jl`, including AxisymmetricShell
+# deviatoric hoop stress `tau_phiphi = -(tau_RR + tau_zz)`), used by
+# `semquad_step_jvp` to differentiate `f_el(theta, u, p, chi)` (`V2-P0-10`).
+function _semquad_elastic_load(g::AbstractGeometry, sq::SemQuad,
+                               elastic::NTuple{3,Vector{Float64}})
+    p = sq.p; n = p + 1; nv = n * n; nu = sq.N
+    fd = make_fedata(p, max(p - 1, 1))
+    fv = zeros(Float64, 2 * nu)
+    phi = Vector{Float64}(undef, nv)
+    gx = Vector{Float64}(undef, nv)
+    gz = Vector{Float64}(undef, nv)
+    txx, tyy, txy = elastic
+    if g isa CartesianBox
+        @inbounds for lf in sq.leaves
+            hx = leaf_hx(sq, lf[1]); hy = leaf_hy(sq, lf[1])
+            uids = sq.elem[lf]
+            for qy in 1:fd.nq, qx in 1:fd.nq
+                w = 0.25 * hx * hy * fd.gl_w[qx] * fd.gl_w[qy]
+                for j in 1:n, i in 1:n
+                    k = (j - 1) * n + i
+                    phi[k] = fd.phi_v[i, qx] * fd.phi_v[j, qy]
+                    gx[k] = fd.dphi_v[i, qx] * fd.phi_v[j, qy] * (2.0 / hx)
+                    gz[k] = fd.phi_v[i, qx] * fd.dphi_v[j, qy] * (2.0 / hy)
+                end
+                txx_q = 0.0; tyy_q = 0.0; txy_q = 0.0
+                for k in 1:nv
+                    pk = phi[k]; gk = uids[k]
+                    txx_q += txx[gk] * pk
+                    tyy_q += tyy[gk] * pk
+                    txy_q += txy[gk] * pk
+                end
+                for k in 1:nv
+                    gk = uids[k]
+                    fv[gk] -= w * (txx_q * gx[k] + txy_q * gz[k])
+                    fv[nu + gk] -= w * (tyy_q * gz[k] + txy_q * gx[k])
+                end
+            end
+        end
+    else
+        is_axisym = g isa AxisymmetricShell
+        phir = is_axisym ? Vector{Float64}(undef, nv) : Float64[]
+        @inbounds for lf in sq.leaves
+            uids = sq.elem[lf]
+            lm = leaf_metric(g, sq, lf, fd)
+            for qy in 1:fd.nq, qx in 1:fd.nq
+                w = quad_measure(lm, fd, qx, qy)
+                invR = is_axisym ? (1.0 / quad_point(lm, sq, lf, fd, qx, qy)[1]) : 0.0
+                for j in 1:n, i in 1:n
+                    k = (j - 1) * n + i
+                    pk = fd.phi_v[i, qx] * fd.phi_v[j, qy]
+                    phi[k] = pk
+                    gx[k], gz[k] = basis_grad(lm, fd, qx, qy, i, j)
+                    is_axisym && (phir[k] = pk * invR)
+                end
+                txx_q = 0.0; tyy_q = 0.0; txy_q = 0.0
+                for k in 1:nv
+                    pk = phi[k]; gk = uids[k]
+                    txx_q += txx[gk] * pk
+                    tyy_q += tyy[gk] * pk
+                    txy_q += txy[gk] * pk
+                end
+                if is_axisym
+                    tpp_q = -(txx_q + tyy_q)
+                    for k in 1:nv
+                        gk = uids[k]
+                        fv[gk] -= w * (txx_q * gx[k] + txy_q * gz[k] + tpp_q * phir[k])
+                        fv[nu + gk] -= w * (tyy_q * gz[k] + txy_q * gx[k])
+                    end
+                else
+                    for k in 1:nv
+                        gk = uids[k]
+                        fv[gk] -= w * (txx_q * gx[k] + txy_q * gz[k])
+                        fv[nu + gk] -= w * (tyy_q * gz[k] + txy_q * gx[k])
+                    end
+                end
+            end
+        end
+    end
+    return fv
+end
+
+# Non-collinear and spin correction `int 2 * deta_corr * eps'(u) : eps(v) dV`
+# for `:return_mapping` VEP Newton JVP (`V2-P0-10`).
+function _semquad_jvp_ku_vep_corr(sq::SemQuad, pr::Params,
+                                  ufull::Vector{Float64}, du::Vector{Float64},
+                                  deta_u_corr_fun::Function)
+    g = sq.geom
+    is_box = g isa CartesianBox
+    is_axisym = g isa AxisymmetricShell
+    p = sq.p; n = p + 1; nv = n * n; N = sq.N
+    fd = make_fedata(p, max(p - 1, 1))
+    out = zeros(Float64, 2 * N)
+    phi = Vector{Float64}(undef, nv)
+    gx = Vector{Float64}(undef, nv)
+    gz = Vector{Float64}(undef, nv)
+    phir = is_axisym ? Vector{Float64}(undef, nv) : Float64[]
+    dev = pr.deviatoric
+    @inbounds for lf in sq.leaves
+        uids = sq.elem[lf]
+        hx = is_box ? leaf_hx(sq, lf[1]) : 0.0
+        hy = is_box ? leaf_hy(sq, lf[1]) : 0.0
+        x0 = is_box ? lf[2] * hx : 0.0
+        y0 = is_box ? lf[3] * hy : 0.0
+        lm = is_box ? nothing : leaf_metric(g, sq, lf, fd)
+        for qy in 1:fd.nq, qx in 1:fd.nq
+            if is_box
+                x = x0 + 0.5 * (fd.gl_x[qx] + 1.0) * hx
+                y = y0 + 0.5 * (fd.gl_x[qy] + 1.0) * hy
+                w = 0.25 * hx * hy * fd.gl_w[qx] * fd.gl_w[qy]
+                invR = 0.0
+                for j in 1:n, i in 1:n
+                    k = (j - 1) * n + i
+                    phi[k] = fd.phi_v[i, qx] * fd.phi_v[j, qy]
+                    gx[k] = fd.dphi_v[i, qx] * fd.phi_v[j, qy] * (2.0 / hx)
+                    gz[k] = fd.phi_v[i, qx] * fd.dphi_v[j, qy] * (2.0 / hy)
+                end
+            else
+                x, y = quad_point(lm, sq, lf, fd, qx, qy)
+                w = quad_measure(lm, fd, qx, qy)
+                invR = is_axisym ? (1.0 / x) : 0.0
+                for j in 1:n, i in 1:n
+                    k = (j - 1) * n + i
+                    pk = fd.phi_v[i, qx] * fd.phi_v[j, qy]
+                    phi[k] = pk
+                    gx[k], gz[k] = basis_grad(lm, fd, qx, qy, i, j)
+                    is_axisym && (phir[k] = pk * invR)
+                end
+            end
+            uxx = 0.0; uxz = 0.0; uzx = 0.0; uzz = 0.0; uxq = 0.0
+            dxx = 0.0; dxz = 0.0; dzx = 0.0; dzz = 0.0; duxq = 0.0
+            for k in 1:nv
+                gk = uids[k]
+                uxk = ufull[gk]; uzk = ufull[N + gk]
+                duxk = du[gk]; duzk = du[N + gk]
+                gxk = gx[k]; gzk = gz[k]
+                uxx += uxk * gxk; uxz += uxk * gzk
+                uzx += uzk * gxk; uzz += uzk * gzk
+                dxx += duxk * gxk; dxz += duxk * gzk
+                dzx += duzk * gxk; dzz += duzk * gzk
+                if is_axisym
+                    uxq += uxk * phi[k]
+                    duxq += duxk * phi[k]
+                end
+            end
+            ephi = is_axisym ? (uxq * invR) : 0.0
+            dephi = is_axisym ? (duxq * invR) : 0.0
+            exz = 0.5 * (uxz + uzx)
+            dexz = 0.5 * (dxz + dzx)
+            wxy = 0.5 * (uxz - uzx)
+            dwxy = 0.5 * (dxz - dzx)
+            tr_u = uxx + uzz + ephi
+            tr_du = dxx + dzz + dephi
+            tr3_u = tr_u * (1.0 / 3.0)
+            eh_xx = uxx - tr3_u
+            eh_yy = uzz - tr3_u
+            dtr3 = tr_du * (1.0 / 3.0)
+            deh_xx = dxx - dtr3
+            deh_yy = dzz - dtr3
+            ed_u = sqrt(max(0.5 * (uxx * uxx + uzz * uzz + ephi * ephi + 2.0 * exz * exz), 0.0))
+            ded_sc = ed_u > 0.0 ?
+                     0.5 * (uxx * dxx + uzz * dzz + ephi * dephi + 2.0 * exz * dexz) / ed_u :
+                     0.0
+            dc = Float64(deta_u_corr_fun(x, y, eh_xx, eh_yy, exz, wxy, ed_u, tr_u,
+                                         deh_xx, deh_yy, dexz, dwxy, ded_sc, tr_du))
+            dc == 0.0 && continue
+            if dev
+                tr3 = (uxx + uzz + ephi) * (1.0 / 3.0)
+                sxx = 2.0 * dc * (uxx - tr3)
+                szz = 2.0 * dc * (uzz - tr3)
+                sphi = is_axisym ? (2.0 * dc * (ephi - tr3)) : 0.0
+            else
+                sxx = 2.0 * dc * uxx
+                szz = 2.0 * dc * uzz
+                sphi = is_axisym ? (2.0 * dc * ephi) : 0.0
+            end
+            sxz = 2.0 * dc * exz
+            for k in 1:nv
+                gk = uids[k]
+                out[gk] += w * (sxx * gx[k] + sxz * gz[k] + (is_axisym ? sphi * phir[k] : 0.0))
+                out[N + gk] += w * (szz * gz[k] + sxz * gx[k])
+            end
+        end
+    end
+    return out
+end
+
 function semquad_step_jvp(ctx, theta::Vector{Float64}, ufull::Vector{Float64},
                           x::Vector{Float64}, Mv; N::Int,
                           sq::SemQuad, q::Int, pr::Params,
@@ -329,7 +516,8 @@ function semquad_step_jvp(ctx, theta::Vector{Float64}, ufull::Vector{Float64},
                           alpha_rho_fun::Union{Nothing,Function}=nothing,
                           ale_hooks::Union{Nothing,_NewtonALEHooks}=nothing,
                           assemble_threads::Int=1,
-                          latent_tangent::Bool=true)
+                          latent_tangent::Bool=true,
+                          geo_scale::Float64=1.0)
     nf, nfp = ctx.nf, ctx.nfp
     Cu, Cp, Cfree = ctx.sys.Cu, ctx.sys.Cp, ctx.parts.Cfree
     Kred_jac = Kred === nothing ? ctx.sys.Kred : Kred
@@ -396,10 +584,65 @@ function semquad_step_jvp(ctx, theta::Vector{Float64}, ufull::Vector{Float64},
         Btxp .+= kpx
     end
     yS = Cu' * (dfull - dKu) - Kxu - Btxp
+    if hasproperty(ctx, :make_elastic) && ctx.make_elastic !== nothing
+        mk_el = ctx.make_elastic::Function
+        pf_b = hasproperty(ctx, :pfull) ? ctx.pfull : nothing
+        dp_el = pf_b === nothing ? nothing : (Cp * xp)
+        ch_b = ctx.weak ? ctx.chi : nothing
+        scale_el = max(norm(du), norm(dth),
+                       dp_el === nothing ? 0.0 : norm(dp_el),
+                       dchi_jvp === nothing ? 0.0 : norm(dchi_jvp))
+        if scale_el > 0.0
+            eps_el = 1.0e-7 * max(norm(ufull), norm(theta), 1.0) / scale_el
+            el_p = mk_el(theta .+ eps_el .* dth,
+                         ufull .+ eps_el .* du,
+                         (pf_b === nothing || dp_el === nothing) ? pf_b : (pf_b .+ eps_el .* dp_el),
+                         (ch_b === nothing || dchi_jvp === nothing) ? ch_b : (ch_b .+ eps_el .* dchi_jvp))
+            el_m = mk_el(theta .- eps_el .* dth,
+                         ufull .- eps_el .* du,
+                         (pf_b === nothing || dp_el === nothing) ? pf_b : (pf_b .- eps_el .* dp_el),
+                         (ch_b === nothing || dchi_jvp === nothing) ? ch_b : (ch_b .- eps_el .* dchi_jvp))
+            inv_2e = 0.5 / eps_el
+            d_el = ((el_p[1] .- el_m[1]) .* inv_2e,
+                    (el_p[2] .- el_m[2]) .* inv_2e,
+                    (el_p[3] .- el_m[3]) .* inv_2e)
+            dfv_el = _semquad_elastic_load(g, sq, d_el)
+            if hasproperty(ctx.sys, :gauge) && ctx.sys.gauge === :rotation
+                ztf = 0.0; nz = 0.0
+                @inbounds for (gid, pt) in enumerate(sq.coords)
+                    zx = -pt[2]; zy = pt[1]
+                    ztf += dfv_el[gid] * zx + dfv_el[N + gid] * zy
+                    nz += zx * zx + zy * zy
+                end
+                if nz > 0.0
+                    ap = ztf / nz
+                    @inbounds for (gid, pt) in enumerate(sq.coords)
+                        dfv_el[gid] -= ap * (-pt[2])
+                        dfv_el[N + gid] -= ap * pt[1]
+                    end
+                end
+            elseif hasproperty(ctx.sys, :gauge) && ctx.sys.gauge === :x_translation
+                s_x = 0.0
+                @inbounds for gid in 1:N
+                    s_x += dfv_el[gid]
+                end
+                mx = s_x / N
+                @inbounds for gid in 1:N
+                    dfv_el[gid] -= mx
+                end
+            end
+            yS = yS .+ Cu' * dfv_el
+        end
+    end
+    if hasproperty(ctx, :deta_u_corr_fun) && ctx.deta_u_corr_fun !== nothing && geo_scale != 0.0
+        dKu_corr = _semquad_jvp_ku_vep_corr(sq, pr, ufull, du, ctx.deta_u_corr_fun::Function)
+        yS = yS .- (geo_scale .* (Cu' * dKu_corr))
+    end
     yC = -ctx.sys.Bs * xu
     rho_ref = (pr.rho_ref_weight && pr.refstate !== nothing) ?
-              (y -> semquad_rho(pr.refstate, y) * pr.refstate.cp) : nothing
+              (y -> semquad_rho(pr.refstate, y) * semquad_cp(pr.refstate, y)) : nothing
     rho_cp_eff = pr.rho_cp || pr.rho_heating
+    mf_ctx = hasproperty(ctx, :mass_form) ? ctx.mass_form : :anelastic
     _, _, Cd, Fdu = if ale_hooks === nothing
         assemble_semquad_energy(
             sq, ctx.qt, pr, du_e[1:N], du_e[(N + 1):(2N)];
@@ -409,6 +652,7 @@ function semquad_step_jvp(ctx, theta::Vector{Float64}, ufull::Vector{Float64},
             heating_adiabatic=pr.heating_adiabatic,
             rho_ref=rho_ref,
             rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
+            mass_form=mf_ctx,
             ev=ev, ev_cmax=ev_cmax,
             ev_alpha=ev_alpha, ev_timestep=ev_timestep,
             ev_field=ctx.parts.ev_field, phases=ctx.phases,
@@ -425,6 +669,7 @@ function semquad_step_jvp(ctx, theta::Vector{Float64}, ufull::Vector{Float64},
             rho_ref=rho_ref,
             rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
             ux_mesh=dux_m, uz_mesh=duz_m,
+            mass_form=mf_ctx,
             ev=ev, ev_cmax=ev_cmax,
             ev_alpha=ev_alpha, ev_timestep=ev_timestep,
             ev_field=ctx.parts.ev_field, phases=ctx.phases,
@@ -502,9 +747,14 @@ function semquad_step_jvp(ctx, theta::Vector{Float64}, ufull::Vector{Float64},
     end
     yE = Cfree' * (Cd * theta - Fdu) + Cfree' * (ctx.parts.A * dth)
     if ctx.latent_implicit && latent_tangent
+        ux_m_lat = hasproperty(ctx, :ux_mesh) ? ctx.ux_mesh : nothing
+        uz_m_lat = hasproperty(ctx, :uz_mesh) ? ctx.uz_mesh : nothing
         Md, Cdl, Fdl = assemble_semquad_energy_latent_jvp(
             sq, ctx.qt, pr, ctx.phases, dth, theta, u_e[1:N],
-            u_e[(N + 1):(2N)]; advection=advection, rho_ref=rho_ref)
+            u_e[(N + 1):(2N)]; advection=advection, rho_ref=rho_ref,
+            rho_heating=pr.rho_heating, rho_cp=pr.rho_cp,
+            theta_n=ctx.theta_n, rho_cp_fun=rho_cp_fun,
+            ux_mesh=ux_m_lat, uz_mesh=uz_m_lat, mass_form=mf_ctx)
         ca, cb, cc = ctx.parts.ca, ctx.parts.cb, ctx.parts.cc
         yE = yE .+ Cfree' * (ca * (Md * theta) -
                              cb * (Md * ctx.theta_n) +

@@ -78,6 +78,7 @@ function assemble_semquad_energy(sq::SemQuad, qt::Quadtree, pr::Params,
                                  rho_cp_fun::Union{Nothing,Function}=nothing,
                                  alpha_rho_fun::Union{Nothing,Function}=nothing,
                                  dissipation_fun::Union{Nothing,Function}=nothing,
+                                 mass_form::Symbol=:anelastic,
                                  assemble_threads::Int=1)
     advection in (:galerkin, :skew, :conservative) ||
         throw(ArgumentError("advection must be galerkin, skew or conservative"))
@@ -153,7 +154,7 @@ function assemble_semquad_energy(sq::SemQuad, qt::Quadtree, pr::Params,
                            heating_dissipation, eta_fun, rho_ref, phases,
                            heating_scale, k_fun, H_fun, uz_mesh,
                            rho_cp_fun, alpha_rho_fun, ux_mesh, dissipation_fun,
-                           advection)
+                           advection, mass_form)
     has_ale_mapped = !(sq.geom isa CartesianBox) &&
                      (ux_mesh !== nothing || uz_mesh !== nothing)
     asm = if sq.geom isa CartesianBox

@@ -104,7 +104,7 @@ function maxwell_regime(eta::Vector{Float64}, dt::Float64,
         Gi = G[i]
         material_min = min(material_min, e)
         material_max = max(material_max, e)
-        if Gi > 0.0
+        if Gi > 0.0 && isfinite(Gi)
             any_el = true
             Gdt = Gi * dt
             eff = 1.0 / (1.0 / e + 1.0 / Gdt)

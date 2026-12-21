@@ -168,7 +168,8 @@ function semquad_heat_budget(sq::SemQuad, qt::Quadtree, pr::Params,
             if pr.Di > 0.0 && (pr.heating_adiabatic || pr.heating_dissipation)
                 if pr.heating_adiabatic
                     rho_ad = (pr.refstate === nothing ? 1.0 :
-                              semquad_rho(pr.refstate, y))::Float64
+                              semquad_rho(pr.refstate, y) *
+                              semquad_alpha(pr.refstate, y))::Float64
                     heating += w * (-pr.Di * rho_ad * T * uzq)
                 end
                 if pr.heating_dissipation
@@ -351,7 +352,8 @@ function _semquad_heat_budget_mapped(g::AbstractGeometry, sq::SemQuad,
             if pr.Di > 0.0 && (pr.heating_adiabatic || pr.heating_dissipation)
                 if pr.heating_adiabatic
                     rho_ad = (pr.refstate === nothing ? 1.0 :
-                              semquad_rho(pr.refstate, h))::Float64
+                              semquad_rho(pr.refstate, h) *
+                              semquad_alpha(pr.refstate, h))::Float64
                     heating += w * (-pr.Di * rho_ad * T * ugh)
                 end
                 if pr.heating_dissipation

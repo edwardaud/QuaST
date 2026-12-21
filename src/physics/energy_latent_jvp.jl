@@ -40,7 +40,12 @@ function assemble_semquad_energy_latent_jvp(sq::SemQuad, qt::Quadtree,
                                             advection::Symbol=:galerkin,
                                             rho_ref::Union{Nothing,Function}=nothing,
                                             rho_heating::Bool=false,
-                                            rho_cp::Bool=false)
+                                            rho_cp::Bool=false,
+                                            theta_n::Union{Nothing,Vector{Float64}}=nothing,
+                                            rho_cp_fun::Union{Nothing,Function}=nothing,
+                                            ux_mesh::Union{Nothing,Vector{Float64}}=nothing,
+                                            uz_mesh::Union{Nothing,Vector{Float64}}=nothing,
+                                            mass_form::Symbol=:anelastic)
     N = sq.N
     n = sq.p + 1
     nv = n * n
@@ -57,7 +62,14 @@ function assemble_semquad_energy_latent_jvp(sq::SemQuad, qt::Quadtree,
                                                   advection=advection,
                                                   rho_ref=rho_ref,
                                                   rho_heating=rho_heating,
-                                                  rho_cp=rho_cp)
+                                                  rho_cp=rho_cp,
+                                                  theta_n=theta_n,
+                                                  rho_cp_fun=rho_cp_fun,
+                                                  ux_mesh=ux_mesh,
+                                                  uz_mesh=uz_mesh,
+                                                  mass_form=mass_form)
+    th_rho = theta_n === nothing ? theta : theta_n
+    has_rcp_fun = rho_cp_fun !== nothing
     lcoef = semquad_latent_coefficients(pr, phases)
     per_phase = pr.latent_mode === :per_phase
     fd = make_fedata(sq.p, sq.p - 1)
@@ -83,7 +95,7 @@ function assemble_semquad_energy_latent_jvp(sq::SemQuad, qt::Quadtree,
             x = x0 + 0.5 * (fd.gl_x[qx] + 1.0) * hx
             y = y0 + 0.5 * (fd.gl_x[qy] + 1.0) * hy
             w = 0.25 * hx * hy * fd.gl_w[qx] * fd.gl_w[qy]
-            uxq = 0.0; uzq = 0.0; Tq = 0.0; dthq = 0.0
+            uxq = 0.0; uzq = 0.0; Tq = 0.0; Trq = 0.0; dthq = 0.0
             for j in 1:n, i in 1:n
                 k = (j - 1) * n + i
                 phi[k] = fd.phi_v[i, qx] * fd.phi_v[j, qy]
@@ -92,11 +104,19 @@ function assemble_semquad_energy_latent_jvp(sq::SemQuad, qt::Quadtree,
                 uxq += ux[ids[k]] * phi[k]
                 uzq += uz[ids[k]] * phi[k]
                 Tq += theta[ids[k]] * phi[k]
+                Trq += th_rho[ids[k]] * phi[k]
                 dthq += dtheta[ids[k]] * phi[k]
             end
-            Tq += semquad_base_T(pr, y)
-            rho = (rho_ref === nothing ? 1.0 : rho_ref(y))::Float64
-            (rho_heating || rho_cp) && (rho = max(1.0 - Tq, 1.0e-6))
+            Tb = semquad_base_T(pr, y)
+            Tq += Tb
+            Trq += Tb
+            rho = if has_rcp_fun
+                (rho_cp_fun::Function)(x, y, Trq)::Float64
+            elseif rho_heating || rho_cp
+                max(1.0 - Trq, 1.0e-6)
+            else
+                (rho_ref === nothing ? 1.0 : rho_ref(y))::Float64
+            end
             gTT = 0.0; gzT = 0.0
             # `:global` keeps the historical arithmetic exactly (one `latent_L`
             # applied *after* the sum of the second derivatives); `:per_phase`
@@ -123,7 +143,8 @@ function assemble_semquad_energy_latent_jvp(sq::SemQuad, qt::Quadtree,
             end
             for l in 1:nv
                 pl = phi[l]
-                cx = uxq * gx[l] + uzq * gz[l]
+                cx = ux_adv * gx[l] + uz_adv * gz[l]
+                ale_div_u && (cx += adv_div_w * div_eff * pl)
                 @simd for k in 1:nv
                     pk = phi[k]
                     ck = cM * pk
@@ -143,10 +164,12 @@ function assemble_semquad_energy_latent_jvp(sq::SemQuad, qt::Quadtree,
     end
     Md = sparse(IM, JM, VM, N, N)
     Cd = sparse(IC, JC, VC, N, N)
-    if advection === :skew
-        Cd = 0.5 * (Cd - Cd')
-    elseif advection === :conservative
-        Cd = -Cd'
+    if !has_ale
+        if advection === :skew
+            Cd = 0.5 * (Cd - Cd')
+        elseif advection === :conservative
+            Cd = -Cd'
+        end
     end
     return (Md, Cd, F)
 end
@@ -172,12 +195,24 @@ function assemble_semquad_energy_latent_jvp(g::AbstractGeometry, sq::SemQuad,
                                             advection::Symbol=:galerkin,
                                             rho_ref::Union{Nothing,Function}=nothing,
                                             rho_heating::Bool=false,
-                                            rho_cp::Bool=false)
+                                            rho_cp::Bool=false,
+                                            theta_n::Union{Nothing,Vector{Float64}}=nothing,
+                                            rho_cp_fun::Union{Nothing,Function}=nothing,
+                                            ux_mesh::Union{Nothing,Vector{Float64}}=nothing,
+                                            uz_mesh::Union{Nothing,Vector{Float64}}=nothing,
+                                            mass_form::Symbol=:anelastic)
     N = sq.N
     n = sq.p + 1
     nv = n * n
     lcoef = semquad_latent_coefficients(pr, phases)
     per_phase = pr.latent_mode === :per_phase
+    th_rho = theta_n === nothing ? theta : theta_n
+    has_rcp_fun = rho_cp_fun !== nothing
+    has_ale_x = ux_mesh !== nothing
+    has_ale_z = uz_mesh !== nothing
+    has_ale = has_ale_x || has_ale_z
+    adv_div_w = advection === :skew ? 0.5 : (advection === :conservative ? 1.0 : 0.0)
+    ale_div_u = has_ale && adv_div_w != 0.0
     fd = make_fedata(sq.p, sq.p - 1)
     IM = Int[]; JM = Int[]; VM = Float64[]
     sizehint!(IM, nv * nv * length(sq.leaves))
@@ -200,20 +235,55 @@ function assemble_semquad_energy_latent_jvp(g::AbstractGeometry, sq::SemQuad,
             x, y = quad_point(lm, sq, lf, fd, qx, qy)
             w = quad_measure(lm, fd, qx, qy)
             h = height(g, x, y)
-            uxq = 0.0; uzq = 0.0; Tq = 0.0; dthq = 0.0
+            uxq = 0.0; uzq = 0.0; uxmq = 0.0; uzmq = 0.0
+            Tq = 0.0; Trq = 0.0; dthq = 0.0
             for j in 1:n, i in 1:n
                 k = (j - 1) * n + i
                 phi[k] = fd.phi_v[i, qx] * fd.phi_v[j, qy]
                 gx[k], gz[k] = basis_grad(lm, fd, qx, qy, i, j)
-                uxq += ux[ids[k]] * phi[k]
-                uzq += uz[ids[k]] * phi[k]
-                Tq += theta[ids[k]] * phi[k]
-                dthq += dtheta[ids[k]] * phi[k]
+                gid = ids[k]
+                uxq += ux[gid] * phi[k]
+                uzq += uz[gid] * phi[k]
+                has_ale_x && (uxmq += (ux_mesh::Vector{Float64})[gid] * phi[k])
+                has_ale_z && (uzmq += (uz_mesh::Vector{Float64})[gid] * phi[k])
+                Tq += theta[gid] * phi[k]
+                Trq += th_rho[gid] * phi[k]
+                dthq += dtheta[gid] * phi[k]
             end
+            ux_adv = has_ale_x ? (uxq - uxmq) : uxq
+            uz_adv = has_ale_z ? (uzq - uzmq) : uzq
             ugh = upward_velocity(g, x, y, uxq, uzq)
-            Tq += semquad_base_T(pr, g, x, y)
-            rho = (rho_ref === nothing ? 1.0 : rho_ref(h))::Float64
-            (rho_heating || rho_cp) && (rho = max(1.0 - Tq, 1.0e-6))
+            Tb = semquad_base_T(pr, g, x, y)
+            Tq += Tb
+            Trq += Tb
+            rho = if has_rcp_fun
+                (rho_cp_fun::Function)(x, y, Trq)::Float64
+            elseif rho_heating || rho_cp
+                max(1.0 - Trq, 1.0e-6)
+            else
+                (rho_ref === nothing ? 1.0 : rho_ref(h))::Float64
+            end
+            div_eff = 0.0
+            if ale_div_u
+                duxdx_a = 0.0; duzdz_a = 0.0
+                for k in 1:nv
+                    duxdx_a += ux[ids[k]] * gx[k]
+                    duzdz_a += uz[ids[k]] * gz[k]
+                end
+                div_eff = duxdx_a + duzdz_a + (g isa AxisymmetricShell ? (uxq / x) : 0.0)
+                if pr.refstate !== nothing && mass_form === :anelastic
+                    rs_a = pr.refstate
+                    div_eff += ugh * (semquad_drho_dz(rs_a, h) / semquad_rho(rs_a, h))
+                end
+                if pr.rho_multiplier !== nothing && mass_form === :anelastic
+                    rmf = pr.rho_multiplier::Function
+                    rmv = Float64(rmf(x, y))
+                    if rmv > 0.0
+                        drx_m, dry_m = _rho_grad_at(rmf, g, x, y)
+                        div_eff += (uxq * drx_m + uzq * dry_m) / rmv
+                    end
+                end
+            end
             gTT = 0.0; gzT = 0.0
             if per_phase
                 for i in eachindex(phases)
@@ -236,7 +306,8 @@ function assemble_semquad_energy_latent_jvp(g::AbstractGeometry, sq::SemQuad,
             end
             for l in 1:nv
                 pl = phi[l]
-                cx = uxq * gx[l] + uzq * gz[l]
+                cx = ux_adv * gx[l] + uz_adv * gz[l]
+                ale_div_u && (cx += adv_div_w * div_eff * pl)
                 @simd for k in 1:nv
                     pk = phi[k]
                     ck = cM * pk
@@ -256,10 +327,12 @@ function assemble_semquad_energy_latent_jvp(g::AbstractGeometry, sq::SemQuad,
     end
     Md = sparse(IM, JM, VM, N, N)
     Cd = sparse(IC, JC, VC, N, N)
-    if advection === :skew
-        Cd = 0.5 * (Cd - Cd')
-    elseif advection === :conservative
-        Cd = -Cd'
+    if !has_ale
+        if advection === :skew
+            Cd = 0.5 * (Cd - Cd')
+        elseif advection === :conservative
+            Cd = -Cd'
+        end
     end
     return (Md, Cd, F)
 end

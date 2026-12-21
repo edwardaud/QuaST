@@ -104,6 +104,9 @@ function _semquad_step_residual_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
                                     chi_nm1::Union{Nothing,Vector{Float64}}=nothing,
                                     weak_ev::Float64=0.0,
                                     weak_ev_cmax::Float64=0.052,
+                                    material_model::Union{Nothing,MaterialModel}=nothing,
+                                    comp_fields::Union{Nothing,Vector{Vector{Float64}}}=nothing,
+                                    grain_d::Union{Nothing,Vector{Float64}}=nothing,
                                     elastic_stress::Union{Nothing,NTuple{3,Vector{Float64}}}=nothing,
                                     make_elastic::Union{Nothing,Function}=nothing,
                                     make_dissipation::Union{Nothing,Function}=nothing,
@@ -139,6 +142,7 @@ function _semquad_step_residual_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
     eta_fun = mk[1]; deta_T_fun = mk[2]; deta_eps_fun = mk[3]
     dp_fun = length(mk) >= 4 ? mk[4] : nothing
     dchi_fun = length(mk) >= 5 ? mk[5] : nothing
+    deta_u_corr_fun = length(mk) >= 6 ? mk[6] : nothing
     el_stress_use = make_elastic === nothing ? elastic_stress :
                     make_elastic(theta, ufull, pfull, chi)
     diss_fun = make_dissipation === nothing ? nothing :
@@ -268,6 +272,7 @@ function _semquad_step_residual_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
                              latent_theta=latent_implicit ? theta : nothing,
                              rho_cp_fun=rho_cp_fun,
                              alpha_rho_fun=alpha_rho_fun,
+                             mass_form=mass_form,
                              assemble_threads=assemble_threads,
                              return_parts=true)
     else
@@ -283,6 +288,7 @@ function _semquad_step_residual_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
                              ux_mesh=ux_m_use, uz_mesh=uz_m_use,
                              rho_cp_fun=rho_cp_fun,
                              alpha_rho_fun=alpha_rho_fun,
+                             mass_form=mass_form,
                              assemble_threads=assemble_threads,
                              return_parts=true)
     end
@@ -361,6 +367,9 @@ function _semquad_step_residual_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
                                          ux_mesh=ux_m_use, uz_mesh=uz_m_use,
                                          weak_ev=weak_ev,
                                          weak_ev_cmax=weak_ev_cmax,
+                                         material_model=material_model,
+                                         comp_fields=comp_fields,
+                                         grain_d=grain_d,
                                          return_parts=true)
         rW = partsW.Cfree' * (partsW.A * chi - partsW.rhs)
         FArW = lu(partsW.Ar)
@@ -373,9 +382,11 @@ function _semquad_step_residual_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
     end
     return (sys=sys, parts=parts, eta_fun=eta_fun, deta_T_fun=deta_T_fun,
             deta_eps_fun=deta_eps_fun, dp_fun=dp_fun, dchi_fun=dchi_fun,
+            deta_u_corr_fun=deta_u_corr_fun, make_elastic=make_elastic,
             dissipation_fun=diss_fun, make_dissipation=make_dissipation,
             dbuoy_dth_fn=dbuoy_dth_fn,
             gauge_proj=gauge_proj, u_energy=u_energy,
+            ux_mesh=ux_m_use, uz_mesh=uz_m_use, mass_form=mass_form,
             geo_data=geo_data, kp_data=kp_data, use_mg=use_mg,
             nf=nf, nfp=nfp, nt=nt, FAr=FAr,
             Kred_true=Kred_true, rS=rS, rC=rC, rE=rE, qt=qt, sp=ss.sp,

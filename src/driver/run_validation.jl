@@ -75,8 +75,17 @@ end
                                 "(got linear=:$(cfg.linear)): the 3-block Darcy-Stokes system " *
                                 "uses a coupled direct LU solve."))
         end
-        if cfg.pic_mode === :newton
-            throw(ArgumentError("two_phase currently requires pic_mode=:picard (got :newton)"))
+        if cfg.pic_mode !== :picard
+            throw(ArgumentError("two_phase currently requires pic_mode=:picard (got :$(cfg.pic_mode))"))
+        end
+        if tp_v.mode === :coupled && pr.refstate !== nothing && cfg.mass_form === :anelastic
+            has_init_phi = cfg.w5_hooks.porosity0 !== nothing &&
+                           any(>(0.0), cfg.w5_hooks.porosity0)
+            if has_init_phi || tp_v.gamma_fun !== nothing || cfg.melt_active
+                throw(ArgumentError("TwoPhaseModel(mode=:coupled) with active porosity does not " *
+                                    "support compressible anelastic continuity (pr.refstate with " *
+                                    "mass_form=:anelastic); use Boussinesq or TALA (mass_form=:boussinesq)"))
+            end
         end
     elseif cfg.w5_hooks.porosity0 !== nothing || cfg.w5_hooks.volatile0 !== nothing
         throw(ArgumentError("porosity0 and volatile0 require two_phase::TwoPhaseModel"))
@@ -173,8 +182,14 @@ end
         throw(ArgumentError("pic_div_window must be >= 0"))
     cfg.pic_div_factor > 1.0 ||
         throw(ArgumentError("pic_div_factor must be > 1"))
-    cfg.pic_mode in (:picard, :newton) ||
-        throw(ArgumentError("pic_mode must be :picard or :newton"))
+    cfg.pic_mode in (:picard, :newton, :anderson) ||
+        throw(ArgumentError("pic_mode must be :picard, :newton, or :anderson"))
+    cfg.anderson_m >= 0 ||
+        throw(ArgumentError("anderson_m must be >= 0 (got $(cfg.anderson_m))"))
+    if cfg.pic_mode === :anderson && cfg.pic_eta_relax < 1.0
+        throw(ArgumentError("pic_mode=:anderson requires pic_eta_relax == 1.0 " *
+                            "(stateful strain-rate blending breaks fixed-point consistency)"))
+    end
     cfg.latent_scheme in (:implicit, :lagged) ||
         throw(ArgumentError("latent_scheme must be :implicit or :lagged"))
     0.0 <= cfg.weak_chi0 <= 1.0 ||
@@ -476,8 +491,12 @@ end
                                                limit=cfg.dg_limit)
             end
         end
+        cons2 = (comp_ev_init !== nothing && cfg.comp_ev_clamp !== nothing) ||
+                grain_d0_init !== nothing ||
+                (porosity0_init !== nothing && cfg.tp_active &&
+                 (cfg.tp_model::TwoPhaseModel).porosity_clamp !== nothing) ||
+                volatile0_init !== nothing ? semquad_constraints(ss2.su, qt) : nothing
         if comp_ev_init !== nothing
-            cons2 = cfg.comp_ev_clamp === nothing ? nothing : semquad_constraints(ss2.su, qt)
             for m in eachindex(comp_ev_init)
                 v = transfer_semquad(sq, comp_ev_init[m], ss2.su;
                                      mode=cfg.transfer_mode,
@@ -490,10 +509,11 @@ end
             end
         end
         if grain_d0_init !== nothing
-            grain_d0_init = clamp.(transfer_semquad(sq, grain_d0_init, ss2.su;
-                                                    mode=cfg.transfer_mode,
-                                                    zero_walls=false, qt_new=qt),
-                                   pr.grain_min, pr.grain_max)
+            grain_d0_init = transfer_semquad(sq, grain_d0_init, ss2.su;
+                                             mode=cfg.transfer_mode,
+                                             zero_walls=false, qt_new=qt)
+            _enforce_hanging_c0_bounded!(grain_d0_init, ss2.su, cons2,
+                                         pr.grain_min, pr.grain_max)
         end
         if porosity0_init !== nothing
             porosity0_init = transfer_semquad(sq, porosity0_init, ss2.su;
@@ -501,13 +521,15 @@ end
                                               zero_walls=false, qt_new=qt)
             if cfg.tp_active && (cfg.tp_model::TwoPhaseModel).porosity_clamp !== nothing
                 lo_p, hi_p = (cfg.tp_model::TwoPhaseModel).porosity_clamp
-                porosity0_init .= clamp.(porosity0_init, lo_p, hi_p)
+                _enforce_hanging_c0_bounded!(porosity0_init, ss2.su, cons2,
+                                             Float64(lo_p), Float64(hi_p))
             end
         end
         if volatile0_init !== nothing
-            volatile0_init = max.(transfer_semquad(sq, volatile0_init, ss2.su;
-                                                   mode=cfg.transfer_mode,
-                                                   zero_walls=false, qt_new=qt), 0.0)
+            volatile0_init = transfer_semquad(sq, volatile0_init, ss2.su;
+                                              mode=cfg.transfer_mode,
+                                              zero_walls=false, qt_new=qt)
+            _enforce_hanging_c0_bounded!(volatile0_init, ss2.su, cons2, 0.0, Inf)
         end
         ss = ss2
         sq = ss.su
@@ -542,7 +564,8 @@ end
                      advection=cfg.advection, ev=cfg.ev, ev_cmax=cfg.ev_cmax,
                      ev_alpha=cfg.ev_alpha, maxpic=cfg.maxpic,
                      pic_tol=cfg.pic_tol, pic_relax=cfg.pic_relax_init,
-                     pic_mode=cfg.pic_mode, pic_reject=cfg.pic_reject,
+                     pic_mode=cfg.pic_mode, anderson_m=cfg.anderson_m,
+                     pic_reject=cfg.pic_reject,
                      cfl=cfg.cfl, dtmax=cfg.dtmax, dtmin=cfg.dtmin,
                      mass_form=cfg.mass_form,
                      stokes_scaling=cfg.stokes_scaling,

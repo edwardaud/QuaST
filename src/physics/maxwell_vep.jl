@@ -66,7 +66,7 @@ returns the purely viscous limit (`eta_ve = eta_v`, `a_ve = 0.0`).
                                   tau_xx::Float64, tau_yy::Float64,
                                   tau_xy::Float64,
                                   eta_v::Float64, G::Float64, dt::Float64)
-    if G > 0.0
+    if G > 0.0 && isfinite(G)
         Gdt = G * dt
         eta_ve = 1.0 / (1.0 / eta_v + 1.0 / Gdt)
         a_ve = isfinite(eta_v) ? eta_v / (eta_v + Gdt) : 1.0
@@ -192,7 +192,7 @@ Returns `(phi_irr, phi_visc, phi_pl, dW_el, p_mech, tau_II, yielding)`.
     # A:B = 2 A_xx B_xx + 2 A_yy B_yy + A_xx B_yy + A_yy B_xx + 2 A_xy B_xy.
     p_mech = 2.0 * txx1 * ehat_xx + 2.0 * tyy1 * ehat_yy +
              txx1 * ehat_yy + tyy1 * ehat_xx + 2.0 * txy1 * ehat_xy
-    dW_el = if G > 0.0 && dt > 0.0
+    dW_el = if G > 0.0 && isfinite(G) && dt > 0.0
         dxx = txx1 - tau_xx
         dyy = tyy1 - tau_yy
         dxy = txy1 - tau_xy

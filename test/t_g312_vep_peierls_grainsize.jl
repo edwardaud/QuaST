@@ -253,23 +253,48 @@ using QuaST
                         maxwell_corot_load=true)
         r_vep_pic = run_semquad_simulation(deepcopy(qt2), pr_vep, copy(th0);
                                            p=2, dt0=1.0e-3, tstop=3.0e-3, maxsteps=3,
-                                           maxpic=15, pic_tol=1.0e-8, pic_mode=:picard,
+                                           maxpic=200, pic_tol=1.0e-9, pic_mode=:picard,
                                            linear=:direct, regime_report=false,
                                            corotation_guard=false)
-        r_vep_new = run_semquad_simulation(deepcopy(qt2), pr_vep, copy(th0);
-                                           p=2, dt0=1.0e-3, tstop=3.0e-3, maxsteps=3,
-                                           maxpic=15, pic_tol=1.0e-8, pic_mode=:newton,
-                                           linear=:direct, regime_report=false,
-                                           corotation_guard=false)
+        r_vep_aa = run_semquad_simulation(deepcopy(qt2), pr_vep, copy(th0);
+                                          p=2, dt0=1.0e-3, tstop=3.0e-3, maxsteps=3,
+                                          maxpic=60, pic_tol=1.0e-9, pic_mode=:anderson,
+                                          anderson_m=5, linear=:direct, regime_report=false,
+                                          corotation_guard=false)
         @test r_vep_pic.txx !== nothing
-        # Every node obeys exact yield bound ||tau||_II <= tau_cap:
+        # Every node obeys exact undamped yield bound ||tau||_II <= tau_cap:
         max_tau = maximum(vep_stress_invariant(r_vep_pic.txx[i], r_vep_pic.tyy[i],
                                                r_vep_pic.txy[i]) for i in eachindex(r_vep_pic.txx))
         @test max_tau <= tau_cap + 1.0e-11
         @test max_tau > 0.5 * tau_cap   # genuinely yielded, not trivially zero
-        # Picard & Newton converge to the same VEP fixed point:
-        @test norm(r_vep_new.theta - r_vep_pic.theta) / norm(r_vep_pic.theta) < 1.0e-6
-        @test norm(r_vep_new.txy - r_vep_pic.txy) / max(norm(r_vep_pic.txy), 1.0e-12) < 1.0e-5
+        # Picard & core Walker-Ni Anderson converge to the same undamped VEP fixed point:
+        @test norm(r_vep_aa.theta - r_vep_pic.theta) / norm(r_vep_pic.theta) < 1.0e-4
+        @test norm(r_vep_aa.txy - r_vep_pic.txy) / max(norm(r_vep_pic.txy), 1.0e-12) < 2.0e-4
+        # Perzyna-regularized VEP return-mapping Newton (Stage S2 V2-P0-10):
+        # converges with zero Picard fallback across all 3 steps (step 0 + nonzero-tau
+        # steps 1-2) and matches converged Picard to < 1e-6 / < 1e-5!
+        pr_vep_reg = Params(Ra=5.0e3, eta_law=:expT, deta_T=10.0,
+                            yield_c=tau_cap, yield_taumax=tau_cap,
+                            yield_damper=5.0e-2,
+                            eta_min=1.0e-2, eta_max=10.0,
+                            shear_modulus=200.0,
+                            maxwell_corotation=:exact,
+                            maxwell_vep=:return_mapping,
+                            maxwell_corot_load=true)
+        r_reg_pic = run_semquad_simulation(deepcopy(qt2), pr_vep_reg, copy(th0);
+                                           p=2, dt0=1.0e-3, tstop=3.0e-3, maxsteps=3,
+                                           maxpic=200, pic_tol=1.0e-9, pic_mode=:picard,
+                                           linear=:direct, regime_report=false,
+                                           corotation_guard=false)
+        r_vep_new = run_semquad_simulation(deepcopy(qt2), pr_vep_reg, copy(th0);
+                                           p=2, dt0=1.0e-3, tstop=3.0e-3, maxsteps=3,
+                                           maxpic=20, pic_tol=1.0e-8, pic_mode=:newton,
+                                           newton_maxit=25, pic_diag=true,
+                                           linear=:direct, regime_report=false,
+                                           corotation_guard=false)
+        @test all(d -> !d.fallback, SEMQUAD_PIC_DIAG[])
+        @test norm(r_vep_new.theta - r_reg_pic.theta) / norm(r_reg_pic.theta) < 1.0e-6
+        @test norm(r_vep_new.txy - r_reg_pic.txy) / max(norm(r_reg_pic.txy), 1.0e-12) < 1.0e-5
     end
 
     # =========================================================================

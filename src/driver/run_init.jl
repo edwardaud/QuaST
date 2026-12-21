@@ -511,6 +511,9 @@
         p_c = zeros(Float64, np_tp)
         p_f = zeros(Float64, np_tp)
     end
+    melt_depletion = (cfg.melt_active && swarm === nothing && cfg.tp_active) ?
+                     clamp.(porosity::Vector{Float64}, 0.0, 1.0) : nothing
+    melt_depletion_prev = melt_depletion === nothing ? nothing : copy(melt_depletion)
     cfg.run_ctx.step_profile[] = cfg.profile_steps ? Any[] : nothing
     cfg.run_ctx.pic_diag[] = cfg.pic_diag ? Any[] : nothing
     cfg.linear === :auto &&
@@ -532,6 +535,7 @@
         T_cmb_cur, q_cmb_prev, T_cmb_hist,
         porosity, porosity_prev, porosity_iter,
         volatile, volatile_prev, ux_f, uz_f, p_c, p_f, nothing,
+        melt_depletion, melt_depletion_prev,
         nothing, nothing, nothing,
         0.0, 0.0, 0.0,
         0, 0,

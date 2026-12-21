@@ -345,4 +345,6 @@ using QuaST
     include("t_g325_r5_orthogonal_matrix.jl")
     # Campaign S, Stage S1: Geometry, gauge, cache, AxisymmetricShell p=3,4 & DG ALE/AMR closure (G326)
     include("t_g326_s1_geom_cache_ale.jl")
+    # Campaign S, Stage S2: Nonlinear rheology, VEP, TALA/ALA transport, two-phase & core Anderson (G327)
+    include("t_g327_s2_rheology_vep_anderson.jl")
 end

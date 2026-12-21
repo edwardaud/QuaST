@@ -46,6 +46,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                  pic_div_window::Int=0,
                                  pic_div_factor::Float64=10.0,
                                  pic_mode::Symbol=:picard,
+                                 anderson_m::Int=5,
                                  pic_reject::Bool=false,
                                  pic_reject_clamp::Float64=0.25,
                                  pic_reject_res::Float64=10.0,
@@ -143,7 +144,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
     fs_ale_sw_eff = fs_ale_stiff_wall !== nothing ? fs_ale_stiff_wall :
                     (fs_active && geom.harmonic !== nothing ? geom.harmonic.stiff_wall : 0.0)
     yielding = yield_active(pr) || (has_mm && _model_has_yield(material_model))
-    weak = weak_active(pr) && !tracer_history_weak
+    weak = (weak_active(pr) || (has_mm && _model_has_weak(material_model))) && !tracer_history_weak
     has_G_fun = pr.G_fun !== nothing || (has_mm && _model_has_G(material_model))
     stress = pr.shear_modulus > 0.0 || has_G_fun
     vep_rm_active = (pr.maxwell_vep === :return_mapping) && stress && yielding
@@ -163,7 +164,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         hotspot_zmin, zero_side_eta, side_strip, top_wall_level, top_wall_frac,
         cfl, dtmax, dt_growth, dtmin, maxpic, pic_tol, pic_relax, pic_adapt,
         pic_relax_min, pic_eta_relax, pic_u_relax, pic_div_window,
-        pic_div_factor, pic_mode, pic_reject, pic_reject_clamp, pic_reject_res,
+        pic_div_factor, pic_mode, anderson_m, pic_reject, pic_reject_clamp, pic_reject_res,
         pic_reject_max, pic_diag, newton_maxit, newton_krylov, newton_restart,
         newton_ls, newton_geo_safety, linear, schur_maxiter, schur_precond,
         mg_operator, mg_vel_solver, mg_smoother, mg_smoothing, mg_omega,
@@ -223,10 +224,19 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         melt_F_eq_step = nothing
         st.melt_gamma_step = nothing
         H_melt_step_nodal = nothing
+        use_aa = (cfg.pic_mode === :anderson && cfg.maxpic > 1)
+        aa_state = use_aa ? AndersonState(; m=cfg.anderson_m, beta=st.pic_relax) : nothing
+        aa_need_u = use_aa && (cfg.yielding || cfg.composite || cfg.has_mm || cfg.vep_rm_active)
+        aa_su = NaN
+        aa_sp = NaN
+        aa_schi = NaN
         it = 0
         while it < cfg.maxpic
             it += 1
             st.theta = theta_iter
+            ux_in_aa = aa_need_u ? copy(st.ux) : nothing
+            uz_in_aa = aa_need_u ? copy(st.uz) : nothing
+            pv_in_aa = aa_need_u ? copy(st.pv) : nothing
             if cfg.pic_reject_any
                 if length(st.ux_saved) != length(st.ux)
                     st.ux_saved = zeros(Float64, length(st.ux))
@@ -276,6 +286,19 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                     end
                     st.dt = min(cfg.dtmax, max(cfg.dtmin, st.dt))
                     cfg.stress && _check_maxwell_cfl_collapse!(cfg, st, dt_before, dt_cfl, umax)
+                    if cfg.stress && st.dt != dt_before
+                        _driver_solve_flow!(cfg, st, cur_g;
+                                            stokes_scaling=cfg.stokes_scaling,
+                                            t_eval=st.t + st.dt)
+                        snapshot!(st.diag)
+                        if tprof !== nothing
+                            tprof[1] += st.stokes_ns / 1.0e9
+                            tprof[2] += st.work_ns / 1.0e9
+                        end
+                        if isfinite(cfg.stokes_tol) && st.diag.residual > cfg.stokes_tol
+                            _report_stokes_failure(cfg, st)
+                        end
+                    end
                 end
             end
             st.ev_field = cfg.ev > 0.0 ? zeros(Float64, length(st.qt.leaves)) : nothing
@@ -297,7 +320,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                     elseif cfg.tp_active
                         st.melt_gamma_step, H_melt_step_nodal = _w5_preview_melting_eulerian(
                             st.sq, st.pr_step, cur_g, theta_old,
-                            st.porosity::Vector{Float64}, st.volatile,
+                            st.melt_depletion::Vector{Float64}, st.volatile,
                             st.dt, cfg.melt_model::KatzMeltingModel,
                             cfg.melt_scales::MantleScales, cfg.melt_X_H2O)
                     end
@@ -432,22 +455,35 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                              uz_mesh=uz_mesh_step,
                                              rho_cp_fun=rcp_e,
                                              alpha_rho_fun=ar_e,
+                                             mass_form=cfg.mass_form,
                                              assemble_threads=cfg.assemble_threads)
             tprof !== nothing && (tprof[3] += (time_ns() - tp) / 1.0e9)
             change = norm(theta_new - theta_iter) / max(norm(theta_new), 1.0e-30)
+            if aa_need_u
+                du_aa = hypot(norm(st.ux .- (ux_in_aa::Vector{Float64})),
+                              norm(st.uz .- (uz_in_aa::Vector{Float64})))
+                nu_aa = max(hypot(norm(st.ux), norm(st.uz)), 1.0e-30)
+                change = max(change, du_aa / nu_aa)
+            end
             chi_iter_saved = cfg.weak ? copy(st.chi_iter) : nothing
+            chi_target = nothing
             if cfg.weak
                 chi_target = _ss_solve_weakening(
-                    st.sq, st.ss, st.qt, pr, st.chi, st.chi_prev, theta_new,
+                    st.sq, st.ss, st.qt, st.pr_step, st.chi, st.chi_prev, theta_new,
                     st.ux, st.uz, st.pv, st.dt, st.dt_prev, st.step == 0;
                     advection=cfg.advection, chi_src=st.chi_iter,
                     ux_mesh=ux_mesh_step, uz_mesh=uz_mesh_step,
                     weak_ev=cfg.w5_hooks.weak_ev,
-                    weak_ev_cmax=cfg.w5_hooks.weak_ev_cmax)
+                    weak_ev_cmax=cfg.w5_hooks.weak_ev_cmax,
+                    material_model=(cfg.has_mm ? cfg.material_model : nothing),
+                    comp_fields=(cfg.has_mm ? st.comp_fields : nothing),
+                    grain_d=st.grain_d)
                 chi_change = norm(chi_target - st.chi_iter) /
                              max(norm(chi_target), 1.0e-30)
-                st.chi_iter = (1.0 - st.pic_relax) .* st.chi_iter .+
-                              st.pic_relax .* chi_target
+                if !use_aa
+                    st.chi_iter = (1.0 - st.pic_relax) .* st.chi_iter .+
+                                  st.pic_relax .* chi_target
+                end
                 change = max(change, chi_change)
             end
             if cfg.tp_active && cfg.maxpic > 1
@@ -479,6 +515,10 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                     cfg.weak && (st.chi_iter = chi_iter_saved)
                     pop!(pic_changes)
                     st.pic_relax = max(cfg.pic_relax_min, 0.5 * st.pic_relax)
+                    if use_aa
+                        anderson_reset!(aa_state::AndersonState)
+                        (aa_state::AndersonState).beta = st.pic_relax
+                    end
                     n_reject += 1
                     it -= 1
                     cfg.verbose && @printf("    Picard reject (clamp=%.3f res=%.1e) -> pic_relax=%.3g\n", step_clamp, step_res, st.pic_relax)
@@ -487,14 +527,106 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
             end
             prev_clamp = step_clamp
             prev_res = step_res
-            theta_iter = (1.0 - st.pic_relax) * theta_iter + st.pic_relax * theta_new
-            if cfg.pic_adapt && length(pic_changes) >= 2
-                st.pic_relax = picard_adapt_relax(st.pic_relax,
-                                                  pic_changes[end - 1],
-                                                  pic_changes[end];
-                                                  rmin=cfg.pic_relax_min)
+            if use_aa
+                if change < cfg.pic_tol || it == cfg.maxpic
+                    theta_iter = theta_new
+                    cfg.weak && (st.chi_iter = chi_target::Vector{Float64})
+                    break
+                end
+                if aa_need_u && it == 1 && st.step == 0 &&
+                   all(iszero, ux_in_aa::Vector{Float64}) &&
+                   all(iszero, uz_in_aa::Vector{Float64})
+                    theta_iter = (1.0 - st.pic_relax) * theta_iter + st.pic_relax * theta_new
+                    if cfg.weak
+                        st.chi_iter = (1.0 - st.pic_relax) .* st.chi_iter .+
+                                      st.pic_relax .* (chi_target::Vector{Float64})
+                    end
+                else
+                    aa_st = aa_state::AndersonState
+                    aa_st.beta = st.pic_relax
+                    s_th = max(norm(theta_new), 1.0)
+                    if aa_need_u && !isfinite(aa_su)
+                        aa_su = s_th / max(hypot(norm(st.ux), norm(st.uz)), 1.0)
+                        aa_sp = s_th / max(norm(st.pv), 1.0)
+                    end
+                    if cfg.weak && !isfinite(aa_schi)
+                        aa_schi = s_th / max(norm(chi_target::Vector{Float64}), 1.0)
+                    end
+                    N_aa = length(theta_iter)
+                    Np_aa = length(st.pv)
+                    len_aa = N_aa + (aa_need_u ? (2 * N_aa + Np_aa) : 0) + (cfg.weak ? N_aa : 0)
+                    xk_aa = Vector{Float64}(undef, len_aa)
+                    gk_aa = Vector{Float64}(undef, len_aa)
+                    off = 0
+                    @inbounds for i in 1:N_aa
+                        xk_aa[i] = theta_iter[i]
+                        gk_aa[i] = theta_new[i]
+                    end
+                    off += N_aa
+                    if aa_need_u
+                        ux_i = ux_in_aa::Vector{Float64}
+                        uz_i = uz_in_aa::Vector{Float64}
+                        pv_i = pv_in_aa::Vector{Float64}
+                        @inbounds for i in 1:N_aa
+                            xk_aa[off + i] = aa_su * ux_i[i]
+                            gk_aa[off + i] = aa_su * st.ux[i]
+                            xk_aa[off + N_aa + i] = aa_su * uz_i[i]
+                            gk_aa[off + N_aa + i] = aa_su * st.uz[i]
+                        end
+                        off += 2 * N_aa
+                        @inbounds for i in 1:Np_aa
+                            xk_aa[off + i] = aa_sp * pv_i[i]
+                            gk_aa[off + i] = aa_sp * st.pv[i]
+                        end
+                        off += Np_aa
+                    end
+                    if cfg.weak
+                        ci_aa = st.chi_iter::Vector{Float64}
+                        ct_aa = chi_target::Vector{Float64}
+                        @inbounds for i in 1:N_aa
+                            xk_aa[off + i] = aa_schi * ci_aa[i]
+                            gk_aa[off + i] = aa_schi * ct_aa[i]
+                        end
+                    end
+                    xn_aa = anderson_update!(aa_st, xk_aa, gk_aa)
+                    off = 0
+                    theta_iter = xn_aa[1:N_aa]
+                    off += N_aa
+                    if aa_need_u
+                        inv_su = 1.0 / aa_su
+                        inv_sp = 1.0 / aa_sp
+                        @inbounds for i in 1:N_aa
+                            st.ux[i] = xn_aa[off + i] * inv_su
+                            st.uz[i] = xn_aa[off + N_aa + i] * inv_su
+                        end
+                        off += 2 * N_aa
+                        @inbounds for i in 1:Np_aa
+                            st.pv[i] = xn_aa[off + i] * inv_sp
+                        end
+                        off += Np_aa
+                    end
+                    if cfg.weak
+                        inv_sc = 1.0 / aa_schi
+                        st.chi_iter = [xn_aa[off + i] * inv_sc for i in 1:N_aa]
+                    end
+                end
+                if cfg.pic_adapt && length(pic_changes) >= 2
+                    st.pic_relax = picard_adapt_relax(st.pic_relax,
+                                                      pic_changes[end - 1],
+                                                      pic_changes[end];
+                                                      rmin=cfg.pic_relax_min)
+                    (aa_state::AndersonState).beta = st.pic_relax
+                end
+            else
+                theta_iter = (1.0 - st.pic_relax) * theta_iter + st.pic_relax * theta_new
+                if cfg.pic_adapt && length(pic_changes) >= 2
+                    st.pic_relax = picard_adapt_relax(st.pic_relax,
+                                                      pic_changes[end - 1],
+                                                      pic_changes[end];
+                                                      rmin=cfg.pic_relax_min)
+                end
+                change < cfg.pic_tol && break
             end
-            change < cfg.pic_tol && break
         end
         if newton_fallback && !newton_done && !isempty(pic_changes) &&
            last(pic_changes) >= cfg.pic_tol
@@ -504,7 +636,8 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         end
         if cfg.pic_diag
             push!(run_ctx.pic_diag[],
-                  (step=st.step, mode=newton_done ? :newton : :picard,
+                  (step=st.step,
+                   mode=newton_done ? :newton : (cfg.pic_mode === :anderson ? :anderson : :picard),
                    iters=newton_done ? newton_iters : length(pic_changes),
                    changes=copy(pic_changes), rejects=n_reject,
                    relax=st.pic_relax, clamp_frac=step_clamp,
