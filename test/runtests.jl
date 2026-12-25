@@ -351,4 +351,6 @@ using QuaST
     include("t_g328_s3_adjoint_closure.jl")
     # Campaign S, Stage S4: CPU/Vanka scaling, routing, two-phase/minor cleanups & docs closure (G329)
     include("t_g329_s4_scaling_docs_closure.jl")
+    # Campaign T, Stage T1: ALA two-phase, nonsymmetric K+Kgeo GMRES-MG, axisym tensor diffusion & grain TR-BDF2 (G330)
+    include("t_g330_t1_twophase_gmres_axisym_grain.jl")
 end

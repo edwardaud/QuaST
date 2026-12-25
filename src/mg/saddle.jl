@@ -80,6 +80,143 @@ end
 
 
 """
+    SemQuadGMRESWork(n, m)
+
+Preallocated scratch for `semquad_mg_gmres` (right-preconditioned inner GMRES
+for nonsymmetric velocity blocks such as `K + Kgeo` under `deviatoric=true`).
+"""
+struct SemQuadGMRESWork
+    z::Vector{Float64}
+    V::Matrix{Float64}
+    Z::Matrix{Float64}
+    w::Vector{Float64}
+    H::Matrix{Float64}
+    cs::Vector{Float64}
+    sn::Vector{Float64}
+    g::Vector{Float64}
+    y::Vector{Float64}
+end
+
+SemQuadGMRESWork(n::Int, m::Int) = SemQuadGMRESWork(
+    zeros(Float64, n),
+    zeros(Float64, n, m + 1),
+    zeros(Float64, n, m),
+    zeros(Float64, n),
+    zeros(Float64, m + 1, m),
+    zeros(Float64, m),
+    zeros(Float64, m),
+    zeros(Float64, m + 1),
+    zeros(Float64, m))
+
+"""
+    semquad_mg_gmres(applyK!, b, mg; tol=1.0e-2, maxit=10,
+                     work=SemQuadGMRESWork(length(b), maxit))
+
+Right-preconditioned flexible GMRES for a general (possibly nonsymmetric)
+reduced velocity block `K z = b` preconditioned by the multigrid hierarchy
+(`semquad_mg_apply!`).  Supports nonsymmetric `K + Kgeo` velocity blocks under
+`deviatoric=true` where [`semquad_mg_cg`](@ref) cannot be applied.
+
+Returns `(z, iters, relres)` with `z === work.z`.
+"""
+function semquad_mg_gmres(applyK!::Function, b::Vector{Float64}, mg::SemQuadMG;
+                          tol::Float64=1.0e-2, maxit::Int=10,
+                          work::SemQuadGMRESWork=SemQuadGMRESWork(length(b), max(maxit, 1)))
+    n = length(b)
+    m = min(maxit, size(work.Z, 2))
+    z = work.z; V = work.V; Z = work.Z; w = work.w
+    H = work.H; cs = work.cs; sn = work.sn; g = work.g; y = work.y
+    fill!(z, 0.0)
+    bn = norm(b)
+    (bn == 0.0 || m <= 0) && return z, 0, 0.0
+    inv_bn = 1.0 / bn
+    @inbounds @simd for i in 1:n
+        V[i, 1] = b[i] * inv_bn
+    end
+    fill!(g, 0.0)
+    g[1] = bn
+    k = 0
+    rel = 1.0
+    for j in 1:m
+        @inbounds @simd for i in 1:n
+            w[i] = V[i, j]
+        end
+        semquad_mg_apply!(z, mg, w)
+        @inbounds @simd for i in 1:n
+            Z[i, j] = z[i]
+        end
+        applyK!(w, z)
+        wn0 = norm(w)
+        # Modified Gram-Schmidt with selective reorthogonalization
+        for i in 1:j
+            vi = view(V, :, i)
+            hij = dot(vi, w)
+            H[i, j] = hij
+            @inbounds @simd for r in 1:n
+                w[r] -= hij * vi[r]
+            end
+        end
+        hjp1 = norm(w)
+        if hjp1 < 0.5 * wn0
+            for i in 1:j
+                vi = view(V, :, i)
+                dh = dot(vi, w)
+                H[i, j] += dh
+                @inbounds @simd for r in 1:n
+                    w[r] -= dh * vi[r]
+                end
+            end
+            hjp1 = norm(w)
+        end
+        H[j + 1, j] = hjp1
+        if hjp1 > 0.0 && isfinite(hjp1)
+            inv_h = 1.0 / hjp1
+            @inbounds @simd for r in 1:n
+                V[r, j + 1] = w[r] * inv_h
+            end
+        end
+        @inbounds for i in 1:(j - 1)
+            c = cs[i]; s = sn[i]
+            t1 = c * H[i, j] + s * H[i + 1, j]
+            t2 = -s * H[i, j] + c * H[i + 1, j]
+            H[i, j] = t1
+            H[i + 1, j] = t2
+        end
+        rr = hypot(H[j, j], H[j + 1, j])
+        if rr <= 0.0 || !isfinite(rr)
+            break
+        end
+        c = H[j, j] / rr
+        s = H[j + 1, j] / rr
+        cs[j] = c; sn[j] = s
+        H[j, j] = rr; H[j + 1, j] = 0.0
+        g_next = -s * g[j]
+        g[j] = c * g[j]
+        g[j + 1] = g_next
+        k = j
+        rel = abs(g[j + 1]) * inv_bn
+        if rel <= tol || hjp1 <= 1.0e-15 * bn
+            break
+        end
+    end
+    if k == 0
+        fill!(z, 0.0)
+        return z, 0, 1.0
+    end
+    # Upper-triangular back-substitution into y[1:k]
+    @inbounds for i in k:-1:1
+        s = g[i]
+        for j in (i + 1):k
+            s -= H[i, j] * y[j]
+        end
+        d = H[i, i]
+        y[i] = abs(d) > 1.0e-30 ? (s / d) : 0.0
+    end
+    mul!(z, view(Z, :, 1:k), view(y, 1:k))
+    return z, k, rel
+end
+
+"""
     semquad_mg_saddle_solve(Kred, Bs, Bt, Fp, pscale, b, mg; tol, maxit, restart,
                             vel_solver, vel_tol, vel_maxit)
 
@@ -97,12 +234,10 @@ preconditioner
 where `Fp` is either the pressure-block Cholesky factor of the mass/stiffness/LSC
 mode or the three-factor w-BFBT `(kind=:bfbt, F1, S2)` named tuple.
 
-`vel_solver=:cg` (MF-4, default) replaces the fixed V-cycle count by an inner CG
-on `Kred` preconditioned by the hierarchy (`semquad_mg_cg`), i.e. the
-deal.II/ASPECT scheme: FGMRES outside, CG + multigrid inside.  The
-preconditioner is then data dependent, which is why the outer loop must be
-FGMRES.  `vel_solver=:vcycle` keeps the historical fixed `mg.cycles` V-cycles
-(a *linear* preconditioner, so the two are interchangeable there).
+`vel_solver=:vcycle` (default) uses `mg.cycles` V-cycles; `vel_solver=:cg` uses
+inner CG (`semquad_mg_cg`) on SPD velocity blocks; `vel_solver=:gmres` uses
+right-preconditioned inner GMRES (`semquad_mg_gmres`) for general or
+nonsymmetric velocity blocks (e.g. `K + Kgeo` under `deviatoric=true`).
 
 The outer stopping criterion is the **true** reduced-saddle residual
 (`fgmres_restarted`), never the preconditioned one.  Returns
@@ -121,8 +256,8 @@ function semquad_mg_saddle_solve(Kred::Union{Nothing,AbstractMatrix{Float64}},
                                  applyKp::Union{Nothing,Function}=nothing,
                                  work::Union{Nothing,FGMRESWork}=nothing,
                                  stagnation::Float64=0.0)
-    vel_solver in (:cg, :vcycle) ||
-        throw(ArgumentError("MG velocity solver must be :cg or :vcycle"))
+    vel_solver in (:cg, :vcycle, :gmres) ||
+        throw(ArgumentError("MG velocity solver must be :cg, :vcycle, or :gmres"))
     nf = size(Bs, 2)
     nfp = size(Bs, 1)
     nftot = nf + nfp
@@ -151,7 +286,8 @@ function semquad_mg_saddle_solve(Kred::Union{Nothing,AbstractMatrix{Float64}},
     vu = zeros(Float64, nf)
     vp_buf = zeros(Float64, nfp)
     kpu = applyKp === nothing ? Float64[] : zeros(Float64, nf)
-    cgwork = SemQuadCGWork(nf)
+    cgwork = vel_solver === :cg ? SemQuadCGWork(nf) : nothing
+    gmreswork = vel_solver === :gmres ? SemQuadGMRESWork(nf, max(vel_maxit, 1)) : nothing
     function applyA(v::Vector{Float64})
         copyto!(vu, 1, v, 1, nf)
         applyK!(ku, vu)
@@ -174,9 +310,14 @@ function semquad_mg_saddle_solve(Kred::Union{Nothing,AbstractMatrix{Float64}},
         copyto!(vu, 1, v, 1, nf)
         if vel_solver === :cg
             _, nc, _ = semquad_mg_cg(prec_applyK!, vu, mg; tol=vel_tol,
-                                     maxit=vel_maxit, work=cgwork)
+                                     maxit=vel_maxit, work=cgwork::SemQuadCGWork)
             cgiters[] += nc
-            copyto!(zc, cgwork.z)
+            copyto!(zc, (cgwork::SemQuadCGWork).z)
+        elseif vel_solver === :gmres
+            _, ng, _ = semquad_mg_gmres(prec_applyK!, vu, mg; tol=vel_tol,
+                                        maxit=vel_maxit, work=gmreswork::SemQuadGMRESWork)
+            cgiters[] += ng
+            copyto!(zc, (gmreswork::SemQuadGMRESWork).z)
         else
             semquad_mg_apply!(zc, mg, vu)
         end

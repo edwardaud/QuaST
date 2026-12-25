@@ -82,14 +82,15 @@ function _solve_stokes_var_mg(
         K_extra_red::Union{Nothing,SparseMatrixCSC{Float64,Int}},
         mg_tol::Float64, mg_maxit::Int, mg_restart::Int,
         mg_vel_solver::Symbol, mg_vel_tol::Float64, mg_vel_maxit::Int,
-        allow_x_gauge::Bool, allow_rot_gauge::Bool, allow_y_free::Bool, ctx)
+        allow_x_gauge::Bool, allow_rot_gauge::Bool, allow_y_free::Bool, ctx;
+        K_mg_fine=Kred)
     uniform = length(unique(lf[1] for lf in qt.leaves)) == 1
     smoother = _semquad_resolve_mg_smoother(
         mg_smoother, ss.su.geom, p, mf_path ? mfetav : nothing, eta_fun, ss.su)
     coarse = mg_coarse === :auto ? (uniform ? :rediscretize : :galerkin) :
              mg_coarse
     mg_operator === :matrixfree && (coarse = :rediscretize)
-    mg = make_semquad_mg(ss, qt, p, bc, deviatoric, eta_fun, Kred;
+    mg = make_semquad_mg(ss, qt, p, bc, deviatoric, eta_fun, K_mg_fine;
                          wall_bc=wall_bc,
                          cycles=mg_cycles, smoother=smoother,
                          coarse_operator=coarse, operator=mg_operator,

@@ -64,6 +64,15 @@ function _semquad_strain_rate_field(::CartesianBox, sq::SemQuad,
     return out
 end
 
+# Scale-aware near-pole cutoff for `AxisymmetricShell` hoop strain rate `u_R / R`.
+# For smooth axisymmetric flows with `u_R(0, z) = 0`, `u_R / R = du_R/dR + O(R^2)`,
+# so switching to L'Hopital `du_R/dR` for `R <= 1e-5 * max(R1, 1)` matches exact
+# hoop strain to `O(1e-10)` while preventing iterative/MG solver noise at
+# `R ~ 1e-11` from blowing up by 10+ orders of magnitude (`V2-P1-18`).
+@inline _axisym_pole_tol(g::AxisymmetricShell) = 1.0e-5 * max(g.R1, 1.0)
+@inline _axisym_ephi(g::AxisymmetricShell, R::Float64, uR::Float64, duR_dR::Float64) =
+    R > _axisym_pole_tol(g) ? (uR / R) : duR_dR
+
 # Mapped body: physical gradients of the two velocity components at every node.
 function _semquad_strain_rate_field(g::AbstractGeometry, sq::SemQuad,
                                     ux::Vector{Float64}, uz::Vector{Float64})
@@ -90,7 +99,7 @@ function _semquad_strain_rate_field(g::AbstractGeometry, sq::SemQuad,
             gid = ids[(j - 1) * n + i]
             if g isa AxisymmetricShell
                 R = sq.coords[gid][1]
-                ephi = R > 1.0e-12 ? (ux[gid] / R) : dux_dx
+                ephi = _axisym_ephi(g, R, ux[gid], dux_dx)
                 out[gid] = sqrt(0.5 * (exx^2 + ezz^2 + ephi^2 + 2.0 * exz^2))
             else
                 out[gid] = sqrt(0.5 * (exx^2 + ezz^2 + 2.0 * exz^2))

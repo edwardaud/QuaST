@@ -145,6 +145,8 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
                             "or :auto (got linear=:$linear)"))
     mg_smoother in (:auto, :jacobi, :sgs, :vanka) ||
         throw(ArgumentError("mg_smoother must be :auto, :jacobi, :sgs or :vanka (got :$mg_smoother)"))
+    mg_vel_solver in (:vcycle, :cg, :gmres) ||
+        throw(ArgumentError("mg_vel_solver must be :vcycle, :cg, or :gmres (got :$mg_vel_solver)"))
     (isfinite(mg_tol) && mg_tol > 0.0) ||
         throw(ArgumentError("mg_tol must be finite and > 0 (got $mg_tol)"))
     isfinite(t) || throw(ArgumentError("t must be finite, got $t"))
@@ -498,7 +500,7 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
                         tol=inner_tol, maxit=80, restart=40,
                         vel_solver=mg_vel_solver, vel_tol=1.0e-2, vel_maxit=10,
                         applyK=applyK_tan,
-                        precond_applyK=c.sys.mfapplyK,
+                        precond_applyK=(mg_vel_solver === :gmres ? applyK_tan : c.sys.mfapplyK),
                         applyKp=applyKp_fn,
                         work=inner_sad_work,
                         stagnation=krylov_stagnation)

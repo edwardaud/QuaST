@@ -631,6 +631,7 @@ function run_spiegelman2016_brick(; cells_x::Int=24, cells_y::Int=6,
     iters = 0
     du = 1.0
     stokes_res = 1.0
+    eta_solve_fn = (x, y) -> eta_bg
 
     if solver === :anderson
         # Delegate to core Walker & Ni (2011) QR Type-II Anderson solver with
@@ -653,6 +654,7 @@ function run_spiegelman2016_brick(; cells_x::Int=24, cells_y::Int=6,
         iters = aa_res.iters
         du = aa_res.du
         stokes_res = aa_res.stokes_res
+        eta_solve_fn = make_eta_aa(u, pv)
         _brick_target_nodal!(eta_nodal, u, pv)
     elseif solver === :newton
         # Warm-up with 4 damped Picard sweeps, then quadrature-point consistent
@@ -876,12 +878,15 @@ function run_spiegelman2016_brick(; cells_x::Int=24, cells_y::Int=6,
                 break
             end
         end
+        eta_solve_fn = ef_cur
         _brick_target_nodal!(eta_nodal, u, pv)
     else
         # `:picard` (historical 0.6/0.4 log-damped Picard on nodal viscosity)
+        eta_nodal_used = copy(eta_nodal)
         for it in 1:maxiter
             iters = it
-            eta_fn = (x, y) -> clamp(QuaST._semquad_eval_at(sq, eta_nodal, x, y, lvs), eta_min, eta_max)
+            copyto!(eta_nodal_used, eta_nodal)
+            eta_fn = (x, y) -> clamp(QuaST._semquad_eval_at(sq, eta_nodal_used, x, y, lvs), eta_min, eta_max)
             u_new, pv_new, _, _, _ = solve_semquad_stokes_var(
                 ss, qt, eta_fn, z2, fz_fn, z2, z2;
                 bc=pr.bc, wall_bc=pr.wall_bc, wall_un=pr.wall_un,
@@ -903,6 +908,7 @@ function run_spiegelman2016_brick(; cells_x::Int=24, cells_y::Int=6,
                                exp(0.6 * log(eta_nodal[i]) + 0.4 * log(eta_tgt[i]))
             end
         end
+        eta_solve_fn = (x, y) -> clamp(QuaST._semquad_eval_at(sq, eta_nodal_used, x, y, lvs), eta_min, eta_max)
     end
 
     ed_final = semquad_strain_rate_field(sq, u[1:N], u[(N + 1):end])
@@ -958,10 +964,76 @@ function run_spiegelman2016_brick(; cells_x::Int=24, cells_y::Int=6,
         max_tau_all_MPa = max(max_tau_all_MPa, tau_MPa)
         yi >= 0.8 && (max_tau_top_MPa = max(max_tau_top_MPa, tau_MPa))
     end
+    # Non-tautological Stokes quadrature-point stress & yield overstress using
+    # the actual viscosity closure `eta_solve_fn` that assembled the final solve
+    # (`V2-P2-06`).
+    fd_qp = QuaST.make_fedata(sq.p, ss.q)
+    nq_qp = fd_qp.nq
+    n_qp = sq.p + 1
+    q1_qp = ss.q + 1
+    max_tau_qp_top_MPa = 0.0
+    max_tau_qp_all_MPa = 0.0
+    max_overstress_qp_MPa = 0.0
+    max_overstress_qp_top_MPa = 0.0
+    @inbounds for lf in sq.leaves
+        ids = sq.elem[lf]
+        pids = ss.sp.elem[lf]
+        hx = QuaST.leaf_hx(sq, lf[1]); hy = QuaST.leaf_hy(sq, lf[1])
+        x0 = lf[2] * hx; y0 = lf[3] * hy
+        ihx = 2.0 / hx; ihy = 2.0 / hy
+        for qy in 1:nq_qp, qx in 1:nq_qp
+            xq = x0 + 0.5 * (fd_qp.gl_x[qx] + 1.0) * hx
+            yq = y0 + 0.5 * (fd_qp.gl_x[qy] + 1.0) * hy
+            in_notch(xq, yq) && continue
+            ux_xi = 0.0; ux_et = 0.0; uz_xi = 0.0; uz_et = 0.0
+            for j in 1:n_qp
+                py = fd_qp.phi_v[j, qy]; dy = fd_qp.dphi_v[j, qy]
+                row = (j - 1) * n_qp
+                for i in 1:n_qp
+                    gid = ids[row + i]
+                    px = fd_qp.phi_v[i, qx]; dx = fd_qp.dphi_v[i, qx]
+                    uxk = u[gid]; uzk = u[N + gid]
+                    ux_xi += uxk * dx * py
+                    ux_et += uxk * px * dy
+                    uz_xi += uzk * dx * py
+                    uz_et += uzk * px * dy
+                end
+            end
+            uxx = ux_xi * ihx; uxy = ux_et * ihy
+            uzx = uz_xi * ihx; uzz = uz_et * ihy
+            tr3 = (uxx + uzz) * (1.0 / 3.0)
+            exx_d = uxx - tr3; ezz_d = uzz - tr3; eph_d = -tr3
+            exz = 0.5 * (uxy + uzx)
+            ed_q = sqrt(max(0.5 * (exx_d * exx_d + ezz_d * ezz_d +
+                                   eph_d * eph_d + 2.0 * exz * exz), 0.0))
+            pq = 0.0
+            for b in 1:q1_qp
+                pb = fd_qp.phi_p[b, qy]
+                rowp = (b - 1) * q1_qp
+                for a in 1:q1_qp
+                    pq += pv[pids[rowp + a]] * (fd_qp.phi_p[a, qx] * pb)
+                end
+            end
+            eta_q = Float64(eta_solve_fn(xq, yq))
+            tau_qp = 2.0 * eta_q * ed_q * sig0 * 1.0e-6
+            tau_y_qp = max(semquad_yield_stress(pq, yq, pr), 0.0) * sig0 * 1.0e-6
+            ov_qp = max(tau_qp - tau_y_qp, 0.0)
+            max_tau_qp_all_MPa = max(max_tau_qp_all_MPa, tau_qp)
+            max_overstress_qp_MPa = max(max_overstress_qp_MPa, ov_qp)
+            if yq >= 0.8
+                max_tau_qp_top_MPa = max(max_tau_qp_top_MPa, tau_qp)
+                max_overstress_qp_top_MPa = max(max_overstress_qp_top_MPa, ov_qp)
+            end
+        end
+    end
     return (theta_deg=theta_deg, theta_coulomb_deg=theta_coulomb,
             theta_arthur_deg=theta_arthur, loc_ratio=loc_ratio,
             p_min_MPa=p_min_MPa, p_max_MPa=p_max_MPa,
             max_tau_top_MPa=max_tau_top_MPa, max_tau_all_MPa=max_tau_all_MPa,
+            max_tau_qp_top_MPa=max_tau_qp_top_MPa,
+            max_tau_qp_all_MPa=max_tau_qp_all_MPa,
+            max_overstress_qp_MPa=max_overstress_qp_MPa,
+            max_overstress_qp_top_MPa=max_overstress_qp_top_MPa,
             iters=iters, converged=converged, du=du, stokes_res=stokes_res,
             leaves=length(qt.leaves), N=N,
             mode=mode, phi_deg=Float64(phi_deg), tensile_MPa=Float64(tensile_MPa),

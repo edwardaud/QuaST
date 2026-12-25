@@ -257,7 +257,7 @@ function vep_nodal_state(sq::SemQuad, ux::Vector{Float64}, uz::Vector{Float64},
     @inbounds for g in 1:N
         tr = if is_axisym
             R = sq.coords[g][1]
-            ephi = R > 1.0e-12 ? (ux[g] / R) : eps.exx[g]
+            ephi = _axisym_ephi(sq.geom::AxisymmetricShell, R, ux[g], eps.exx[g])
             eps.exx[g] + eps.ezz[g] + ephi
         else
             eps.exx[g] + eps.ezz[g]
@@ -304,7 +304,9 @@ function _semquad_ehat_spin_at(sq::SemQuad, ux::Vector{Float64},
     eh_xy = 0.5 * (uxy + uzx)
     wxy = 0.5 * (uxy - uzx)
     if sq.geom isa AxisymmetricShell
-        ephi = x > 1.0e-12 ? (_semquad_eval_at(sq, ux, x, y, leaves) / x) : uxx
+        g_ax = sq.geom::AxisymmetricShell
+        ephi = x > _axisym_pole_tol(g_ax) ?
+               (_semquad_eval_at(sq, ux, x, y, leaves) / x) : uxx
         tr = uxx + uzz + ephi
         eh_xx = uxx - tr / 3.0
         eh_yy = uzz - tr / 3.0
@@ -355,7 +357,7 @@ function _advance_maxwell_stress_vep!(txx::Vector{Float64}, tyy::Vector{Float64}
         end
         tr = if is_axisym
             R = sq.coords[g][1]
-            ephi = R > 1.0e-12 ? (ux[g] / R) : eps.exx[g]
+            ephi = _axisym_ephi(sq.geom::AxisymmetricShell, R, ux[g], eps.exx[g])
             eps.exx[g] + eps.ezz[g] + ephi
         else
             eps.exx[g] + eps.ezz[g]

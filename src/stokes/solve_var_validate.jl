@@ -224,8 +224,8 @@ function _validate_stokes_var_args(
     coarsen_factor = mg_coarsen_factor === nothing ?
                      (mg_operator === :matrixfree ? 1.5 : 1.0) :
                      mg_coarsen_factor
-    mg_vel_solver in (:cg, :vcycle) ||
-        throw(ArgumentError("mg_vel_solver must be :cg or :vcycle"))
+    mg_vel_solver in (:cg, :vcycle, :gmres) ||
+        throw(ArgumentError("mg_vel_solver must be :cg, :vcycle, or :gmres"))
     mg_vel_tol > 0.0 || throw(ArgumentError("mg_vel_tol must be > 0"))
     mg_vel_maxit >= 1 || throw(ArgumentError("mg_vel_maxit must be >= 1"))
     mg_restart >= 5 || throw(ArgumentError("mg_restart must be >= 5"))

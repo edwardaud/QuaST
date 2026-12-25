@@ -12,13 +12,15 @@ function _solve_semquad_scalar_cn(sq::SemQuad, qt::Quadtree,
                                   clamp_bounds::Union{Nothing,Tuple{Float64,Float64}}=nothing,
                                   ux_mesh::Union{Nothing,Vector{Float64}}=nothing,
                                   uz_mesh::Union{Nothing,Vector{Float64}}=nothing,
-                                  rho_fun::Union{Nothing,Function}=nothing)
+                                  rho_fun::Union{Nothing,Function}=nothing,
+                                  ev_n::Union{Nothing,Vector{Float64}}=nothing)
     has_ale = (ux_mesh !== nothing || uz_mesh !== nothing)
     adv_div_w = (advection === :skew ? 0.5 : (advection === :conservative ? 1.0 : 0.0))
     ale_div_u = has_ale && adv_div_w != 0.0
     ux_eff = ux_mesh === nothing ? ux : (ux .- ux_mesh)
     uz_eff = uz_mesh === nothing ? uz : (uz .- uz_mesh)
-    nu_ev = _comp_ev_field(sq, s_n, s_nm1, ux_eff, uz_eff, dt_prev, ev, ev_cmax,
+    nu_ev = _comp_ev_field(sq, ev_n === nothing ? s_n : ev_n, s_nm1,
+                           ux_eff, uz_eff, dt_prev, ev, ev_cmax,
                            kappa, firststep)
     g = sq.geom
     is_axisym = g isa AxisymmetricShell
@@ -214,9 +216,11 @@ function solve_semquad_grain_size(sq::SemQuad, qt::Quadtree, pr::Params,
         log_lo = log(pr.grain_min)
         log_hi = log(pr.grain_max)
         s_half = Vector{Float64}(undef, N)
+        s_n_cur = Vector{Float64}(undef, N)
         s_prev = Vector{Float64}(undef, N)
         @inbounds for gid in 1:N
             s_half[gid] = log(clamp(d_half[gid], pr.grain_min, pr.grain_max))
+            s_n_cur[gid] = log(clamp(d_n[gid], pr.grain_min, pr.grain_max))
             s_prev[gid] = log(clamp(d_nm1[gid], pr.grain_min, pr.grain_max))
         end
         s_adv = if adv_scheme === :cn
@@ -226,11 +230,32 @@ function solve_semquad_grain_size(sq::SemQuad, qt::Quadtree, pr::Params,
                                      advection=advection,
                                      clamp_bounds=(log_lo, log_hi),
                                      ux_mesh=ux_mesh, uz_mesh=uz_mesh,
-                                     rho_fun=rho_fun)
-        else
+                                     rho_fun=rho_fun, ev_n=s_n_cur)
+        elseif adv_scheme === :be
             solve_semquad_composition_ev(sq, qt, s_half, s_prev, ux, uz,
-                                         dt, dt_prev,
-                                         adv_scheme === :be ? true : firststep;
+                                         dt, dt_prev, true;
+                                         ev=ev, ev_cmax=ev_cmax, kappa=kappa,
+                                         advection=advection,
+                                         clamp_bounds=(log_lo, log_hi),
+                                         ux_mesh=ux_mesh, uz_mesh=uz_mesh,
+                                         rho_fun=rho_fun)
+        else
+            # Self-starting 2nd-order L-stable TR-BDF2 (Bank et al. 1985) inside
+            # Strang splitting (`V2-P2-06`): avoids mixing post-half-reaction
+            # `s_half` with cross-step `s_prev` (which introduced an O(1) 50%
+            # reaction double-counting error in pure-advection BDF2).
+            gamma_tr = 2.0 - sqrt(2.0)
+            dt1 = gamma_tr * dt
+            dt2 = (1.0 - gamma_tr) * dt
+            s_gamma = _solve_semquad_scalar_cn(sq, qt, s_half, s_prev, ux, uz,
+                                               dt1, dt_prev, firststep;
+                                               ev=ev, ev_cmax=ev_cmax, kappa=kappa,
+                                               advection=advection,
+                                               clamp_bounds=(log_lo, log_hi),
+                                               ux_mesh=ux_mesh, uz_mesh=uz_mesh,
+                                               rho_fun=rho_fun, ev_n=s_n_cur)
+            solve_semquad_composition_ev(sq, qt, s_gamma, s_half, ux, uz,
+                                         dt2, dt1, false;
                                          ev=ev, ev_cmax=ev_cmax, kappa=kappa,
                                          advection=advection,
                                          clamp_bounds=(log_lo, log_hi),

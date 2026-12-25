@@ -72,8 +72,24 @@ end
     return max(phi, phi_min) / eta_s
 end
 
-# Assemble scalar Darcy stiffness `A_D = int K_D grad(psi_a).grad(psi_b) dV`,
-# inverse-compaction mass `M_xi = int (1/xi) psi_a psi_b dV`, and optional
+# Build an ALA reference-density closure `(x, y) -> rho_bar(h) * rho_mult(x, y)`
+# when `mass_rho !== nothing && mass_form === :anelastic`; returns `nothing`
+# under Boussinesq or TALA (`mass_form === :boussinesq`) for bitwise identity.
+function _tp_ala_rho_fun(g::AbstractGeometry,
+                         mass_rho::Union{Nothing,Function},
+                         mass_form::Symbol,
+                         mass_rho_mult::Union{Nothing,Function})
+    (mass_rho === nothing || mass_form !== :anelastic) && return nothing
+    is_box = g isa CartesianBox
+    return (x::Float64, y::Float64) -> begin
+        h = is_box ? y : height(g, x, y)
+        r = Float64(mass_rho(h))
+        mass_rho_mult === nothing ? r : r * Float64(mass_rho_mult(x, y))
+    end
+end
+
+# Assemble scalar Darcy stiffness `A_D = int [rho_bar] K_D grad(psi_a).grad(psi_b) dV`,
+# inverse-compaction mass `M_xi = int [rho_bar] (1/xi) psi_a psi_b dV`, and optional
 # fluid-buoyancy + melting-volume RHS on a conforming continuous space `sp`.
 function _assemble_darcy_compaction_ops(sp::SemQuad, qt::Quadtree,
                                         phi_src;
@@ -84,7 +100,8 @@ function _assemble_darcy_compaction_ops(sp::SemQuad, qt::Quadtree,
                                         rho_f_gx, rho_f_gy,
                                         gamma_src,
                                         p_t_vec::Union{Nothing,Vector{Float64}}=nothing,
-                                        phi_space::Union{Nothing,SemQuad}=nothing)
+                                        phi_space::Union{Nothing,SemQuad}=nothing,
+                                        rho_fun::Union{Nothing,Function}=nothing)
     g = sp.geom
     is_box = g isa CartesianBox
     p = sp.p
@@ -196,17 +213,19 @@ function _assemble_darcy_compaction_ops(sp::SemQuad, qt::Quadtree,
                 end
             end
             # Operator-split RHS (when p_t_vec !== nothing):
-            #   (A_D + M_xi) p_c = int K_D (grad p_t - rho_f g) . grad w dV - int S_gamma w dV
+            #   (A_D + M_xi) p_c = int [rho_bar] K_D (grad p_t - rho_f g) . grad w dV
+            #                      - int [rho_bar] S_gamma w dV
             # Coupled RHS (when p_t_vec === nothing, with Row 3 = -A_D p_t + (A_D + M_xi) p_c):
-            #   rhs = -int K_D (rho_f g) . grad w dV - int S_gamma w dV
+            #   rhs = -int [rho_bar] K_D (rho_f g) . grad w dV - int [rho_bar] S_gamma w dV
+            w_rho = rho_fun === nothing ? w : w * Float64(rho_fun(x, y))
             qx_f = KD * (dpt_x - fgx)
             qy_f = KD * (dpt_y - fgy)
             @inbounds for k in 1:nv
-                re[k] += (qx_f * gx[k] + qy_f * gz[k] - sg * psi[k]) * w
+                re[k] += (qx_f * gx[k] + qy_f * gz[k] - sg * psi[k]) * w_rho
             end
             if KD > 0.0 || ixi > 0.0
-                wKD = w * KD
-                wixi = w * ixi
+                wKD = w_rho * KD
+                wixi = w_rho * ixi
                 @inbounds for l in 1:nv
                     gxl = gx[l]; gzl = gz[l]; psl = psi[l]
                     for k in 1:nv

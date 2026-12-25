@@ -263,8 +263,8 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
      deviatoric && mg_vel_solver === :cg) &&
         throw(ArgumentError("linear=:mg with deviatoric=true and strain-rate tangent geo_u " *
                             "forms a nonsymmetric velocity block K + Kgeo incompatible with " *
-                            "mg_vel_solver=:cg; pass mg_vel_solver=:vcycle, linear=:direct, " *
-                            "or use semquad_step_newton"))
+                            "mg_vel_solver=:cg; pass mg_vel_solver=:gmres or :vcycle, " *
+                            "linear=:direct, or use semquad_step_newton"))
     mf_path = linear === :mg && mg_operator === :matrixfree &&
               (assemble_only === false || kfree) &&
               !return_system && geo_u === nothing && dp_u === nothing
@@ -604,6 +604,12 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
         ufree, pfree, nit, Kred = _solve_stokes_var_schur_cg(
             Kred, Bs, Bt, fr, gr, Fp, nfp, schur_maxiter)
     elseif linear === :mg
+        # For a nonsymmetric strain-rate tangent `K + Kgeo` with `mg_operator=:sparse`,
+        # build the SPD multigrid preconditioner on Picard `Cu'*K*Cu [+ K_extra_red]`
+        # (Fraters et al. 2019) while outer/inner Krylov still applies full `Kred`.
+        K_mg_fine = (Kgeo !== nothing && mg_operator === :sparse) ?
+                    (K_extra === nothing ? (Cu' * K * Cu) : (Cu' * K * Cu + K_extra_red)) :
+                    Kred
         ufree, pfree, nit = _solve_stokes_var_mg(
             ss, qt, p, bc, deviatoric, eta_fun, Kred, Bs, Bt, Fp, pscale,
             fr, gr, nf, nfp, Cu, free, wall_bc, mg_cycles, mg_smoother,
@@ -612,7 +618,8 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
             mg_threads, mg_diag, mf_path, mfop, mfetav, mfapplyK,
             K_extra_red, mg_tol, mg_maxit, mg_restart, mg_vel_solver,
             mg_vel_tol, mg_vel_maxit, eff_allow_x_gauge,
-            eff_allow_rot_gauge, eff_allow_y_free, ctx)
+            eff_allow_rot_gauge, eff_allow_y_free, ctx;
+            K_mg_fine=K_mg_fine)
     elseif linear === :lagged
         ufree, pfree, nit = _solve_stokes_var_lagged(
             Kred, Bs, Bt, fr, gr, qt, geom, ss.su.p, bc, sp isa SemDGP,

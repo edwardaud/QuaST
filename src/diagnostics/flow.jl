@@ -298,7 +298,7 @@ function _semquad_max_divergence_mapped(g::AbstractGeometry, sq::SemQuad,
             if is_axisym
                 gid = ids[(j - 1) * n + i]
                 R = sq.coords[gid][1]
-                divu += R > 1.0e-12 ? (ux[gid] / R) : dux_dx
+                divu += _axisym_ephi(g::AxisymmetricShell, R, ux[gid], dux_dx)
             end
             worst = max(worst, abs(divu))
         end

@@ -407,7 +407,7 @@ function _assemble_semquad_deta_chi_mapped(g::AbstractGeometry, sq::SemQuad,
         for qy in 1:fd.nq, qx in 1:fd.nq
             x, y = quad_point(lm, sq, lf, fd, qx, qy)
             w = quad_measure(lm, fd, qx, qy)
-            inv_x = is_axisym ? (x > 1.0e-12 ? 1.0 / x : 0.0) : 0.0
+            inv_x = is_axisym ? (x > _axisym_pole_tol(g::AxisymmetricShell) ? 1.0 / x : 0.0) : 0.0
             duxdx = 0.0; duxdy = 0.0; duzdx = 0.0; duzdy = 0.0; uxq = 0.0
             for j in 1:n, i in 1:n
                 k = (j - 1) * n + i
@@ -423,7 +423,7 @@ function _assemble_semquad_deta_chi_mapped(g::AbstractGeometry, sq::SemQuad,
                 is_axisym && (uxq += ukx * phk)
             end
             exd = duxdx; ezd = duzdy
-            ephi = is_axisym ? (x > 1.0e-12 ? uxq * inv_x : duxdx) : 0.0
+            ephi = is_axisym ? (inv_x > 0.0 ? uxq * inv_x : duxdx) : 0.0
             exz = 0.5 * (duxdy + duzdx)
             edot = sqrt(max(0.5 * (exd * exd + ezd * ezd + ephi * ephi +
                                    2.0 * exz * exz), 0.0))

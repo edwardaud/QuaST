@@ -166,9 +166,12 @@ function _build_mapped_map_curvature(g::AbstractGeometry, lay,
         if is_axisym
             # 3-D cylindrical Laplacian: div(grad f) = f_RR + f_zz + (1/R) f_R,
             # with f_R = xi_x * f_xi + eta_x * f_eta (R = x > 0 at interior GL points).
+            # Guard against exact/sub-tolerance pole queries `x <= pole_tol` (`V2-P1-18`).
             x, _ = element_map(g, lay, lf, xi, eta)
-            c1k += xi_x / x
-            c2k += eta_x / x
+            if x > 1.0e-5 * max((g::AxisymmetricShell).R1, 1.0)
+                c1k += xi_x / x
+                c2k += eta_x / x
+            end
         end
         c1[k] = c1k
         c2[k] = c2k

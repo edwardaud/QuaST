@@ -117,7 +117,10 @@ end
         eta_f=tp_m.eta_f, eta_s=tp_m.eta_s,
         xi_fun=tp_m.xi_fun, phi_min=tp_m.phi_min,
         rho_f_gx=rf_gx, rho_f_gy=rf_gy, gamma_src=0.0,
-        pc_dirichlet_walls=tp_m.pc_dirichlet_walls)
+        pc_dirichlet_walls=tp_m.pc_dirichlet_walls,
+        mass_rho=mass_rho_fun(pr_loc),
+        mass_form=cfg.mass_form,
+        mass_rho_mult=pr_loc.rho_multiplier)
     st.ux_f = dcs.ux_f
     st.uz_f = dcs.uz_f
     st.p_c = dcs.p_c

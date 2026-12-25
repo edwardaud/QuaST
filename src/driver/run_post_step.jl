@@ -6,10 +6,24 @@
 # and Katz equilibrium melting rate coupling when `melting_model` is also active).
 # `@noinline` keeps the 15-kwarg `solve_semquad_porosity_step` call out of
 # `_run_semquad_simulation`'s LLVM compile unit (`V4-BUG-011`).
+@inline function _driver_ala_rho_fun(pr_step::Params, cur_geom::AbstractGeometry,
+                                     mass_form::Symbol)
+    (pr_step.refstate === nothing || mass_form !== :anelastic) && return nothing
+    rs_t = pr_step.refstate
+    is_box_t = cur_geom isa CartesianBox
+    rmul_t = pr_step.rho_multiplier
+    return (x::Float64, y::Float64) -> begin
+        h = is_box_t ? y : height(cur_geom, x, y)
+        r = semquad_rho(rs_t, h)
+        rmul_t === nothing ? r : r * Float64(rmul_t(x, y))
+    end
+end
+
 @noinline function _driver_step_porosity(cfg::_SimConfig, st::_SimLoopState,
                                          ux_mesh_step, uz_mesh_step, t_mid::Float64,
                                          melt_gamma::Union{Nothing,Vector{Float64}}=nothing;
-                                         phi_xi::Union{Nothing,Vector{Float64}}=nothing)
+                                         phi_xi::Union{Nothing,Vector{Float64}}=nothing,
+                                         rho_fun::Union{Nothing,Function}=nothing)
     tp_m = cfg.tp_model::TwoPhaseModel
     sp_pc = (tp_m.mode === :coupled && st.ss.sp isa SemQuad) ? (st.ss.sp::SemQuad) : nothing
     gam_fn::Function = if tp_m.gamma_fun !== nothing && melt_gamma !== nothing
@@ -46,7 +60,7 @@
             advection=tp_m.porosity_advection,
             clamp_bounds=tp_m.porosity_clamp,
             ux_mesh=ux_mesh_step, uz_mesh=uz_mesh_step,
-            phi_xi=phi_xi)
+            phi_xi=phi_xi, rho_fun=rho_fun)
         phi_prev = phi_cur
         phi_cur = phi_next
     end
@@ -66,9 +80,10 @@ end
 @noinline function _driver_tp_picard_step!(cfg::_SimConfig, st::_SimLoopState,
                                            ux_mesh_step, uz_mesh_step)::Float64
     phi_flow = 0.5 .* (st.porosity .+ st.porosity_iter)
+    rho_tp = _driver_ala_rho_fun(st.pr_step, st.sq.geom, cfg.mass_form)
     phi_target = _driver_step_porosity(cfg, st, ux_mesh_step, uz_mesh_step,
                                        st.t + 0.5 * st.dt, st.melt_gamma_step;
-                                       phi_xi=phi_flow)
+                                       phi_xi=phi_flow, rho_fun=rho_tp)
     phi_change = norm(phi_target .- st.porosity_iter) /
                  max(norm(phi_target), 1.0e-30)
     st.porosity_iter = (1.0 - st.pic_relax) .* st.porosity_iter .+
@@ -90,19 +105,8 @@ end
     pv = st.pv
     dt = st.dt
     # Density weight for compressible anelastic (`div(rho_bar u) = 0`) Eulerian
-    # scalar/stress/grain transport (`V2-P0-08`).
-    rho_tr = if pr_step.refstate !== nothing && cfg.mass_form === :anelastic
-        rs_t = pr_step.refstate
-        is_box_t = cur_geom isa CartesianBox
-        rmul_t = pr_step.rho_multiplier
-        (x::Float64, y::Float64) -> begin
-            h = is_box_t ? y : height(cur_geom, x, y)
-            r = semquad_rho(rs_t, h)
-            rmul_t === nothing ? r : r * Float64(rmul_t(x, y))
-        end
-    else
-        nothing
-    end
+    # scalar/stress/grain/two-phase transport (`V2-P0-08`, `V2-P1-13`).
+    rho_tr = _driver_ala_rho_fun(pr_step, cur_geom, cfg.mass_form)
     if cfg.weak
         st.chi_prev = st.chi
         st.chi = clamp.(st.chi_iter, 0.0, 1.0)
@@ -318,7 +322,8 @@ end
             st.porosity = copy(st.porosity_iter)
         else
             phi_new = _driver_step_porosity(cfg, st, ux_mesh_step, uz_mesh_step,
-                                            st.t + 0.5 * dt, st.melt_gamma_step)
+                                            st.t + 0.5 * dt, st.melt_gamma_step;
+                                            rho_fun=rho_tr)
             st.porosity_prev = phi_old
             st.porosity = phi_new
         end
@@ -357,7 +362,8 @@ end
                     ev=tp_m.volatile_ev, ev_cmax=tp_m.porosity_ev_cmax,
                     kappa=tp_m.volatile_kappa,
                     advection=tp_m.porosity_advection,
-                    ux_mesh=ux_mesh_step, uz_mesh=uz_mesh_step)
+                    ux_mesh=ux_mesh_step, uz_mesh=uz_mesh_step,
+                    rho_fun=rho_tr)
                 X_prev = X_cur
                 X_cur = X_next
             end

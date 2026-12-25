@@ -419,8 +419,8 @@ end
         end
         @test max_hang < 1.0e-13
 
-        # V2-P1-13(a): TwoPhaseModel(mode=:coupled, phi=0) matches single-phase ALA < 1e-11,
-        # while active porosity + ALA throws ArgumentError!
+        # V2-P1-13(a): TwoPhaseModel(mode=:coupled, phi=0) matches single-phase ALA < 1e-11;
+        # active porosity + ALA is now fully supported (lifted in Campaign T Stage T1 / G330).
         rs_a = SemRefState(; Tsurf=0.2, alpha=1.0, cp=1.0, g=1.0, rho0=1.0,
                            rho_fun=y -> exp(0.5 * (1.0 - y)))
         pr_a = Params(; Ra=1.0e3, eta_law=:expT, deta_T=1.0, Di=0.5,
@@ -438,10 +438,13 @@ end
                                           porosity0=zeros(N), verbose=false)
         @test norm(r_tp_ala.ux .- r_sp_ala.ux) / max(norm(r_sp_ala.ux), 1.0e-30) < 1.0e-11
         @test norm(r_tp_ala.uz .- r_sp_ala.uz) / max(norm(r_sp_ala.uz), 1.0e-30) < 1.0e-11
-        @test_throws ArgumentError run_semquad_simulation(
+        r_tp_wet_ala = run_semquad_simulation(
             deepcopy(qt), pr_a, copy(th0); p=2, maxsteps=1, tstop=1.0e-3,
-            dt0=1.0e-3, mass_form=:anelastic, two_phase=tp,
+            dt0=1.0e-3, dtmax=1.0e-3, cfl=0.0, linear=:direct,
+            mass_form=:anelastic, two_phase=tp,
             porosity0=copy(phi0), verbose=false)
+        @test all(isfinite, r_tp_wet_ala.ux) && all(isfinite, r_tp_wet_ala.uz)
+        @test all(isfinite, r_tp_wet_ala.porosity) && maximum(r_tp_wet_ala.porosity) > 0.0
 
         # V2-P1-13(c): Eulerian Katz depletion tracks cumulative melt and prevents re-melting
         # when porosity is drained away (F_eq <= depletion => gamma == 0)

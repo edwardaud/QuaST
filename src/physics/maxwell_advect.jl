@@ -125,12 +125,15 @@ function solve_semquad_maxwell_advect(sq::SemQuad, qt::Quadtree,
     IM = Int[]; JM = Int[]; VM = Float64[]
     IK = Int[]; JK = Int[]; VK = Float64[]
     IC = Int[]; JC = Int[]; VC = Float64[]
+    IKc = Int[]; JKc = Int[]; VKc = Float64[]
     phi = Vector{Float64}(undef, nv)
     gx = Vector{Float64}(undef, nv)
     gz = Vector{Float64}(undef, nv)
     Me = zeros(Float64, nv, nv)
     Ke = zeros(Float64, nv, nv)
     Ce = zeros(Float64, nv, nv)
+    Kce = is_axisym ? zeros(Float64, nv, nv) : zeros(Float64, 0, 0)
+    pole_tol_ax = is_axisym ? _axisym_pole_tol(g::AxisymmetricShell) : 0.0
 
     @inbounds for (li, lf) in enumerate(sq.leaves)
         ids = sq.elem[lf]
@@ -156,20 +159,31 @@ function solve_semquad_maxwell_advect(sq::SemQuad, qt::Quadtree,
                 end
             end
             rq = 1.0
+            xq_ax = 0.0
+            have_pt = false
             if rho_fun !== nothing
                 xq_r, yq_r = quad_point(lm, sq, lf, fd, qx, qy)
+                xq_ax = xq_r
+                have_pt = true
                 rq = Float64(rho_fun(xq_r, yq_r))
                 if ale_div_u
-                    is_axisym && (div_u += uxp / xq_r)
+                    if is_axisym && xq_r > pole_tol_ax
+                        div_u += uxp / xq_r
+                    end
                     drx, dry = _rho_grad_at(rho_fun, g, xq_r, yq_r)
                     div_u += (uxp * drx + uzp * dry) / rq
                 end
-            elseif ale_div_u && is_axisym
-                xq, _ = quad_point(lm, sq, lf, fd, qx, qy)
-                div_u += uxp / xq
+            elseif is_axisym && (ale_div_u || k_eff != 0.0)
+                xq_ax, _ = quad_point(lm, sq, lf, fd, qx, qy)
+                have_pt = true
+                if ale_div_u && xq_ax > pole_tol_ax
+                    div_u += uxp / xq_ax
+                end
             end
             w_m = w * rq
             cK = w * k_eff
+            cKc = (is_axisym && k_eff != 0.0 && have_pt && xq_ax > pole_tol_ax) ?
+                  (cK / (xq_ax * xq_ax)) : 0.0
             for l in 1:nv
                 pl = phi[l]
                 xl = gx[l]; zl = gz[l]
@@ -180,6 +194,9 @@ function solve_semquad_maxwell_advect(sq::SemQuad, qt::Quadtree,
                     Me[k, l] += w_m * pk * pl
                     if cK != 0.0
                         Ke[k, l] += cK * (gx[k] * xl + gz[k] * zl)
+                        if cKc != 0.0
+                            Kce[k, l] += cKc * pk * pl
+                        end
                     end
                     Ce[k, l] += w_m * pk * cx
                 end
@@ -192,8 +209,13 @@ function solve_semquad_maxwell_advect(sq::SemQuad, qt::Quadtree,
             vk != 0.0 && (push!(IK, ids[k]); push!(JK, ids[l]); push!(VK, vk))
             vc = Ce[k, l]
             vc != 0.0 && (push!(IC, ids[k]); push!(JC, ids[l]); push!(VC, vc))
+            if is_axisym
+                vkc = Kce[k, l]
+                vkc != 0.0 && (push!(IKc, ids[k]); push!(JKc, ids[l]); push!(VKc, vkc))
+            end
         end
         fill!(Me, 0.0); fill!(Ke, 0.0); fill!(Ce, 0.0)
+        is_axisym && fill!(Kce, 0.0)
     end
 
     M = sparse(IM, JM, VM, N, N)
@@ -210,34 +232,121 @@ function solve_semquad_maxwell_advect(sq::SemQuad, qt::Quadtree,
     cons = semquad_constraints(sq, qt)
     u0, Cfree, _ = _affine_constraint(N, cons, Dict{Int,Float64}())
 
+    if !is_axisym
+        if scheme === :cn
+            KC = K + Cmat
+            A = (1.0 / dt) * M + 0.5 * KC
+            B = (1.0 / dt) * M - 0.5 * KC
+            r_xx = B * txx_n
+            r_yy = B * tyy_n
+            r_xy = B * txy_n
+        elseif use_bdf2
+            w = dt / dt_prev
+            a = (2.0 * w + 1.0) / (1.0 + w)
+            b = 1.0 + w
+            c = w * w / (1.0 + w)
+            A = (a / dt) * M + K + Cmat
+            r_xx = (b / dt) * (M * txx_n) - (c / dt) * (M * txx_nm1)
+            r_yy = (b / dt) * (M * tyy_n) - (c / dt) * (M * tyy_nm1)
+            r_xy = (b / dt) * (M * txy_n) - (c / dt) * (M * txy_nm1)
+        else
+            A = (1.0 / dt) * M + K + Cmat
+            r_xx = (1.0 / dt) * (M * txx_n)
+            r_yy = (1.0 / dt) * (M * tyy_n)
+            r_xy = (1.0 / dt) * (M * txy_n)
+        end
+        Ar = Cfree' * A * Cfree
+        F = lu(Ar)
+        Au0 = A * u0
+        txx_new = u0 + Cfree * (F \ (Cfree' * (r_xx - Au0)))
+        tyy_new = u0 + Cfree * (F \ (Cfree' * (r_yy - Au0)))
+        txy_new = u0 + Cfree * (F \ (Cfree' * (r_xy - Au0)))
+        return txx_new, tyy_new, txy_new
+    end
+
+    # AxisymmetricShell cylindrical deviatoric tensor diffusion (`V2-P1-18`):
+    # With tau_phiphi = -(tau_RR + tau_zz), the physical components of
+    # div(k grad tau) are:
+    #   [div(k grad tau)]_zz = Delta_s tau_zz
+    #   [div(k grad tau)]_RR = Delta_s tau_RR - (2 k / R^2) (2 tau_RR + tau_zz)
+    #   [div(k grad tau)]_Rz = Delta_s tau_Rz - (k / R^2) tau_Rz, tau_Rz(0,z)=0.
+    # The (tau_zz, tau_RR) pair is upper-triangular: solve tau_zz first and
+    # substitute directly into tau_RR's RHS (exact monolithic solution!).
+    K_curv = sparse(IKc, JKc, VKc, N, N)
+    fixed_rz = Dict{Int,Float64}()
+    for b in boundaries(g)
+        b.kind === :symmetry || continue
+        side = b.side
+        isx_s = (side === :xminus || side === :xplus)
+        for lf in sq.leaves
+            _on_logical_wall(lf, side, sq) || continue
+            ids_w = sq.elem[lf]
+            if isx_s
+                i_w = side === :xplus ? n : 1
+                for j_w in 1:n
+                    fixed_rz[ids_w[(j_w - 1) * n + i_w]] = 0.0
+                end
+            else
+                j_w = side === :yplus ? n : 1
+                for i_w in 1:n
+                    fixed_rz[ids_w[(j_w - 1) * n + i_w]] = 0.0
+                end
+            end
+        end
+    end
+    u0_rz, Cfree_rz, _ = isempty(fixed_rz) ? (u0, Cfree, nothing) :
+                         _affine_constraint(N, cons, fixed_rz)
+
     if scheme === :cn
         KC = K + Cmat
-        A = (1.0 / dt) * M + 0.5 * KC
-        B = (1.0 / dt) * M - 0.5 * KC
-        r_xx = B * txx_n
-        r_yy = B * tyy_n
-        r_xy = B * txy_n
+        A_zz = (1.0 / dt) * M + 0.5 * KC
+        B_zz = (1.0 / dt) * M - 0.5 * KC
+        r_yy = B_zz * tyy_n
+        tyy_new = u0 + Cfree * (lu(Cfree' * A_zz * Cfree) \ (Cfree' * (r_yy - A_zz * u0)))
+
+        A_rr = A_zz + 2.0 * K_curv
+        r_xx = (B_zz - 2.0 * K_curv) * txx_n - K_curv * (tyy_new .+ tyy_n)
+        txx_new = u0 + Cfree * (lu(Cfree' * A_rr * Cfree) \ (Cfree' * (r_xx - A_rr * u0)))
+
+        A_rz = A_zz + 0.5 * K_curv
+        r_xy = (B_zz - 0.5 * K_curv) * txy_n
+        txy_new = size(Cfree_rz, 2) == 0 ? copy(u0_rz) :
+                  u0_rz + Cfree_rz * (lu(Cfree_rz' * A_rz * Cfree_rz) \
+                                      (Cfree_rz' * (r_xy - A_rz * u0_rz)))
+        return txx_new, tyy_new, txy_new
     elseif use_bdf2
         w = dt / dt_prev
         a = (2.0 * w + 1.0) / (1.0 + w)
         b = 1.0 + w
         c = w * w / (1.0 + w)
-        A = (a / dt) * M + K + Cmat
-        r_xx = (b / dt) * (M * txx_n) - (c / dt) * (M * txx_nm1)
+        A_zz = (a / dt) * M + K + Cmat
         r_yy = (b / dt) * (M * tyy_n) - (c / dt) * (M * tyy_nm1)
-        r_xy = (b / dt) * (M * txy_n) - (c / dt) * (M * txy_nm1)
-    else
-        A = (1.0 / dt) * M + K + Cmat
-        r_xx = (1.0 / dt) * (M * txx_n)
-        r_yy = (1.0 / dt) * (M * tyy_n)
-        r_xy = (1.0 / dt) * (M * txy_n)
-    end
+        tyy_new = u0 + Cfree * (lu(Cfree' * A_zz * Cfree) \ (Cfree' * (r_yy - A_zz * u0)))
 
-    Ar = Cfree' * A * Cfree
-    F = lu(Ar)
-    Au0 = A * u0
-    txx_new = u0 + Cfree * (F \ (Cfree' * (r_xx - Au0)))
-    tyy_new = u0 + Cfree * (F \ (Cfree' * (r_yy - Au0)))
-    txy_new = u0 + Cfree * (F \ (Cfree' * (r_xy - Au0)))
-    return txx_new, tyy_new, txy_new
+        A_rr = A_zz + 4.0 * K_curv
+        r_xx = (b / dt) * (M * txx_n) - (c / dt) * (M * txx_nm1) - 2.0 * (K_curv * tyy_new)
+        txx_new = u0 + Cfree * (lu(Cfree' * A_rr * Cfree) \ (Cfree' * (r_xx - A_rr * u0)))
+
+        A_rz = A_zz + K_curv
+        r_xy = (b / dt) * (M * txy_n) - (c / dt) * (M * txy_nm1)
+        txy_new = size(Cfree_rz, 2) == 0 ? copy(u0_rz) :
+                  u0_rz + Cfree_rz * (lu(Cfree_rz' * A_rz * Cfree_rz) \
+                                      (Cfree_rz' * (r_xy - A_rz * u0_rz)))
+        return txx_new, tyy_new, txy_new
+    else
+        A_zz = (1.0 / dt) * M + K + Cmat
+        r_yy = (1.0 / dt) * (M * tyy_n)
+        tyy_new = u0 + Cfree * (lu(Cfree' * A_zz * Cfree) \ (Cfree' * (r_yy - A_zz * u0)))
+
+        A_rr = A_zz + 4.0 * K_curv
+        r_xx = (1.0 / dt) * (M * txx_n) - 2.0 * (K_curv * tyy_new)
+        txx_new = u0 + Cfree * (lu(Cfree' * A_rr * Cfree) \ (Cfree' * (r_xx - A_rr * u0)))
+
+        A_rz = A_zz + K_curv
+        r_xy = (1.0 / dt) * (M * txy_n)
+        txy_new = size(Cfree_rz, 2) == 0 ? copy(u0_rz) :
+                  u0_rz + Cfree_rz * (lu(Cfree_rz' * A_rz * Cfree_rz) \
+                                      (Cfree_rz' * (r_xy - A_rz * u0_rz)))
+        return txx_new, tyy_new, txy_new
+    end
 end

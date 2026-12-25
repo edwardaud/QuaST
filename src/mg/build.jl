@@ -486,7 +486,8 @@ function make_semquad_mg(ss::SemStokes, qt::Quadtree, p::Int, bc::Symbol,
         size(A[L + 1], 1) == geo.nfs[L + 1] ||
             error("fine MG operator has $(size(A[L + 1],1)) rows, expected $(geo.nfs[L + 1])")
         D = [Vector{Float64}(diag(A[k])) for k in 1:(L + 1)]
-        cA = cholesky(Symmetric(A[1]))
+        Fc = cholesky(Symmetric(A[1]); check=false)
+        cA = issuccess(Fc) ? Fc : lu(A[1])
     end
     any(x -> x <= 0.0, D[L + 1]) &&
         throw(ArgumentError("velocity block has a non-positive diagonal; " *

@@ -155,7 +155,7 @@ function _advance_tracer_stress_typed!(swarm::TracerSwarm, g::G, sq::SemQuad,
                         uxk += ux[ids[row + i]] * Lb[i] * lcj
                     end
                 end
-                ephi = xk > 1.0e-12 ? (uxk / xk) : exx
+                ephi = _axisym_ephi(g, xk, uxk, exx)
                 exx + ezz + ephi
             else
                 exx + ezz
@@ -264,7 +264,7 @@ function _advance_tracer_chi_typed!(swarm::TracerSwarm, g::G, sq::SemQuad,
             exz = 0.5 * (dux_dy + duz_dx)
             if g isa AxisymmetricShell
                 uxk = _semquad_eval_ref!(w_u, sq, ux, xi, eta, lf)
-                ephi = xk > 1.0e-12 ? (uxk / xk) : dux_dx
+                ephi = _axisym_ephi(g, xk, uxk, dux_dx)
                 edot = sqrt(0.5 * (exx * exx + ezz * ezz + ephi * ephi + 2.0 * exz * exz))
             else
                 edot = sqrt(0.5 * (exx * exx + ezz * ezz + 2.0 * exz * exz))

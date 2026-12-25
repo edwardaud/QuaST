@@ -157,7 +157,9 @@ function semquad_strain_rate_at(sq::SemQuad, ux::Vector{Float64},
     uzx, uzz = _semquad_grad_at(sq, uz, x, y, leaves)
     exz = 0.5 * (uxy + uzx)
     if sq.geom isa AxisymmetricShell
-        ephi = x > 1.0e-12 ? (_semquad_eval_at(sq, ux, x, y, leaves) / x) : uxx
+        g_ax = sq.geom::AxisymmetricShell
+        ephi = x > _axisym_pole_tol(g_ax) ?
+               (_semquad_eval_at(sq, ux, x, y, leaves) / x) : uxx
         return sqrt(0.5 * (uxx^2 + uzz^2 + ephi^2 + 2.0 * exz^2))
     end
     return sqrt(0.5 * (uxx^2 + uzz^2 + 2.0 * exz^2))

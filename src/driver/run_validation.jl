@@ -78,15 +78,6 @@ end
         if cfg.pic_mode !== :picard
             throw(ArgumentError("two_phase currently requires pic_mode=:picard (got :$(cfg.pic_mode))"))
         end
-        if tp_v.mode === :coupled && pr.refstate !== nothing && cfg.mass_form === :anelastic
-            has_init_phi = cfg.w5_hooks.porosity0 !== nothing &&
-                           any(>(0.0), cfg.w5_hooks.porosity0)
-            if has_init_phi || tp_v.gamma_fun !== nothing || cfg.melt_active
-                throw(ArgumentError("TwoPhaseModel(mode=:coupled) with active porosity does not " *
-                                    "support compressible anelastic continuity (pr.refstate with " *
-                                    "mass_form=:anelastic); use Boussinesq or TALA (mass_form=:boussinesq)"))
-            end
-        end
     elseif cfg.w5_hooks.porosity0 !== nothing || cfg.w5_hooks.volatile0 !== nothing
         throw(ArgumentError("porosity0 and volatile0 require two_phase::TwoPhaseModel"))
     end

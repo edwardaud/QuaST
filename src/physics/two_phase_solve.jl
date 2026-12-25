@@ -37,11 +37,16 @@ function solve_semquad_darcy_compaction(sq::SemQuad, qt::Quadtree,
                                         rho_f_gy::Union{Real,Function}=0.0,
                                         gamma_src::Union{Real,Function}=0.0,
                                         pc_dirichlet_walls::AbstractVector{Symbol}=Symbol[],
+                                        mass_rho::Union{Nothing,Function}=nothing,
+                                        mass_form::Symbol=:anelastic,
+                                        mass_rho_mult::Union{Nothing,Function}=nothing,
                                         darcy_solver::Symbol=:direct,
                                         darcy_tol::Real=1.0e-11,
                                         darcy_maxit::Int=2000)
     darcy_solver in (:direct, :cg) ||
         throw(ArgumentError("darcy_solver must be :direct or :cg, got :$darcy_solver"))
+    mass_form in (:anelastic, :boussinesq) ||
+        throw(ArgumentError("mass_form must be :anelastic or :boussinesq, got :$mass_form"))
     dtol = Float64(darcy_tol)
     (isfinite(dtol) && dtol > 0.0) ||
         throw(ArgumentError("darcy_tol must be finite and > 0, got $darcy_tol"))
@@ -58,11 +63,12 @@ function solve_semquad_darcy_compaction(sq::SemQuad, qt::Quadtree,
     (isfinite(esf) && esf > 0.0) || throw(ArgumentError("eta_s must be finite and > 0"))
     (isfinite(pmf) && pmf >= 0.0) || throw(ArgumentError("phi_min must be finite and >= 0"))
 
+    rho_ala = _tp_ala_rho_fun(sq.geom, mass_rho, mass_form, mass_rho_mult)
     A_D, M_xi, rhs, active = _assemble_darcy_compaction_ops(
         sq, qt, phi;
         k0=k0f, n_perm=npf, eta_f=eff, eta_s=esf, xi_fun=xi_fun, phi_min=pmf,
         rho_f_gx=rho_f_gx, rho_f_gy=rho_f_gy, gamma_src=gamma_src,
-        p_t_vec=p_s)
+        p_t_vec=p_s, rho_fun=rho_ala)
 
     if !any(active)
         p_c = zeros(Float64, N)
@@ -233,11 +239,12 @@ function solve_semquad_two_phase_stokes(ss::SemStokes, qt::Quadtree,
                                    mass_drho=mass_drho, mass_rho_mult=mass_rho_mult,
                                    compress_block=compress_block,
                                    linear=:direct, assemble_only=true)
+    rho_ala = _tp_ala_rho_fun(sp.geom, mass_rho, mass_form, mass_rho_mult)
     A_D, M_xi, rhs_D, active = _assemble_darcy_compaction_ops(
         sp, qt, phi;
         k0=k0f, n_perm=npf, eta_f=eff, eta_s=esf, xi_fun=xi_fun, phi_min=pmf,
         rho_f_gx=rho_f_gx, rho_f_gy=rho_f_gy, gamma_src=gamma_src,
-        p_t_vec=nothing, phi_space=phi_sp)
+        p_t_vec=nothing, phi_space=phi_sp, rho_fun=rho_ala)
 
     Cu = sys.Cu; Cp = sys.Cp
     nf = size(Cu, 2); nfp = size(Cp, 2)
@@ -277,12 +284,6 @@ function solve_semquad_two_phase_stokes(ss::SemStokes, qt::Quadtree,
         ux_s = ufull[1:Nu]; uz_s = ufull[(Nu + 1):(2 * Nu)]
         return (ux_s=ux_s, uz_s=uz_s, p_t=p_t, p_c=p_c, p_f=copy(p_t),
                 ux_f=copy(ux_s), uz_f=copy(uz_s), residual=relres)
-    end
-    if mass_rho !== nothing && mass_form === :anelastic
-        throw(ArgumentError("solve_semquad_two_phase_stokes: coupled Darcy-Stokes with " *
-                            "active porosity (phi > 0) does not yet support compressible " *
-                            "anelastic continuity (mass_form=:anelastic); use Boussinesq or " *
-                            "TALA (mass_form=:boussinesq)"))
     end
 
     # Compaction pressure constraints: hanging nodes + pin non-slave inactive

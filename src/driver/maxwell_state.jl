@@ -199,7 +199,7 @@ function _advance_maxwell_stress!(txx::Vector{Float64}, tyy::Vector{Float64},
         # 3-component state `(txx, tyy, txy)` with `tpp = -(txx + tyy)` exact.
         tr = if is_axisym
             R = sq.coords[g][1]
-            ephi = R > 1.0e-12 ? (ux[g] / R) : eps.exx[g]
+            ephi = _axisym_ephi(sq.geom::AxisymmetricShell, R, ux[g], eps.exx[g])
             eps.exx[g] + eps.ezz[g] + ephi
         else
             eps.exx[g] + eps.ezz[g]
@@ -255,7 +255,7 @@ function _advance_maxwell_stress!(txx::Vector{Float64}, tyy::Vector{Float64},
         end
         tr = if is_axisym
             R = sq.coords[g][1]
-            ephi = R > 1.0e-12 ? (ux[g] / R) : eps.exx[g]
+            ephi = _axisym_ephi(sq.geom::AxisymmetricShell, R, ux[g], eps.exx[g])
             eps.exx[g] + eps.ezz[g] + ephi
         else
             eps.exx[g] + eps.ezz[g]

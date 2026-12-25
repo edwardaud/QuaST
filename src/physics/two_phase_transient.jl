@@ -165,7 +165,8 @@ function _tp_assemble_transport(sq::SemQuad, qt::Quadtree,
                                 advection::Symbol,
                                 src_fn::Union{Nothing,Function}=nothing;
                                 ux_phys::Union{Nothing,Vector{Float64}}=nothing,
-                                uz_phys::Union{Nothing,Vector{Float64}}=nothing)
+                                uz_phys::Union{Nothing,Vector{Float64}}=nothing,
+                                rho_fun::Union{Nothing,Function}=nothing)
     g = sq.geom
     is_axisym = g isa AxisymmetricShell
     has_ale = (ux_phys !== nothing && uz_phys !== nothing)
@@ -194,7 +195,7 @@ function _tp_assemble_transport(sq::SemQuad, qt::Quadtree,
         for qy in 1:fd.nq, qx in 1:fd.nq
             w = quad_measure(lm, fd, qx, qy)
             uxq = 0.0; uzq = 0.0
-            div_u = 0.0; uxp = 0.0
+            div_u = 0.0; uxp = 0.0; uzp = 0.0
             for j in 1:n, i in 1:n
                 k = (j - 1) * n + i
                 phi_b[k] = fd.phi_v[i, qx] * fd.phi_v[j, qy]
@@ -205,13 +206,30 @@ function _tp_assemble_transport(sq::SemQuad, qt::Quadtree,
                 if ale_div_u
                     div_u += (ux_phys::Vector{Float64})[gid] * gx[k] +
                              (uz_phys::Vector{Float64})[gid] * gz[k]
-                    is_axisym && (uxp += (ux_phys::Vector{Float64})[gid] * phi_b[k])
+                    if is_axisym || rho_fun !== nothing
+                        uxp += (ux_phys::Vector{Float64})[gid] * phi_b[k]
+                        uzp += (uz_phys::Vector{Float64})[gid] * phi_b[k]
+                    end
                 end
             end
-            if ale_div_u && is_axisym
-                xq, _ = quad_point(lm, sq, lf, fd, qx, qy)
-                div_u += uxp / xq
+            rq = 1.0
+            xq_q = 0.0; yq_q = 0.0
+            have_pt = false
+            if rho_fun !== nothing
+                xq_q, yq_q = quad_point(lm, sq, lf, fd, qx, qy)
+                have_pt = true
+                rq = Float64(rho_fun(xq_q, yq_q))
+                if ale_div_u
+                    is_axisym && (div_u += uxp / xq_q)
+                    drx, dry = _rho_grad_at(rho_fun, g, xq_q, yq_q)
+                    div_u += (uxp * drx + uzp * dry) / rq
+                end
+            elseif ale_div_u && is_axisym
+                xq_q, yq_q = quad_point(lm, sq, lf, fd, qx, qy)
+                have_pt = true
+                div_u += uxp / xq_q
             end
+            w_m = w * rq
             cK = w * k_eff
             for l in 1:nv
                 pl = phi_b[l]
@@ -220,15 +238,17 @@ function _tp_assemble_transport(sq::SemQuad, qt::Quadtree,
                 ale_div_u && (cx += adv_div_w * div_u * pl)
                 for k in 1:nv
                     pk = phi_b[k]
-                    Me[k, l] += w * pk * pl
+                    Me[k, l] += w_m * pk * pl
                     Ke[k, l] += cK * (gx[k] * xl + gz[k] * zl)
-                    Ce[k, l] += w * pk * cx
+                    Ce[k, l] += w_m * pk * cx
                 end
             end
             if src_fn !== nothing
-                xq, yq = quad_point(lm, sq, lf, fd, qx, qy)
-                sv = Float64(src_fn(lf, qx, qy, xq, yq, phi_b, ids))
-                wsv = w * sv
+                if !have_pt
+                    xq_q, yq_q = quad_point(lm, sq, lf, fd, qx, qy)
+                end
+                sv = Float64(src_fn(lf, qx, qy, xq_q, yq_q, phi_b, ids))
+                wsv = w_m * sv
                 for k in 1:nv
                     se[k] += wsv * phi_b[k]
                 end
@@ -345,7 +365,8 @@ function solve_semquad_porosity_step(sq::SemQuad, qt::Quadtree,
                                      clamp_bounds::Union{Nothing,Tuple{Real,Real}}=(0.0, 0.5),
                                      ux_mesh::Union{Nothing,Vector{Float64}}=nothing,
                                      uz_mesh::Union{Nothing,Vector{Float64}}=nothing,
-                                     phi_xi::Union{Nothing,Vector{Float64}}=nothing)
+                                     phi_xi::Union{Nothing,Vector{Float64}}=nothing,
+                                     rho_fun::Union{Nothing,Function}=nothing)
     N = sq.N
     length(phi_n) == N && length(phi_nm1) == N &&
         length(ux_s) == N && length(uz_s) == N ||
@@ -420,7 +441,8 @@ function solve_semquad_porosity_step(sq::SemQuad, qt::Quadtree,
     M, K, Cmat, rhs_src = _tp_assemble_transport(sq, qt, ux_eff, uz_eff,
                                                  nu_ev, kapf, advection, src_fn;
                                                  ux_phys=(has_ale ? ux_s : nothing),
-                                                 uz_phys=(has_ale ? uz_s : nothing))
+                                                 uz_phys=(has_ale ? uz_s : nothing),
+                                                 rho_fun=rho_fun)
     phi_new = _tp_time_step_solve(sq, qt, M, K, Cmat, phi_n, phi_nm1, rhs_src,
                                   dt, dt_prev, firststep, scheme)
     if clamp_bounds !== nothing
@@ -469,7 +491,8 @@ function solve_semquad_volatile_step(sq::SemQuad, qt::Quadtree,
                                      advection::Symbol=:conservative,
                                      clamp_bounds::Union{Nothing,Tuple{Real,Real}}=(0.0, Inf),
                                      ux_mesh::Union{Nothing,Vector{Float64}}=nothing,
-                                     uz_mesh::Union{Nothing,Vector{Float64}}=nothing)
+                                     uz_mesh::Union{Nothing,Vector{Float64}}=nothing,
+                                     rho_fun::Union{Nothing,Function}=nothing)
     N = sq.N
     (length(X_n) == N && length(X_nm1) == N && length(phi) == N &&
      length(ux_s) == N && length(uz_s) == N &&
@@ -515,7 +538,8 @@ function solve_semquad_volatile_step(sq::SemQuad, qt::Quadtree,
     M, K, Cmat, _ = _tp_assemble_transport(sq, qt, ux_eff, uz_eff,
                                            nu_ev, kapf, advection, nothing;
                                            ux_phys=(has_ale ? ux_phys : nothing),
-                                           uz_phys=(has_ale ? uz_phys : nothing))
+                                           uz_phys=(has_ale ? uz_phys : nothing),
+                                           rho_fun=rho_fun)
     X_new = _tp_time_step_solve(sq, qt, M, K, Cmat, X_n, X_nm1, nothing,
                                 dt, dt_prev, firststep, scheme)
     if clamp_bounds !== nothing
