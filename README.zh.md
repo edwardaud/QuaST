@@ -7,9 +7,9 @@
 
 <p align="right"><a href="README.md">English</a></p>
 
-QuaST 面向二维热–化学地幔对流与岩石圈动力学模拟，求解不可压 Boussinesq 或可压缩非弹性（TALA/ALA）Stokes–能量耦合方程，并支持瞬态耦合两相 Darcy–Stokes 岩浆迁移。软件基于一套统一的 Gauss–Legendre–Lobatto 谱元离散（支持连续 `Q_p / Q_{p-1}` Taylor–Hood 与局部守恒不连续压力 `Q_p / P_{-(p-1)}` 单元，时间推进采用 BDF2），统一覆盖封闭及水平周期直角盒、二维极坐标圆环、二维轴对称球壳以及带隐式 FSSA 稳定化的 ALE 自由表面几何。
+QuaST 面向二维热–化学地幔对流与岩石圈动力学模拟，求解不可压 Boussinesq 或可压缩非弹性（TALA/ALA）Stokes–能量耦合方程，并支持兼容可压缩非弹性近似的瞬态耦合两相 Darcy–Stokes 岩浆迁移。软件基于一套统一的 Gauss–Legendre–Lobatto 谱元离散（支持连续 `Q_p / Q_{p-1}` Taylor–Hood 与局部守恒不连续压力 `Q_p / P_{-(p-1)}` 单元、BDF2 能量及双网格守恒 ALE 输运），统一覆盖封闭及水平周期直角盒、二维极坐标圆环、二维轴对称球壳以及带隐式 FSSA 稳定化的 ALE 自由表面几何。
 
-非线性求解支持 Picard、Walker–Ni QR Anderson 加速（`solve_semquad_stokes_anderson`）以及无矩阵 Newton–Krylov + 几何多重网格（含 Jacobi、SGS 与重叠速度块 Vanka 光滑子；独立耦合 `(u, p)` 鞍点 Vanka 可通过 `make_semquad_vanka` 调用）。`linear = :auto` 按鞍点自由度规模与黏度反差自动在稀疏直接法和无矩阵多重网格之间切换。工作流既可编写 Julia 脚本，也可通过 `scripts/quast.jl` 直接运行内嵌编译数学表达式的 TOML 参数卡。
+非线性求解支持 Picard、Walker–Ni QR Anderson 加速（`solve_semquad_stokes_anderson`）以及无矩阵 Newton–Krylov + 几何多重网格（含 Jacobi、SGS 与重叠速度块 Vanka 光滑子，非对称 `K + Kgeo` 切线支持内层 GMRES-MG；独立耦合 `(u, p)` 鞍点 Vanka 可通过 `make_semquad_vanka` 调用）。`linear = :auto` 按鞍点自由度规模与黏度反差自动在稀疏直接法和无矩阵多重网格之间切换；稳态、瞬态、Revolve 检查点离散伴随与 L-BFGS 反演同样支持稀疏直接法与零稀疏 `K` 组装的无矩阵 MG 求解。工作流既可编写 Julia 脚本，也可通过 `scripts/quast.jl` 直接运行内嵌编译数学表达式的 TOML 参数卡。
 
 ![QuaST 与 ASPECT 运行同一真实方盒算例对比](docs/assets/quast_vs_aspect_realistic.gif)
 

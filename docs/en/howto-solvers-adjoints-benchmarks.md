@@ -178,7 +178,7 @@ inv_p = invert_semquad_parameters(ss, qt, pr_guess, th_true, dts, make_eta,
                                   snaps=2, maxiter=6, gtol=1.0e-10)
 ```
 
-For the full list of physics modes refused by `_validate_adjoint_physics` (Maxwell/VEP, strain weakening, implicit latent heat, non-Galerkin advection, EV, `H_half_life`, `(x, y, t)` closures, grain size, composition, moving ALE), see [Configuration reference](reference-config.md#validation-refusals).
+Pass `linear = :mg` (or `linear = :auto`) to `solve_semquad_adjoint_steady`, `solve_semquad_adjoint_transient`, `solve_semquad_adjoint_revolve`, `invert_semquad_initial_condition`, or `invert_semquad_parameters` to run large-scale adjoints and inversions completely matrix-free in the velocity block (zero sparse `K` assembly, supporting `:vanka` and inner `:gmres` on nonsymmetric `K + Kgeo'` and row-2 `Kp'`). Adjoints also support `advection = :skew | :conservative`, `H_half_life`, time-dependent `(x, y, t)` closures (`t_eval` / `t0`), frozen-field composition/grain size (with explicit `deta_T_fun`), and custom buoyancy via `make_buoy_for_pr`. For the remaining physics modes explicitly refused by `_validate_adjoint_physics` (Maxwell/VEP, 4-block strain weakening, implicit latent heat, EV, moving ALE), see [Configuration reference](reference-config.md#validation-refusals).
 
 ---
 

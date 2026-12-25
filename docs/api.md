@@ -144,7 +144,7 @@ Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` ent
 | `semquad_work_dissipation` | function | Volume integrals of the buoyancy work and the viscous dissipation, |
 | `solitary_wave_profile` | function | Exact closed-form 1-D Barcilon & Richter (1986) / Dannberg & Heister (2016) solitary porosity wave for permeability exponent `n = 3` and constant compaction viscosity (`m = 0`),… |
 | `solve_semquad_adjoint_revolve` | function | Memory-optimal reverse-mode discrete adjoint solver over `Nsteps = length(dts)` BDF2 time steps using Griewank & Walther (2000) binomial Revolve checkpointing with at most… |
-| `solve_semquad_adjoint_steady` | function | Solve the discrete coupled adjoint linear system `J' * lambda = dPhi_dx` at state `(theta, ux, uz, pv)` using upper block-triangular preconditioned GMRES (mirroring… |
+| `solve_semquad_adjoint_steady` | function | Solve the discrete coupled adjoint linear system `J' * lambda = dPhi_dx` at state `(theta, ux, uz, pv)` using upper block-triangular preconditioned Krylov iteration (mirroring… |
 | `solve_semquad_adjoint_transient` | function | Reverse-mode checkpointed discrete adjoint solver over a forward transient trajectory `trajectory = [(theta=..., ux=..., uz=..., pv=..., dt=...), ...]` of length `Nsteps` (step 1… |
 | `solve_semquad_darcy_compaction` | function | Operator-split SPD Darcy–compaction elliptic solver on the conforming `Q_p` quadtree space `sq` (McKenzie 1984; Dannberg & Heister 2016): |
 | `solve_semquad_energy` | function | One implicit BDF2 (or backward-Euler) step of |

@@ -148,7 +148,7 @@ a = \frac{\eta}{\eta + G\,\Delta t},
 \boldsymbol\tau^{n+1} = \frac{\mathcal R(\tilde{\boldsymbol\tau}^n) + 2 G\,\Delta t\,\hat{\boldsymbol\varepsilon}^{\,n+1}}{1 + \Delta t / \tau_M}
 $$
 
-- **Eulerian stress advection (`maxwell_advection = :cn | :be`):** before the pointwise rotation/update, `advect_semquad_maxwell_stress` advances $(\tau\_{xx}, \tau\_{yy}, \tau\_{xy})$ by $\partial\boldsymbol\tau/\partial t + (\mathbf u - \mathbf u\_{\mathrm{mesh}})\cdot\nabla\boldsymbol\tau = \nabla\cdot((\kappa\_\tau + \nu\_{\mathrm{ev}})\nabla\boldsymbol\tau)$ to produce $\tilde{\boldsymbol\tau}^n$ while preserving deviatoric symmetry. With `:none` (default), $\tilde{\boldsymbol\tau}^n = \boldsymbol\tau^n$.
+- **Eulerian stress advection (`maxwell_advection = :cn | :be`):** before the pointwise rotation/update, `advect_semquad_maxwell_stress` advances $(\tau\_{xx}, \tau\_{yy}, \tau\_{xy})$ by $\partial\boldsymbol\tau/\partial t + (\mathbf u - \mathbf u\_{\mathrm{mesh}})\cdot\nabla\boldsymbol\tau = \nabla\cdot((\kappa\_\tau + \nu\_{\mathrm{ev}})\nabla\boldsymbol\tau)$ to produce $\tilde{\boldsymbol\tau}^n$ while preserving deviatoric symmetry. On `AxisymmetricShell`, the diffusion operator includes exact cylindrical tensor-Laplacian curvature coupling and polar symmetry boundary condition $\tau\_{Rz}(0, z) = 0$. With `:none` (default), $\tilde{\boldsymbol\tau}^n = \boldsymbol\tau^n$.
 - **Objective rotation $\mathcal R(\tilde{\boldsymbol\tau}^n)$:** `maxwell_corotation = :linear` uses linearized Jaumann $1 + \Delta t\,\mathrm{ad}\_{\mathbf W}$ (valid for $2|\mathbf W|\min(\Delta t, \tau\_M) \le 0.1$); `:exact` integrates the exact 2×2 matrix exponential `maxwell_stress_corotate_exact` with zero norm/trace drift.
 - **True VEP return mapping (`maxwell_vep = :return_mapping`):** forms the viscoelastic trial stress $\boldsymbol\tau\_{\mathrm{tr}} = 2\eta\_{\mathrm{ve}}\hat{\boldsymbol\varepsilon} + a\,\mathcal R(\tilde{\boldsymbol\tau}^n)$ and radially projects $|\boldsymbol\tau\_{\mathrm{tr}}|\_{\mathrm{II}} > \tau\_y$ onto $\tau\_y$ (plus optional viscous damper $\eta\_d$), supplying both the consistent tangent viscosity and elastic load.
 - **Exact VEP energy partition (`vep_dissipation`, `semquad_vep_energy_partition`):** splits mechanical power $P\_{\mathrm{mech}} = \boldsymbol\tau^{n+1} : \hat{\boldsymbol\varepsilon}$ into irreversible dissipation $\Phi\_{\mathrm{irr}} = \Phi\_{\mathrm{visc}} + \Phi\_{\mathrm{pl}} = (\tau\_{\mathrm{II}}^{n+1})^2 / \eta\_v + 2\tau\_{\mathrm{II}}^{n+1}\dot\varepsilon\_{\mathrm{pl}}$ and reversible elastic storage rate $\dot W\_{\mathrm{el}} = \boldsymbol\tau^{n+1} : (\boldsymbol\tau^{n+1} - \mathcal R(\tilde{\boldsymbol\tau}^n)) / (2 G\,\Delta t)$, satisfying $P\_{\mathrm{mech}} = \Phi\_{\mathrm{irr}} + \dot W\_{\mathrm{el}}$ identically.
@@ -161,7 +161,7 @@ $$
 \frac{\mathrm D d_g}{\mathrm Dt} = \frac{k_g}{p_g\,d_g^{p_g - 1}}\exp\left(-\frac{E_g + V_g\,d}{T_{\mathrm{nd}}}\right) - \gamma_{\mathrm{recryst}}\,\Psi_{\mathrm{disl}}\,d_g^2
 $$
 
-Integrated in $\ln d\_g$ via positivity-preserving Strang-split reaction + transport (`grain_adv_scheme = :cn | :be | :bdf2`) clamped to `[grain_min, grain_max]`.
+Integrated in $\ln d\_g$ via positivity-preserving Strang-split reaction + transport (`grain_adv_scheme = :cn | :be | :bdf2`, where `:bdf2` uses self-starting second-order L-stable TR-BDF2 inside each Strang step) clamped to `[grain_min, grain_max]`.
 
 ---
 
@@ -199,7 +199,7 @@ $$
 -\nabla\cdot\left(\frac{k_0\,\phi^{n_{\mathrm{perm}}}}{\eta_f}(\nabla(p_t - p_c) - \rho_f\mathbf g)\right) - \frac{p_c}{\xi(\phi)} = \Gamma_{\mathrm{src}}
 $$
 
-Reduces identically to incompressible Taylor–Hood Stokes ($p\_c = 0$) wherever $\phi = 0$.
+Reduces identically to incompressible Taylor–Hood Stokes ($p\_c = 0$) wherever $\phi = 0$. Under compressible anelastic ALA (`refstate` with `mass_form = :anelastic`), the Darcy stiffness, compaction mass, continuity equation, and solid-frame porosity transport carry the reference density weight $\bar\rho(h)$, conserving $\int \bar\rho\,\phi\,\mathrm dV$ in closed domains.
 
 Inside `run_semquad_simulation` (`two_phase = TwoPhaseModel(...)`), porosity $\phi$ and optional equilibrium bulk volatiles $X$ advance in solid-frame conservative form (avoiding $1/\phi$ fluid-velocity blowup as $\phi \to 0$):
 
@@ -238,6 +238,7 @@ $$
 - **Implicit FSSA stabilization (Kaus et al. 2010; Rose et al. 2017):** adds the symmetric PSD boundary bilinear form $\theta\_{\mathrm{fs}}\,\Delta t\,\gamma\_{\mathrm{fs}} \int\_{\Gamma\_s} (\mathbf u\cdot\mathbf n)(\mathbf v\cdot\mathbf n)\,\mathrm dS$ (plus finite-slope correction) to the Stokes velocity block `K_extra`.
 - **Surface processes (`AbstractSurfaceProcess` and linear diffusion):** built-in linear surface diffusion (`fs_kappa_surf`, $\kappa\_s\nabla\_s^2 h\_s$), `NonlinearHillslopeProcess` (Roering et al. 1999 critical-slope diffusion with slope limit $S\_c$), and `FluvialPelagicProcess` (Braun & Willett 2013 implicit stream-power incision $-K\_{\mathrm{sp}} A^{m\_{\mathrm{sp}}} |\nabla h\_s|^{n\_{\mathrm{sp}}}$ plus marine pelagic sedimentation).
 - **Water / GIA loads (`WaterLoadModel`):** applies normal traction $-\gamma\_w \max(y\_{\mathrm{sea}} - h\_s, 0)\,\mathbf n$ (or a custom `(x, t)` closure) on the open free surface.
+- **Conservative ALE transport (Donea et al. 2004; Formaggia & Nobile 2004):** CG transport solvers (`energy`, `composition_ev`, `two_phase_transient`, `maxwell_advect`, `grain_size_transport`) use the two-mesh conservative mass operator $M(t^{n+1})y^{n+1} - M(t^n)y^n$ (3-mesh BDF2 with `fs_prev_*` checkpoint persistence) to satisfy exact discrete GCL and global conservation; Eulerian DG-SEM (`dg_ale.jl`) splits Piola fluid fluxes on $\Omega^n$ from 2-point $\tau$-GL mesh fluxes and enforces bounds with a local face-neighborhood BFS conservative limiter; Lagrangian PIC tracers carry physical volume weights $w\_p$ with mass-conserving AMR split/merge control.
 
 ---
 
@@ -269,7 +270,7 @@ $$
 \frac{\mathrm d\Phi}{\mathrm dm} = \frac{\partial\Phi}{\partial m} - \sum_n \boldsymbol\lambda_n^{\mathsf T}\frac{\partial\mathbf R_n}{\partial m}
 $$
 
-Implemented for steady (`solve_semquad_adjoint_steady`), full-storage BDF2 transient (`solve_semquad_adjoint_transient`), and memory-bounded Griewank & Walther (2000) Revolve binomial checkpointing (`revolve_beta`, `revolve_actions`, `solve_semquad_adjoint_revolve`, advancing up to $\beta(s, r) = \binom{s + r}{s}$ steps with $s$ checkpoints and repetition count $r$) via `semquad_adjoint_jtvp` and `semquad_sensitivity_gradient`.
+Implemented for steady (`solve_semquad_adjoint_steady`), full-storage BDF2 transient (`solve_semquad_adjoint_transient`), and memory-bounded Griewank & Walther (2000) Revolve binomial checkpointing (`revolve_beta`, `revolve_actions`, `solve_semquad_adjoint_revolve`, advancing up to $\beta(s, r) = \binom{s + r}{s}$ steps with $s$ checkpoints and repetition count $r$) via `semquad_adjoint_jtvp` and `semquad_sensitivity_gradient`. All adjoint and inversion entry points support both sparse direct (`linear = :direct`) and zero-sparse-`K` matrix-free geometric multigrid (`linear = :mg` / `:auto`, using exact matrix-free `Ktan'` and row-2 `Kp'` transpose operators), across `:galerkin`/`:skew`/`:conservative` advection, `H_half_life`, time-dependent `(x, y, t)` closures, frozen-field composition/grain size, and `make_buoy_for_pr`.
 
 For initial-condition recovery (`invert_semquad_initial_condition`), the regularized objective combines $L^2$ terminal misfit with Tikhonov $L^2$ and Sobolev $H^1$ penalties and is minimized by two-loop L-BFGS (`lbfgs_minimize`) with Riesz preconditioner $(M\_{\mathrm{red}} + \alpha\_1 K\_{H^1})^{-1}$:
 

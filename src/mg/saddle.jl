@@ -239,6 +239,11 @@ inner CG (`semquad_mg_cg`) on SPD velocity blocks; `vel_solver=:gmres` uses
 right-preconditioned inner GMRES (`semquad_mg_gmres`) for general or
 nonsymmetric velocity blocks (e.g. `K + Kgeo` under `deviatoric=true`).
 
+`applyKp` (optional) adds a matrix-free pressure-to-momentum block `Kp * p` to
+row 1 (`[Kred  Bt + Kp; Bs  0]`); `applyKp_T` (optional) adds its exact transpose
+`Kp' * u` to row 2 (`[Kred  Bt; Bs + Kp'  0]`) for matrix-free discrete adjoint
+saddle solves.
+
 The outer stopping criterion is the **true** reduced-saddle residual
 (`fgmres_restarted`), never the preconditioned one.  Returns
 `(sol, nit, relres, cgiters)`.
@@ -254,6 +259,7 @@ function semquad_mg_saddle_solve(Kred::Union{Nothing,AbstractMatrix{Float64}},
                                  applyK::Union{Nothing,Function}=nothing,
                                  precond_applyK::Union{Nothing,Function}=nothing,
                                  applyKp::Union{Nothing,Function}=nothing,
+                                 applyKp_T::Union{Nothing,Function}=nothing,
                                  work::Union{Nothing,FGMRESWork}=nothing,
                                  stagnation::Float64=0.0)
     vel_solver in (:cg, :vcycle, :gmres) ||
@@ -286,6 +292,7 @@ function semquad_mg_saddle_solve(Kred::Union{Nothing,AbstractMatrix{Float64}},
     vu = zeros(Float64, nf)
     vp_buf = zeros(Float64, nfp)
     kpu = applyKp === nothing ? Float64[] : zeros(Float64, nf)
+    kpt = applyKp_T === nothing ? Float64[] : zeros(Float64, nfp)
     cgwork = vel_solver === :cg ? SemQuadCGWork(nf) : nothing
     gmreswork = vel_solver === :gmres ? SemQuadGMRESWork(nf, max(vel_maxit, 1)) : nothing
     function applyA(v::Vector{Float64})
@@ -304,6 +311,12 @@ function semquad_mg_saddle_solve(Kred::Union{Nothing,AbstractMatrix{Float64}},
             end
         end
         mul!(view(wA, (nf + 1):nftot), Bs, vu)
+        if applyKp_T !== nothing
+            applyKp_T(kpt, vu)
+            @inbounds @simd for i in 1:nfp
+                wA[nf + i] += kpt[i]
+            end
+        end
         return wA
     end
     function precond(v::Vector{Float64})

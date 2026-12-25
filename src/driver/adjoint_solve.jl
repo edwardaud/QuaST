@@ -8,6 +8,44 @@
     return pr_t, hs_t
 end
 
+# Validate and resolve `linear in (:direct, :mg, :auto)` and MG thread count
+# for matrix-free MG discrete adjoints (Stage T5, V2-P2-03).
+function _adjoint_resolve_linear(linear::Symbol, ss::SemStokes,
+                                 theta::Vector{Float64}, uf::Vector{Float64},
+                                 pv::Vector{Float64}, make_eta::Function,
+                                 mg_smoother::Symbol,
+                                 mg_vel_solver::Symbol,
+                                 mg_tol::Float64,
+                                 mg_threads::Union{Nothing,Int})
+    linear in (:direct, :mg, :auto) ||
+        throw(ArgumentError("adjoint linear solver must be :direct, :mg, or :auto (got :$linear)"))
+    mg_smoother in (:auto, :jacobi, :sgs, :vanka) ||
+        throw(ArgumentError("mg_smoother must be :auto, :jacobi, :sgs, or :vanka (got :$mg_smoother)"))
+    mg_vel_solver in (:auto, :vcycle, :cg, :gmres) ||
+        throw(ArgumentError("mg_vel_solver must be :auto, :vcycle, :cg, or :gmres (got :$mg_vel_solver)"))
+    (isfinite(mg_tol) && mg_tol > 0.0) ||
+        throw(ArgumentError("mg_tol must be finite and > 0 (got $mg_tol)"))
+    sq = ss.su
+    saddle_dofs = 2 * sq.N + ss.sp.N
+    use_mg = if linear === :mg
+        true
+    elseif linear === :auto
+        mk0 = applicable(make_eta, theta, uf, pv, nothing) ?
+              make_eta(theta, uf, pv, nothing) : make_eta(theta, uf, pv)
+        semquad_choose_linear(saddle_dofs, semquad_eta_contrast(sq, mk0[1])) === :mg
+    else
+        false
+    end
+    if use_mg && mg_smoother === :sgs
+        throw(ArgumentError("matrix-free MG adjoint supports mg_smoother in (:auto, :jacobi, :vanka); got :sgs"))
+    end
+    mg_nt = mg_threads === nothing ?
+            ((use_mg && linear === :auto) ? semquad_auto_mg_threads() : 1) :
+            mg_threads
+    mg_nt >= 1 || throw(ArgumentError("mg_threads must be >= 1 (got $mg_nt)"))
+    return use_mg, mg_nt
+end
+
 # Build `_semquad_step_residual_ctx` at a solved forward state `(theta, ux, uz, pv)`,
 # automatically recovering the exact pinned Stokes velocity `u_stokes` when a
 # `:rotation` or `:x_translation` gauge is active so `ctx.rS/rC` match the
@@ -30,7 +68,10 @@ function _semquad_adjoint_step_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
                                    rho_cp_fun::Union{Nothing,Function}=nothing,
                                    alpha_rho_fun::Union{Nothing,Function}=nothing,
                                    K_extra::Union{Nothing,SparseMatrixCSC{Float64,Int}}=nothing,
-                                   heating_scale::Float64=1.0)
+                                   heating_scale::Float64=1.0,
+                                   use_mg::Bool=false,
+                                   mg_threads::Int=1,
+                                   assemble_threads::Int=1)
     uf = vcat(ux, uz)
     ctx = _semquad_step_residual_ctx(
         ss, qt, pr, th_nm1, th_n, theta, uf, pv, make_eta, leaves;
@@ -39,7 +80,9 @@ function _semquad_adjoint_step_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
         mass_form=mass_form, phases=phases, latent_scheme=:lagged,
         comp_buoy=comp_buoy, make_buoy=make_buoy,
         rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
-        K_extra=K_extra, heating_scale=heating_scale, use_mg=false)
+        K_extra=K_extra, heating_scale=heating_scale,
+        use_mg=use_mg, mg_threads=mg_threads,
+        assemble_threads=assemble_threads)
     _validate_adjoint_deta_T(pr, ctx.deta_T_fun)
     if ctx.sys.gauge !== :none && ctx.sys.gauge_dof > 0
         u_s = _semquad_unproject_gauge(uf, ss.su, ctx.sys.gauge, ctx.sys.gauge_dof)
@@ -51,7 +94,9 @@ function _semquad_adjoint_step_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
                 mass_form=mass_form, phases=phases, latent_scheme=:lagged,
                 comp_buoy=comp_buoy, make_buoy=make_buoy,
                 rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
-                K_extra=K_extra, heating_scale=heating_scale, use_mg=false)
+                K_extra=K_extra, heating_scale=heating_scale,
+                use_mg=use_mg, mg_threads=mg_threads,
+                assemble_threads=assemble_threads)
             return ctx, u_s
         end
     end
@@ -326,19 +371,33 @@ end
                                  dPhi_du, dPhi_dp, dPhi_dtheta;
                                  theta_n=nothing, theta_nm1=nothing,
                                  dt=1.0e30, dt_prev=dt, firststep=true,
+                                 t_eval=0.0, advection=:galerkin,
                                  tol=1.0e-10, krylov=80, restart=30,
+                                 linear=:direct, mg_smoother=:auto,
+                                 mg_smoothing=:auto, mg_omega=nothing,
+                                 mg_vel_solver=:auto, mg_tol=1.0e-4,
+                                 mg_pressure_eta_tol=SEMQUAD_PRESSURE_DEFAULT_ETA_TOL,
+                                 mg_threads=nothing, assemble_threads=1,
                                  mass_form=:anelastic,
+                                 make_eta_for_pr=nothing,
                                  phases=PhaseTransition[],
                                  comp_buoy=nothing, make_buoy=nothing,
                                  rho_cp_fun=nothing, alpha_rho_fun=nothing,
-                                 K_extra=nothing, heating_scale=1.0,
+                                 K_extra=nothing, heating_scale=nothing,
                                  check_residual=false)
         -> NamedTuple{(:lambda, :lu, :lp, :lth, :lambda_u, :lambda_p,
                        :lambda_theta, :dPhi_dtheta_raw, :rel, :iters, :ctx)}
 
 Solve the discrete coupled adjoint linear system `J' * lambda = dPhi_dx` at
-state `(theta, ux, uz, pv)` using upper block-triangular preconditioned GMRES
-(mirroring [`semquad_step_newton`](@ref)'s lower block-triangular preconditioner).
+state `(theta, ux, uz, pv)` using upper block-triangular preconditioned Krylov
+iteration (mirroring [`semquad_step_newton`](@ref)'s lower block-triangular
+preconditioner).
+
+Supports `linear = :direct` (sparse transpose saddle LU), `linear = :mg` (zero
+sparse velocity assembly; matrix-free `Ktan'` and `Kp'` transpose operators
+with SPD Picard geometric multigrid, Schur preconditioning, and outer FGMRES),
+and `linear = :auto` (selecting `:direct` or `:mg` from saddle DOF count and
+viscosity contrast).
 
 `dPhi_du` (length `2 * sq.N`), `dPhi_dp` (length `ss.sp.N`), and `dPhi_dtheta`
 (length `sq.N`) are the partial derivatives of the scalar objective `Phi` w.r.t.
@@ -367,6 +426,15 @@ function solve_semquad_adjoint_steady(ss::SemStokes, qt::Quadtree, pr::Params,
                                       advection::Symbol=:galerkin,
                                       tol::Float64=1.0e-10,
                                       krylov::Int=80, restart::Int=30,
+                                      linear::Symbol=:direct,
+                                      mg_smoother::Symbol=:auto,
+                                      mg_smoothing::Symbol=:auto,
+                                      mg_omega::Union{Nothing,Float64}=nothing,
+                                      mg_vel_solver::Symbol=:auto,
+                                      mg_tol::Float64=1.0e-4,
+                                      mg_pressure_eta_tol::Float64=SEMQUAD_PRESSURE_DEFAULT_ETA_TOL,
+                                      mg_threads::Union{Nothing,Int}=nothing,
+                                      assemble_threads::Int=1,
                                       mass_form::Symbol=:anelastic,
                                       make_eta_for_pr::Union{Nothing,Function}=nothing,
                                       phases::Vector{PhaseTransition}=PhaseTransition[],
@@ -389,6 +457,9 @@ function solve_semquad_adjoint_steady(ss::SemStokes, qt::Quadtree, pr::Params,
     th_nm1_use = theta_nm1 === nothing ? th_n_use : theta_nm1
     pr_t, hs_t = _adjoint_step_params(pr, t_eval, heating_scale)
     mk_t = make_eta_for_pr === nothing ? make_eta : make_eta_for_pr(pr_t)
+    use_mg, mg_nt = _adjoint_resolve_linear(
+        linear, ss, theta, vcat(ux, uz), pv, mk_t,
+        mg_smoother, mg_vel_solver, mg_tol, mg_threads)
     leaves = Set(qt.leaves)
     ctx, ufull = _semquad_adjoint_step_ctx(
         ss, qt, pr_t, th_nm1_use, th_n_use, theta, ux, uz, pv, mk_t, leaves;
@@ -397,7 +468,9 @@ function solve_semquad_adjoint_steady(ss::SemStokes, qt::Quadtree, pr::Params,
         mass_form=mass_form, phases=phases,
         comp_buoy=comp_buoy, make_buoy=make_buoy,
         rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
-        K_extra=K_extra, heating_scale=hs_t)
+        K_extra=K_extra, heating_scale=hs_t,
+        use_mg=use_mg, mg_threads=mg_nt,
+        assemble_threads=assemble_threads)
     check_residual && _check_adjoint_forward_residual(ctx, theta, tol, "steady")
     return _solve_adjoint_from_ctx(ctx, ss, qt, pr_t, theta, ufull,
                                    dPhi_du, dPhi_dp, dPhi_dtheta;
@@ -405,7 +478,14 @@ function solve_semquad_adjoint_steady(ss::SemStokes, qt::Quadtree, pr::Params,
                                    tol=tol, krylov=krylov, restart=restart,
                                    rho_cp_fun=rho_cp_fun,
                                    alpha_rho_fun=alpha_rho_fun,
-                                   steady_thn=steady_mode)
+                                   steady_thn=steady_mode,
+                                   mg_smoother=mg_smoother,
+                                   mg_smoothing=mg_smoothing,
+                                   mg_omega=mg_omega,
+                                   mg_vel_solver=mg_vel_solver,
+                                   mg_tol=mg_tol,
+                                   mg_pressure_eta_tol=mg_pressure_eta_tol,
+                                   mg_threads=mg_nt)
 end
 
 function _solve_adjoint_from_ctx(ctx, ss::SemStokes, qt::Quadtree, pr::Params,
@@ -418,7 +498,14 @@ function _solve_adjoint_from_ctx(ctx, ss::SemStokes, qt::Quadtree, pr::Params,
                                  krylov::Int=80, restart::Int=30,
                                  rho_cp_fun::Union{Nothing,Function}=nothing,
                                  alpha_rho_fun::Union{Nothing,Function}=nothing,
-                                 steady_thn::Bool=false)
+                                 steady_thn::Bool=false,
+                                 mg_smoother::Symbol=:auto,
+                                 mg_smoothing::Symbol=:auto,
+                                 mg_omega::Union{Nothing,Float64}=nothing,
+                                 mg_vel_solver::Symbol=:auto,
+                                 mg_tol::Float64=1.0e-4,
+                                 mg_pressure_eta_tol::Float64=SEMQUAD_PRESSURE_DEFAULT_ETA_TOL,
+                                 mg_threads::Int=1)
     sq = ss.su
     N = sq.N
     g = sq.geom
@@ -428,6 +515,24 @@ function _solve_adjoint_from_ctx(ctx, ss::SemStokes, qt::Quadtree, pr::Params,
     u_e = hasproperty(ctx, :u_energy) ? ctx.u_energy : ufull
     dPhi_du_eff = gp_ctx === nothing ? dPhi_du : _semquad_apply_gauge_proj_T(gp_ctx, dPhi_du)
     dth_raw_copy = copy(dPhi_dtheta_raw)
+    use_mg = hasproperty(ctx, :use_mg) && ctx.use_mg
+
+    if use_mg
+        mg_vel_solver in (:auto, :vcycle, :cg, :gmres) ||
+            throw(ArgumentError("mg_vel_solver must be :auto, :vcycle, :cg, or :gmres (got :$mg_vel_solver)"))
+        (isfinite(mg_tol) && mg_tol > 0.0) ||
+            throw(ArgumentError("mg_tol must be finite and > 0 (got $mg_tol)"))
+        has_geo_chk = hasproperty(ctx, :geo_data) && ctx.geo_data !== nothing && ctx.geo_data.has_geo
+        ke_chk = hasproperty(ctx.sys, :K_extra_red) ? ctx.sys.K_extra_red : nothing
+        ke_nonsym_chk = ke_chk !== nothing &&
+                        norm(ke_chk - transpose(ke_chk), Inf) > 1.0e-12 * max(norm(ke_chk, Inf), 1.0)
+        if mg_vel_solver === :cg && ((has_geo_chk && pr.deviatoric) || ke_nonsym_chk)
+            throw(ArgumentError(
+                "matrix-free MG adjoint velocity block (K + Kgeo') is nonsymmetric under " *
+                "deviatoric=true (or nonsymmetric K_extra); use mg_vel_solver = :gmres, " *
+                ":vcycle, or :auto"))
+        end
+    end
 
     rhs_u = Cu' * dPhi_du_eff
     rhs_p = Cp' * dPhi_dp
@@ -455,49 +560,180 @@ function _solve_adjoint_from_ctx(ctx, ss::SemStokes, qt::Quadtree, pr::Params,
     Mv_buoy = ctx.dbuoy_dth_fn === nothing ? nothing :
               _semquad_step_buoy_tangent_mass(sq, ctx.dbuoy_dth_fn)
 
-    # Transpose saddle LU `[Kred' Bs'; (Bt+Kp)' 0]` with shift ladder and transpose energy LU `Ar'`
-    Bt_jac = ctx.sys.Kp_red === nothing ? ctx.sys.Bt : (ctx.sys.Bt + ctx.sys.Kp_red)
-    ST = [transpose(ctx.sys.Kred) transpose(ctx.sys.Bs);
-          transpose(Bt_jac) spzeros(Float64, nfp, nfp)]
-    ST_lu = _adjoint_saddle_lu(ST; b=vcat(-rhs_u, -rhs_p))
     FArT = lu(SparseMatrixCSC{Float64,Int}(transpose(ctx.parts.Ar)))
+    adv_ctx = hasproperty(ctx, :advection) ? ctx.advection : :galerkin
 
-    jtvp = x -> semquad_adjoint_jtvp(ctx, theta, ufull, x, Mv;
-                                     N=N, sq=sq, q=ss.q, pr=pr,
-                                     Mv_x=Mv_x, Mv_phase=Mv_phase, Mv_buoy=Mv_buoy,
-                                     rho_cp_fun=rho_cp_fun,
-                                     alpha_rho_fun=alpha_rho_fun,
-                                     steady_thn=steady_thn)
-    # Upper block-triangular preconditioner:
-    #   1) solve Ar' * z_th = b_th
-    #   2) solve -S' * [z_u; z_p] = [b_u - (d r_E / du)' z_th; b_p]
-    precond = b -> begin
-        z = zeros(Float64, nf + nfp + nt)
-        zth = FArT \ b[(nf + nfp + 1):end]
-        z[(nf + nfp + 1):end] = zth
-        adv_ctx = hasproperty(ctx, :advection) ? ctx.advection : :galerkin
-        gu_E, _, gp_diss = _semquad_adj_energy_u_T(
-            sq, pr, theta, ctx.theta_n, u_e, Cfree * zth;
-            advection=adv_ctx,
-            eta_fun=ctx.eta_fun, deta_T_fun=ctx.deta_T_fun,
-            deta_eps_fun=ctx.deta_eps_fun,
-            dp_fun=ctx.dp_fun,
-            pfull=hasproperty(ctx, :pfull) ? ctx.pfull : nothing,
-            sp=hasproperty(ctx, :sp) ? ctx.sp : nothing,
-            phases=ctx.phases, latent_implicit=ctx.latent_implicit,
-            rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
-            u_stokes=ufull, gauge_proj=gp_ctx)
-        rhs_p_adj = gp_diss === nothing ? -b[(nf + 1):(nf + nfp)] :
-                    -(b[(nf + 1):(nf + nfp)] .- Cp' * gp_diss)
-        rhs_sad = vcat(-(b[1:nf] .- Cu' * gu_E), rhs_p_adj)
-        sol_s = ST_lu \ rhs_sad
-        z[1:nf] = sol_s[1:nf]
-        z[(nf + 1):(nf + nfp)] = sol_s[(nf + 1):end]
-        return z
+    if use_mg
+        op_mf = ctx.sys.mfop
+        etav_mf = ctx.sys.mfetav
+        work_mf = (hasproperty(ctx.sys, :mfwork) && ctx.sys.mfwork !== nothing) ?
+                  ctx.sys.mfwork : SemQuadKWork(op_mf)
+        par_mf = hasproperty(ctx.sys, :mfpar) ? ctx.sys.mfpar : nothing
+        geo_mf = hasproperty(ctx, :geo_data) ? ctx.geo_data : nothing
+        has_geo = geo_mf !== nothing && geo_mf.has_geo
+        ke_red = hasproperty(ctx.sys, :K_extra_red) ? ctx.sys.K_extra_red : nothing
+        ke_red_T = ke_red === nothing ? nothing :
+                   SparseMatrixCSC{Float64,Int}(transpose(ke_red))
+        ke_nonsym = ke_red !== nothing &&
+                    norm(ke_red - ke_red_T, Inf) > 1.0e-12 * max(norm(ke_red, Inf), 1.0)
+        is_nonsym_K = (has_geo && pr.deviatoric) || ke_nonsym
+        vel_s = mg_vel_solver === :auto ? ((has_geo || is_nonsym_K) ? :gmres : :vcycle) :
+                mg_vel_solver
+
+        applyK_pic_T = if ke_red_T === nothing
+            ctx.sys.mfapplyK
+        else
+            (out_u, vu) -> begin
+                ctx.sys.mfapplyK(out_u, vu)
+                mul!(out_u, ke_red_T, vu, 1.0, 1.0)
+                return out_u
+            end
+        end
+        applyK_tan_T = if ke_red_T === nothing
+            (out_u, vu) -> _semquad_apply_Ktan_red_transpose!(
+                out_u, op_mf, Cu, etav_mf, geo_mf, vu, work_mf;
+                scale=1.0, par=par_mf)
+        else
+            (out_u, vu) -> begin
+                _semquad_apply_Ktan_red_transpose!(
+                    out_u, op_mf, Cu, etav_mf, geo_mf, vu, work_mf;
+                    scale=1.0, par=par_mf)
+                mul!(out_u, ke_red_T, vu, 1.0, 1.0)
+                return out_u
+            end
+        end
+        applyKp_T_fn = if hasproperty(ctx, :kp_data) && ctx.kp_data !== nothing &&
+                          ctx.kp_data.has_kp
+            kpd = ctx.kp_data
+            (out_p, vu) -> _semquad_apply_Kp_red_transpose!(
+                out_p, op_mf, Cu, Cp, kpd, vu; zero_out=true)
+        else
+            nothing
+        end
+
+        Bs_adj = SparseMatrixCSC{Float64,Int}(transpose(ctx.sys.Bt))
+        Bt_adj = SparseMatrixCSC{Float64,Int}(transpose(ctx.sys.Bs))
+        mg_hier = make_semquad_mg(ss, qt, ss.p, pr.bc, pr.deviatoric,
+                                  ctx.eta_fun, nothing;
+                                  wall_bc=pr.wall_bc,
+                                  smoother=_semquad_resolve_mg_smoother(
+                                      mg_smoother, g, ss.p, etav_mf,
+                                      ctx.eta_fun, sq),
+                                  coarse_operator=:rediscretize,
+                                  operator=:matrixfree,
+                                  coarsen_factor=1.5,
+                                  smoothing=mg_smoothing,
+                                  omega=mg_omega,
+                                  mg_threads=mg_threads,
+                                  fine_Cu=Cu,
+                                  fine_free=ctx.sys.free,
+                                  fine_mfop=op_mf,
+                                  fine_mfeta=etav_mf,
+                                  K_extra_red=ke_red_T,
+                                  allow_x_gauge=ctx.sys.allow_x_gauge,
+                                  allow_rot_gauge=ctx.sys.allow_rot_gauge,
+                                  allow_y_free=ctx.sys.allow_y_free)
+        Pcm_adj = pr.compress_p ? compress_block_fun(ss, qt, pr) : nothing
+        nonsym_tag = hash((:adjoint_T, _pressure_nonsym_tag(ctx.sys.Bc, ctx.sys.Bm, Pcm_adj, ss.sp)))
+        Fp_mg, pscale_mg = semquad_mg_pressure_precond(
+            ss, Cu, Cp, Bs_adj, Bt_adj, nothing, ctx.eta_fun;
+            key=_saddle_key(qt, g, ss.p, pr.bc, nf, nfp;
+                            wall_bc=pr.wall_bc, nonsym_tag=nonsym_tag,
+                            deviatoric=pr.deviatoric),
+            eta_tol=mg_pressure_eta_tol,
+            bfbt_d=:exact,
+            nthreads=_semquad_mg_thread_count(mg_threads),
+            applyK=applyK_pic_T,
+            etav=etav_mf,
+            deviatoric=pr.deviatoric)
+
+        inner_sad_work = FGMRESWork(nf + nfp, min(60, 200))
+        outer_fgmres_work = FGMRESWork(nf + nfp + nt, min(restart, krylov))
+        inner_tol = clamp(mg_tol, 1.0e-12, 1.0e-1)
+        prec_applyK_T = vel_s === :gmres ? applyK_tan_T : applyK_pic_T
+
+        jtvp = x -> semquad_adjoint_jtvp(ctx, theta, ufull, x, Mv;
+                                         N=N, sq=sq, q=ss.q, pr=pr,
+                                         applyKtan_T=applyK_tan_T,
+                                         Mv_x=Mv_x, Mv_phase=Mv_phase, Mv_buoy=Mv_buoy,
+                                         rho_cp_fun=rho_cp_fun,
+                                         alpha_rho_fun=alpha_rho_fun,
+                                         steady_thn=steady_thn)
+        precond = b -> begin
+            z = zeros(Float64, nf + nfp + nt)
+            zth = FArT \ b[(nf + nfp + 1):end]
+            z[(nf + nfp + 1):end] = zth
+            gu_E, _, gp_diss = _semquad_adj_energy_u_T(
+                sq, pr, theta, ctx.theta_n, u_e, Cfree * zth;
+                advection=adv_ctx,
+                eta_fun=ctx.eta_fun, deta_T_fun=ctx.deta_T_fun,
+                deta_eps_fun=ctx.deta_eps_fun,
+                dp_fun=ctx.dp_fun,
+                pfull=hasproperty(ctx, :pfull) ? ctx.pfull : nothing,
+                sp=hasproperty(ctx, :sp) ? ctx.sp : nothing,
+                phases=ctx.phases, latent_implicit=ctx.latent_implicit,
+                rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
+                u_stokes=ufull, gauge_proj=gp_ctx)
+            rhs_p_adj = gp_diss === nothing ? -b[(nf + 1):(nf + nfp)] :
+                        -(b[(nf + 1):(nf + nfp)] .- Cp' * gp_diss)
+            rhs_sad = vcat(-(b[1:nf] .- Cu' * gu_E), rhs_p_adj)
+            sol_s, _, _, _ = semquad_mg_saddle_solve(
+                nothing, Bs_adj, Bt_adj, Fp_mg, pscale_mg, rhs_sad, mg_hier;
+                tol=inner_tol, maxit=200, restart=60,
+                vel_solver=vel_s, vel_tol=1.0e-2, vel_maxit=12,
+                applyK=applyK_tan_T,
+                precond_applyK=prec_applyK_T,
+                applyKp_T=applyKp_T_fn,
+                work=inner_sad_work)
+            z[1:nf] = sol_s[1:nf]
+            z[(nf + 1):(nf + nfp)] = sol_s[(nf + 1):end]
+            return z
+        end
+        lam, rel, nit = fgmres_restarted(jtvp, rhs; precond=precond,
+                                         tol=tol, maxit=krylov, restart=restart,
+                                         work=outer_fgmres_work)
+    else
+        # Transpose saddle LU `[Kred' Bs'; (Bt+Kp)' 0]` with shift ladder and transpose energy LU `Ar'`
+        Bt_jac = ctx.sys.Kp_red === nothing ? ctx.sys.Bt : (ctx.sys.Bt + ctx.sys.Kp_red)
+        ST = [transpose(ctx.sys.Kred) transpose(ctx.sys.Bs);
+              transpose(Bt_jac) spzeros(Float64, nfp, nfp)]
+        ST_lu = _adjoint_saddle_lu(ST; b=vcat(-rhs_u, -rhs_p))
+
+        jtvp = x -> semquad_adjoint_jtvp(ctx, theta, ufull, x, Mv;
+                                         N=N, sq=sq, q=ss.q, pr=pr,
+                                         Mv_x=Mv_x, Mv_phase=Mv_phase, Mv_buoy=Mv_buoy,
+                                         rho_cp_fun=rho_cp_fun,
+                                         alpha_rho_fun=alpha_rho_fun,
+                                         steady_thn=steady_thn)
+        # Upper block-triangular preconditioner:
+        #   1) solve Ar' * z_th = b_th
+        #   2) solve -S' * [z_u; z_p] = [b_u - (d r_E / du)' z_th; b_p]
+        precond = b -> begin
+            z = zeros(Float64, nf + nfp + nt)
+            zth = FArT \ b[(nf + nfp + 1):end]
+            z[(nf + nfp + 1):end] = zth
+            gu_E, _, gp_diss = _semquad_adj_energy_u_T(
+                sq, pr, theta, ctx.theta_n, u_e, Cfree * zth;
+                advection=adv_ctx,
+                eta_fun=ctx.eta_fun, deta_T_fun=ctx.deta_T_fun,
+                deta_eps_fun=ctx.deta_eps_fun,
+                dp_fun=ctx.dp_fun,
+                pfull=hasproperty(ctx, :pfull) ? ctx.pfull : nothing,
+                sp=hasproperty(ctx, :sp) ? ctx.sp : nothing,
+                phases=ctx.phases, latent_implicit=ctx.latent_implicit,
+                rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
+                u_stokes=ufull, gauge_proj=gp_ctx)
+            rhs_p_adj = gp_diss === nothing ? -b[(nf + 1):(nf + nfp)] :
+                        -(b[(nf + 1):(nf + nfp)] .- Cp' * gp_diss)
+            rhs_sad = vcat(-(b[1:nf] .- Cu' * gu_E), rhs_p_adj)
+            sol_s = ST_lu \ rhs_sad
+            z[1:nf] = sol_s[1:nf]
+            z[(nf + 1):(nf + nfp)] = sol_s[(nf + 1):end]
+            return z
+        end
+        lam, rel, nit = gmres_restarted(jtvp, rhs; precond=precond,
+                                        tol=tol, maxit=krylov, restart=restart)
     end
-
-    lam, rel, nit = gmres_restarted(jtvp, rhs; precond=precond,
-                                    tol=tol, maxit=krylov, restart=restart)
     if rel > max(10.0 * tol, 1.0e-6)
         @warn("Adjoint GMRES did not reach tolerance tol=$(tol) (rel=$(rel), iters=$(nit)).")
     end
@@ -513,17 +749,25 @@ end
 """
     solve_semquad_adjoint_transient(ss, qt, pr, theta0, trajectory, make_eta,
                                     dPhi_du_list, dPhi_dp_list, dPhi_dtheta_list;
+                                    t0=0.0, advection=:galerkin,
                                     tol=1.0e-10, krylov=80, restart=30,
+                                    linear=:direct, mg_smoother=:auto,
+                                    mg_smoothing=:auto, mg_omega=nothing,
+                                    mg_vel_solver=:auto, mg_tol=1.0e-4,
+                                    mg_pressure_eta_tol=SEMQUAD_PRESSURE_DEFAULT_ETA_TOL,
+                                    mg_threads=nothing, assemble_threads=1,
+                                    mass_form=:anelastic, make_eta_for_pr=nothing,
                                     phases=PhaseTransition[],
                                     comp_buoy=nothing, make_buoy=nothing,
                                     rho_cp_fun=nothing, alpha_rho_fun=nothing,
-                                    K_extra=nothing)
+                                    K_extra=nothing, check_residual=false)
         -> NamedTuple{(:adjoints, :grad_theta0, :max_rel)}
 
 Reverse-mode checkpointed discrete adjoint solver over a forward transient
 trajectory `trajectory = [(theta=..., ux=..., uz=..., pv=..., dt=...), ...]`
 of length `Nsteps` (step 1 uses Backward Euler from `theta0`; steps `n >= 2`
-use BDF2 with `(dt_n, dt_{n-1})`, matching `semquad_step_newton`).
+use BDF2 with `(dt_n, dt_{n-1})`, matching `semquad_step_newton`).  Supports
+`linear = :direct`, `:mg` (matrix-free MG transpose saddle), and `:auto`.
 
 Returns:
 - `adjoints`: `Vector` of length `Nsteps` containing each step's adjoint solve
@@ -531,7 +775,7 @@ Returns:
 - `grad_theta0`: exact discrete gradient `dPhi / d(theta0)` (length `sq.N`)
   accounting for both the Backward Euler term at step 1 and the BDF2 `theta_nm1`
   term at step 2.
-- `max_rel`: maximum relative GMRES residual across all reverse steps.
+- `max_rel`: maximum relative Krylov residual across all reverse steps.
 
 Note: lagged-`theta_n` energy-operator dependencies (`heating_adiabatic`,
 `rho_cp`, `rho_heating`, `rho_cp_fun`, `alpha_rho_fun`, `T`-dependent `k_fun`,
@@ -549,6 +793,15 @@ function solve_semquad_adjoint_transient(ss::SemStokes, qt::Quadtree, pr::Params
                                          advection::Symbol=:galerkin,
                                          tol::Float64=1.0e-10,
                                          krylov::Int=80, restart::Int=30,
+                                         linear::Symbol=:direct,
+                                         mg_smoother::Symbol=:auto,
+                                         mg_smoothing::Symbol=:auto,
+                                         mg_omega::Union{Nothing,Float64}=nothing,
+                                         mg_vel_solver::Symbol=:auto,
+                                         mg_tol::Float64=1.0e-4,
+                                         mg_pressure_eta_tol::Float64=SEMQUAD_PRESSURE_DEFAULT_ETA_TOL,
+                                         mg_threads::Union{Nothing,Int}=nothing,
+                                         assemble_threads::Int=1,
                                          mass_form::Symbol=:anelastic,
                                          make_eta_for_pr::Union{Nothing,Function}=nothing,
                                          phases::Vector{PhaseTransition}=PhaseTransition[],
@@ -592,6 +845,9 @@ function solve_semquad_adjoint_transient(ss::SemStokes, qt::Quadtree, pr::Params
         firststep = (n == 1)
         pr_n, hs_n = _adjoint_step_params(pr, t_steps[n])
         mk_n = make_eta_for_pr === nothing ? make_eta : make_eta_for_pr(pr_n)
+        use_mg_n, mg_nt_n = _adjoint_resolve_linear(
+            linear, ss, st.theta, vcat(st.ux, st.uz), st.pv, mk_n,
+            mg_smoother, mg_vel_solver, mg_tol, mg_threads)
         ctx, ufull = _semquad_adjoint_step_ctx(
             ss, qt, pr_n, th_nm1, th_n, st.theta, st.ux, st.uz, st.pv, mk_n, leaves;
             dt=dt_n, dt_prev=dt_prev, firststep=firststep,
@@ -599,7 +855,9 @@ function solve_semquad_adjoint_transient(ss::SemStokes, qt::Quadtree, pr::Params
             mass_form=mass_form, phases=phases,
             comp_buoy=comp_buoy, make_buoy=make_buoy,
             rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
-            K_extra=K_extra, heating_scale=hs_n)
+            K_extra=K_extra, heating_scale=hs_n,
+            use_mg=use_mg_n, mg_threads=mg_nt_n,
+            assemble_threads=assemble_threads)
         check_residual && _check_adjoint_forward_residual(ctx, st.theta, tol, "step $n")
         # Augmented energy RHS from future BDF2 levels (n+1 and n+2):
         #   dPhi/dtheta^n + c_b^{n+1} M_{n+1}' lth_{n+1} + g_lag_{n+1} - c_c^{n+2} M_{n+2}' lth_{n+2}
@@ -615,7 +873,14 @@ function solve_semquad_adjoint_transient(ss::SemStokes, qt::Quadtree, pr::Params
                                       dPhi_dtheta_raw=dPhi_dtheta_list[n],
                                       tol=tol, krylov=krylov, restart=restart,
                                       rho_cp_fun=rho_cp_fun,
-                                      alpha_rho_fun=alpha_rho_fun)
+                                      alpha_rho_fun=alpha_rho_fun,
+                                      mg_smoother=mg_smoother,
+                                      mg_smoothing=mg_smoothing,
+                                      mg_omega=mg_omega,
+                                      mg_vel_solver=mg_vel_solver,
+                                      mg_tol=mg_tol,
+                                      mg_pressure_eta_tol=mg_pressure_eta_tol,
+                                      mg_threads=mg_nt_n)
         adjoints[n] = adj
         max_rel = max(max_rel, adj.rel)
 

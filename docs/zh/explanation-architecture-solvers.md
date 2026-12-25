@@ -39,7 +39,7 @@ QuaST 使用 2:1 平衡四叉树网格，任意相邻叶单元的加密级别差
 每个 Stokes 步的鞍点方程可在两条求解路径间切换：
 
 - **稀疏直接法（`linear = :direct`）：** 显式组装稀疏鞍点矩阵并以 UMFPACK 分解（可选对称 Ruiz 平衡缩放 `stokes_scaling = :equilibrated`）。若无移位分解直接失效，先尝试微小移位（`1e-14`、`1e-13`），再按标准移位阶梯（`1e-12`、`1e-10`、`1e-8`）逐级稳定化，直至真实鞍点残差满足容差。直接法对高黏度反差（`10^6` 以上）几乎不敏感，支持 `SemDGP` 与耦合两相压实方程，在中小规模网格（`< 2 000` 鞍点自由度）上耗时极短；但随规模增长呈超线性开销且为单线程执行。
-- **无矩阵几何多重网格（`linear = :mg`）：** 采用外层柔性 GMRES（FGMRES）配块三角预条件子：速度块通过四叉树几何 V-cycle（无矩阵算子作用 + 阻尼 Jacobi 或重叠速度块 Vanka 光滑子，最多调用 `min(8, Threads.nthreads())` 线程；`mg_operator = :sparse` 时另支持 `:sgs`）近似求逆，压力块配 BFBT / 黏度加权 Schur 补求解。内存开销随叶单元数线性增长，可在单台工作站上求解百万级自由度。
+- **无矩阵几何多重网格（`linear = :mg`）：** 采用外层柔性 GMRES（FGMRES）配块三角预条件子：速度块通过四叉树几何 V-cycle（无矩阵算子作用 + 阻尼 Jacobi 或重叠速度块 Vanka 光滑子，最多调用 `min(8, Threads.nthreads())` 线程；`mg_operator = :sparse` 时另支持 `:sgs`）近似求逆，压力块配 BFBT / 黏度加权 Schur 补求解。当 `deviatoric = true` 产生非对称 `K + Kgeo`（前向）或 `K + Kgeo'`（伴随）速度块时，内层使用零分配右预条件 GMRES（`mg_vel_solver = :gmres`）。内存开销随叶单元数线性增长，可在单台工作站上求解百万级自由度。
 
 在 10 000 单元真实方盒（8 线程）上，热运行 `:mg` 单次 Stokes 求解耗时 `1.36 s`（峰值内存 `1.3 GB`），直接法为 `3.37 s`（`2.4 GB`）。`linear = :auto` 规则据此设定：鞍点自由度 ≥ 20 000（任意黏度反差）或自由度 ≥ 2 000 且反差 ≤ 100 时自动启用 `:mg`，其余回落 `:direct`。
 
@@ -68,7 +68,7 @@ QuaST 聚焦单节点共享内存并行（不包含 MPI）。确定性多线程�
 
 ### Revolve 二项检查点与 Sobolev 预条件 L-BFGS 反演
 
-全时程存储瞬态伴随（`solve_semquad_adjoint_transient`）将每一步前向状态保存在内存中，空间复杂度随步数线性增长 $O(N\_{\mathrm{steps}})$ 。针对长时程对流轨迹，`solve_semquad_adjoint_revolve` 实现 Griewank & Walther (2000) 最优二项检查点调度（`revolve_beta`、`revolve_actions`）：仅保留 $s$ 个 BDF2 马尔可夫检查点（含 `theta`、`theta_prev`、`theta_prev2`），将内存降至 $O(\log N\_{\mathrm{steps}})$ 并最小化前向重算段数，梯度精度与全存储完全一致（`< 1e-10`）。
+全时程存储瞬态伴随（`solve_semquad_adjoint_transient`）将每一步前向状态保存在内存中，空间复杂度随步数线性增长 $O(N\_{\mathrm{steps}})$ 。针对长时程对流轨迹，`solve_semquad_adjoint_revolve` 实现 Griewank & Walther (2000) 最优二项检查点调度（`revolve_beta`、`revolve_actions`）：仅保留 $s$ 个 BDF2 马尔可夫检查点（含 `theta`、`theta_prev`、`theta_prev2`），将内存降至 $O(\log N\_{\mathrm{steps}})$ 并最小化前向重算段数，梯度精度与全存储完全一致（`< 1e-10`）。传入 `linear = :mg`（或 `:auto`）可在前向牛顿、反向转置鞍点（基于精确无矩阵 `Ktan'` 与行 2 `Kp'` 算子的 FGMRES）、敏感度评估与 L-BFGS 反演全流程中彻底消除稀疏速度矩阵组装。
 
 在初始温度场 $\theta\_0$ 反演（`invert_semquad_initial_condition`）中，若直接在欧氏节点坐标下运行 L-BFGS，高阶 `Q_p` GLL 单元角点、边点与内点之间高达 `1:4:16` 的质量权重差异会让原始节点梯度严重病态、迭代过早停滞。引入 Hilbert 空间 Riesz/Sobolev 预条件子 $H\_0 = (M\_{\mathrm{red}} + \alpha\_1 K\_{H^1})^{-1}$ 与尺度不变缩放因子后，L-BFGS 可恢复网格无关的快速收敛。
 
@@ -97,9 +97,9 @@ QuaST 中瑞利数 `Ra` 由参考黏度 `eta_ref` 定义，Stokes 求解时始�
 
 | 方法 | 核心优势 | 主要取舍 |
 |---|---|---|
-| **拉格朗日 PIC 示踪粒子（`tracers`）** | 数值扩散几乎为零；天然携带随质点演化的历史变量（累积塑性应变、应力、熔融亏损、孔隙度），跨 AMR 迁移保真度高。 | 投影到粗网格时存在粒子采样噪声；强剪切带需关注粒子密度分布。 |
-| **欧拉 DG-SEM（`dg_fields`）** | 严格机器精度质量守恒；结合 Zhang–Shu 保正/保界限制器实现高阶无震荡输运，多线程扩展稳定。 | 极长翻转周期下界面略微平滑，无法记录拉格朗日点历史变量。 |
-| **欧拉 CG-EV（`comp_ev_fields`）** | 复用现有 `Q_p` 网格与 BDF2 能量矩阵框架，几乎不增加内存占用。 | 跨陡峭组分界面的数值耗散大于 PIC 与 DG-SEM。 |
+| **拉格朗日 PIC 示踪粒子（`tracers`）** | 数值扩散几乎为零；携带物理体积权重 $w\_p$ ，支持严格守恒的 AMR 增删与无偏 2:1 AMR 投影；天然携带随质点演化的历史变量（累积塑性应变、应力、熔融亏损、孔隙度）。 | 投影到粗网格时存在粒子采样噪声；极强剪切区仍需合理设定粒子数上下限。 |
+| **欧拉 DG-SEM（`dg_fields`）** | 严格机器精度质量守恒；结合 Zhang–Shu 保正/保界限制器、Piola ALE GCL 通量分裂与面邻域局部 BFS 守恒重分配，多线程扩展稳定。 | 极长翻转周期下界面略微平滑，无法记录拉格朗日点历史变量。 |
+| **欧拉 CG-EV（`comp_ev_fields`）** | 复用现有 `Q_p` 网格、BDF2 能量框架与双网格守恒 ALE 质量算子，几乎不增加内存占用。 | 跨陡峭组分界面的数值耗散大于 PIC 与 DG-SEM。 |
 
 ### 黏性空气层与隐式 FSSA 自由表面
 
@@ -109,7 +109,7 @@ QuaST 中瑞利数 `Ra` 由参考黏度 `eta_ref` 定义，Stokes 求解时始�
 
 ### 瞬态两相 Darcy–Stokes（`:coupled` 与 `:split`）
 
-将熔体渗流接入瞬态驱动器 `TwoPhaseModel` 时有两个经典数值难题：当 $\phi \to 0$ 时流体速度 $\mathbf u\_f = \mathbf u\_s - (K\_D/\phi)(\nabla p\_f - \rho\_f\mathbf g)$ 存在 $1/\phi$ 奇异性，且强压实耦合要求压力分解一致。QuaST 在固相参考系下采用守恒孔隙度方程，以有限压实源项 $-p\_c / \xi(\phi)$ 取代直接显式散度 $\nabla\cdot(\phi\mathbf u\_f)$ ，从根源消除低孔隙度奇异并将总孔隙度质量守恒精度维持在机器精度（约 `1e-15`）。需要精确求解高孔隙度压实孤波或强耦合岩浆通道时选 `mode = :coupled`（仅支持直接稀疏 LU 求解，显式拒绝 `linear = :mg` 及含活跃孔隙度的 `mass_form = :anelastic`）；若问题网格庞大、压实耦合较弱且希望使用无矩阵 `:mg` / `:auto`，选 `mode = :split`（算子分裂 Darcy 步 `solve_semquad_darcy_compaction` 支持 `darcy_solver = :direct | :cg`）。瞬态 `two_phase` 驱动当前要求 `pic_mode = :picard`。
+将熔体渗流接入瞬态驱动器 `TwoPhaseModel` 时有两个经典数值难题：当 $\phi \to 0$ 时流体速度 $\mathbf u\_f = \mathbf u\_s - (K\_D/\phi)(\nabla p\_f - \rho\_f\mathbf g)$ 存在 $1/\phi$ 奇异性，且强压实耦合要求压力分解一致。QuaST 在固相参考系下采用守恒孔隙度方程，以有限压实源项 $-p\_c / \xi(\phi)$ 取代直接显式散度 $\nabla\cdot(\phi\mathbf u\_f)$ ，从根源消除低孔隙度奇异并将总孔隙度质量（ALA 下为 $\int\bar\rho\phi\,\mathrm dV$ ）守恒精度维持在机器精度（约 `1e-12–1e-15`）。需要精确求解高孔隙度压实孤波或强耦合岩浆通道时选 `mode = :coupled`（同时支持 Boussinesq 与可压缩非弹性 ALA 连续方程，仅走直接稀疏 LU 求解，显式拒绝 `linear = :mg`）；若问题网格庞大、压实耦合较弱且希望使用无矩阵 `:mg` / `:auto`，选 `mode = :split`（算子分裂 Darcy 步 `solve_semquad_darcy_compaction` 支持 `darcy_solver = :direct | :cg`）。瞬态 `two_phase` 驱动当前要求 `pic_mode = :picard`。
 
 ---
 

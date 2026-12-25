@@ -359,4 +359,6 @@ using QuaST
     include("t_g332_t3_ale_dg_limiter_amr.jl")
     # Campaign T, Stage T4: Lifted discrete adjoint physics (skew/conservative advection, (x,y,t) & H_half_life, frozen comp/grain, make_buoy_for_pr) (G333)
     include("t_g333_t4_adjoint_physics_lift.jl")
+    # Campaign T, Stage T5: Public matrix-free MG discrete adjoints & L-BFGS inversion (G334)
+    include("t_g334_t5_mf_mg_adjoints.jl")
 end

@@ -294,8 +294,9 @@ that minimizes:
               + 0.5 * reg_h1 * theta0' K_H1 theta0
 
 Uses [`solve_semquad_adjoint_revolve`](@ref) (with `snaps` binomial checkpoints
-when `snaps !== nothing`, or full-storage `snaps = length(dts)`) paired with
-[`lbfgs_minimize`](@ref) and exact discrete BDF2 adjoint gradients.
+when `snaps !== nothing`, or full-storage `snaps = length(dts)`, and `linear =
+:direct | :mg | :auto`) paired with [`lbfgs_minimize`](@ref) and exact discrete
+BDF2 adjoint gradients.
 
 Returns `(theta0, final_state, misfit, objective, reg_cost, gnorm, iters,
 fevals, converged, history)`.
@@ -314,6 +315,15 @@ function invert_semquad_initial_condition(ss::SemStokes, qt::Quadtree, pr::Param
                                           ftol::Float64=1.0e-12,
                                           adj_tol::Float64=1.0e-10,
                                           newton_tol::Float64=1.0e-11,
+                                          linear::Symbol=:direct,
+                                          mg_smoother::Symbol=:auto,
+                                          mg_smoothing::Symbol=:auto,
+                                          mg_omega::Union{Nothing,Float64}=nothing,
+                                          mg_vel_solver::Symbol=:auto,
+                                          mg_tol::Float64=1.0e-4,
+                                          mg_pressure_eta_tol::Float64=SEMQUAD_PRESSURE_DEFAULT_ETA_TOL,
+                                          mg_threads::Union{Nothing,Int}=nothing,
+                                          assemble_threads::Int=1,
                                           mass_form::Symbol=:anelastic,
                                           make_eta_for_pr::Union{Nothing,Function}=nothing,
                                           phases::Vector{PhaseTransition}=PhaseTransition[],
@@ -374,6 +384,10 @@ function invert_semquad_initial_condition(ss::SemStokes, qt::Quadtree, pr::Param
             ss, qt, pr, th0, dts, make_eta, dPhi_step;
             snaps=sn_eff, t0=t0, advection=advection,
             tol=adj_tol, newton_tol=newton_tol,
+            linear=linear, mg_smoother=mg_smoother, mg_smoothing=mg_smoothing,
+            mg_omega=mg_omega, mg_vel_solver=mg_vel_solver, mg_tol=mg_tol,
+            mg_pressure_eta_tol=mg_pressure_eta_tol, mg_threads=mg_threads,
+            assemble_threads=assemble_threads,
             mass_form=mass_form, make_eta_for_pr=make_eta_for_pr,
             phases=phases, comp_buoy=comp_buoy,
             make_buoy=make_buoy, make_buoy_for_pr=make_buoy_for_pr,
@@ -442,7 +456,11 @@ function invert_semquad_initial_condition(ss::SemStokes, qt::Quadtree, pr::Param
                 advection=advection, newton_tol=newton_tol, mass_form=mass_form,
                 phases=phases, comp_buoy=comp_buoy, make_buoy=mb_kr,
                 rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
-                K_extra=K_extra)
+                K_extra=K_extra, linear=linear, mg_smoother=mg_smoother,
+                mg_smoothing=mg_smoothing, mg_omega=mg_omega,
+                mg_vel_solver=mg_vel_solver, mg_tol=mg_tol,
+                mg_pressure_eta_tol=mg_pressure_eta_tol,
+                mg_threads=mg_threads, assemble_threads=assemble_threads)
             th_nm1_r = th_n_r; th_n_r = rk.theta
             ux_r = rk.ux; uz_r = rk.uz; pv_r = rk.pv
         end
@@ -467,8 +485,8 @@ end
 
 PDE-constrained scalar parameter inversion recovering a subset of physical
 parameters `params_list` (subset of `[:Ra, :H, :Twall_bot]`) via exact
-discrete adjoint gradients ([`solve_semquad_adjoint_revolve`](@ref)) and
-[`lbfgs_minimize`](@ref).
+discrete adjoint gradients ([`solve_semquad_adjoint_revolve`](@ref), supporting
+`linear = :direct | :mg | :auto`) and [`lbfgs_minimize`](@ref).
 
 `target_fn(n, state) -> (phi_n::Float64, dPhi_du, dPhi_dp, dPhi_dtheta)`
 returns the per-step objective contribution and nodal partial derivatives.
@@ -489,6 +507,15 @@ function invert_semquad_parameters(ss::SemStokes, qt::Quadtree, pr::Params,
                                    gtol::Float64=1.0e-6, ftol::Float64=1.0e-12,
                                    adj_tol::Float64=1.0e-10,
                                    newton_tol::Float64=1.0e-11,
+                                   linear::Symbol=:direct,
+                                   mg_smoother::Symbol=:auto,
+                                   mg_smoothing::Symbol=:auto,
+                                   mg_omega::Union{Nothing,Float64}=nothing,
+                                   mg_vel_solver::Symbol=:auto,
+                                   mg_tol::Float64=1.0e-4,
+                                   mg_pressure_eta_tol::Float64=SEMQUAD_PRESSURE_DEFAULT_ETA_TOL,
+                                   mg_threads::Union{Nothing,Int}=nothing,
+                                   assemble_threads::Int=1,
                                    mass_form::Symbol=:anelastic,
                                    make_eta_for_pr::Union{Nothing,Function}=nothing,
                                    phases::Vector{PhaseTransition}=PhaseTransition[],
@@ -551,6 +578,10 @@ function invert_semquad_parameters(ss::SemStokes, qt::Quadtree, pr::Params,
             snaps=sn_eff, sens_params=params_list,
             t0=t0, advection=advection,
             tol=adj_tol, newton_tol=newton_tol,
+            linear=linear, mg_smoother=mg_smoother, mg_smoothing=mg_smoothing,
+            mg_omega=mg_omega, mg_vel_solver=mg_vel_solver, mg_tol=mg_tol,
+            mg_pressure_eta_tol=mg_pressure_eta_tol, mg_threads=mg_threads,
+            assemble_threads=assemble_threads,
             mass_form=mass_form, make_eta_for_pr=make_eta_for_pr,
             phases=phases, comp_buoy=comp_buoy,
             make_buoy=mb_x, make_buoy_for_pr=make_buoy_for_pr,

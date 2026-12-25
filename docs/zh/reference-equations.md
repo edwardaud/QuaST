@@ -148,7 +148,7 @@ a = \frac{\eta}{\eta + G\,\Delta t},
 \boldsymbol\tau^{n+1} = \frac{\mathcal R(\tilde{\boldsymbol\tau}^n) + 2 G\,\Delta t\,\hat{\boldsymbol\varepsilon}^{\,n+1}}{1 + \Delta t / \tau_M}
 $$
 
-- **欧拉应力对流（`maxwell_advection = :cn | :be`）：** 在逐点客观共转与本构更新之前，由 `advect_semquad_maxwell_stress` 按 $\partial\boldsymbol\tau/\partial t + (\mathbf u - \mathbf u\_{\mathrm{mesh}})\cdot\nabla\boldsymbol\tau = \nabla\cdot((\kappa\_\tau + \nu\_{\mathrm{ev}})\nabla\boldsymbol\tau)$ 对流推进 $(\tau\_{xx}, \tau\_{yy}, \tau\_{xy})$ 得到 $\tilde{\boldsymbol\tau}^n$ ，同时严格保持偏应力无迹对称性；默认 `:none` 时 $\tilde{\boldsymbol\tau}^n = \boldsymbol\tau^n$ 。
+- **欧拉应力对流（`maxwell_advection = :cn | :be`）：** 在逐点客观共转与本构更新之前，由 `advect_semquad_maxwell_stress` 按 $\partial\boldsymbol\tau/\partial t + (\mathbf u - \mathbf u\_{\mathrm{mesh}})\cdot\nabla\boldsymbol\tau = \nabla\cdot((\kappa\_\tau + \nu\_{\mathrm{ev}})\nabla\boldsymbol\tau)$ 对流推进 $(\tau\_{xx}, \tau\_{yy}, \tau\_{xy})$ 得到 $\tilde{\boldsymbol\tau}^n$ ，同时严格保持偏应力无迹对称性。在 `AxisymmetricShell` 上，扩散算子包含精确柱坐标张量拉普拉斯曲率耦合项与极轴对称壁面边界条件 $\tau\_{Rz}(0, z) = 0$ 。默认 `:none` 时 $\tilde{\boldsymbol\tau}^n = \boldsymbol\tau^n$ 。
 - **客观共转算子 $\mathcal R(\tilde{\boldsymbol\tau}^n)$ ：** `maxwell_corotation = :linear` 使用一阶线性 Jaumann 旋转 $1 + \Delta t\,\mathrm{ad}\_{\mathbf W}$ （有效带宽 $2|\mathbf W|\min(\Delta t, \tau\_M) \le 0.1$ ）；`:exact` 使用精确二维矩阵指数 `maxwell_stress_corotate_exact` ，任意转角下均严格保持应力迹与范数。
 - **真黏弹塑性返回映射（`maxwell_vep = :return_mapping`）：** 先构造黏弹性试应力 $\boldsymbol\tau\_{\mathrm{tr}} = 2\eta\_{\mathrm{ve}}\hat{\boldsymbol\varepsilon} + a\,\mathcal R(\tilde{\boldsymbol\tau}^n)$ ；当 $|\boldsymbol\tau\_{\mathrm{tr}}|\_{\mathrm{II}} > \tau\_y$ 时沿径向拉回至屈服面 $\tau\_y$ （可附加黏性阻尼器 $\eta\_d$ ），并输出一致切线黏度与残余弹性载荷。
 - **VEP 精确耗散分解（`vep_dissipation`、`semquad_vep_energy_partition`）：** 将机械功功率 $P\_{\mathrm{mech}} = \boldsymbol\tau^{n+1} : \hat{\boldsymbol\varepsilon}$ 严格分解为不可逆耗散 $\Phi\_{\mathrm{irr}} = \Phi\_{\mathrm{visc}} + \Phi\_{\mathrm{pl}} = (\tau\_{\mathrm{II}}^{n+1})^2 / \eta\_v + 2\tau\_{\mathrm{II}}^{n+1}\dot\varepsilon\_{\mathrm{pl}}$ 与可逆弹性能储能速率 $\dot W\_{\mathrm{el}} = \boldsymbol\tau^{n+1} : (\boldsymbol\tau^{n+1} - \mathcal R(\tilde{\boldsymbol\tau}^n)) / (2 G\,\Delta t)$ ，恒满足 $P\_{\mathrm{mech}} = \Phi\_{\mathrm{irr}} + \dot W\_{\mathrm{el}}$ 。
@@ -161,7 +161,7 @@ $$
 \frac{\mathrm D d_g}{\mathrm Dt} = \frac{k_g}{p_g\,d_g^{p_g - 1}}\exp\left(-\frac{E_g + V_g\,d}{T_{\mathrm{nd}}}\right) - \gamma_{\mathrm{recryst}}\,\Psi_{\mathrm{disl}}\,d_g^2
 $$
 
-方程在 $\ln d\_g$ 空间用保正性 Strang 分裂（反应步 + 对流输运步 `grain_adv_scheme = :cn | :be | :bdf2`）求解，并限幅在 `[grain_min, grain_max]`。
+方程在 $\ln d\_g$ 空间用保正性 Strang 分裂（反应步 + 对流输运步 `grain_adv_scheme = :cn | :be | :bdf2`，其中 `:bdf2` 在每个 Strang 步内采用自启动二阶 L-稳定 TR-BDF2 格式）求解，并限幅在 `[grain_min, grain_max]`。
 
 ---
 
@@ -199,7 +199,7 @@ $$
 -\nabla\cdot\left(\frac{k_0\,\phi^{n_{\mathrm{perm}}}}{\eta_f}(\nabla(p_t - p_c) - \rho_f\mathbf g)\right) - \frac{p_c}{\xi(\phi)} = \Gamma_{\mathrm{src}}
 $$
 
-在无熔体区（ $\phi = 0$ ）严格退化为标准不可压缩 Taylor–Hood Stokes 方程（ $p\_c = 0$ ）。
+在无熔体区（ $\phi = 0$ ）严格退化为标准不可压缩 Taylor–Hood Stokes 方程（ $p\_c = 0$ ）。启用可压缩非弹性近似（ALA，`refstate` 配 `mass_form = :anelastic`）时，Darcy 刚度、压实质量、连续方程及固相系孔隙度输运统一乘入参考密度权重 $\bar\rho(h)$ ，在封闭域内精确守恒 $\int\bar\rho\,\phi\,\mathrm dV$ 。
 
 在瞬态驱动器 `run_semquad_simulation` 中启用 `two_phase = TwoPhaseModel(...)` 时，孔隙度 $\phi$ 与可选的平衡总挥发分 $X$ 均在固相参考系下采用守恒形式推进，避免 $\phi \to 0$ 时流体速度 $1/\phi$ 奇异：
 
@@ -238,6 +238,7 @@ $$
 - **隐式 FSSA 稳定化（Kaus et al. 2010；Rose et al. 2017）：** 向 Stokes 速度刚度块 `K_extra` 叠加对称半正定边界双线性项 $\theta\_{\mathrm{fs}}\,\Delta t\,\gamma\_{\mathrm{fs}} \int\_{\Gamma\_s} (\mathbf u\cdot\mathbf n)(\mathbf v\cdot\mathbf n)\,\mathrm dS$ （含有限坡度修正）。
 - **地表过程（`AbstractSurfaceProcess` 与线性扩散）：** 内置线性坡面扩散（`fs_kappa_surf`， $\kappa\_s\nabla\_s^2 h\_s$ ）、非线性临界坡度扩散 `NonlinearHillslopeProcess`（Roering et al. 1999，临界坡度 $S\_c$ ）以及河流下切与远洋沉积耦合模型 `FluvialPelagicProcess`（Braun & Willett 2013， $-K\_{\mathrm{sp}} A^{m\_{\mathrm{sp}}} |\nabla h\_s|^{n\_{\mathrm{sp}}}$ ）。
 - **水体 / 冰川载荷（`WaterLoadModel`）：** 在开放自由表面施加法向恢复载荷 $-\gamma\_w \max(y\_{\mathrm{sea}} - h\_s, 0)\,\mathbf n$ 或自定义 `(x, t)` 载荷闭包。
+- **ALE 守恒输运（Donea et al. 2004；Formaggia & Nobile 2004）：** 全部 CG 输运求解器（`energy`、`composition_ev`、`two_phase_transient`、`maxwell_advect`、`grain_size_transport`）均采用双网格守恒质量算子 $M(t^{n+1})y^{n+1} - M(t^n)y^n$ （BDF2 自动使用三网格并将 `fs_prev_*` 写入检查点）以严格满足离散 GCL 与全局守恒；欧拉 DG-SEM（`dg_ale.jl`）将 $\Omega^n$ 上的 Piola 流体通量与两点 $\tau$-GL 网格通量分离，并配合面邻域局部 BFS 守恒限制器保界；拉格朗日 PIC 示踪粒子携带物理体积权重 $w\_p$ 并支持质量守恒的 AMR 增删配对。
 
 ---
 
@@ -269,7 +270,7 @@ $$
 \frac{\mathrm d\Phi}{\mathrm dm} = \frac{\partial\Phi}{\partial m} - \sum_n \boldsymbol\lambda_n^{\mathsf T}\frac{\partial\mathbf R_n}{\partial m}
 $$
 
-代码提供稳态伴随（`solve_semquad_adjoint_steady`）、全时程存储 BDF2 瞬态伴随（`solve_semquad_adjoint_transient`）以及内存有界的 Griewank & Walther (2000) Revolve 二项检查点伴随（`revolve_beta`、`revolve_actions`、`solve_semquad_adjoint_revolve`，以 $s$ 个检查点槽和重算阶 $r$ 覆盖至多 $\beta(s, r) = \binom{s + r}{s}$ 个时间步），核心梯度装配由 `semquad_adjoint_jtvp` 与 `semquad_sensitivity_gradient` 完成。
+代码提供稳态伴随（`solve_semquad_adjoint_steady`）、全时程存储 BDF2 瞬态伴随（`solve_semquad_adjoint_transient`）以及内存有界的 Griewank & Walther (2000) Revolve 二项检查点伴随（`revolve_beta`、`revolve_actions`、`solve_semquad_adjoint_revolve`，以 $s$ 个检查点槽和重算阶 $r$ 覆盖至多 $\beta(s, r) = \binom{s + r}{s}$ 个时间步），核心梯度装配由 `semquad_adjoint_jtvp` 与 `semquad_sensitivity_gradient` 完成。全部伴随与反演入口均支持稀疏直接法（`linear = :direct`）与零稀疏 `K` 组装的无矩阵几何多重网格（`linear = :mg` / `:auto`，采用精确无矩阵 `Ktan'` 与第二行 `Kp'` 转置算子），并覆盖 `:galerkin`/`:skew`/`:conservative` 对流、`H_half_life`、时变 `(x, y, t)` 闭包、冻结场组分/晶粒以及 `make_buoy_for_pr`。
 
 初值反演（`invert_semquad_initial_condition`）在终端 $L^2$ 观测拟合误差上叠加 Tikhonov $L^2$ 与 Sobolev $H^1$ 正则项，并由内置两循环 L-BFGS（`lbfgs_minimize`）配合 Riesz 预条件子 $(M\_{\mathrm{red}} + \alpha\_1 K\_{H^1})^{-1}$ 极小化：
 

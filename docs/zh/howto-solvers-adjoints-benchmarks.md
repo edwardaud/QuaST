@@ -178,7 +178,7 @@ inv_p = invert_semquad_parameters(ss, qt, pr_guess, th_true, dts, make_eta,
                                   snaps=2, maxiter=6, gtol=1.0e-10)
 ```
 
-离散伴随 `_validate_adjoint_physics` 显式拒绝的物理组合（Maxwell/VEP、应变弱化、隐式潜热、非 Galerkin 对流、熵黏度、`H_half_life`、`(x, y, t)` 时变闭包、晶粒演化、组分耦合与动网格 ALE）见[配置参数参考](reference-config.md#参数校验与显式拒绝清单)。
+在 `solve_semquad_adjoint_steady`、`solve_semquad_adjoint_transient`、`solve_semquad_adjoint_revolve`、`invert_semquad_initial_condition` 或 `invert_semquad_parameters` 中传入 `linear = :mg`（或 `linear = :auto`），即可全程无矩阵运行速度块伴随求解与反演（零稀疏 `K` 组装，兼容 `:vanka` 光滑子、非对称 `K + Kgeo'` 内层 `:gmres` 及行 2 `Kp'` 转置）。伴随入口同样支持 `advection = :skew | :conservative`、`H_half_life`、时变 `(x, y, t)` 闭包（`t_eval` / `t0`）、冻结场组分/晶粒（需显式返回 `deta_T_fun`）与 `make_buoy_for_pr`。其余仍由 `_validate_adjoint_physics` 显式拒绝的物理组合（Maxwell/VEP、四块应变弱化、隐式潜热、熵黏度、动网格 ALE）见[配置参数参考](reference-config.md#参数校验与显式拒绝清单)。
 
 ---
 

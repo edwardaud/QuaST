@@ -160,7 +160,9 @@ function semquad_sensitivity_gradient(ss::SemStokes, qt::Quadtree, pr::Params,
                                       make_buoy_for_pr::Union{Nothing,Function}=nothing,
                                       rho_cp_fun::Union{Nothing,Function}=nothing,
                                       alpha_rho_fun::Union{Nothing,Function}=nothing,
-                                      K_extra::Union{Nothing,SparseMatrixCSC{Float64,Int}}=nothing)
+                                      K_extra::Union{Nothing,SparseMatrixCSC{Float64,Int}}=nothing,
+                                      mg_threads::Int=1,
+                                      assemble_threads::Int=1)
     _validate_adjoint_physics(pr; mass_form=mass_form, advection=advection, phases=phases)
     param in (:Ra, :H, :Twall_bot, :eta_field) ||
         throw(ArgumentError("semquad_sensitivity_gradient: param must be :Ra, :H, :Twall_bot, or :eta_field (got :$param)"))
@@ -265,6 +267,7 @@ function semquad_sensitivity_gradient(ss::SemStokes, qt::Quadtree, pr::Params,
         else
             st_list[n - 2].theta
         end
+        use_mg_n = hasproperty(adj.ctx, :use_mg) && adj.ctx.use_mg
         cp = _semquad_step_residual_ctx(
             ss, qt, pr_p, th_nm1, th_n, st.theta, uf, st.pv, mk_p, leaves;
             dt=dt_n, dt_prev=dt_prev, firststep=firststep,
@@ -272,7 +275,9 @@ function semquad_sensitivity_gradient(ss::SemStokes, qt::Quadtree, pr::Params,
             mass_form=mass_form, phases=phases, latent_scheme=:lagged,
             comp_buoy=comp_buoy, make_buoy=mb_p,
             rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
-            K_extra=K_extra, heating_scale=hs_n, use_mg=false)
+            K_extra=K_extra, heating_scale=hs_n,
+            use_mg=use_mg_n, mg_threads=mg_threads,
+            assemble_threads=assemble_threads)
         cm = _semquad_step_residual_ctx(
             ss, qt, pr_m, th_nm1, th_n, st.theta, uf, st.pv, mk_m, leaves;
             dt=dt_n, dt_prev=dt_prev, firststep=firststep,
@@ -280,7 +285,9 @@ function semquad_sensitivity_gradient(ss::SemStokes, qt::Quadtree, pr::Params,
             mass_form=mass_form, phases=phases, latent_scheme=:lagged,
             comp_buoy=comp_buoy, make_buoy=mb_m,
             rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
-            K_extra=K_extra, heating_scale=hs_n, use_mg=false)
+            K_extra=K_extra, heating_scale=hs_n,
+            use_mg=use_mg_n, mg_threads=mg_threads,
+            assemble_threads=assemble_threads)
         if param === :Twall_bot || (param === :H && pr.side_thermal === :fixed)
             # For inhomogeneous Dirichlet BC `theta = u0(m) + Cfree * x_th`,
             # holding the reduced unknowns `x_th` fixed means shifting the
@@ -308,7 +315,9 @@ function semquad_sensitivity_gradient(ss::SemStokes, qt::Quadtree, pr::Params,
                 mass_form=mass_form, phases=phases, latent_scheme=:lagged,
                 comp_buoy=comp_buoy, make_buoy=mb_p,
                 rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
-                K_extra=K_extra, heating_scale=hs_n, use_mg=false)
+                K_extra=K_extra, heating_scale=hs_n,
+                use_mg=use_mg_n, mg_threads=mg_threads,
+                assemble_threads=assemble_threads)
             cm = _semquad_step_residual_ctx(
                 ss, qt, pr_m, thnm1_m, thn_m, th_m, uf, st.pv, mk_m, leaves;
                 dt=dt_n, dt_prev=dt_prev, firststep=firststep,
@@ -316,7 +325,9 @@ function semquad_sensitivity_gradient(ss::SemStokes, qt::Quadtree, pr::Params,
                 mass_form=mass_form, phases=phases, latent_scheme=:lagged,
                 comp_buoy=comp_buoy, make_buoy=mb_m,
                 rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
-                K_extra=K_extra, heating_scale=hs_n, use_mg=false)
+                K_extra=K_extra, heating_scale=hs_n,
+                use_mg=use_mg_n, mg_threads=mg_threads,
+                assemble_threads=assemble_threads)
         end
         rp = semquad_step_residual(cp, st.theta)
         rm = semquad_step_residual(cm, st.theta)
