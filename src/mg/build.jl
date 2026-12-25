@@ -350,6 +350,7 @@ function make_semquad_mg(ss::SemStokes, qt::Quadtree, p::Int, bc::Symbol,
                                allow_rot_gauge=allow_rot_gauge,
                                allow_y_free=allow_y_free)
     L = geo.L
+    nt_req = _semquad_mg_thread_count(mg_threads)
     mfops = AnySemQuadKOp[]
     mfetas = SemQuadEtaLane[]
     mfwork = Any[]
@@ -408,7 +409,8 @@ function make_semquad_mg(ss::SemStokes, qt::Quadtree, p::Int, bc::Symbol,
                 push!(mfetas, semquad_eta_lanes(opk, fine_mfeta))
             else
                 push!(mfetas, semquad_eta_lanes(opk,
-                                                semquad_eta_field(opk, eta_fun)))
+                                                semquad_eta_field(opk, eta_fun;
+                                                                  nthreads=nt_req)))
             end
             push!(mfwork, SemQuadKWork(opk))
         end
@@ -496,14 +498,28 @@ function make_semquad_mg(ss::SemStokes, qt::Quadtree, p::Int, bc::Symbol,
             push!(UF, UpperTriangular(A[k]))
         end
     end
+    # S5-2 / Stage S4: thread matrix-free levels and sparse Vanka levels.
+    # Sparse Jacobi/SGS keep `threads == 1` with empty `par`/`Pts` (G190).
+    nt = (operator === :matrixfree || smoother === :vanka) ? nt_req : 1
+    par = Any[]
+    Pts = Any[]
+    if nt_req > 1 && operator === :matrixfree
+        par = Any[SemQuadKPar(mfops[k]::AnySemQuadKOp, nt_req) for k in 1:(L + 1)]
+        # Transposed transfer operators: the prolongation is a row gather over
+        # `P'`'s CSC (`_semquad_mg_prolong!`), which is bitwise the `mul!`
+        # scatter but parallelisable over rows.
+        Pts = Any[SparseMatrixCSC{Float64,Int}(sparse(transpose(geo.Ps[k])))
+                  for k in 1:L]
+    end
     vanka_levels = Any[]
     if smoother === :vanka
         push!(vanka_levels, nothing)
+        ser_dofs = current_context().mg_serial_dofs[]
         for k in 2:(L + 1)
             if operator === :sparse
                 Ak = A[k]
-                vl = _make_vanka_level_sparse(geo.sss[k], geo.Cuts[k], Ak)
-                _vanka_calibrate_lam_max!(vl, (y, x) -> mul!(y, Ak, x), D[k])
+                vl = _make_vanka_level_sparse(geo.sss[k], geo.Cuts[k], Ak; nt=nt)
+                _vanka_calibrate_lam_max!(vl, (y, x) -> mul!(y, Ak, x), D[k]; nt=nt)
                 push!(vanka_levels, vl)
             else
                 ke_k = isempty(Kextra_store) ? nothing : Kextra_store[k]
@@ -512,12 +528,18 @@ function make_semquad_mg(ss::SemStokes, qt::Quadtree, p::Int, bc::Symbol,
                 wk = mfwork[k]::SemQuadKWork
                 Cuk = geo.Cus[k]
                 vl = _make_vanka_level_matrixfree(geo.sss[k], opk, geo.Cuts[k],
-                                                  etak.scalar, ke_k)
+                                                  etak.scalar, ke_k; nt=nt)
+                use_par_cal = nt > 1 && !isempty(par) && geo.nfs[k] > ser_dofs
+                park = use_par_cal ? (par[k]::SemQuadKPar) : nothing
                 _vanka_calibrate_lam_max!(vl, (y, x) -> begin
-                    _semquad_apply_Kred!(y, opk, Cuk, etak, x, wk)
+                    if park !== nothing
+                        _semquad_apply_Kred_threaded!(y, opk, Cuk, etak, x, wk, park)
+                    else
+                        _semquad_apply_Kred!(y, opk, Cuk, etak, x, wk)
+                    end
                     ke_k === nothing || mul!(y, ke_k, x, 1.0, 1.0)
                     y
-                end, D[k])
+                end, D[k]; nt=nt)
                 push!(vanka_levels, vl)
             end
         end
@@ -543,26 +565,8 @@ function make_semquad_mg(ss::SemStokes, qt::Quadtree, p::Int, bc::Symbol,
     else
         _mg_smoothing_schedule(sched, L + 1, Int(pre), Int(post))
     end
-    # S5-2: one SemQuadKPar per matrix-free level.  The sparse operator path
-    # keeps its serial `mul!` (`par` is empty), so `mg_threads` only ever
-    # changes the matrix-free hierarchy.
-    nt = _semquad_mg_thread_count(mg_threads)
-    par = Any[]
-    Pts = Any[]
-    if nt > 1 && operator === :matrixfree
-        par = Any[SemQuadKPar(mfops[k]::AnySemQuadKOp, nt) for k in 1:(L + 1)]
-        # Transposed transfer operators: the prolongation is a row gather over
-        # `P'`'s CSC (`_semquad_mg_prolong!`), which is bitwise the `mul!`
-        # scatter but parallelisable over rows.
-        Pts = Any[SparseMatrixCSC{Float64,Int}(sparse(transpose(geo.Ps[k])))
-                  for k in 1:L]
-    elseif nt > 1
-        nt = 1
-    end
     # Per-level V-cycle scratch (restriction output, coarse error, prolongation
-    # output).  Fully overwritten on every use, so this is bitwise the
-    # allocating `P' * r` / `zeros` / `P * ec` form (and takes the per-V-cycle
-    # allocations, ~2 MB at L6, out of the GC).
+    # output) plus reusable worker regions and multi-cycle buffers.
     rcs = Vector{Vector{Float64}}(undef, L + 1)
     ecs = Vector{Vector{Float64}}(undef, L + 1)
     pys = Vector{Vector{Float64}}(undef, L + 1)
@@ -573,11 +577,18 @@ function make_semquad_mg(ss::SemStokes, qt::Quadtree, p::Int, bc::Symbol,
         ecs[k] = zeros(Float64, geo.nfs[k - 1])
         pys[k] = zeros(Float64, geo.nfs[k])
     end
+    regions = SemQuadParRegion[
+        SemQuadParRegion((operator === :matrixfree && !isempty(par)) ?
+                         (par[k]::SemQuadKPar).nt : nt)
+        for k in 1:(L + 1)]
+    z_tmp = zeros(Float64, geo.nfs[L + 1])
+    r_tmp = zeros(Float64, geo.nfs[L + 1])
     _SEMT = ctx.mg_level_stats
     _SEMT.last_build_s = (time_ns() - _t_build0) / 1.0e9
     _SEMT.total_build_s += _SEMT.last_build_s
     return SemQuadMG(geo, A, D, cA, cycles, pre_v, post_v, om, smoother,
                      LF, UF, operator, mfops, mfetas, mfwork, sc, sr, sy,
-                     nt, par, Pts, rcs, ecs, pys, Kextra_store, vanka_levels)
+                     nt, par, Pts, rcs, ecs, pys, Kextra_store, vanka_levels,
+                     regions, z_tmp, r_tmp)
 end
 

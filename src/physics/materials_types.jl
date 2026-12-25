@@ -278,6 +278,9 @@ end
 @inline _spec_weak_active(spec::MaterialSpec) =
     _spec_yield_active(spec) && spec.weak_f < 1.0 && spec.weak_eps_ref > 0.0
 
+@inline _model_has_grain(m::MaterialModel) =
+    any(s -> grain_active(s.visc_pr), m.materials)
+
 @inline function _spec_yield_stress(p::Float64, h::Float64, chi::Float64,
                                     spec::MaterialSpec)
     d = 1.0 - h

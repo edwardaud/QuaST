@@ -46,7 +46,7 @@ steps=4 newton_iters=[1, 1, 5, 5] Nu_top=4.887661 Vrms=327.185267
 
 ### Use the overlapping Vanka patch smoother on `1e6` viscosity jumps
 
-When sharp `10^6` viscosity inclusions or strongly distorted ALE meshes cause diagonal Jacobi smoothing to stall, pass `mg_smoother = :vanka` to `solve_semquad_stokes_var` (or `make_semquad_mg`):
+When sharp `10^6` viscosity inclusions or strongly distorted ALE meshes cause diagonal Jacobi smoothing to stall, pass `mg_smoother = :vanka` to `run_semquad_simulation`, `solve_semquad_stokes_var`, or `make_semquad_mg` (on mapped curved geometries, `mg_smoother = :auto` already selects `:vanka` automatically for `p >= 4` or contrast `>= 1e3`):
 
 ```julia
 using QuaST, Printf
@@ -165,7 +165,20 @@ inv = invert_semquad_initial_condition(ss, qt, pr, th_obs, dts, make_eta;
 revolve_slots=2 recomp=3 dPhi_dRa=4.635515e-05 inv_iters=4 misfit=2.529e-11
 ```
 
-To invert scalar controls (`:Ra`, `:H`, `:Twall_bot`) instead of an initial field, call `invert_semquad_parameters(ss, qt, pr, th0, th_obs, dts, make_eta_for_pr, [:Ra])`.
+To invert scalar controls (`:Ra`, `:H`, `:Twall_bot`) instead of an initial field, supply `target_fn(n, st)` (returning `(phi_n, dPhi_du, dPhi_dp, dPhi_dtheta)`) and keyword `make_eta_for_pr` (required when inverting `:H` with temperature-dependent viscosity):
+
+```julia
+pr_guess = Params(Ra=4.0e2, H=0.0, eta_law=:expT, deta_T=5.0, bc=:free)
+target_fn(n, st) = n == length(dts) ?
+    (0.5 * sum(abs2, st.theta .- th_obs), zeros(2 * sq.N), zeros(ss.sp.N), st.theta .- th_obs) :
+    (0.0, zeros(2 * sq.N), zeros(ss.sp.N), zeros(sq.N))
+inv_p = invert_semquad_parameters(ss, qt, pr_guess, th_true, dts, make_eta,
+                                  target_fn, [:Ra];
+                                  make_eta_for_pr=pr_loc -> make_eta,
+                                  snaps=2, maxiter=6, gtol=1.0e-10)
+```
+
+For the full list of physics modes refused by `_validate_adjoint_physics` (Maxwell/VEP, strain weakening, implicit latent heat, non-Galerkin advection, EV, `H_half_life`, `(x, y, t)` closures, grain size, composition, moving ALE), see [Configuration reference](reference-config.md#validation-refusals).
 
 ---
 

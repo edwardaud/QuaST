@@ -89,12 +89,12 @@
 
 | 关键字 | 默认值 | 说明 |
 |---|---|---|
-| `pic_mode`、`maxpic`、`pic_tol`、`pic_relax` | `:picard`、`1`、`1e-6`、`1.0` | `:picard` 迭代或 `:newton` 阻尼无矩阵牛顿-Krylov（含 Newton–FSSA）。 |
+| `pic_mode`、`maxpic`、`pic_tol`、`pic_relax`、`anderson_m` | `:picard`、`1`、`1e-6`、`1.0`、`5` | `:picard` 迭代、`:anderson`（Walker–Ni QR II 型加速）或 `:newton` 阻尼无矩阵牛顿-Krylov（含 Newton–FSSA）。 |
 | `pic_adapt`、`pic_relax_min`、`pic_eta_relax`、`pic_u_relax`、`pic_div_window`、`pic_div_factor` | `false`、`0.05`、`1.0`、`1.0`、`0`、`10.0` | Picard 自适应松弛、黏度/速度欠松弛与发散检测。 |
 | `pic_reject`、`pic_reject_clamp`、`pic_reject_res`、`pic_reject_max`、`pic_diag` | `false`、`0.25`、`10.0`、`4`、`false` | 试探步回退机制及非线性诊断记录（写入 `current_context().pic_diag[]`）。 |
 | `newton_maxit`、`newton_krylov`、`newton_restart`、`newton_ls`、`newton_geo_safety` | `15`、`80`、`30`、`8`、`0.0` | 阻尼牛顿-Krylov 最大步数、FGMRES 步数/重启、线搜索与几何切线 SPD 安全系数。 |
 | `linear`、`stokes_tol`、`stokes_scaling` | `:auto`、`Inf`、`:none` | `:auto`、`:direct`、`:mg`（`:schur_cg`/`:lagged` 仅限封闭方盒）；残差熔断；`:equilibrated` 直接法平衡缩放。 |
-| `mg_operator`、`mg_vel_solver`、`mg_smoothing`、`mg_omega`、`mg_pressure_eta_tol`、`mg_tol` | `:matrixfree`、`:vcycle`、`:auto`、`nothing`、`1.0`、`1e-10` | 多重网格算子、光顺调度、压力预处理重建阈值与外层容差。底层 `solve_semquad_stokes_var` 与 `make_semquad_mg` 另支持 `mg_smoother = :auto \| :jacobi \| :sgs \| :vanka`（`:auto` 解析为 `:jacobi`）；独立鞍点块光顺通过 `make_semquad_vanka` / `semquad_vanka_smooth!` 调用。 |
+| `mg_operator`、`mg_vel_solver`、`mg_smoother`、`mg_smoothing`、`mg_omega`、`mg_pressure_eta_tol`、`mg_tol` | `:matrixfree`、`:vcycle`、`:auto`、`:auto`、`nothing`、`1.0`、`1e-10` | 多重网格算子、光滑子、压力预处理重建阈值与外层容差。`mg_smoother` 支持 `:auto \| :jacobi \| :sgs \| :vanka`（`:auto` 在方盒及低对比映射网格上选 `:jacobi`，在曲边映射网格 `p >= 4` 或黏度反差 `>= 1e3` 时自动切换 `:vanka`）；独立耦合 `(u_K, p_K)` 鞍点块光滑通过 `make_semquad_vanka` / `semquad_vanka_smooth!` 调用。 |
 | `mg_threads`、`assemble_threads`、`tracer_threads`、`dg_threads` | 均为 `1` | 确定性单机多线程数（`:auto` 自动将 `mg_threads` 设为 `min(8, Threads.nthreads())`）。 |
 | `context` | `nothing` | 传入独立 `SolverContext()` 以支持单进程 `Threads.@spawn` 无竞争并发扫描。 |
 | `advection`、`ev`、`ev_cmax`、`ev_alpha`、`mass_form` | `:galerkin`、`0.0`、`0.052`、`2`、`:anelastic` | 能量对流格式（`:galerkin`/`:skew`/`:conservative`）、熵黏度及质量方程形式。 |
@@ -127,7 +127,8 @@
 
 - **边界条件：** 全局 `bc = :open`；全部物理壁面均为 `:open`（封闭盒四壁、周期域两物理壁）；封闭盒两 x 壁或两 y 壁同时 `:open`；在 `:free`/`:open` 上设置 `wall_u`；在 `:open` 上设置 `wall_un`；在 `:rigid` 上设置 `wall_t`；在 `:free`/`:rigid` 上设置 `wall_tn`；在周期缝上设置非 `nothing` 的壁面闭包；全封闭域法向速度净通量非零；`:x_translation` 规范下净水平体积力非零；任意 `:open` 壁面配合 `:schur_cg`/`:lagged`。
 - **几何约束：** `PolarAnnulus`/`FreeSurfaceAnnulus`/`AxisymmetricShell` 的 `R1 - R0 != 1`；树与几何 `seam` 不一致；闭合周期环或 `:periodic_x` 盒设置 `side_thermal = :fixed`；映射几何开启 `symmetry = :x`、方盒专用 AMR 策略（`top_wall_level`、`hotspot_*`、`zero_side_eta`）或 `:schur_cg`/`:lagged`；自由表面活动壁面未设为 `:open`。
-- **物理与组分：** 同时启用 `tracers`、`dg_fields`、`comp_ev_fields` 中任意两项；含 `ThermoTable` 的 `MaterialModel` 叠加显式 `phases`/`latent_L`/`MaterialSpec.B`/`comp_B`；在独立 `Params` 上将 `eta_law = :composite` 与 Drucker–Prager 屈服直接组合（请改用 `MaterialSpec`/`MaterialModel`）；`eta_law = :tosi` 且 `maxpic > 1`；`melting_model` 缺少 `melting_scales`（或在未启用 `two_phase` 时缺少粒子 `"depletion"`/`"porosity"` 通道）；`two_phase` 在 `:coupled` 模式下搭配 `pressure = :discontinuous` 或非法 `TwoPhaseModel` 边界；无剪切模量时开启 `maxwell_advection != :none`；`core_cooling` 搭配非 `:fixed` 底边界；`SemDGP` 搭配 `mg_pressure_mode = :stiffness` 或 `mg_pressure_precond = :pcd`。
+- **物理与组分：** 同时启用 `tracers`、`dg_fields`、`comp_ev_fields` 中任意两项；含 `ThermoTable` 的 `MaterialModel` 叠加显式 `phases`/`latent_L`/`MaterialSpec.B`/`comp_B`；在独立 `Params` 上将 `eta_law = :composite` 与 Drucker–Prager 屈服直接组合（请改用 `MaterialSpec`/`MaterialModel`）；`eta_law = :tosi` 且 `maxpic > 1`；`melting_model` 缺少 `melting_scales`（或在未启用 `two_phase` 时缺少粒子 `"depletion"`/`"porosity"` 通道）；`two_phase` 搭配非 `:picard` 非线性模式（如 `pic_mode = :newton`），或 `TwoPhaseModel(mode = :coupled)` 搭配 `pressure = :discontinuous`、`linear in (:mg, :schur_cg, :lagged)` 或含活跃孔隙度的可压缩非弹性连续方程（`mass_form = :anelastic`）（`:coupled` 模式下 `linear = :auto` 强制走直接 LU 并在超过 2 000 自由度时告警）；无剪切模量时开启 `maxwell_advection != :none`；`core_cooling` 搭配非 `:fixed` 底边界；`SemDGP` 搭配 `mg_pressure_mode = :stiffness` 或 `mg_pressure_precond = :pcd`；`linear = :mg` 搭配 `dp_u != nothing` 或非对称 `deviatoric = true` + `geo_u != nothing` + `mg_vel_solver = :cg`。
+- **离散伴随与反演：** `_validate_adjoint_physics` 显式拒绝 Maxwell/VEP（`shear_modulus > 0` 或 `G_fun`）、四块应变弱化（`weak_active(pr)`）、隐式潜热（`latent_scheme = :implicit`）、非 Galerkin 能量对流（`advection != :galerkin`）、熵黏度（`ev > 0`）、放射性衰变（`H_half_life`）、显含时间 `(x, y, t)` 闭包（`eta_custom` 或 `wall_*`）、晶粒尺寸演化（`grain_active(pr)`）、组分浮力/黏度耦合（`comp_B != 0` 或 `deta_C != 1`）以及动网格 ALE 自由表面演进。平滑黏度下限（`eta_soft > 0`）已支持精确链式求导。对温敏黏度反演 `:H` 时，`invert_semquad_parameters` 要求显式传入关键字参数 `make_eta_for_pr`。
 - **续算守卫：** 数值/AMR/几何/`physics_revision` 任一不匹配直接拒绝；物理参数值不同时默认拒绝，仅在显式指定 `restart_physics = :allow` 时告警并以 `dt0` 重置首步步长继续。
 
 ---

@@ -122,7 +122,7 @@ ANNULUS_DEV NuT_vs_aspect=3.6860% ... Vrms_vs_aspect=-0.0582% ... dNu_rel=-0.442
 | `hager` | Hager & O'Connell (1981) / Richards & Hager (1984) 地形与大地水准面响应核 | `24×12` `:periodic_x` 方盒（`Q2/Q1`），波数 `m = 1, 2, 4` | 等黏度 `max_err_G = 7.95e-5`；30 倍分层 `G(m=1) = +0.12586`（解析 `+0.12597`）、`G(m=2) = +0.02230`、`G(m=4) = -0.00199` |
 | `crameri` | Crameri et al. (2012) Case 2 地幔羽流顶托（`0–20 Myr`） | `28×7` + 顶壁加密（448 单元），ALE `FreeSurfaceBox` + FSSA + 每单元 25 粒子 | `dt = 0.5 Myr` 时 `h_peak = 615.3 m`（`15 Myr`）；`dt = 1.0 Myr` 时 `603.7 m`（差异 `-1.9%`，FSSA 稳定） |
 | `schmeling` | Schmeling et al. (2008) Case 1 自发自由俯冲（`0–15 Myr`） | `30×7`（210 单元），ALE `FreeSurfaceBox` + FSSA + PIC 粒子 | 15 Myr 板片尖端深度 `z_tip`：`:harmonic` `580.7 km`、`:geometric` `264.8 km`、`:arithmetic` `215.2 km`；海沟深度 `-6.64` 至 `-4.42 km` |
-| `spiegelman` | Spiegelman et al. (2016) / Kaus (2010) 黏塑性剪切带（`40×10 km`） | `24×6`（144 单元），顶壁 `:open`，调和黏塑性 + Rankine 拉伸截断 | 挤压 `phi=0/30` 倾角 `44.55 / 33.23 deg`；拉张 `phi=30` 加 `yield_tensile=10 MPa`：`p_min = -10.3 MPa`，顶壁最大应力下降 `31%` |
+| `spiegelman` | Spiegelman et al. (2016) / Kaus (2010) 黏塑性剪切带（`40×10 km`） | `24×6`（144 单元），顶壁 `:open`，`:harmonic`/`:perzyna` 黏塑性 + Rankine 拉伸截断；支持 `solver = :picard \| :anderson \| :newton`、`yield_damper_Pa_s`、`refine_center` 及 `:direct`/`:mg` | 挤压 `phi=0/30` 倾角 `44.55 / 33.23 deg`；拉张 `phi=30` 加 `yield_tensile=10 MPa`：`p_min = -10.3 MPa`，顶壁最大应力下降 `31%` |
 | `vankeken` | van Keken et al. (2008) Cases 1a & 2a 俯冲带热结构 | `1 469` 单元 AMR 温度网格 + `160` 贴体地幔楔 Stokes 网格 | Case 1a Stokes：`371.6 / 498.8 / 857.5 C`；Case 2a 橄榄石扩散蠕变：`544.6 / 597.5 / 1003.2 C`（地幔楔范数偏差 `+0.003%`） |
 
 ---

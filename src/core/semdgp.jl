@@ -95,9 +95,21 @@ end
             vals[6] = 0.5 * (3.0 * Y * Y - 1.0)
             return vals
         end
-        # General degree q >= 3: short on-stack recurrence without heap traffic
-        px0 = 1.0; px1 = X
-        # Use a small temporary buffer only when q >= 3 (rare: p_u >= 4)
+        if q == 3
+            p2x = 0.5 * (3.0 * X * X - 1.0)
+            p2y = 0.5 * (3.0 * Y * Y - 1.0)
+            p3x = 0.5 * X * (5.0 * X * X - 3.0)
+            p3y = 0.5 * Y * (5.0 * Y * Y - 3.0)
+            vals[4] = p2x
+            vals[5] = X * Y
+            vals[6] = p2y
+            vals[7] = p3x
+            vals[8] = p2x * Y
+            vals[9] = X * p2y
+            vals[10] = p3y
+            return vals
+        end
+        # General degree q >= 4
         px = Vector{Float64}(undef, q + 1)
         py = Vector{Float64}(undef, q + 1)
         _legendre_poly_vals!(px, q, X)

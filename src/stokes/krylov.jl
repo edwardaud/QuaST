@@ -63,8 +63,16 @@ function fgmres_restarted(applyA, b::Vector{Float64};
     nit = 0
     true_rel = Inf
     dx = zeros(Float64, n)
+    r = zeros(Float64, n)
+    vk = zeros(Float64, n)
+    m_cap = min(restart, maxit)
+    g_buf = zeros(Float64, m_cap + 1)
+    cs_buf = zeros(Float64, m_cap)
+    sn_buf = zeros(Float64, m_cap)
+    yk_buf = zeros(Float64, m_cap)
     while nit < maxit
-        r = b - applyA(x)
+        ax = applyA(x)
+        @. r = b - ax
         beta = norm(r)
         true_rel = beta / nb
         true_rel <= tol && break
@@ -76,17 +84,18 @@ function fgmres_restarted(applyA, b::Vector{Float64};
         else
             (work.V, work.Z, work.W, work.H)
         end
-        V[:, 1] = r ./ beta
-        g = zeros(Float64, m + 1); g[1] = beta
-        cs = zeros(Float64, m); sn = zeros(Float64, m)
-        y = zeros(Float64, 0)
+        @views @. V[:, 1] = r / beta
+        fill!(view(g_buf, 1:(m + 1)), 0.0)
+        g_buf[1] = beta
         k_used = 0
+        true_rel_fresh = false
         for k in 1:m
             nit += 1
-            z = precond === nothing ? V[:, k] : precond(V[:, k])
-            Z[:, k] = z
+            copyto!(vk, 1, V, (k - 1) * n + 1, n)
+            z = precond === nothing ? vk : precond(vk)
+            @views copyto!(Z[:, k], z)
             w = applyA(z)
-            W[:, k] = w                 # copy before the orthogonalisation
+            @views copyto!(W[:, k], w)  # copy before the orthogonalisation
             for i in 1:k
                 vi = view(V, :, i)
                 H[i, k] = dot(w, vi)
@@ -94,7 +103,7 @@ function fgmres_restarted(applyA, b::Vector{Float64};
             end
             H[k+1, k] = norm(w)
             if H[k+1, k] > 1e-14
-                @views V[:, k+1] .= w ./ H[k+1, k]
+                @views @. V[:, k+1] = w / H[k+1, k]
             else
                 # Exact breakdown: `V[:, k+1]` is not a basis vector.  A fresh
                 # `zeros` workspace left the column zero; a reused one must be
@@ -102,31 +111,49 @@ function fgmres_restarted(applyA, b::Vector{Float64};
                 @views fill!(V[:, k+1], 0.0)
             end
             for i in 1:k-1
-                t = cs[i] * H[i, k] + sn[i] * H[i+1, k]
-                H[i+1, k] = -sn[i] * H[i, k] + cs[i] * H[i+1, k]
+                t = cs_buf[i] * H[i, k] + sn_buf[i] * H[i+1, k]
+                H[i+1, k] = -sn_buf[i] * H[i, k] + cs_buf[i] * H[i+1, k]
                 H[i, k] = t
             end
             den = hypot(H[k, k], H[k+1, k])
             if den == 0.0
                 k_used = k        # lucky breakdown: the correction is exact
+                true_rel_fresh = false
                 break
             end
-            cs[k] = H[k, k] / den; sn[k] = H[k+1, k] / den
-            H[k, k] = cs[k] * H[k, k] + sn[k] * H[k+1, k]
+            cs_buf[k] = H[k, k] / den; sn_buf[k] = H[k+1, k] / den
+            H[k, k] = cs_buf[k] * H[k, k] + sn_buf[k] * H[k+1, k]
             H[k+1, k] = 0.0
-            g[k+1] = -sn[k] * g[k]
-            g[k] = cs[k] * g[k]
+            g_buf[k+1] = -sn_buf[k] * g_buf[k]
+            g_buf[k] = cs_buf[k] * g_buf[k]
             k_used = k
+            true_rel_fresh = false
             # ---- true residual of the current iterate x + Z[1:k] y ----
-            y = H[1:k, 1:k] \ g[1:k]
-            mul!(dx, view(W, :, 1:k), y)      # dx = A Z y
-            @. dx = r - dx                    # dx = b - A (x + Z y)
-            true_rel = norm(dx) / nb
-            true_rel <= tol && break
+            # Saad (1993): |g[k+1]| == ||b - A(x + Z y)||_2 in exact arithmetic
+            # (loss of orthogonality can only underestimate true_rel).  Check
+            # the O(k n) true residual once |g[k+1]|/nb is within 10x of `tol`
+            # (or <= 1e-8) or at the restart boundary `k == m`.
+            if k == m || abs(g_buf[k + 1]) / nb <= max(10.0 * tol, 1.0e-8)
+                yk = view(yk_buf, 1:k)
+                copyto!(yk, 1, g_buf, 1, k)
+                ldiv!(UpperTriangular(view(H, 1:k, 1:k)), yk)
+                mul!(dx, view(W, :, 1:k), yk)      # dx = A Z y
+                @. dx = r - dx                      # dx = b - A (x + Z y)
+                true_rel = norm(dx) / nb
+                true_rel_fresh = true
+                true_rel <= tol && break
+            end
         end
         k_used == 0 && break
-        y = H[1:k_used, 1:k_used] \ g[1:k_used]
-        mul!(dx, view(Z, :, 1:k_used), y)
+        yk = view(yk_buf, 1:k_used)
+        copyto!(yk, 1, g_buf, 1, k_used)
+        ldiv!(UpperTriangular(view(H, 1:k_used, 1:k_used)), yk)
+        if !true_rel_fresh
+            mul!(dx, view(W, :, 1:k_used), yk)
+            @. dx = r - dx
+            true_rel = norm(dx) / nb
+        end
+        mul!(dx, view(Z, :, 1:k_used), yk)
         x .+= dx
         if stagnation > 0.0 && true_rel > tol
             # S16-style restart stagnation guard: if an entire restart cycle

@@ -134,7 +134,7 @@ $$
 \tau_y = \min\Bigl(\tau_{\mathrm{DP}},\ \max\bigl(p + f(\chi)\,\sigma_T,\ 0\bigr),\ \tau_{\max}\Bigr)
 $$
 
-分裂黏塑性模式下取 $\eta\_{\mathrm{pl}} = \tau\_y / (2\max(\dot\varepsilon\_{\mathrm{II}}, \dot\varepsilon\_{\min})) + \eta\_{\mathrm{damper}}$ 及 $\min(\eta\_{\mathrm{visc}}, \eta\_{\mathrm{pl}})$ 。累积塑性损伤场 $\chi \in [0, 1]$ 采用独立 BDF2 对流-产生-愈合方程推进（`weak_mode = :rate | :linear`，愈合时标 `weak_heal_time`），并支持熵黏度稳定化（`weak_ev`、`weak_ev_cmax`）。
+未正则化的塑性黏度为 $\eta\_{\mathrm{pl}} = \tau\_y / (2\max(\dot\varepsilon\_{\mathrm{II}}, \dot\varepsilon\_{\min}))$ 。当设置黏塑性阻尼器 `yield_damper`（ $\eta\_d > 0$ ）时，QuaST 采用 ASPECT 的调和 Perzyna 混合 $\eta\_{\mathrm{pl,damped}} = (\eta\_d + \eta\_{\mathrm{pl}}) / (1 + \eta\_d / \eta\_v)$ 并取 $\eta\_{\mathrm{eff}} = \min(\eta\_v, \eta\_{\mathrm{pl,damped}})$ （ $\eta\_d = 0$ 时精确退化为 $\min(\eta\_v, \eta\_{\mathrm{pl}})$ ）。负压口径约定：独立 `Params` 在 $\tau\_{\mathrm{DP}}$ 中保留带符号压力 $p$ （便于拉张区配合 `yield_tensile` 计算拉伸屈服，最终 $\tau\_y$ 截断为非负）；`MaterialSpec` 在未设置有限 `yield_tensile` 时将摩擦项中的压力截断为 $\max(p, 0)$ ，设置有限 `yield_tensile` 后则使用带符号 $p$ 。累积塑性损伤场 $\chi \in [0, 1]$ 采用独立 BDF2 对流-产生-愈合方程推进（`weak_mode = :rate | :linear`，愈合时标 `weak_heal_time`），并支持熵黏度稳定化（`weak_ev`、`weak_ev_cmax`）。
 
 ### Maxwell 黏弹性、欧拉应力对流与真 VEP 返回映射
 

@@ -17,16 +17,15 @@
     SEMQUAD_MG_SERIAL_DOFS
 
 Levels with at most this many reduced velocity dofs run their vector work
-**serially** even in a threaded V-cycle.  A `_semquad_td_run!` call costs a
-`@sync` + `nt` `@spawn`s + one atomic hand-out; on the small levels that is
-larger than the work, so threading them is a loss (measured: the apply is 4.2x
-slower at 318 dofs and 1.2x at 1 278, the Jacobi update 43x at 318; break-even
-near 4 930).  The serial
-and threaded paths are bitwise identical (G190), so this threshold changes speed
-only.  `0` disables it (every level threaded); `typemax(Int)` makes the whole
-V-cycle serial.
+**serially** even in a threaded V-cycle.  With cache-line padded
+`SemQuadParRegion` barriers and pure-Julia Vanka triangular solves, the
+measured break-even sits near 4 096 dofs (`4096` outperforms `20480` across
+4- and 8-thread box and annulus benchmarks while keeping coarse levels serial).
+The serial and threaded paths are bitwise identical (G190), so this threshold
+changes speed only.  `0` disables it (every level threaded); `typemax(Int)`
+makes the whole V-cycle serial.
 """
-const SEMQUAD_MG_SERIAL_DOFS = Ref(20480)
+const SEMQUAD_MG_SERIAL_DOFS = Ref(4096)
 
 """
     SEMQUAD_MG_REGION
@@ -348,7 +347,7 @@ end
 function _semquad_mg_vcycle!(x::Vector{Float64}, b::Vector{Float64},
                              mg::SemQuadMG, lev::Int)
     if lev == 1
-        x .= mg.cA \ b
+        ldiv!(x, mg.cA, b)
         return nothing
     end
     if _semquad_mg_threaded_level(mg, lev)
@@ -400,8 +399,10 @@ function _semquad_mg_vcycle_region!(x::Vector{Float64}, b::Vector{Float64},
     # runs its phases on fewer workers (same chunks, same arithmetic).  Without
     # the clamp a small level would index past `par.scr` (G223 builds such a
     # level on purpose).
-    nw = mg.operator === :matrixfree ? (mg.par[lev]::SemQuadKPar).nt : mg.threads
-    region = SemQuadParRegion(nw)
+    region = isempty(mg.regions) ?
+             SemQuadParRegion(mg.operator === :matrixfree ?
+                              (mg.par[lev]::SemQuadKPar).nt : mg.threads) :
+             mg.regions[lev]
     _semquad_region_run!(region) do
         _semquad_mg_smooth!(x, b, mg, lev, mg.pre[lev], region)
         _semquad_mg_restrict!(rc, mg.geo.Ps[lev - 1],
@@ -428,23 +429,38 @@ end
 
 
 """
+    semquad_mg_apply!(z, mg, b) -> z
+
+In-place version of [`semquad_mg_apply`](@ref): applies `mg.cycles` V-cycles to
+`b` and writes the result into `z` (`z !== b`) without per-call vector
+allocations.  Bitwise identical to `semquad_mg_apply(mg, b)`.
+"""
+function semquad_mg_apply!(z::Vector{Float64}, mg::SemQuadMG,
+                           b::Vector{Float64})
+    _semquad_mg_vcycle!(z, b, mg, mg.geo.L + 1)
+    if mg.cycles > 1
+        dz = length(mg.z_tmp) == length(b) ? mg.z_tmp : zeros(Float64, length(b))
+        r = length(mg.r_tmp) == length(b) ? mg.r_tmp : zeros(Float64, length(b))
+        rz = mg.sc[end]
+        for _ in 2:mg.cycles
+            _semquad_mg_apply!(rz, z, mg, mg.geo.L + 1)
+            @. r = b - rz
+            _semquad_mg_vcycle!(dz, r, mg, mg.geo.L + 1)
+            z .+= dz
+        end
+    end
+    return z
+end
+
+"""
     semquad_mg_apply(mg, b)
 
 Apply the (fixed, linear) MG approximate inverse: `cycles` V-cycles.
 """
 function semquad_mg_apply(mg::SemQuadMG, b::AbstractVector{<:Real})
-    bb = Vector{Float64}(b)
+    bb = b isa Vector{Float64} ? b : Vector{Float64}(b)
     z = zeros(Float64, length(bb))
-    _semquad_mg_vcycle!(z, bb, mg, mg.geo.L + 1)
-    for _ in 2:mg.cycles
-        rz = mg.sc[end]
-        _semquad_mg_apply!(rz, z, mg, mg.geo.L + 1)
-        r = bb .- rz
-        dz = zeros(Float64, length(bb))
-        _semquad_mg_vcycle!(dz, r, mg, mg.geo.L + 1)
-        z .+= dz
-    end
-    return z
+    return semquad_mg_apply!(z, mg, bb)
 end
 
 

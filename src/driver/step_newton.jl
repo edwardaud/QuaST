@@ -131,7 +131,7 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
                              ale_hooks::Union{Nothing,_NewtonALEHooks}=nothing,
                              heating_scale::Float64=1.0,
                              linear::Symbol=:direct,
-                             mg_threads::Int=1,
+                             mg_threads::Union{Nothing,Int}=nothing,
                              assemble_threads::Int=1,
                              mg_vel_solver::Symbol=:vcycle,
                              mg_smoother::Symbol=:auto,
@@ -162,25 +162,25 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
     use_mg = if linear === :mg
         true
     elseif linear === :auto
-        ch = current_context().last_auto_choice[]
-        if (ch.choice === :mg || ch.choice === :direct) &&
-           ch.saddle_dofs == saddle_dofs
-            ch.effective === :mg
-        else
-            uf0 = vcat(ux, uz)
-            mk0 = applicable(make_eta, theta_n, uf0, pv, chi) ?
-                  make_eta(theta_n, uf0, pv, chi) :
-                  make_eta(theta_n, uf0, pv)
-            semquad_choose_linear(saddle_dofs,
-                                  semquad_eta_contrast(sq, mk0[1])) === :mg
-        end
+        # Always evaluate `semquad_choose_linear` on the current step's
+        # viscosity field rather than reusing `last_auto_choice[]` keyed only
+        # on `saddle_dofs` (~20 us fixed cost; prevents stale contrast poisoning).
+        uf0 = vcat(ux, uz)
+        mk0 = applicable(make_eta, theta_n, uf0, pv, chi) ?
+              make_eta(theta_n, uf0, pv, chi) :
+              make_eta(theta_n, uf0, pv)
+        semquad_choose_linear(saddle_dofs,
+                              semquad_eta_contrast(sq, mk0[1])) === :mg
     else
         false
     end
     if use_mg && mg_smoother === :sgs
         throw(ArgumentError("semquad_step_newton with matrix-free MG supports mg_smoother in (:auto, :jacobi, :vanka); got :sgs"))
     end
-    mg_nt = (use_mg && linear === :auto && mg_threads == 1) ? semquad_auto_mg_threads() : mg_threads
+    mg_nt = mg_threads === nothing ?
+            ((use_mg && linear === :auto) ? semquad_auto_mg_threads() : 1) :
+            mg_threads
+    mg_nt >= 1 || throw(ArgumentError("mg_threads must be >= 1 (got $mg_nt)"))
     if g isa CartesianBox
         Mv_x = nothing
         Mv = buoyancy_mass_matrix(sq, pr)
@@ -394,9 +394,12 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
             mg_hier = make_semquad_mg(ss, qt, ss.p, pr.bc, pr.deviatoric,
                                       c.eta_fun, nothing;
                                       wall_bc=pr.wall_bc,
-                                      smoother=(mg_smoother === :auto ? :jacobi : mg_smoother),
+                                      smoother=_semquad_resolve_mg_smoother(
+                                          mg_smoother, g, ss.p, c.sys.mfetav,
+                                          c.eta_fun, sq),
                                       coarse_operator=:rediscretize,
                                       operator=:matrixfree,
+                                      coarsen_factor=1.5,
                                       smoothing=mg_smoothing,
                                       omega=mg_omega,
                                       mg_threads=mg_nt,
@@ -426,7 +429,7 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
                 kpd = c.kp_data
                 op_kp = c.sys.mfop
                 applyKp_fn = (out_u, vp) -> _semquad_apply_Kp_red!(
-                    out_u, op_kp, Cu, Cp, kpd, vp; zero_out=true)
+                    out_u, op_kp, Cu, Cp, kpd, vp; zero_out=true, nthreads=mg_nt)
             end
         end
         # ---- Kgeo continuation + backtracking line search -------------------

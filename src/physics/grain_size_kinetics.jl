@@ -202,6 +202,7 @@ function grain_dislocation_work(sq::SemQuad, pr::Params,
     g = sq.geom
     is_box = g isa CartesianBox
     inv_d0 = 1.0 / pr.grain_d0
+    inv_eref = 1.0 / pr.eta_ref
     @inbounds for gid in 1:N
         x, y = sq.coords[gid]
         h = is_box ? y : height(g, x, y)
@@ -213,7 +214,7 @@ function grain_dislocation_work(sq::SemQuad, pr::Params,
             if pr.comp_rule === :isostress
                 st = composite_isostress_state(T, ed, h, pr; d_ratio=dr)
                 eta_c, _ = _clip_eta(st.eta, pr)
-                tau_II = 2.0 * eta_c * ed
+                tau_II = 2.0 * (eta_c * inv_eref) * ed
                 # Scale partial dislocation fraction to actual ed
                 frac_s = st.ed > 0.0 ? (st.ed_s / st.ed) : 0.0
                 psi[gid] = 2.0 * tau_II * (frac_s * ed)
@@ -226,13 +227,13 @@ function grain_dislocation_work(sq::SemQuad, pr::Params,
                 end
                 if inv_tot > 0.0 && isfinite(inv_tot) && inv_s > 0.0
                     eta_c, _ = _clip_eta(1.0 / inv_tot, pr)
-                    tau_II = 2.0 * eta_c * ed
+                    tau_II = 2.0 * (eta_c * inv_eref) * ed
                     frac_s = inv_s / inv_tot
                     psi[gid] = 2.0 * tau_II * (frac_s * ed)
                 end
             end
         else
-            eta_v = eta_fun !== nothing ? Float64(eta_fun(x, y)) : eta_at(T, h, pr)[1]
+            eta_v = eta_fun !== nothing ? Float64(eta_fun(x, y)) : (eta_at(T, h, pr)[1] * inv_eref)
             psi[gid] = 4.0 * eta_v * ed * ed
         end
     end

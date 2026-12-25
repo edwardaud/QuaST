@@ -417,14 +417,28 @@ function project_tracer_property_to_semquad(swarm::TracerSwarm,
             end
         end
         use_bfs && _bfs_fill_empty_leaves!(leaf_val, leaf_cnt, sq, qt, fb)
-        # Fill any node that received zero particle weight from its leaf average
-        @inbounds for li in 1:nl
-            ids = sq.elem[sq.leaves[li]]
-            lval = leaf_val[li]
-            for gid in ids
-                if den[gid] == 0.0
-                    num[gid] += lval
-                    den[gid] += 1.0
+        # Fill any node that received zero particle weight symmetrically across
+        # every leaf touching that node (avoiding first-leaf-wins bias).
+        has_zero = false
+        @inbounds for gid in 1:N
+            if den[gid] == 0.0
+                has_zero = true
+                break
+            end
+        end
+        if has_zero
+            zmask = Vector{Bool}(undef, N)
+            @inbounds for gid in 1:N
+                zmask[gid] = (den[gid] == 0.0)
+            end
+            @inbounds for li in 1:nl
+                ids = sq.elem[sq.leaves[li]]
+                lval = leaf_val[li]
+                for gid in ids
+                    if zmask[gid]
+                        num[gid] += lval
+                        den[gid] += 1.0
+                    end
                 end
             end
         end

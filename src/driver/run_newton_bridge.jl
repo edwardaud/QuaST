@@ -28,7 +28,8 @@
     newton_ls = cfg.newton_ls; newton_geo_safety = cfg.newton_geo_safety
     phases = cfg.phases; latent_scheme = cfg.latent_scheme
     mass_form = cfg.mass_form; linear = cfg.linear
-    mg_threads = cfg.mg_threads; assemble_threads = cfg.assemble_threads
+    mg_threads = cfg.mg_threads_explicit ? cfg.mg_threads : nothing
+    assemble_threads = cfg.assemble_threads
     mg_vel_solver = cfg.mg_vel_solver; mg_smoother = cfg.mg_smoother
     mg_smoothing = cfg.mg_smoothing
     mg_omega = cfg.mg_omega; mg_pressure_eta_tol = cfg.mg_pressure_eta_tol

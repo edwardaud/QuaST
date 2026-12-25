@@ -339,7 +339,7 @@ function _semquad_apply_Kgeo_driver!(out::AbstractVector{Float64},
     nleaf = op.nleaf
     nv = op.n * op.n
     ids = op.ids
-    nt = _par_thread_count(nthreads, nleaf)
+    nt = nleaf >= 64 ? _par_thread_count(nthreads, nleaf) : 1
     if nt <= 1
         vx_s = zeros(Float64, nv)
         vz_s = zeros(Float64, nv)
@@ -443,7 +443,8 @@ function semquad_apply_Ktan_red!(out::Vector{Float64},
     end
     if geo !== nothing && geo.has_geo && scale != 0.0
         semquad_apply_Kgeo!(work.op_out, op, geo, work.full;
-                            scale=scale, zero_out=false)
+                            scale=scale, zero_out=false,
+                            nthreads=(par === nothing ? 1 : par.nt))
     end
     mul!(out, transpose(Cu), work.op_out)
     return out
@@ -469,7 +470,8 @@ function _semquad_apply_Ktan_red_transpose!(out::Vector{Float64},
     end
     if geo !== nothing && geo.has_geo && scale != 0.0
         semquad_apply_Kgeo_transpose!(work.op_out, op, geo, work.full;
-                                      scale=scale, zero_out=false)
+                                      scale=scale, zero_out=false,
+                                      nthreads=(par === nothing ? 1 : par.nt))
     end
     mul!(out, transpose(Cu), work.op_out)
     return out

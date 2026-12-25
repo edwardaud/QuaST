@@ -76,6 +76,7 @@ struct _SimConfig
     mg_omega::Union{Nothing,Float64}
     mg_pressure_eta_tol::Float64
     mg_threads::Int
+    mg_threads_explicit::Bool
     mg_tol::Float64
     stokes_scaling::Symbol
     profile_steps::Bool

@@ -101,7 +101,8 @@ end
 
 # Build SPD Cholesky patch factors from an assembled sparse level matrix `A`.
 function _make_vanka_level_sparse(ss::SemStokes, Cut::SparseMatrixCSC{Float64,Int},
-                                  A::SparseMatrixCSC{Float64,Int})
+                                  A::SparseMatrixCSC{Float64,Int};
+                                  nt::Int=1)
     nf = size(A, 1)
     dofs = _vanka_leaf_dofs(ss, Cut)
     npatches = length(dofs)
@@ -109,44 +110,55 @@ function _make_vanka_level_sparse(ss::SemStokes, Cut::SparseMatrixCSC{Float64,In
     ncolors = max(length(cgroups), 1)
     factors = Vector{Cholesky{Float64,Matrix{Float64}}}(undef, npatches)
     rloc = Vector{Vector{Float64}}(undef, npatches)
-    pos = zeros(Int, nf)
-    @inbounds for p in 1:npatches
-        idx = dofs[p]
-        m = length(idx)
-        rloc[p] = Vector{Float64}(undef, m)
-        if m == 0
-            factors[p] = cholesky(Symmetric(ones(1, 1)))
-            continue
-        end
-        for a in 1:m
-            pos[idx[a]] = a
-        end
-        Ap = zeros(Float64, m, m)
-        for b in 1:m
-            col = idx[b]
-            for ptr in nzrange(A, col)
-                row = A.rowval[ptr]
-                a = pos[row]
-                a != 0 && (Ap[a, b] = A.nzval[ptr])
+    @inline function _build_sparse_range!(pos::Vector{Int}, rng::UnitRange{Int})
+        @inbounds for p in rng
+            idx = dofs[p]
+            m = length(idx)
+            rloc[p] = Vector{Float64}(undef, m)
+            if m == 0
+                factors[p] = cholesky(Symmetric(ones(1, 1)))
+                continue
             end
-        end
-        for a in 1:m
-            pos[idx[a]] = 0
-        end
-        # Symmetrize & factor (with tiny diagonal guard if numerically tight)
-        for b in 1:m, a in (b + 1):m
-            v = 0.5 * (Ap[a, b] + Ap[b, a])
-            Ap[a, b] = v; Ap[b, a] = v
-        end
-        F = cholesky(Symmetric(Ap); check=false)
-        if !issuccess(F)
-            dmax = max(maximum(abs, diag(Ap)), 1.0)
             for a in 1:m
-                Ap[a, a] += 1.0e-10 * dmax
+                pos[idx[a]] = a
             end
-            F = cholesky(Symmetric(Ap))
+            Ap = zeros(Float64, m, m)
+            for b in 1:m
+                col = idx[b]
+                for ptr in nzrange(A, col)
+                    row = A.rowval[ptr]
+                    a = pos[row]
+                    a != 0 && (Ap[a, b] = A.nzval[ptr])
+                end
+            end
+            for a in 1:m
+                pos[idx[a]] = 0
+            end
+            # Symmetrize & factor (with tiny diagonal guard if numerically tight)
+            for b in 1:m, a in (b + 1):m
+                v = 0.5 * (Ap[a, b] + Ap[b, a])
+                Ap[a, b] = v; Ap[b, a] = v
+            end
+            F = cholesky(Symmetric(Ap); check=false)
+            if !issuccess(F)
+                dmax = max(maximum(abs, diag(Ap)), 1.0)
+                for a in 1:m
+                    Ap[a, a] += 1.0e-10 * dmax
+                end
+                F = cholesky(Symmetric(Ap))
+            end
+            factors[p] = F
         end
-        factors[p] = F
+        return nothing
+    end
+    nt_eff = npatches >= 128 ? _par_thread_count(nt, npatches) : 1
+    if nt_eff <= 1
+        _build_sparse_range!(zeros(Int, nf), 1:npatches)
+    else
+        pos_w = [zeros(Int, nf) for _ in 1:nt_eff]
+        _par_for_chunks!(npatches, nt_eff) do b, rng
+            _build_sparse_range!(pos_w[b], rng)
+        end
     end
     return SemQuadVankaLevel(nf, npatches, ncolors, dofs, cgroups,
                              Float64(ncolors), factors,
@@ -159,7 +171,8 @@ function _make_vanka_level_matrixfree(ss::SemStokes,
                                       op::AbstractSemQuadKOp,
                                       Cut::SparseMatrixCSC{Float64,Int},
                                       etav::AbstractVector{Float64},
-                                      Kextra::Union{Nothing,SparseMatrixCSC{Float64,Int}}=nothing)
+                                      Kextra::Union{Nothing,SparseMatrixCSC{Float64,Int}}=nothing;
+                                      nt::Int=1)
     nf = size(Cut, 1)
     dofs = _vanka_leaf_dofs(ss, Cut)
     npatches = length(dofs)
@@ -188,7 +201,8 @@ function _make_vanka_level_matrixfree(ss::SemStokes,
     cols_e = Int[]
     patch_mark = zeros(Int, npatches)
     touched_patches = Int[]
-    p_local = Vector{Int}()
+    p_local = Int[]
+    e_local = Int[]
 
     @inbounds for li in 1:op.nleaf
         _semquad_leaf_stiffness!(Kloc, op, etav, li, gx, gz)
@@ -241,7 +255,7 @@ function _make_vanka_level_matrixfree(ss::SemStokes,
             pidx = dofs[pid]
             # Collect (local_in_e, local_in_patch) pairs for DOFs in cols_e intersect pidx
             resize!(p_local, 0)
-            e_local = Int[]
+            resize!(e_local, 0)
             for (pa, gj) in enumerate(pidx)
                 ea = pos_e[gj]
                 if ea != 0
@@ -284,42 +298,48 @@ function _make_vanka_level_matrixfree(ss::SemStokes,
 
     factors = Vector{Cholesky{Float64,Matrix{Float64}}}(undef, npatches)
     rloc = Vector{Vector{Float64}}(undef, npatches)
-    @inbounds for p in 1:npatches
-        m = length(dofs[p])
-        rloc[p] = Vector{Float64}(undef, m)
-        if m == 0
-            factors[p] = cholesky(Symmetric(ones(1, 1)))
-            continue
-        end
-        Ap = patch_mats[p]
-        for b in 1:m, a in (b + 1):m
-            v = 0.5 * (Ap[a, b] + Ap[b, a])
-            Ap[a, b] = v; Ap[b, a] = v
-        end
-        F = cholesky(Symmetric(Ap); check=false)
-        if !issuccess(F)
-            dmax = max(maximum(abs, diag(Ap)), 1.0)
-            for a in 1:m
-                Ap[a, a] += 1.0e-10 * dmax
+    nt_eff = npatches >= 128 ? _par_thread_count(nt, npatches) : 1
+    _par_for_chunks!(npatches, nt_eff) do _, rng
+        @inbounds for p in rng
+            m = length(dofs[p])
+            rloc[p] = Vector{Float64}(undef, m)
+            if m == 0
+                factors[p] = cholesky(Symmetric(ones(1, 1)))
+                continue
             end
-            F = cholesky(Symmetric(Ap))
+            Ap = patch_mats[p]
+            for b in 1:m, a in (b + 1):m
+                v = 0.5 * (Ap[a, b] + Ap[b, a])
+                Ap[a, b] = v; Ap[b, a] = v
+            end
+            F = cholesky(Symmetric(Ap); check=false)
+            if !issuccess(F)
+                dmax = max(maximum(abs, diag(Ap)), 1.0)
+                for a in 1:m
+                    Ap[a, a] += 1.0e-10 * dmax
+                end
+                F = cholesky(Symmetric(Ap))
+            end
+            factors[p] = F
         end
-        factors[p] = F
     end
     return SemQuadVankaLevel(nf, npatches, ncolors, dofs, cgroups,
                              Float64(ncolors), factors,
                              zeros(Float64, nf), rloc)
 end
 
-# Deterministic serial power iteration estimating `lambda_max(B_0 * A)` for the
+# Deterministic power iteration estimating `lambda_max(B_0 * A)` for the
 # unweighted SPD Additive Schwarz operator `B_0 = sum_p R_p' A_p^{-1} R_p`.
 # Because `B_0` solves exact local stiffness blocks `A_p = R_p A R_p'`,
 # `lambda_max(B_0 * A)` is unconditionally O(1) independent of viscosity
 # contrast (10^0..10^12) and ALE distortion, while calibrating the true spectral
 # radius avoids the global `1 / ncolors` over-damping on 2:1 AMR meshes.
+# Runs at least `iters` (16) steps and continues up to `max_iters` (32) until
+# the Rayleigh quotient stabilizes within `rtol`.
 function _vanka_calibrate_lam_max!(vl::SemQuadVankaLevel, applyA!::Function,
                                    diagA::Union{Nothing,Vector{Float64}}=nothing;
-                                   iters::Int=16)
+                                   iters::Int=16, max_iters::Int=32,
+                                   rtol::Float64=1.0e-3, nt::Int=1)
     nf = vl.nf
     (nf == 0 || vl.npatches == 0) && return (vl.lam_max = 1.0)
     v = Vector{Float64}(undef, nf)
@@ -332,24 +352,63 @@ function _vanka_calibrate_lam_max!(vl::SemQuadVankaLevel, applyA!::Function,
     nrm = norm(v)
     nrm > 0.0 && (v ./= nrm)
     lam = 1.0
-    for _ in 1:iters
+    ray_prev = 0.0
+    nmax = max(iters, max_iters)
+    for k in 1:nmax
         applyA!(Av, v)
-        fill!(Bv, 0.0)
-        _semquad_vanka_raw_apply!(Bv, Av, vl, 1, nothing)
+        _semquad_vanka_raw_apply!(Bv, Av, vl, nt, nothing)
         vAv = dot(v, Av)
         AvBAv = dot(Av, Bv)
+        ray = 0.0
         if vAv > 0.0 && AvBAv > 0.0
-            lam = max(lam, AvBAv / vAv)
+            ray = AvBAv / vAv
+            lam = max(lam, ray)
         else
             num = dot(v, Bv)
-            num > 0.0 && (lam = max(lam, num))
+            if num > 0.0
+                ray = num
+                lam = max(lam, ray)
+            end
         end
         bn = norm(Bv)
         bn <= 1.0e-30 && break
         @. v = Bv / bn
+        if k >= iters && ray > 0.0 && abs(ray - ray_prev) <= rtol * max(ray, 1.0)
+            break
+        end
+        ray_prev = ray
     end
     vl.lam_max = max(lam, 1.0)
     return vl.lam_max
+end
+
+# Pure-Julia zero-FFI column-major triangular solve for small SPD Cholesky
+# patches (`F.uplo === 'U'`, `A_p = U' * U`).  Eliminates OpenBLAS `dpotrs_`
+# FFI & internal thread-pool contention inside multi-threaded Vanka sweeps
+# while staying strictly deterministic and SIMD-friendly.
+@inline function _vanka_chol_ldiv!(F::Cholesky{Float64,Matrix{Float64}},
+                                   x::Vector{Float64})
+    if F.uplo !== 'U'
+        ldiv!(F, x)
+        return x
+    end
+    U = F.factors
+    m = length(x)
+    @inbounds for j in 1:m
+        s = x[j]
+        for i in 1:(j - 1)
+            s = muladd(-U[i, j], x[i], s)
+        end
+        x[j] = s / U[j, j]
+    end
+    @inbounds for j in m:-1:1
+        xj = x[j] / U[j, j]
+        x[j] = xj
+        @simd for i in 1:(j - 1)
+            x[i] = muladd(-U[i, j], xj, x[i])
+        end
+    end
+    return x
 end
 
 # Raw SPD unweighted Additive Schwarz apply `z .= (sum_p R_p' A_p^{-1} R_p) r`.
@@ -370,7 +429,7 @@ end
         for a in 1:m
             rl[a] = r[idx[a]]
         end
-        ldiv!(facts[p], rl)
+        _vanka_chol_ldiv!(facts[p], rl)
         for a in 1:m
             z[idx[a]] += rl[a]
         end
@@ -382,10 +441,13 @@ function _semquad_vanka_raw_apply!(z::Vector{Float64}, r::Vector{Float64},
                                    vl::SemQuadVankaLevel, nt::Int,
                                    region::Union{Nothing,SemQuadParRegion})
     fill!(z, 0.0)
+    serial_no_region = region === nothing &&
+                       vl.nf <= current_context().mg_serial_dofs[]
     for cp in vl.color_patches
         np_c = length(cp)
         np_c == 0 && continue
-        if nt <= 1 || np_c < 2 * nt
+        if nt <= 1 || np_c < 2 * nt ||
+           (region === nothing && (serial_no_region || np_c < 32 * nt))
             _vanka_color_chunk!(z, r, vl, cp, 1, np_c)
         else
             nc = min(np_c, _semquad_td_nchunks(np_c, nt))
@@ -409,14 +471,18 @@ function _semquad_vanka_raw_apply!(z::Vector{Float64}, r::Vector{Float64},
 end
 
 # Apply one SPD calibrated overlapping Additive Schwarz Vanka step:
-#   x .+= ((1.5 * omega) / (1.10 * lam_max)) .* (sum_p R_p' A_p^{-1} R_p) r
+#   x .+= (min(1.5 * omega, 1.0) / (1.10 * lam_max)) .* (sum_p R_p' A_p^{-1} R_p) r
+# Clamping `eff_w = min(1.5 * omega, 1.0)` preserves the exact default scaling
+# at `omega = 2/3` (`eff_w = 1.0`) and `:taper` (`0.55 -> 0.825`), while
+# guaranteeing `rho(scale * B_0 * A) < 1 / 1.10 < 1` for all `omega in (0, 1)`.
 function _semquad_vanka_level_apply!(x::Vector{Float64}, r::Vector{Float64},
                                      vl::SemQuadVankaLevel, omega::Float64,
                                      nt::Int=1,
                                      region::Union{Nothing,SemQuadParRegion}=nothing)
     z = vl.z_acc
     _semquad_vanka_raw_apply!(z, r, vl, nt, region)
-    scale = (1.5 * omega) / (1.10 * max(vl.lam_max, 1.0))
+    eff_w = min(1.5 * omega, 1.0)
+    scale = eff_w / (1.10 * max(vl.lam_max, 1.0))
     @inbounds @simd for i in 1:vl.nf
         x[i] += scale * z[i]
     end

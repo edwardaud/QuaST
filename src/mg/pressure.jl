@@ -652,9 +652,9 @@ large levels.
         # PCD: Shat^{-1} = A_p^{-1} F_p M_p^{-1} (F_p = A_p for Stokes, see
         # `_semquad_build_pressure_precond`).  `rp` is consumed before it is
         # overwritten, so no length-`nfp` scratch is needed beyond `rp2`.
-        rp2 .= Fp.FM \ rp
+        ldiv!(rp2, Fp.FM, rp)
         mul!(rp, Fp.FF, rp2)
-        rp2 .= Fp.FA \ rp
+        ldiv!(rp2, Fp.FA, rp)
         @. wP[(nf + 1):end] = -pscale * rp2
     elseif Fp isa NamedTuple
         _semquad_s1_apply!(rp2, Fp, rp)
@@ -676,7 +676,7 @@ large levels.
         _semquad_s1_apply!(rp2, Fp, rp)
         @. wP[(nf + 1):end] = -pscale * rp2
     else
-        rp2 .= Fp \ rp
+        ldiv!(rp2, Fp, rp)
         @. wP[(nf + 1):end] = -pscale * rp2
     end
     return wP

@@ -99,19 +99,31 @@ Persistent worker set of the S6 consolidation; see the comment block above.
 """
 mutable struct SemQuadParRegion
     nt::Int                      # workers, including the calling task (worker 1)
+    _pad0::NTuple{7,Int}         # cache-line padding to prevent false sharing
     pub::Threads.Atomic{Int}     # phases published so far
+    _pad1::NTuple{7,Int}
     arrive::Threads.Atomic{Int}  # workers that finished the current phase
+    _pad2::NTuple{7,Int}
     stop::Threads.Atomic{Int}    # region over: the workers return
+    _pad3::NTuple{7,Int}
     job::Base.RefValue{Any}      # current phase body, `f(c, w)`
     nc::Threads.Atomic{Int}      # chunks of the current phase
+    _pad4::NTuple{7,Int}
     chunk::Threads.Atomic{Int}   # dynamic hand-out of the current phase
+    _pad5::NTuple{7,Int}
     err::Base.RefValue{Any}      # first exception a worker caught (re-thrown)
 end
 
+const _PAR_REGION_PAD = (0, 0, 0, 0, 0, 0, 0)
+
 function SemQuadParRegion(nt::Int)
-    return SemQuadParRegion(nt, Threads.Atomic{Int}(0), Threads.Atomic{Int}(0),
-                            Threads.Atomic{Int}(0), Ref{Any}(nothing),
-                            Threads.Atomic{Int}(0), Threads.Atomic{Int}(0),
+    return SemQuadParRegion(nt, _PAR_REGION_PAD,
+                            Threads.Atomic{Int}(0), _PAR_REGION_PAD,
+                            Threads.Atomic{Int}(0), _PAR_REGION_PAD,
+                            Threads.Atomic{Int}(0), _PAR_REGION_PAD,
+                            Ref{Any}(nothing),
+                            Threads.Atomic{Int}(0), _PAR_REGION_PAD,
+                            Threads.Atomic{Int}(0), _PAR_REGION_PAD,
                             Ref{Any}(nothing))
 end
 
@@ -129,10 +141,20 @@ end
 """Worker loop of a region: run every published phase, then return on `stop`."""
 function _semquad_region_worker!(r::SemQuadParRegion, w::Int)
     last = 0
+    # Spin briefly with CPU pause when every worker can hold its own OS thread;
+    # when oversubscribed (including 1-thread unit tests like G223/G224),
+    # yield immediately so co-scheduled workers make progress with zero waste.
+    spin_max = (Threads.nthreads() >= r.nt && Threads.nthreads() > 1) ? 256 : 0
     while true
+        spins = 0
         while (p = r.pub[]) == last
             r.stop[] != 0 && return nothing
-            yield()                      # a co-scheduled worker must run
+            if spins < spin_max
+                ccall(:jl_cpu_pause, Cvoid, ())
+                spins += 1
+            else
+                yield()
+            end
         end
         last = p
         # `pub` is incremented after `job`/`nc`/`chunk` are written (seq_cst),
@@ -192,8 +214,15 @@ function _semquad_phase!(r::SemQuadParRegion, f::F, nc::Int) where {F}
     r.chunk[] = 0
     Threads.atomic_add!(r.pub, 1)
     _semquad_phase_chunks!(f, r, nc, 1)
+    spin_max = (Threads.nthreads() >= r.nt && Threads.nthreads() > 1) ? 256 : 0
+    spins = 0
     while r.arrive[] != r.nt - 1
-        yield()
+        if spins < spin_max
+            ccall(:jl_cpu_pause, Cvoid, ())
+            spins += 1
+        else
+            yield()
+        end
     end
     r.arrive[] = 0
     r.err[] === nothing || throw(r.err[])

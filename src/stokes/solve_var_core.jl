@@ -1,7 +1,8 @@
 function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
                                   eta_fun::Function,
                                   fx::Function, fz::Function,
-                                  uDx::Function, uDz::Function;
+                                  uDx::Function, uDz::Function,
+                                  auto_keep::UInt8=0x00;
                                   t::Float64=0.0,
                                   mass_rho::Union{Nothing,Function}=nothing,
                                   mass_form::Symbol=:anelastic,
@@ -80,12 +81,12 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
                                   mg_pre::Union{Integer,AbstractVector{<:Integer}}=2,
                                   mg_post::Union{Integer,AbstractVector{<:Integer}}=2,
                                   mg_omega::Union{Nothing,Float64}=nothing,
-                                  mg_operator::Symbol=:matrixfree,
+                                  mg_operator::Union{Nothing,Symbol}=:matrixfree,
                                   mg_vel_solver::Symbol=:vcycle,
                                   mg_vel_tol::Float64=1.0e-1,
                                   mg_vel_maxit::Int=10,
                                   mg_restart::Int=100, mg_maxit::Int=500,
-                                  mg_threads::Int=1,
+                                  mg_threads::Union{Nothing,Int}=1,
                                   mg_diag::Symbol=:constrained,
                                   assemble_threads::Int=1,
                                   allow_x_gauge::Bool=true,
@@ -104,6 +105,10 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
     wall_un = _bind_time_tuple(wall_un, t)
     wall_t = _bind_time_tuple(wall_t, t)
     wall_tn = _bind_time_tuple(wall_tn, t)
+    mg_operator_s = mg_operator === nothing ? :matrixfree : mg_operator
+    mg_threads_i = mg_threads === nothing ? 1 : mg_threads
+    mg_operator = mg_operator_s
+    mg_threads = mg_threads_i
     eff_allow_y_free = _semquad_eff_allow_y_free(K_extra, ss.su.N, allow_y_free)
     resolved_wall_bc, coarsen_factor = _validate_stokes_var_args(
         ss, bc, wall_bc, wall_u, wall_un, wall_t, wall_tn,
@@ -131,9 +136,15 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
         linear = auto_choice
         if linear === :mg
             # The selector is calibrated on the matrix-free operator, and
-            # `mg_threads=min(8, Threads.nthreads())` (S5-2 measured the gain).
-            mg_operator = :matrixfree
-            mg_threads = auto_threads
+            # `mg_threads=min(8, Threads.nthreads())` (S5-2 measured the gain);
+            # explicit user overrides of `mg_operator` or `mg_threads` are preserved.
+            (auto_keep & 0x01) == 0 && (mg_operator = :matrixfree)
+            if (auto_keep & 0x02) != 0
+                ch = ctx.last_auto_choice[]
+                ctx.last_auto_choice[] = merge(ch, (mg_threads=mg_threads,))
+            else
+                mg_threads = auto_threads
+            end
         end
     else
         # An `assemble_only` call never solves, so it must not overwrite the
@@ -248,6 +259,12 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
     (linear === :mg && assemble_only === false && dp_u !== nothing) &&
         throw(ArgumentError("linear=:mg solve path does not apply nonsymmetric " *
                             "Drucker-Prager Kp_red; use linear=:direct or semquad_step_newton"))
+    (linear === :mg && assemble_only === false && geo_u !== nothing &&
+     deviatoric && mg_vel_solver === :cg) &&
+        throw(ArgumentError("linear=:mg with deviatoric=true and strain-rate tangent geo_u " *
+                            "forms a nonsymmetric velocity block K + Kgeo incompatible with " *
+                            "mg_vel_solver=:cg; pass mg_vel_solver=:vcycle, linear=:direct, " *
+                            "or use semquad_step_newton"))
     mf_path = linear === :mg && mg_operator === :matrixfree &&
               (assemble_only === false || kfree) &&
               !return_system && geo_u === nothing && dp_u === nothing
@@ -421,9 +438,11 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
     end
     if mf_path
         mfop = semquad_kop(ss, qt; deviatoric=deviatoric)
-        # sampled once, then laid out for the lane kernel: the leaf-major
-        # field plus its block-major lane table
-        mfetav = semquad_eta_lanes(mfop, semquad_eta_field(mfop, eta_fun))
+        nt_outer = _semquad_mg_thread_count(mg_threads)
+        # sampled once (threaded when nt_outer > 1), then laid out for the lane kernel
+        mfetav = semquad_eta_lanes(mfop,
+                                   semquad_eta_field(mfop, eta_fun;
+                                                     nthreads=nt_outer))
         mfwork = SemQuadKWork(mfop)
         Ku0 = zeros(Float64, Nu2)
         _semquad_apply_K_raw!(Ku0, mfop, mfetav, u0, mfwork)
@@ -431,7 +450,6 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
         fr = Cu' * (fv - Ku0 + Bm' * p0)
         # S5-2: the outer operator (FGMRES residual and the matrix-free BFBT
         # `S2`) uses the same threaded leaf blocks as the V-cycle.
-        nt_outer = _semquad_mg_thread_count(mg_threads)
         if nt_outer > 1
             par_outer = SemQuadKPar(mfop, nt_outer)
             mfpar = par_outer

@@ -349,4 +349,6 @@ using QuaST
     include("t_g327_s2_rheology_vep_anderson.jl")
     # Campaign S, Stage S3: Discrete adjoint & inversion closure (G328)
     include("t_g328_s3_adjoint_closure.jl")
+    # Campaign S, Stage S4: CPU/Vanka scaling, routing, two-phase/minor cleanups & docs closure (G329)
+    include("t_g329_s4_scaling_docs_closure.jl")
 end

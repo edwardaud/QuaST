@@ -107,7 +107,7 @@ end
         mg_smoothing=cfg.mg_smoothing,
         mg_omega=cfg.mg_omega,
         mg_pressure_eta_tol=cfg.mg_pressure_eta_tol,
-        mg_threads=cfg.mg_threads,
+        mg_threads=(cfg.mg_threads_explicit ? cfg.mg_threads : nothing),
         assemble_threads=cfg.assemble_threads,
         mg_tol=cfg.mg_tol)
     p_su = _tp_interp_p_to_su(st.ss, pp; qt=st.qt)
@@ -467,7 +467,7 @@ end
                                                   mg_smoothing=cfg.mg_smoothing,
                                                   mg_omega=cfg.mg_omega,
                                                   mg_pressure_eta_tol=cfg.mg_pressure_eta_tol,
-                                                  mg_threads=cfg.mg_threads,
+                                                  mg_threads=(cfg.mg_threads_explicit ? cfg.mg_threads : nothing),
                                                   assemble_threads=cfg.assemble_threads,
                                                   mg_tol=cfg.mg_tol)
         eta_work = eta_fun

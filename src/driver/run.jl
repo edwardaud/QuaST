@@ -65,7 +65,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                  mg_smoothing::Symbol=:auto,
                                  mg_omega::Union{Nothing,Float64}=nothing,
                                  mg_pressure_eta_tol::Float64=SEMQUAD_PRESSURE_DEFAULT_ETA_TOL,
-                                 mg_threads::Int=1,
+                                 mg_threads::Union{Nothing,Int}=nothing,
                                  mg_tol::Float64=1.0e-10,
                                  stokes_scaling::Symbol=:none,
                                  profile_steps::Bool=false,
@@ -148,7 +148,8 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
     has_G_fun = pr.G_fun !== nothing || (has_mm && _model_has_G(material_model))
     stress = pr.shear_modulus > 0.0 || has_G_fun
     vep_rm_active = (pr.maxwell_vep === :return_mapping) && stress && yielding
-    grain_on = grain_active(pr) || grain_d0_field !== nothing
+    grain_on = grain_active(pr) || grain_d0_field !== nothing ||
+               (has_mm && _model_has_grain(material_model))
     zero_walls_theta = (!cc_active && pr.refstate === nothing &&
                         pr.bot_thermal === :fixed &&
                         pr.top_thermal === :fixed && pr.Twall_bot == 1.0 &&
@@ -168,7 +169,8 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         pic_reject_max, pic_diag, newton_maxit, newton_krylov, newton_restart,
         newton_ls, newton_geo_safety, linear, schur_maxiter, schur_precond,
         mg_operator, mg_vel_solver, mg_smoother, mg_smoothing, mg_omega,
-        mg_pressure_eta_tol, mg_threads, mg_tol, stokes_scaling, profile_steps,
+        mg_pressure_eta_tol, (mg_threads === nothing ? 1 : mg_threads),
+        (mg_threads !== nothing), mg_tol, stokes_scaling, profile_steps,
         mass_form, phases, latent_scheme, weak_chi0,
         nu_cbf, extdiag,
         nu_undefined, corotation_guard, regime_report, eta_ref_scale,

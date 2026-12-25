@@ -137,45 +137,31 @@ function _semquad_kp_data(op::AnySemQuadKOp, sp::Union{SemQuad,SemDGP},
                          is_dgp ? sp : nothing, any_nz)
 end
 
-function _semquad_apply_Kp_red!(out_u::AbstractVector{Float64},
-                                op::AnySemQuadKOp,
-                                Cu::SparseMatrixCSC{Float64,Int},
-                                Cp::SparseMatrixCSC{Float64,Int},
-                                kp::SemQuadKpData,
-                                xp::AbstractVector{Float64};
-                                zero_out::Bool=true)
-    zero_out && fill!(out_u, 0.0)
-    kp.has_kp || return out_u
-    pfull = Cp * xp
-    N = op.N
+@inline function _semquad_apply_Kp_leaf!(ox_loc::AbstractVector{Float64},
+                                         oz_loc::AbstractVector{Float64},
+                                         p_loc::Vector{Float64},
+                                         pvals::Vector{Float64},
+                                         li::Int,
+                                         op::AnySemQuadKOp,
+                                         kp::SemQuadKpData,
+                                         pfull::Vector{Float64},
+                                         is_box::Bool, is_axisym::Bool,
+                                         is_dgp::Bool, q1::Int, npq::Int)
     n = op.n
     nq = op.nq
     nq2 = nq * nq
-    nleaf = op.nleaf
-    sp_dgp = kp.sp_dgp
-    is_dgp = sp_dgp !== nothing
-    q1 = is_dgp ? 0 : size(kp.phi_p, 1)
-    npq = size(kp.pids, 1)
     phi = op.phi
     dphi = op.dphi
     phi_p = kp.phi_p
     gl_w = op.gl_w
-    ids = op.ids
     pids = kp.pids
     dp_c = kp.dp_c
     exx = kp.exx
     ezz = kp.ezz
     exz = kp.exz
     ephi_v = kp.ephi
-    is_box = op isa SemQuadKOp
-    is_axisym = !is_box && (op::SemQuadKOpMapped).axisym && !isempty(ephi_v)
-    nv = n * n
-    full_u = zeros(Float64, 2 * N)
-    p_loc = zeros(Float64, npq)
-    pvals = is_dgp ? Vector{Float64}(undef, npq) : Float64[]
-    ox_loc = zeros(Float64, nv)
-    oz_loc = zeros(Float64, nv)
-    @inbounds for li in 1:nleaf
+    sp_dgp = kp.sp_dgp
+    @inbounds begin
         for l in 1:npq
             p_loc[l] = pfull[pids[l, li]]
         end
@@ -257,10 +243,66 @@ function _semquad_apply_Kp_red!(out_u::AbstractVector{Float64},
                 end
             end
         end
-        for k in 1:nv
-            gid = ids[k, li]
-            full_u[gid] += ox_loc[k]
-            full_u[N + gid] += oz_loc[k]
+    end
+    return nothing
+end
+
+function _semquad_apply_Kp_red!(out_u::AbstractVector{Float64},
+                                op::AnySemQuadKOp,
+                                Cu::SparseMatrixCSC{Float64,Int},
+                                Cp::SparseMatrixCSC{Float64,Int},
+                                kp::SemQuadKpData,
+                                xp::AbstractVector{Float64};
+                                zero_out::Bool=true,
+                                nthreads::Int=1)
+    zero_out && fill!(out_u, 0.0)
+    kp.has_kp || return out_u
+    pfull = Cp * xp
+    N = op.N
+    n = op.n
+    nleaf = op.nleaf
+    is_dgp = kp.sp_dgp !== nothing
+    q1 = is_dgp ? 0 : size(kp.phi_p, 1)
+    npq = size(kp.pids, 1)
+    ids = op.ids
+    is_box = op isa SemQuadKOp
+    is_axisym = !is_box && (op::SemQuadKOpMapped).axisym && !isempty(kp.ephi)
+    nv = n * n
+    full_u = zeros(Float64, 2 * N)
+    nt = nleaf >= 64 ? _par_thread_count(nthreads, nleaf) : 1
+    if nt <= 1
+        p_loc = zeros(Float64, npq)
+        pvals = is_dgp ? Vector{Float64}(undef, npq) : Float64[]
+        ox_loc = zeros(Float64, nv)
+        oz_loc = zeros(Float64, nv)
+        @inbounds for li in 1:nleaf
+            _semquad_apply_Kp_leaf!(ox_loc, oz_loc, p_loc, pvals, li,
+                                    op, kp, pfull, is_box, is_axisym,
+                                    is_dgp, q1, npq)
+            for k in 1:nv
+                gid = ids[k, li]
+                full_u[gid] += ox_loc[k]
+                full_u[N + gid] += oz_loc[k]
+            end
+        end
+    else
+        ox_all = Matrix{Float64}(undef, nv, nleaf)
+        oz_all = Matrix{Float64}(undef, nv, nleaf)
+        _par_for_chunks!(nleaf, nt) do _, rng
+            local p_loc_t = zeros(Float64, npq)
+            local pvals_t = is_dgp ? Vector{Float64}(undef, npq) : Float64[]
+            @inbounds for li in rng
+                _semquad_apply_Kp_leaf!(@view(ox_all[:, li]), @view(oz_all[:, li]),
+                                        p_loc_t, pvals_t, li, op, kp, pfull,
+                                        is_box, is_axisym, is_dgp, q1, npq)
+            end
+        end
+        @inbounds for li in 1:nleaf
+            for k in 1:nv
+                gid = ids[k, li]
+                full_u[gid] += ox_all[k, li]
+                full_u[N + gid] += oz_all[k, li]
+            end
         end
     end
     if zero_out

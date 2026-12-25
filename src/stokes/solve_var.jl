@@ -383,8 +383,11 @@ function solve_semquad_stokes_var(ss::SemStokes, qt::Quadtree,
     # validation) cannot be mistaken for an MG failure of this solve.
     ctx = current_context()
     ctx.last_auto_choice[] = _SEMSTOKES_AUTO_CHOICE_NONE
+    auto_keep = ((haskey(core, :mg_operator) && core[:mg_operator] !== nothing) ? UInt8(0x01) : UInt8(0x00)) |
+                ((haskey(core, :mg_threads) && core[:mg_threads] !== nothing) ? UInt8(0x02) : UInt8(0x00))
     res = try
-        _solve_semquad_stokes_var_core(ss, qt, eta_fun, fx, fz, uDx, uDz; core...)
+        _solve_semquad_stokes_var_core(ss, qt, eta_fun, fx, fz, uDx, uDz,
+                                       auto_keep; core...)
     catch err
         err isa InterruptException && rethrow()
         ch = ctx.last_auto_choice[]

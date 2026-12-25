@@ -52,7 +52,7 @@ function semquad_mg_cg(applyK!::Function, b::Vector{Float64}, mg::SemQuadMG;
     it = 0
     for k in 1:maxit
         it = k
-        w .= semquad_mg_apply(mg, r)
+        semquad_mg_apply!(w, mg, r)
         rho_new = dot(r, w)
         if !(rho_new > 0.0) || !isfinite(rho_new)
             break                      # preconditioner lost positivity
@@ -148,31 +148,43 @@ function semquad_mg_saddle_solve(Kred::Union{Nothing,AbstractMatrix{Float64}},
     s1 = zeros(Float64, nf)
     s2 = zeros(Float64, nf)
     ku = zeros(Float64, nf)
+    vu = zeros(Float64, nf)
+    vp_buf = zeros(Float64, nfp)
     kpu = applyKp === nothing ? Float64[] : zeros(Float64, nf)
     cgwork = SemQuadCGWork(nf)
     function applyA(v::Vector{Float64})
-        applyK!(ku, view(v, 1:nf))
-        wA[1:nf] .= ku
-        vp = v[(nf + 1):nftot]
-        wA[1:nf] .+= Bt * vp
-        if applyKp !== nothing
-            applyKp(kpu, vp)
-            wA[1:nf] .+= kpu
+        copyto!(vu, 1, v, 1, nf)
+        applyK!(ku, vu)
+        copyto!(wA, 1, ku, 1, nf)
+        copyto!(vp_buf, 1, v, nf + 1, nfp)
+        mul!(s1, Bt, vp_buf)
+        @inbounds @simd for i in 1:nf
+            wA[i] += s1[i]
         end
-        wA[(nf + 1):nftot] = Bs * v[1:nf]
+        if applyKp !== nothing
+            applyKp(kpu, vp_buf)
+            @inbounds @simd for i in 1:nf
+                wA[i] += kpu[i]
+            end
+        end
+        mul!(view(wA, (nf + 1):nftot), Bs, vu)
         return wA
     end
     function precond(v::Vector{Float64})
+        copyto!(vu, 1, v, 1, nf)
         if vel_solver === :cg
-            _, nc, _ = semquad_mg_cg(prec_applyK!, v[1:nf], mg; tol=vel_tol,
+            _, nc, _ = semquad_mg_cg(prec_applyK!, vu, mg; tol=vel_tol,
                                      maxit=vel_maxit, work=cgwork)
             cgiters[] += nc
             copyto!(zc, cgwork.z)
         else
-            zc .= semquad_mg_apply(mg, v[1:nf])
+            semquad_mg_apply!(zc, mg, vu)
         end
-        wP[1:nf] .= zc
-        rp .= v[(nf + 1):nftot] .- Bs * zc
+        copyto!(wP, 1, zc, 1, nf)
+        mul!(rp2, Bs, zc)
+        @inbounds @simd for i in 1:nfp
+            rp[i] = v[nf + i] - rp2[i]
+        end
         _semquad_pressure_block!(wP, rp, rp2, s1, s2, Fp, pscale, nf)
         return wP
     end

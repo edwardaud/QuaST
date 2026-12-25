@@ -134,7 +134,7 @@ $$
 \tau_y = \min\Bigl(\tau_{\mathrm{DP}},\ \max\bigl(p + f(\chi)\,\sigma_T,\ 0\bigr),\ \tau_{\max}\Bigr)
 $$
 
-The split viscoplastic viscosity is $\eta\_{\mathrm{pl}} = \tau\_y / (2\max(\dot\varepsilon\_{\mathrm{II}}, \dot\varepsilon\_{\min})) + \eta\_{\mathrm{damper}}$, taking $\min(\eta\_{\mathrm{visc}}, \eta\_{\mathrm{pl}})$. Strain weakening $\chi \in [0, 1]$ evolves via BDF2 advection-source-healing (`weak_mode = :rate | :linear`, `weak_heal_time`) with optional entropy viscosity stabilization (`weak_ev`, `weak_ev_cmax`).
+The unregularized plastic viscosity is $\eta\_{\mathrm{pl}} = \tau\_y / (2\max(\dot\varepsilon\_{\mathrm{II}}, \dot\varepsilon\_{\min}))$. When `yield_damper` ($\eta\_d > 0$) is active, QuaST applies ASPECT's harmonic Perzyna blend $\eta\_{\mathrm{pl,damped}} = (\eta\_d + \eta\_{\mathrm{pl}}) / (1 + \eta\_d / \eta\_v)$ and takes $\eta\_{\mathrm{eff}} = \min(\eta\_v, \eta\_{\mathrm{pl,damped}})$ (reducing to $\min(\eta\_v, \eta\_{\mathrm{pl}})$ at $\eta\_d = 0$). On standalone `Params`, $\tau\_{\mathrm{DP}}$ keeps signed pressure $p$ (so negative pressure reduces yield strength and pairs directly with `yield_tensile`, with final $\tau\_y$ clamped to $\ge 0$); on `MaterialSpec`, pressure is clamped to $\max(p, 0)$ unless finite `yield_tensile` is set. Strain weakening $\chi \in [0, 1]$ evolves via BDF2 advection-source-healing (`weak_mode = :rate | :linear`, `weak_heal_time`) with optional entropy viscosity stabilization (`weak_ev`, `weak_ev_cmax`).
 
 ### Maxwell viscoelasticity, stress advection, and VEP return mapping
 

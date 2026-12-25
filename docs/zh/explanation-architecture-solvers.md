@@ -38,8 +38,8 @@ QuaST 使用 2:1 平衡四叉树网格，任意相邻叶单元的加密级别差
 
 每个 Stokes 步的鞍点方程可在两条求解路径间切换：
 
-- **稀疏直接法（`linear = :direct`）：** 显式组装稀疏矩阵并分解；遇到不定零主元时自动按 `0 → 1e-10 → 1e-8 → 1e-6 → 1e-4` 移位阶梯稳定化。直接法对高黏度反差（`10^6` 以上）几乎不敏感，支持 `SemDGP` 与两相压实方程，在中小规模网格（`< 2 000` 鞍点自由度）上耗时极短；但随规模增长呈超线性开销且为单线程执行。
-- **无矩阵几何多重网格（`linear = :mg`）：** 采用外层柔性 GMRES（FGMRES）配块三角预条件子：速度块通过四叉树几何 V-cycle（无矩阵算子作用 + Chebyshev/Jacobi 光滑子，最多调用 `min(8, Threads.nthreads())` 线程）近似求逆，压力块配 BFBT / 黏度加权 Schur 补求解。内存开销随叶单元数线性增长，可在单台工作站上求解百万级自由度。
+- **稀疏直接法（`linear = :direct`）：** 显式组装稀疏鞍点矩阵并以 UMFPACK 分解（可选对称 Ruiz 平衡缩放 `stokes_scaling = :equilibrated`）。若无移位分解直接失效，先尝试微小移位（`1e-14`、`1e-13`），再按标准移位阶梯（`1e-12`、`1e-10`、`1e-8`）逐级稳定化，直至真实鞍点残差满足容差。直接法对高黏度反差（`10^6` 以上）几乎不敏感，支持 `SemDGP` 与耦合两相压实方程，在中小规模网格（`< 2 000` 鞍点自由度）上耗时极短；但随规模增长呈超线性开销且为单线程执行。
+- **无矩阵几何多重网格（`linear = :mg`）：** 采用外层柔性 GMRES（FGMRES）配块三角预条件子：速度块通过四叉树几何 V-cycle（无矩阵算子作用 + 阻尼 Jacobi 或重叠速度块 Vanka 光滑子，最多调用 `min(8, Threads.nthreads())` 线程；`mg_operator = :sparse` 时另支持 `:sgs`）近似求逆，压力块配 BFBT / 黏度加权 Schur 补求解。内存开销随叶单元数线性增长，可在单台工作站上求解百万级自由度。
 
 在 10 000 单元真实方盒（8 线程）上，热运行 `:mg` 单次 Stokes 求解耗时 `1.36 s`（峰值内存 `1.3 GB`），直接法为 `3.37 s`（`2.4 GB`）。`linear = :auto` 规则据此设定：鞍点自由度 ≥ 20 000（任意黏度反差）或自由度 ≥ 2 000 且反差 ≤ 100 时自动启用 `:mg`，其余回落 `:direct`。
 
@@ -47,19 +47,20 @@ QuaST 使用 2:1 平衡四叉树网格，任意相邻叶单元的加密级别差
 
 对角 Jacobi 光滑子在光滑黏度场下高效省内存，但当粗网格块内出现 `10^6` 量级尖锐黏度夹杂，或大振幅 ALE 变形拉长单元纵横比时，逐点光滑因子会迅速恶化。
 
-- **重叠速度块 Vanka 光滑子（`solve_semquad_stokes_var` / `make_semquad_mg` 中的 `mg_smoother = :vanka`）：** 在每个叶单元片上精确分解缩减刚度块 $A\_K$ ，并以单元重叠图的精确贪心色数 $N\_c$ 缩放叠加为无权对称加性 Schwarz 光滑子（`scale = 1.5 * omega / N_c`，Toselli & Widlund 2005）。由于算子严格对称正定，它可直接嵌入内层 CG 及稀疏/无矩阵多重网格，在 Jacobi 停滞的 `10^6` 尖锐沉降块算例上收敛至 `< 1e-9` 。
-- **耦合 `(u_K, p_K)` 鞍点 Vanka 光滑子（`make_semquad_vanka` / `semquad_vanka_smooth!`）：** 在单个局部块上同步求解速度与压力未知量，兼容连续 Taylor–Hood 与不连续 `SemDGP` 空间，直接消除局部强耦合散度误差。
+- **重叠速度块 Vanka 光滑子（`mg_smoother = :vanka`，已接入 `run_semquad_simulation`、TOML 参数卡、`solve_semquad_stokes_var` 与 `make_semquad_mg`）：** 在每个叶单元片上精确分解缩减刚度块 $A\_K$ ，并以纯 Julia 列主序三角回代组合为无权 SPD 加性 Schwarz 光滑子（`B_0 = sum_K R_K' A_K^{-1} R_K`）。每层通过 `16–32` 步确定性幂迭代标定真实谱半径 $\lambda\_{\max}(B\_0 A)$ ，按 `min(1.5 * omega, 1.0) / (1.10 * lam_max)` 缩放，既避免 2:1 AMR 网格上的过度欠松弛，又严格保持对称正定性，可直接嵌入内层 CG（`mg_vel_solver = :cg`）及稀疏/无矩阵多重网格。
+- **独立耦合 `(u_K, p_K)` 鞍点 Vanka 光滑子（`make_semquad_vanka` / `semquad_vanka_smooth!`）：** 在单个局部块上同步求解速度与压力未知量，兼容连续 Taylor–Hood 与不连续 `SemDGP` 空间（独立于 `SemQuadMG`），用于直接消除局部强耦合散度误差。
 
-常规光滑对流保持默认 `mg_smoother = :auto`（`:jacobi`）以节省构造开销；遇到强黏度跳变或大变形 ALE 导致 Jacobi 迭代停滞时再切换 `:vanka`。
+默认 `mg_smoother = :auto` 在 `CartesianBox` 及光滑低阶映射网格上保持 `:jacobi` 以节省构造开销；在曲边映射网格 `p >= 4` 或黏度反差 `>= 1e3` 时自动切换至 `:vanka`。在含 `10^6` 尖锐夹杂或大变形 ALE 的方盒问题上可直接显式指定 `mg_smoother = :vanka`。
 
-### Picard 迭代与无矩阵 Newton–Krylov
+### Picard、Anderson 加速与无矩阵 Newton–Krylov
 
 位错蠕变、Peierls 蠕变与 Drucker–Prager 屈服引入强应变率非线性，使常规迭代面临收敛瓶颈：
 
 - **Picard 迭代（`pic_mode = :picard`）：** 用上一步速度冻结有效黏度，每步速度块保持对称正定、单步开销低；但仅具线性收敛率，在陡峭屈服带附近常出现震荡或停滞，需要降松弛（`pic_relax < 1`）。
+- **Walker–Ni QR Anderson 加速（`pic_mode = :anderson` / `solve_semquad_stokes_anderson`）：** 在定标 `(u, p)` 空间内对 Picard 不动点迭代做带保护的 QR II 型 Anderson 混合（`anderson_m`），全程保持速度块对称正定并原生兼容无矩阵 `:mg`。
 - **无矩阵 Newton–Krylov + GMG（`pic_mode = :newton`）：** 在切线算子中纳入黏度对速度的方向导数。高应力指数下原始切线可能丧失正定性，QuaST 通过 SPD 切线正则化将局部导数投影到对称正定锥内，结合 Eisenstat–Walker 非精确 Krylov 容差与 Armijo 回溯线搜索保证全局稳健性。整套切线算子无矩阵作用并复用同一 GMG 预条件层次，已完整支持方盒、圆环、逐壁面 `:open`/`:rigid` 边界、TALA/ALA 可压缩项及 ALE 自由表面（Newton–FSSA）。
 
-线性或弱非线性算例及稳态松弛基准用 Picard 即可；若 Picard 单步超过 15–20 次迭代仍收敛缓慢，切换 `:newton` 可获得数倍至数十倍提速。
+线性或弱非线性算例及稳态松弛基准用 Picard 即可；强塑性屈服且切线非光滑的问题优先用 `:anderson`；光滑强非线性蠕变与热–力耦合问题切换 `:newton` 可获得二次收敛。
 
 ### 单机多线程扩展与内存边界
 
@@ -108,7 +109,7 @@ QuaST 中瑞利数 `Ra` 由参考黏度 `eta_ref` 定义，Stokes 求解时始�
 
 ### 瞬态两相 Darcy–Stokes（`:coupled` 与 `:split`）
 
-将熔体渗流接入瞬态驱动器 `TwoPhaseModel` 时有两个经典数值难题：当 $\phi \to 0$ 时流体速度 $\mathbf u\_f = \mathbf u\_s - (K\_D/\phi)(\nabla p\_f - \rho\_f\mathbf g)$ 存在 $1/\phi$ 奇异性，且强压实耦合要求压力分解一致。QuaST 在固相参考系下采用守恒孔隙度方程，以有限压实源项 $-p\_c / \xi(\phi)$ 取代直接显式散度 $\nabla\cdot(\phi\mathbf u\_f)$ ，从根源消除低孔隙度奇异并将总孔隙度质量守恒精度维持在机器精度（约 `1e-15`）。需要精确求解高孔隙度压实孤波或强耦合岩浆通道时选 `mode = :coupled`（直接三场求解）；若问题网格庞大、压实耦合较弱且希望使用无矩阵 `:mg` / `:auto`，选 `mode = :split`。
+将熔体渗流接入瞬态驱动器 `TwoPhaseModel` 时有两个经典数值难题：当 $\phi \to 0$ 时流体速度 $\mathbf u\_f = \mathbf u\_s - (K\_D/\phi)(\nabla p\_f - \rho\_f\mathbf g)$ 存在 $1/\phi$ 奇异性，且强压实耦合要求压力分解一致。QuaST 在固相参考系下采用守恒孔隙度方程，以有限压实源项 $-p\_c / \xi(\phi)$ 取代直接显式散度 $\nabla\cdot(\phi\mathbf u\_f)$ ，从根源消除低孔隙度奇异并将总孔隙度质量守恒精度维持在机器精度（约 `1e-15`）。需要精确求解高孔隙度压实孤波或强耦合岩浆通道时选 `mode = :coupled`（仅支持直接稀疏 LU 求解，显式拒绝 `linear = :mg` 及含活跃孔隙度的 `mass_form = :anelastic`）；若问题网格庞大、压实耦合较弱且希望使用无矩阵 `:mg` / `:auto`，选 `mode = :split`（算子分裂 Darcy 步 `solve_semquad_darcy_compaction` 支持 `darcy_solver = :direct | :cg`）。瞬态 `two_phase` 驱动当前要求 `pic_mode = :picard`。
 
 ---
 

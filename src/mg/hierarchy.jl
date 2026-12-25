@@ -137,20 +137,33 @@ struct SemQuadMG
     pys::Vector{Vector{Float64}}     # prolongation output per level
     Kextra::Vector{SparseMatrixCSC{Float64,Int}}  # optional symmetric PSD extra operator (e.g. FSSA) per level for matrix-free path
     vanka::Vector{Any}               # optional SemQuadVankaLevel per level (empty unless smoother === :vanka)
+    regions::Vector{SemQuadParRegion} # preallocated per-level worker regions (empty for legacy constructors)
+    z_tmp::Vector{Float64}           # reusable multi-cycle fine correction scratch
+    r_tmp::Vector{Float64}           # reusable multi-cycle fine residual scratch
 end
 
-# Legacy 24- and 25-argument constructors keep direct callers/gates compatible.
+# Legacy 24-, 25-, and 26-argument constructors keep direct callers/gates compatible.
 SemQuadMG(geo, A, D, cA, cycles, pre, post, omega, smoother, LF, UF, operator,
           mfops, mfetas, mfwork, sc, sr, sy, threads, par, Pts, rcs, ecs, pys) =
     SemQuadMG(geo, A, D, cA, cycles, pre, post, omega, smoother, LF, UF,
               operator, mfops, mfetas, mfwork, sc, sr, sy, threads, par, Pts,
-              rcs, ecs, pys, SparseMatrixCSC{Float64,Int}[], Any[])
+              rcs, ecs, pys, SparseMatrixCSC{Float64,Int}[], Any[],
+              SemQuadParRegion[], zeros(Float64, geo.nfs[end]),
+              zeros(Float64, geo.nfs[end]))
 SemQuadMG(geo, A, D, cA, cycles, pre, post, omega, smoother, LF, UF, operator,
           mfops, mfetas, mfwork, sc, sr, sy, threads, par, Pts, rcs, ecs, pys,
           Kextra) =
     SemQuadMG(geo, A, D, cA, cycles, pre, post, omega, smoother, LF, UF,
               operator, mfops, mfetas, mfwork, sc, sr, sy, threads, par, Pts,
-              rcs, ecs, pys, Kextra, Any[])
+              rcs, ecs, pys, Kextra, Any[], SemQuadParRegion[],
+              zeros(Float64, geo.nfs[end]), zeros(Float64, geo.nfs[end]))
+SemQuadMG(geo, A, D, cA, cycles, pre, post, omega, smoother, LF, UF, operator,
+          mfops, mfetas, mfwork, sc, sr, sy, threads, par, Pts, rcs, ecs, pys,
+          Kextra, vanka) =
+    SemQuadMG(geo, A, D, cA, cycles, pre, post, omega, smoother, LF, UF,
+              operator, mfops, mfetas, mfwork, sc, sr, sy, threads, par, Pts,
+              rcs, ecs, pys, Kextra, vanka, SemQuadParRegion[],
+              zeros(Float64, geo.nfs[end]), zeros(Float64, geo.nfs[end]))
 
 """
     _mg_sweeps(v, nlev, what)

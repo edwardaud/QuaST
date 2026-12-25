@@ -9,7 +9,7 @@
 
 QuaST solves incompressible Boussinesq and compressible anelastic (TALA/ALA) Stokes–energy equations for 2-D thermochemical mantle and lithosphere dynamics. It runs one spectral-element discretization (`Q_p / Q_{p-1}` Taylor–Hood or locally conservative discontinuous-pressure `Q_p / P_{-(p-1)}` on Gauss–Legendre–Lobatto nodes, BDF2 energy) across Cartesian boxes (closed or horizontally periodic), 2-D polar annuli, 2-D axisymmetric spherical shells, and deforming ALE free surfaces with implicit FSSA stabilization, plus coupled transient two-phase Darcy–Stokes magma migration.
 
-Nonlinear steps use Picard iteration or matrix-free Newton–Krylov preconditioned by geometric multigrid (with Jacobi, SGS, and overlapping/coupled Vanka patch smoothers); `linear = :auto` chooses between sparse direct factorization and matrix-free MG from problem size and viscosity contrast. Workflows run either from Julia scripts or directly from declarative TOML cards with compiled math expressions via `scripts/quast.jl`.
+Nonlinear steps use Picard iteration, Walker–Ni QR Anderson acceleration (`solve_semquad_stokes_anderson`), or matrix-free Newton–Krylov preconditioned by geometric multigrid (with Jacobi, SGS, and overlapping velocity-patch Vanka smoothers; standalone coupled `(u, p)` Vanka is available via `make_semquad_vanka`). `linear = :auto` chooses between sparse direct factorization and matrix-free MG from problem size and viscosity contrast. Workflows run either from Julia scripts or directly from declarative TOML cards with compiled math expressions via `scripts/quast.jl`.
 
 ![The same realistic case run by QuaST and by ASPECT](docs/assets/quast_vs_aspect_realistic.gif)
 

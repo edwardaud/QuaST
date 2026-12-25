@@ -474,7 +474,7 @@ Constants, caches and process-global diagnostic `Ref`s (read-only after calls; n
 | `LAST_AUTO_FALLBACK` | state / Ref | Diagnostic `Ref` tracking `linear=:auto` safety-net fallbacks from `:mg` to `:direct` as `(count::Int, last_reason::String)`. |
 | `LAST_BUDGET_PASS` | state / Ref | Diagnostics of the last `semquad_enforce_leaf_budget!` call: `(merged, scans, guard, reached, capped, splits, tests, local_capped, entry_21, unsplittable)`. `scans` is the number… |
 | `LAST_MIRROR_CLOSE` | state / Ref | Diagnostics of the last `mirror_close!` pass: `(refined, ok, rounds, capped)`. `ok` is the invariant (`mirror_defect == 0`), `rounds` the number of passes the repair needed, and… |
-| `LAST_SEMSTOKES_AUTO_CHOICE` | state / Ref | Diagnostic `Ref` recording the most recent `linear=:auto` solver selection as a `NamedTuple` `(choice, reason, saddle_dofs, contrast, samples, sample_ms, mg_threads)` (`choice`… |
+| `LAST_SEMSTOKES_AUTO_CHOICE` | state / Ref | Diagnostic `Ref` recording the most recent `linear=:auto` solver selection as a `NamedTuple` `(choice, effective, reason, saddle_dofs, contrast, samples, sample_ms, mg_threads)`… |
 | `LAST_SEMSTOKES_LADDER` | state / Ref | Diagnostic `Ref{Any}` storing the sequence of `(shift, residual)` rungs tried by the most recent direct solve, or `nothing` when the unshifted solve was healthy. |
 | `LAST_SEMSTOKES_LADDER_PHASE` | state / Ref | Diagnostic `Ref{Any}` recording which phase of the direct solver produced the most recent answer: `:healthy`, `:equilibrated`, `:tiny`, `:ladder`, `:refine`, `:fallback`,… |
 | `LAST_SEMSTOKES_LAGGED_ITERS` | state / Ref | Diagnostic `Ref{Int}` storing the iterative-refinement iteration count of the most recent `linear=:lagged` Stokes solve. |

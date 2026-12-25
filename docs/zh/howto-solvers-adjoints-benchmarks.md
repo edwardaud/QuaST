@@ -46,7 +46,7 @@ steps=4 newton_iters=[1, 1, 5, 5] Nu_top=4.887661 Vrms=327.185267
 
 ### 在 `1e6` 尖锐黏度跳变上启用重叠 Vanka 块光滑子
 
-当强黏度夹杂（`10^6`）或大变形 ALE 网格导致默认对角 Jacobi 光滑子停滞时，在 `solve_semquad_stokes_var`（或 `make_semquad_mg`）中指定 `mg_smoother = :vanka`：
+当强黏度夹杂（`10^6`）或大变形 ALE 网格导致默认对角 Jacobi 光滑子停滞时，在 `run_semquad_simulation`、`solve_semquad_stokes_var` 或 `make_semquad_mg` 中指定 `mg_smoother = :vanka`（曲边映射几何上 `mg_smoother = :auto` 已会在 `p >= 4` 或反差 `>= 1e3` 时自动切换 `:vanka`）：
 
 ```julia
 using QuaST, Printf
@@ -165,7 +165,20 @@ inv = invert_semquad_initial_condition(ss, qt, pr, th_obs, dts, make_eta;
 revolve_slots=2 recomp=3 dPhi_dRa=4.635515e-05 inv_iters=4 misfit=2.529e-11
 ```
 
-若反演标量控制参数（`:Ra`、`:H`、`:Twall_bot`），调用 `invert_semquad_parameters(ss, qt, pr, th0, th_obs, dts, make_eta_for_pr, [:Ra])`。
+若反演标量控制参数（`:Ra`、`:H`、`:Twall_bot`），需传入逐时间步目标回调 `target_fn(n, st)`（返回 `(phi_n, dPhi_du, dPhi_dp, dPhi_dtheta)`）及关键字参数 `make_eta_for_pr`（对温敏黏度反演 `:H` 时必填）：
+
+```julia
+pr_guess = Params(Ra=4.0e2, H=0.0, eta_law=:expT, deta_T=5.0, bc=:free)
+target_fn(n, st) = n == length(dts) ?
+    (0.5 * sum(abs2, st.theta .- th_obs), zeros(2 * sq.N), zeros(ss.sp.N), st.theta .- th_obs) :
+    (0.0, zeros(2 * sq.N), zeros(ss.sp.N), zeros(sq.N))
+inv_p = invert_semquad_parameters(ss, qt, pr_guess, th_true, dts, make_eta,
+                                  target_fn, [:Ra];
+                                  make_eta_for_pr=pr_loc -> make_eta,
+                                  snaps=2, maxiter=6, gtol=1.0e-10)
+```
+
+离散伴随 `_validate_adjoint_physics` 显式拒绝的物理组合（Maxwell/VEP、应变弱化、隐式潜热、非 Galerkin 对流、熵黏度、`H_half_life`、`(x, y, t)` 时变闭包、晶粒演化、组分耦合与动网格 ALE）见[配置参数参考](reference-config.md#参数校验与显式拒绝清单)。
 
 ---
 

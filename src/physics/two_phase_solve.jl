@@ -5,7 +5,10 @@
                                    eta_s=1.0, xi_fun=nothing, phi_min=0.0,
                                    rho_f_gx=0.0, rho_f_gy=0.0,
                                    gamma_src=0.0,
-                                   pc_dirichlet_walls=Symbol[])
+                                   pc_dirichlet_walls=Symbol[],
+                                   darcy_solver=:direct,
+                                   darcy_tol=1.0e-11,
+                                   darcy_maxit=2000)
         -> (p_c::Vector{Float64}, p_f::Vector{Float64},
             ux_f::Vector{Float64}, uz_f::Vector{Float64})
 
@@ -19,6 +22,9 @@ with `K_D(phi) = k0 * phi^n_perm / eta_f`, `p_f = p_s - p_c`, and lock-free
 fluid velocity `u_f = u_s - (k0 * phi^(n_perm - 1) / eta_f) (grad p_f - rho_f g)`
 (analytic `phi` cancellation prevents `0/0 = NaN` as `phi -> 0`).  `phi` may
 be a nodal vector on `sq`, a scalar constant, or a closure `(x, y) -> Float64`.
+`darcy_solver` selects `:direct` (SPD Cholesky with sparse LU fallback) or
+`:cg` (Jacobi-preconditioned conjugate gradients to relative tolerance
+`darcy_tol`).
 """
 function solve_semquad_darcy_compaction(sq::SemQuad, qt::Quadtree,
                                         ux_s::Vector{Float64}, uz_s::Vector{Float64},
@@ -30,7 +36,17 @@ function solve_semquad_darcy_compaction(sq::SemQuad, qt::Quadtree,
                                         rho_f_gx::Union{Real,Function}=0.0,
                                         rho_f_gy::Union{Real,Function}=0.0,
                                         gamma_src::Union{Real,Function}=0.0,
-                                        pc_dirichlet_walls::AbstractVector{Symbol}=Symbol[])
+                                        pc_dirichlet_walls::AbstractVector{Symbol}=Symbol[],
+                                        darcy_solver::Symbol=:direct,
+                                        darcy_tol::Real=1.0e-11,
+                                        darcy_maxit::Int=2000)
+    darcy_solver in (:direct, :cg) ||
+        throw(ArgumentError("darcy_solver must be :direct or :cg, got :$darcy_solver"))
+    dtol = Float64(darcy_tol)
+    (isfinite(dtol) && dtol > 0.0) ||
+        throw(ArgumentError("darcy_tol must be finite and > 0, got $darcy_tol"))
+    darcy_maxit >= 1 ||
+        throw(ArgumentError("darcy_maxit must be >= 1, got $darcy_maxit"))
     N = sq.N
     length(ux_s) == N && length(uz_s) == N && length(p_s) == N ||
         throw(ArgumentError("solve_semquad_darcy_compaction: ux_s, uz_s, p_s must have length sq.N ($N)"))
@@ -77,12 +93,53 @@ function solve_semquad_darcy_compaction(sq::SemQuad, qt::Quadtree,
     else
         Ar = Cfree' * A_tot * Cfree
         br = Cfree' * (rhs - A_tot * u0)
-        sol_c = try
-            lu(Ar) \ br
-        catch err
-            err isa SingularException || rethrow()
-            dmax_c = maximum(abs, diag(Ar)) + 1.0
-            lu(Ar + (1.0e-12 * dmax_c) * I) \ br
+        sol_c = if darcy_solver === :cg
+            bn = norm(br)
+            if bn == 0.0
+                zeros(Float64, nf)
+            else
+                d = diag(Ar)
+                dinv = Vector{Float64}(undef, nf)
+                @inbounds for i in 1:nf
+                    di = d[i]
+                    dinv[i] = di > 1.0e-30 ? (1.0 / di) : 1.0
+                end
+                x = zeros(Float64, nf)
+                r = copy(br)
+                z = dinv .* r
+                pdir = copy(z)
+                Ap = Vector{Float64}(undef, nf)
+                rho = dot(r, z)
+                for _ in 1:darcy_maxit
+                    mul!(Ap, Ar, pdir)
+                    den = dot(pdir, Ap)
+                    (den <= 0.0 || !isfinite(den)) && break
+                    alpha = rho / den
+                    @. x += alpha * pdir
+                    @. r -= alpha * Ap
+                    norm(r) <= dtol * bn && break
+                    @. z = dinv * r
+                    rho_new = dot(r, z)
+                    (rho_new <= 0.0 || !isfinite(rho_new)) && break
+                    beta = rho_new / rho
+                    @. pdir = z + beta * pdir
+                    rho = rho_new
+                end
+                x
+            end
+        else
+            Fc = cholesky(Symmetric(Ar); check=false)
+            if issuccess(Fc)
+                Fc \ br
+            else
+                try
+                    lu(Ar) \ br
+                catch err
+                    err isa SingularException || rethrow()
+                    dmax_c = maximum(abs, diag(Ar)) + 1.0
+                    lu(Ar + (1.0e-12 * dmax_c) * I) \ br
+                end
+            end
         end
         u0 + Cfree * sol_c
     end
@@ -211,8 +268,9 @@ function solve_semquad_two_phase_stokes(ss::SemStokes, qt::Quadtree,
         ctx.last_shift[] = shifted ? 1.0e-12 : 0.0
         ctx.last_regularized[] = shifted
         ufull = sys.u0 + Cu * sol[1:nf]
-        if sys.gauge === :rotation
-            _semquad_project_rotation!(ufull, su.geom, su)
+        if sys.gauge !== :none
+            ctx.last_rotation_shift[] =
+                _semquad_project_gauge!(ufull, su.geom, su, sys.gauge)
         end
         p_t = sys.p0 + Cp * sol[(nf + 1):(nf + nfp)]
         p_c = zeros(Float64, Np)
@@ -285,8 +343,9 @@ function solve_semquad_two_phase_stokes(ss::SemStokes, qt::Quadtree,
     pchat = sol3[(nf + nfp + 1):(nf + nfp + nfpc)]
 
     ufull = sys.u0 + Cu * uhat
-    if sys.gauge === :rotation
-        _semquad_project_rotation!(ufull, su.geom, su)
+    if sys.gauge !== :none
+        ctx.last_rotation_shift[] =
+            _semquad_project_gauge!(ufull, su.geom, su, sys.gauge)
     end
     p_t = sys.p0 + Cp * pthat
     p_c = pc0 + Cpc * pchat

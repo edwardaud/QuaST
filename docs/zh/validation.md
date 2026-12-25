@@ -148,7 +148,7 @@ ASPECT 对比均在固定 Docker 镜像 `gassmoeller/aspect@sha256:e91937f39770e
 | Hager & O'Connell (1981) / Richards & Hager (1984) | `24×12` `:periodic_x` 盒，CBF 地形与大地水准面核，波数 `m = 1, 2, 4` | 等黏度 `max_err_G = 7.95e-5`；30 倍分层 `G(m=1) = +0.12586`、`G(m=4) = -0.00199` | 精确 4×4 传播矩阵解析解（`+0.12597`、`-0.00205`），完整复现长波正异常变号 |
 | Crameri et al. (2012) Case 2 | ALE `FreeSurfaceBox` + FSSA + PIC（`28×7` 加顶层加密，`0–20 Myr`） | `h_peak = 615.3 m`（`dt = 0.5 Myr`），`603.7 m`（`dt = 1.0 Myr`，`−1.9%`） | 社区峰值 `~580–620 m` 及峰后回落曲线 |
 | Schmeling et al. (2008) Case 1 | ALE `FreeSurfaceBox` + FSSA + PIC（`30×7`，`0–15 Myr`） | 15 Myr 尖端深度 `580.7 km`（`:harmonic`）、`264.8 km`（`:geometric`）、`215.2 km`（`:arithmetic`） | 复现调和 > 几何 > 算术下沉速率排序及海沟深度（`−6.6` 至 `−4.4 km`） |
-| Spiegelman et al. (2016) / Kaus (2010) | `24×6` 砖块，顶壁 `:open`，调和黏塑性 + Rankine 拉伸截断 | 挤压 `phi = 0/30` 倾角 `44.55 / 33.23 deg`；拉张加 `10 MPa` 截断：`p_min = -10.3 MPa`、顶壁峰值应力降 `31%` | 吻合 Coulomb/Arthur 剪切角（`45 / 30–37.5 deg`）与强局部化（`218–635×`） |
+| Spiegelman et al. (2016) / Kaus (2010) | `24×6` 砖块（支持 `refine_center` 局部加密），顶壁 `:open`，`:harmonic`/`:perzyna` 黏塑性 + Rankine 拉伸截断（`:picard` / Walker–Ni `:anderson` / `:newton`，`:direct` / `:mg`） | 挤压 `phi = 0/30` 倾角 `44.55 / 33.23 deg`；拉张加 `10 MPa` 截断：`p_min = -10.3 MPa`、顶壁峰值应力降 `31%` | 吻合 Coulomb/Arthur 剪切角（`45 / 30–37.5 deg`）与强局部化（`218–635×`） |
 | van Keken et al. (2008) Cases 1a & 2a | `1 469` AMR 温度单元 + `160` 贴体地幔楔 Stokes 单元 | Case 1a Stokes：`371.6 / 498.8 / 857.5 C`；Case 2a 橄榄石：`544.6 / 597.5 / 1003.2 C` | 社区共识：1a `388.2 / 503.7 / 854.3 C`；2a `580.7 / 607.1 / 1003.2 C`（地幔楔偏差 `+0.003%`） |
 
 此外，瞬态两相 Darcy–Stokes 孔隙度迁移模块（`TwoPhaseModel`，门控 `G318`）在一维 Barcilon & Richter (1986) / Dannberg & Heister (2016) 压实孤波测试中波速误差为 `2.40%`、峰值误差 `0.21%`，全过程孔隙度总质量守恒精度达 `1.2e-15`。
@@ -166,7 +166,7 @@ ASPECT 对比均在固定 Docker 镜像 `gassmoeller/aspect@sha256:e91937f39770e
 
 ### 自动化回归门控覆盖范围
 
-自动化回归套件（[test/README.md](../../test/README.md)）通过解析解、制造解收敛阶、离散守恒恒等式、检查点往返以及九组逐位锁定的状态哈希锚点（`0dda6974…545c`，[dump_state-hashes_p2.md](../../benchmarks/results/dump_state-hashes_p2.md)）持续守护每一条求解路径。各扩展物理与数值模块——涵盖无矩阵 Newton–MG 正交性、时变与 Neumann/Robin 热边界、多岩性 `MaterialModel` + 二维 `ThermoTable`、地球物理观测量、ALE `FreeSurfaceBox`/`FreeSurfaceAnnulus` + Newton–FSSA + 地表过程、DG-SEM/CG-EV 与 PIC 三方法交叉校验、严格 VEP 返回映射 + 精确耗散 + 拉伸截断 + 欧拉应力对流 + Peierls + 古瓦特计（paleowattmeter）晶粒损伤、水平周期盒（`:periodic_x`）、`SemDGP` + `AxisymmetricShell`、部分熔融、稳态及瞬态耦合两相 Darcy–Stokes 压实与孔隙度/挥发分输运、一维地核冷却、安全编译 TOML 表达式 + 声明式后处理 + 统一命令行、确定性多线程、重叠/耦合 Vanka 多重网格光滑子以及稳态/瞬态/Revolve 离散伴随与 Hilbert 空间 L-BFGS 反演——均由独立专项门控保护。详细门控清单见 [test/README.md](../../test/README.md)，版本归档状态见 [docs/paper/availability.md](../paper/availability.md)。
+自动化回归套件（[test/README.md](../../test/README.md)）通过解析解、制造解收敛阶、离散守恒恒等式、检查点往返以及九组逐位锁定的状态哈希锚点（`0dda6974…545c`，[dump_state-hashes_p2.md](../../benchmarks/results/dump_state-hashes_p2.md)）持续守护每一条求解路径。各扩展物理与数值模块——涵盖无矩阵 Newton–MG 正交性、时变与 Neumann/Robin 热边界、多岩性 `MaterialModel` + 二维 `ThermoTable`、地球物理观测量、ALE `FreeSurfaceBox`/`FreeSurfaceAnnulus` + Newton–FSSA + 地表过程、DG-SEM/CG-EV 与 PIC 三方法交叉校验、严格 VEP 返回映射 + 精确耗散 + 拉伸截断 + 欧拉应力对流 + Peierls + 古瓦特计（paleowattmeter）晶粒损伤、水平周期盒（`:periodic_x`）、`SemDGP` + `AxisymmetricShell`、部分熔融、稳态及瞬态耦合两相 Darcy–Stokes 压实与孔隙度/挥发分输运、一维地核冷却、安全编译 TOML 表达式 + 声明式后处理 + 统一命令行、确定性多线程、重叠速度块 Vanka 多重网格光滑子（另含独立耦合 `(u, p)` 鞍点 Vanka）、Walker–Ni QR Anderson 加速以及稳态/瞬态/Revolve 离散伴随与 Hilbert 空间 L-BFGS 反演——均由独立专项门控保护。详细门控清单见 [test/README.md](../../test/README.md)，版本归档状态见 [docs/paper/availability.md](../paper/availability.md)。
 
 ---
 

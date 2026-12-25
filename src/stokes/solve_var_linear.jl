@@ -41,6 +41,32 @@ function _solve_stokes_var_schur_cg(
     return ufree, pfree, nit, Kreg
 end
 
+# Resolve `mg_smoother = :auto` across geometries, polynomial orders, and
+# viscosity contrasts.  `CartesianBox` keeps `:jacobi` (preserving all box
+# bitwise/benchmark paths); mapped curved geometries route to `:vanka` at high
+# order (`p >= 4`) or high viscosity contrast (`>= 1e3`), where damped Jacobi
+# degrades or stalls (`V2-P1-02`).
+function _semquad_resolve_mg_smoother(mg_smoother::Symbol,
+                                      geom::AbstractGeometry, p::Int,
+                                      etav, eta_fun::Function,
+                                      su::SemQuad)::Symbol
+    mg_smoother === :auto || return mg_smoother
+    geom isa CartesianBox && return :jacobi
+    p >= 4 && return :vanka
+    contrast = if etav !== nothing && !isempty(etav)
+        vals = etav isa SemQuadEtaLane ? etav.scalar : etav
+        emin = Inf; emax = 0.0
+        @inbounds for v in vals
+            v < emin && (emin = v)
+            v > emax && (emax = v)
+        end
+        (emin > 0.0 && isfinite(emax)) ? (emax / emin) : 1.0
+    else
+        semquad_eta_contrast(su, eta_fun)
+    end
+    return contrast >= 1.0e3 ? :vanka : :jacobi
+end
+
 function _solve_stokes_var_mg(
         ss::SemStokes, qt::Quadtree, p::Int, bc::Symbol, deviatoric::Bool,
         eta_fun::Function, Kred, Bs::SparseMatrixCSC{Float64,Int},
@@ -58,7 +84,8 @@ function _solve_stokes_var_mg(
         mg_vel_solver::Symbol, mg_vel_tol::Float64, mg_vel_maxit::Int,
         allow_x_gauge::Bool, allow_rot_gauge::Bool, allow_y_free::Bool, ctx)
     uniform = length(unique(lf[1] for lf in qt.leaves)) == 1
-    smoother = mg_smoother === :auto ? :jacobi : mg_smoother
+    smoother = _semquad_resolve_mg_smoother(
+        mg_smoother, ss.su.geom, p, mf_path ? mfetav : nothing, eta_fun, ss.su)
     coarse = mg_coarse === :auto ? (uniform ? :rediscretize : :galerkin) :
              mg_coarse
     mg_operator === :matrixfree && (coarse = :rediscretize)

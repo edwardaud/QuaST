@@ -81,9 +81,9 @@ const _SEMSTOKES_AUTO_CHOICE_NONE =
     LAST_SEMSTOKES_AUTO_CHOICE
 
 Diagnostic `Ref` recording the most recent `linear=:auto` solver selection as a
-`NamedTuple` `(choice, reason, saddle_dofs, contrast, samples, sample_ms,
-mg_threads)` (`choice === :none` when `linear` was explicit).  Read-only
-diagnostic out-parameter (not thread-safe across concurrent solves).
+`NamedTuple` `(choice, effective, reason, saddle_dofs, contrast, samples,
+sample_ms, mg_threads)` (`choice === :none` when `linear` was explicit).
+Read-only diagnostic out-parameter (not thread-safe across concurrent solves).
 """
 const LAST_SEMSTOKES_AUTO_CHOICE = Ref(_SEMSTOKES_AUTO_CHOICE_NONE)
 
