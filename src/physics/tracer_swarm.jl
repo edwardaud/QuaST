@@ -30,6 +30,9 @@ Fields:
   plastic strain weakening in `[0, 1]` (`nothing` unless enabled).
 - `txx, tyy, txy::Union{Nothing,Vector{Float64}}`: optional particle-borne
   deviatoric Maxwell elastic stress components (`nothing` unless enabled).
+- `w::Vector{Float64}`: strictly positive particle volume/area weights (sum
+  over each leaf equals `leaf_measure(geom, sq, lf)` when seeded by
+  [`init_tracers`](@ref); defaults to `ones(np)` when omitted).
 """
 mutable struct TracerSwarm
     x::Vector{Float64}
@@ -41,13 +44,15 @@ mutable struct TracerSwarm
     txx::Union{Nothing,Vector{Float64}}
     tyy::Union{Nothing,Vector{Float64}}
     txy::Union{Nothing,Vector{Float64}}
+    w::Vector{Float64}
     function TracerSwarm(x::Vector{Float64}, y::Vector{Float64},
                          C::Matrix{Float64}, leaf::Vector{NTuple{3,Int}},
                          names::Vector{String},
                          chi::Union{Nothing,Vector{Float64}}=nothing,
                          txx::Union{Nothing,Vector{Float64}}=nothing,
                          tyy::Union{Nothing,Vector{Float64}}=nothing,
-                         txy::Union{Nothing,Vector{Float64}}=nothing)
+                         txy::Union{Nothing,Vector{Float64}}=nothing,
+                         w::Union{Nothing,Vector{Float64}}=nothing)
         np = length(x)
         length(y) == np ||
             throw(ArgumentError("TracerSwarm: length(y) ($(length(y))) != length(x) ($np)"))
@@ -69,7 +74,18 @@ mutable struct TracerSwarm
             (length(txx) == np && length(tyy) == np && length(txy) == np) ||
                 throw(ArgumentError("TracerSwarm: stress history lengths must match length(x) ($np)"))
         end
-        return new(x, y, C, leaf, names, chi, txx, tyy, txy)
+        w_vec = if w === nothing
+            ones(Float64, np)
+        else
+            length(w) == np ||
+                throw(ArgumentError("TracerSwarm: length(w) ($(length(w))) != length(x) ($np)"))
+            @inbounds for k in 1:np
+                (isfinite(w[k]) && w[k] > 0.0) ||
+                    throw(ArgumentError("TracerSwarm: particle weight w[$k] = $(w[k]) must be finite and > 0"))
+            end
+            w
+        end
+        return new(x, y, C, leaf, names, chi, txx, tyy, txy, w_vec)
     end
 end
 
@@ -79,7 +95,8 @@ Base.copy(s::TracerSwarm) = TracerSwarm(
     s.chi === nothing ? nothing : copy(s.chi),
     s.txx === nothing ? nothing : copy(s.txx),
     s.tyy === nothing ? nothing : copy(s.tyy),
-    s.txy === nothing ? nothing : copy(s.txy))
+    s.txy === nothing ? nothing : copy(s.txy),
+    copy(s.w))
 
 # Compute a clean (nx, ny) sub-grid factorization of `per_leaf` for stratified
 # particle seeding inside each reference square [-1, 1]^2.
@@ -151,32 +168,69 @@ function init_tracers(sq::SemQuad, init_fun::Function;
     py = Vector{Float64}(undef, np)
     pC = Matrix{Float64}(undef, nfields, np)
     pleaf = Vector{NTuple{3,Int}}(undef, np)
+    pw = Vector{Float64}(undef, np)
     rng = Random.Xoshiro(seed)
     g = sq.geom
+    const_jac = (g isa CartesianBox || g isa AffineBox)
     dxi = 2.0 / nx
     deta = 2.0 / ny
+    hxi = 0.5 * dxi
+    heta = 0.5 * deta
+    g2 = 1.0 / sqrt(3.0)
     idx = 0
     for lf in sq.leaves
+        lmeas = leaf_measure(g, sq, lf)
+        idx0 = idx + 1
+        wsum_leaf = 0.0
         for j in 1:ny, i in 1:nx
             idx += 1
-            xi = -1.0 + (i - 0.5) * dxi
-            eta = -1.0 + (j - 0.5) * deta
+            xic = -1.0 + (i - 0.5) * dxi
+            etac = -1.0 + (j - 0.5) * deta
+            xi = xic
+            eta = etac
             if placement === :jittered
                 xi += (rand(rng) - 0.5) * 0.8 * dxi
                 eta += (rand(rng) - 0.5) * 0.8 * deta
             end
             x, y = element_map(g, sq, lf, xi, eta)
+            wsub = if const_jac
+                lmeas / per_leaf
+            else
+                # 2x2 Gauss-Legendre sub-cell physical measure (includes 2*pi*R on AxisymmetricShell)
+                s = 0.0
+                for sb in (-g2, g2), sa in (-g2, g2)
+                    xiq = xic + sa * hxi
+                    etaq = etac + sb * heta
+                    xq, yq = element_map(g, sq, lf, xiq, etaq)
+                    _, detJ = element_jacobian(g, sq, lf, xiq, etaq)
+                    s += abs(detJ) * measure_weight(g, xq, yq)
+                end
+                s * hxi * heta
+            end
             @inbounds begin
                 px[idx] = x
                 py[idx] = y
                 pleaf[idx] = lf
+                pw[idx] = wsub
             end
+            wsum_leaf += wsub
             _store_particle_comp!(pC, idx, init_fun(x, y), nfields)
+        end
+        if !const_jac && wsum_leaf > 0.0 && lmeas > 0.0
+            sc = lmeas / wsum_leaf
+            @inbounds for k in idx0:idx
+                pw[k] *= sc
+            end
+        elseif !(wsum_leaf > 0.0)
+            wdef = lmeas > 0.0 ? (lmeas / per_leaf) : 1.0
+            @inbounds for k in idx0:idx
+                pw[k] = wdef
+            end
         end
     end
     pchi = track_chi ? fill(Float64(chi0), np) : nothing
     ptxx = track_stress ? zeros(Float64, np) : nothing
     ptyy = track_stress ? zeros(Float64, np) : nothing
     ptxy = track_stress ? zeros(Float64, np) : nothing
-    return TracerSwarm(px, py, pC, pleaf, fnames, pchi, ptxx, ptyy, ptxy)
+    return TracerSwarm(px, py, pC, pleaf, fnames, pchi, ptxx, ptyy, ptxy, pw)
 end

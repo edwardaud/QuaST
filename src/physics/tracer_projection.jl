@@ -15,20 +15,22 @@ function project_tracers_to_leaves(swarm::TracerSwarm, sq::SemQuad;
         throw(ArgumentError("field index $field out of range 1:$(size(swarm.C, 1))"))
     lset = Set(sq.leaves)
     sums = Dict{NTuple{3,Int},Float64}(lf => 0.0 for lf in sq.leaves)
-    cnts = Dict{NTuple{3,Int},Int}(lf => 0 for lf in sq.leaves)
+    wsums = Dict{NTuple{3,Int},Float64}(lf => 0.0 for lf in sq.leaves)
     g = sq.geom
+    sw_w = swarm.w
     @inbounds for k in eachindex(swarm.x)
         lf, _, _ = _locate_particle_ref(g, sq, lset, swarm.leaf[k],
                                         swarm.x[k], swarm.y[k])
         swarm.leaf[k] = lf
-        sums[lf] += swarm.C[field, k]
-        cnts[lf] += 1
+        wk = sw_w[k]
+        sums[lf] += wk * swarm.C[field, k]
+        wsums[lf] += wk
     end
     out = Dict{NTuple{3,Int},Float64}()
     sizehint!(out, length(sq.leaves))
     for lf in sq.leaves
-        c = cnts[lf]
-        out[lf] = c > 0 ? sums[lf] / c : fallback
+        ws = wsums[lf]
+        out[lf] = ws > 0.0 ? sums[lf] / ws : fallback
     end
     return out
 end
@@ -265,8 +267,20 @@ function project_tracer_property_to_semquad(swarm::TracerSwarm,
     method in (:lumped, :cell_average) ||
         throw(ArgumentError("project_tracer_property_to_semquad: method must be :lumped or :cell_average, got :$method"))
     lset = Set(sq.leaves)
-    fb = fallback !== nothing ? fallback :
-         (np > 0 ? sum(values) / np : 0.0)
+    sw_w = swarm.w
+    fb = if fallback !== nothing
+        fallback
+    elseif np > 0
+        ws_tot = 0.0; vs_tot = 0.0
+        @inbounds for k in 1:np
+            wk = sw_w[k]
+            ws_tot += wk
+            vs_tot += wk * values[k]
+        end
+        ws_tot > 0.0 ? vs_tot / ws_tot : sum(values) / np
+    else
+        0.0
+    end
     use_bfs = (fallback === nothing && np > 0)
     N = sq.N
     n = sq.p + 1
@@ -278,6 +292,7 @@ function project_tracer_property_to_semquad(swarm::TracerSwarm,
     end
     leaf_val = Vector{Float64}(undef, nl)
     leaf_cnt = zeros(Int, nl)
+    leaf_wsum = zeros(Float64, nl)
     num = zeros(Float64, N)
     den = zeros(Float64, N)
     g = sq.geom
@@ -291,69 +306,106 @@ function project_tracer_property_to_semquad(swarm::TracerSwarm,
                                                 swarm.x[k], swarm.y[k])
                 swarm.leaf[k] = lf
                 li = lidx_all[lf]
-                leaf_sum[li] += values[k]
+                wk = sw_w[k]
+                leaf_sum[li] += wk * values[k]
+                leaf_wsum[li] += wk
                 leaf_cnt[li] += 1
             end
             @inbounds for li in 1:nl
-                c = leaf_cnt[li]
-                leaf_val[li] = c > 0 ? leaf_sum[li] / c : fb
+                ws = leaf_wsum[li]
+                leaf_val[li] = ws > 0.0 ? leaf_sum[li] / ws : fb
             end
         else
             sums_b = [zeros(Float64, nl) for _ in 1:nt]
+            wsums_b = [zeros(Float64, nl) for _ in 1:nt]
             cnts_b = [zeros(Int, nl) for _ in 1:nt]
             _par_for_chunks!(np, nt) do b, rng
-                local sb = sums_b[b]; local cb = cnts_b[b]
+                local sb = sums_b[b]; local wb = wsums_b[b]; local cb = cnts_b[b]
                 @inbounds for k in rng
                     lf, _, _ = _locate_particle_ref(g, sq, lset, swarm.leaf[k],
                                                     swarm.x[k], swarm.y[k])
                     swarm.leaf[k] = lf
                     li = lidx_all[lf]
-                    sb[li] += values[k]
+                    wk = sw_w[k]
+                    sb[li] += wk * values[k]
+                    wb[li] += wk
                     cb[li] += 1
                 end
             end
             @inbounds for li in 1:nl
-                s = 0.0; c = 0
+                s = 0.0; ws = 0.0; c = 0
                 for b in 1:nt
                     s += sums_b[b][li]
+                    ws += wsums_b[b][li]
                     c += cnts_b[b][li]
                 end
+                leaf_wsum[li] = ws
                 leaf_cnt[li] = c
-                leaf_val[li] = c > 0 ? s / c : fb
+                leaf_val[li] = ws > 0.0 ? s / ws : fb
             end
         end
         use_bfs && _bfs_fill_empty_leaves!(leaf_val, leaf_cnt, sq, qt, fb)
+        # Scale-invariant geometric vertex-angle weights (`1` corner, `2` edge-
+        # interior, `4` leaf-interior) eliminate the 4:1 coarse-leaf bias on 2:1
+        # AMR interfaces while preserving exact symmetric averaging (`V2-P1-14`).
         @inbounds for li in 1:nl
             lf = sq.leaves[li]
-            area = leaf_measure(g, sq, lf)
+            ids = sq.elem[lf]
             val = leaf_val[li]
-            for gid in sq.elem[lf]
-                num[gid] += area * val
-                den[gid] += area
+            for j in 1:n
+                wy = (j == 1 || j == n) ? 1.0 : 2.0
+                row = (j - 1) * n
+                for i in 1:n
+                    wx = (i == 1 || i == n) ? 1.0 : 2.0
+                    wa = wx * wy
+                    gid = ids[row + i]
+                    num[gid] += wa * val
+                    den[gid] += wa
+                end
             end
         end
     else
-        # Non-negative Q_1-on-GLL-subgrid partition-of-unity nodal accumulation
+        # Volume-weight-aware, 2:1-AMR-unbiased Q_1-on-GLL-subgrid nodal
+        # accumulation (`V2-P1-14`): each particle carries its leaf-normalized
+        # volume fraction `w_k / sum_{p in leaf} w_p`, so within-leaf mass ratios
+        # (and 2*pi*R on AxisymmetricShell) are exact while every populated leaf
+        # contributes unit total weight across 2:1 AMR interfaces.
         nodes = sq.xi
         p = sq.p
+        plis = Vector{Int}(undef, np)
+        pxis = Vector{Float64}(undef, np)
+        petas = Vector{Float64}(undef, np)
         if nt <= 1
             leaf_sum = zeros(Float64, nl)
             @inbounds for k in 1:np
-                xk = swarm.x[k]
-                yk = swarm.y[k]
-                ck = values[k]
-                lf, xi, eta = _locate_particle_ref(g, sq, lset, swarm.leaf[k], xk, yk)
+                lf, xi, eta = _locate_particle_ref(g, sq, lset, swarm.leaf[k],
+                                                   swarm.x[k], swarm.y[k])
                 swarm.leaf[k] = lf
                 li = lidx_all[lf]
-                leaf_sum[li] += ck
+                plis[k] = li
+                pxis[k] = xi
+                petas[k] = eta
+                wk = sw_w[k]
+                leaf_sum[li] += wk * values[k]
+                leaf_wsum[li] += wk
                 leaf_cnt[li] += 1
-                ix, sx = _gll_subcell(nodes, p, xi)
-                iy, sy = _gll_subcell(nodes, p, eta)
-                ids = sq.elem[lf]
-                w00 = (1.0 - sx) * (1.0 - sy)
-                w10 = sx * (1.0 - sy)
-                w01 = (1.0 - sx) * sy
-                w11 = sx * sy
+            end
+            @inbounds for li in 1:nl
+                ws = leaf_wsum[li]
+                leaf_val[li] = ws > 0.0 ? leaf_sum[li] / ws : fb
+            end
+            @inbounds for k in 1:np
+                li = plis[k]
+                ws = leaf_wsum[li]
+                wf = ws > 0.0 ? (sw_w[k] / ws) : 1.0
+                ck = values[k]
+                ix, sx = _gll_subcell(nodes, p, pxis[k])
+                iy, sy = _gll_subcell(nodes, p, petas[k])
+                ids = sq.elem[sq.leaves[li]]
+                w00 = wf * (1.0 - sx) * (1.0 - sy)
+                w10 = wf * sx * (1.0 - sy)
+                w01 = wf * (1.0 - sx) * sy
+                w11 = wf * sx * sy
                 g00 = ids[(iy - 1) * n + ix]
                 g10 = ids[(iy - 1) * n + ix + 1]
                 g01 = ids[iy * n + ix]
@@ -363,34 +415,53 @@ function project_tracer_property_to_semquad(swarm::TracerSwarm,
                 num[g01] += w01 * ck; den[g01] += w01
                 num[g11] += w11 * ck; den[g11] += w11
             end
-            @inbounds for li in 1:nl
-                c = leaf_cnt[li]
-                leaf_val[li] = c > 0 ? leaf_sum[li] / c : fb
-            end
         else
-            num_b = [zeros(Float64, N) for _ in 1:nt]
-            den_b = [zeros(Float64, N) for _ in 1:nt]
             lsum_b = [zeros(Float64, nl) for _ in 1:nt]
+            lwsum_b = [zeros(Float64, nl) for _ in 1:nt]
             lcnt_b = [zeros(Int, nl) for _ in 1:nt]
             _par_for_chunks!(np, nt) do b, rng
-                local nb = num_b[b]; local db = den_b[b]
-                local sb = lsum_b[b]; local cb = lcnt_b[b]
+                local sb = lsum_b[b]; local wb = lwsum_b[b]; local cb = lcnt_b[b]
                 @inbounds for k in rng
-                    xk = swarm.x[k]
-                    yk = swarm.y[k]
-                    ck = values[k]
-                    lf, xi, eta = _locate_particle_ref(g, sq, lset, swarm.leaf[k], xk, yk)
+                    lf, xi, eta = _locate_particle_ref(g, sq, lset, swarm.leaf[k],
+                                                       swarm.x[k], swarm.y[k])
                     swarm.leaf[k] = lf
                     li = lidx_all[lf]
-                    sb[li] += ck
+                    plis[k] = li
+                    pxis[k] = xi
+                    petas[k] = eta
+                    wk = sw_w[k]
+                    sb[li] += wk * values[k]
+                    wb[li] += wk
                     cb[li] += 1
-                    ix, sx = _gll_subcell(nodes, p, xi)
-                    iy, sy = _gll_subcell(nodes, p, eta)
-                    ids = sq.elem[lf]
-                    w00 = (1.0 - sx) * (1.0 - sy)
-                    w10 = sx * (1.0 - sy)
-                    w01 = (1.0 - sx) * sy
-                    w11 = sx * sy
+                end
+            end
+            @inbounds for li in 1:nl
+                s = 0.0; ws = 0.0; c = 0
+                for b in 1:nt
+                    s += lsum_b[b][li]
+                    ws += lwsum_b[b][li]
+                    c += lcnt_b[b][li]
+                end
+                leaf_wsum[li] = ws
+                leaf_cnt[li] = c
+                leaf_val[li] = ws > 0.0 ? s / ws : fb
+            end
+            num_b = [zeros(Float64, N) for _ in 1:nt]
+            den_b = [zeros(Float64, N) for _ in 1:nt]
+            _par_for_chunks!(np, nt) do b, rng
+                local nb = num_b[b]; local db = den_b[b]
+                @inbounds for k in rng
+                    li = plis[k]
+                    ws = leaf_wsum[li]
+                    wf = ws > 0.0 ? (sw_w[k] / ws) : 1.0
+                    ck = values[k]
+                    ix, sx = _gll_subcell(nodes, p, pxis[k])
+                    iy, sy = _gll_subcell(nodes, p, petas[k])
+                    ids = sq.elem[sq.leaves[li]]
+                    w00 = wf * (1.0 - sx) * (1.0 - sy)
+                    w10 = wf * sx * (1.0 - sy)
+                    w01 = wf * (1.0 - sx) * sy
+                    w11 = wf * sx * sy
                     g00 = ids[(iy - 1) * n + ix]
                     g10 = ids[(iy - 1) * n + ix + 1]
                     g01 = ids[iy * n + ix]
@@ -406,19 +477,10 @@ function project_tracer_property_to_semquad(swarm::TracerSwarm,
                 num .+= num_b[b]
                 den .+= den_b[b]
             end
-            @inbounds for li in 1:nl
-                s = 0.0; c = 0
-                for b in 1:nt
-                    s += lsum_b[b][li]
-                    c += lcnt_b[b][li]
-                end
-                leaf_cnt[li] = c
-                leaf_val[li] = c > 0 ? s / c : fb
-            end
         end
         use_bfs && _bfs_fill_empty_leaves!(leaf_val, leaf_cnt, sq, qt, fb)
         # Fill any node that received zero particle weight symmetrically across
-        # every leaf touching that node (avoiding first-leaf-wins bias).
+        # every touching leaf using scale-invariant geometric vertex-angle weights.
         has_zero = false
         @inbounds for gid in 1:N
             if den[gid] == 0.0
@@ -434,10 +496,16 @@ function project_tracer_property_to_semquad(swarm::TracerSwarm,
             @inbounds for li in 1:nl
                 ids = sq.elem[sq.leaves[li]]
                 lval = leaf_val[li]
-                for gid in ids
-                    if zmask[gid]
-                        num[gid] += lval
-                        den[gid] += 1.0
+                for j in 1:n
+                    wy = (j == 1 || j == n) ? 1.0 : 2.0
+                    row = (j - 1) * n
+                    for i in 1:n
+                        gid = ids[row + i]
+                        if zmask[gid]
+                            wa = ((i == 1 || i == n) ? 1.0 : 2.0) * wy
+                            num[gid] += wa * lval
+                            den[gid] += wa
+                        end
                     end
                 end
             end

@@ -128,6 +128,36 @@ end
     return u, pp, eta_use
 end
 
+function _comp_buoy_bounds(cfg::_SimConfig, st::_SimLoopState,
+                           cf_b::Union{Nothing,Vector{Vector{Float64}}}, nf::Int)
+    lo = Vector{Float64}(undef, nf)
+    hi = Vector{Float64}(undef, nf)
+    (nf == 0 || cf_b === nothing) && return lo, hi
+    @inbounds for m in 1:nf
+        if st.swarm !== nothing
+            if cfg.tracer_clamp !== nothing
+                lo[m] = Float64(cfg.tracer_clamp[1])
+                hi[m] = Float64(cfg.tracer_clamp[2])
+            else
+                lo[m], hi[m] = extrema(cf_b[m])
+            end
+        elseif st.dg_vec !== nothing && m <= length(st.dg_vec)
+            b = st.dg_vec[m].bounds
+            lo[m] = Float64(b[1]); hi[m] = Float64(b[2])
+        elseif st.comp_ev_active
+            if cfg.comp_ev_clamp !== nothing
+                lo[m] = Float64(cfg.comp_ev_clamp[1])
+                hi[m] = Float64(cfg.comp_ev_clamp[2])
+            else
+                lo[m], hi[m] = extrema(cf_b[m])
+            end
+        else
+            lo[m], hi[m] = extrema(cf_b[m])
+        end
+    end
+    return lo, hi
+end
+
 @noinline function _driver_solve_flow!(cfg::_SimConfig, st::_SimLoopState,
                                        cur_geom::G;
                                        stokes_scaling::Symbol=:none,
@@ -401,6 +431,9 @@ end
         mm_b = cfg.material_model
         nm_b = cfg.mm_nmat
         has_cb = st.comp_buoy_active && st.comp_fields !== nothing
+        # Precompute per-field bounds to clamp high-order Q_2..Q_4 interior GL
+        # Lagrange overshoots/undershoots in compositional buoyancy (`V2-P1-17`).
+        cb_lo, cb_hi = _comp_buoy_bounds(cfg, st, cf_b, has_cb ? length(cbv) : 0)
         comp_buoy_fn = (x, y) -> begin
             s = 0.0
             if mm_B_active
@@ -410,7 +443,9 @@ end
             if has_cb
                 @inbounds for m in eachindex(cbv)
                     cbv[m] == 0.0 && continue
-                    s += cbv[m] * _semquad_eval_at(sq, cf_b[m], x, y, leaves)
+                    cm = clamp(_semquad_eval_at(sq, cf_b[m], x, y, leaves),
+                               cb_lo[m], cb_hi[m])
+                    s += cbv[m] * cm
                 end
             end
             s

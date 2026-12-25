@@ -219,10 +219,16 @@ function load_semquad_state(path::AbstractString)
                 ttyy = collect(Float64, ttyy)
                 ttxy = collect(Float64, ttxy)
             end
+            tw = _optional_real_vector(f, "tracer_w", path)
+            if tw !== nothing
+                length(tw) == length(tx) ||
+                    throw(ArgumentError("checkpoint `tracer_w` length ($(length(tw))) != $(length(tx))"))
+                tw = collect(Float64, tw)
+            end
             tracers = TracerSwarm(collect(Float64, tx), collect(Float64, ty),
                                   tC, fill((0, 0, 0), length(tx)), tnames,
                                   tchi === nothing ? nothing : collect(Float64, tchi),
-                                  ttxx, ttyy, ttxy)
+                                  ttxx, ttyy, ttxy, tw)
         end
         free_surface = nothing
         if haskey(f, "fs_top_h")

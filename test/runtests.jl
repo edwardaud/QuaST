@@ -353,4 +353,6 @@ using QuaST
     include("t_g329_s4_scaling_docs_closure.jl")
     # Campaign T, Stage T1: ALA two-phase, nonsymmetric K+Kgeo GMRES-MG, axisym tensor diffusion & grain TR-BDF2 (G330)
     include("t_g330_t1_twophase_gmres_axisym_grain.jl")
+    # Campaign T, Stage T2: Volume-weighted conservative PIC, unbiased 2:1 AMR P2G & Q_2..Q_4 GL buoyancy clamp (G331)
+    include("t_g331_t2_volume_weighted_pic.jl")
 end

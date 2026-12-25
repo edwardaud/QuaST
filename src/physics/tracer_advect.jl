@@ -302,43 +302,126 @@ function control_tracer_population!(swarm::TracerSwarm, sq::SemQuad;
     keep = trues(length(swarm.x))
     n_removed = 0
     g = sq.geom
+    has_chi = swarm.chi !== nothing
+    has_tau = swarm.txx !== nothing
+    # Volume- and mass-conserving pairwise merging for overpopulated leaves
+    # (Gassmöller et al. 2018 / `V2-P1-14`): preserves total volume `sum(w)`,
+    # compositional mass `sum(w * C)`, history integrals, and exact binary values.
     if max_per_leaf > 0
         for lf in sq.leaves
             ids = buckets[lf]
             cnt = length(ids)
             cnt <= max_per_leaf && continue
-            # Sort deterministically by Hilbert-like (xi, eta) order, keep
-            # `max_per_leaf` evenly strided indices.
-            sort!(ids; by=k -> begin
+            # Compute local reference coordinates (xi, eta) in [-1, 1]^2
+            xis = Vector{Float64}(undef, cnt)
+            etas = Vector{Float64}(undef, cnt)
+            @inbounds for j in 1:cnt
+                k = ids[j]
                 S, T = element_inverse(g, sq, swarm.x[k], swarm.y[k])
-                (round(Int, 1024.0 * S), T)
-            end)
-            chosen = falses(cnt)
-            for j in 1:max_per_leaf
-                pos = clamp(round(Int, (j - 0.5) * cnt / max_per_leaf + 0.5), 1, cnt)
-                while chosen[pos] && pos < cnt
-                    pos += 1
-                end
-                while chosen[pos] && pos > 1
-                    pos -= 1
-                end
-                chosen[pos] = true
+                xij, etaj = leaf_ref(sq, lf, S, T)
+                xis[j] = clamp(xij, -1.0, 1.0)
+                etas[j] = clamp(etaj, -1.0, 1.0)
             end
-            for (j, k) in enumerate(ids)
-                if !chosen[j]
-                    keep[k] = false
-                    n_removed += 1
+            # Sort deterministically by Hilbert-like (xi, eta) order
+            perm = sortperm(1:cnt; by=j -> (round(Int, 1024.0 * xis[j]), etas[j], ids[j]))
+            act = Int[ids[p] for p in perm]
+            axi = Float64[xis[p] for p in perm]
+            aet = Float64[etas[p] for p in perm]
+            n_merges = cnt - max_per_leaf
+            for _ in 1:n_merges
+                m_act = length(act)
+                win = m_act > 128 ? 32 : m_act
+                best_ia = 1; best_ib = 2
+                best_tier1 = Inf
+                best_tier2 = Inf
+                found_t1 = false
+                @inbounds for ia in 1:(m_act - 1)
+                    ka = act[ia]
+                    wa = swarm.w[ka]
+                    xia = axi[ia]; eta = aet[ia]
+                    jb_max = min(m_act, ia + win)
+                    for ib in (ia + 1):jb_max
+                        kb = act[ib]
+                        wb = swarm.w[kb]
+                        wsum = wa + wb
+                        dxi = xia - axi[ib]
+                        det = eta - aet[ib]
+                        d2 = dxi * dxi + det * det
+                        dc2 = 0.0
+                        same = true
+                        for m in 1:nfields
+                            dm = swarm.C[m, ka] - swarm.C[m, kb]
+                            dc2 += dm * dm
+                            abs(dm) > 1.0e-12 && (same = false)
+                        end
+                        if same && has_chi
+                            abs((swarm.chi::Vector{Float64})[ka] - (swarm.chi::Vector{Float64})[kb]) > 1.0e-12 &&
+                                (same = false)
+                        end
+                        if same
+                            cost = wsum * d2
+                            if !found_t1 || cost < best_tier1
+                                found_t1 = true
+                                best_tier1 = cost
+                                best_ia = ia; best_ib = ib
+                            end
+                        elseif !found_t1
+                            cost = wsum * (d2 + dc2)
+                            if cost < best_tier2
+                                best_tier2 = cost
+                                best_ia = ia; best_ib = ib
+                            end
+                        end
+                    end
                 end
+                ka = act[best_ia]; kb = act[best_ib]
+                wa = swarm.w[ka]; wb = swarm.w[kb]
+                w_new = wa + wb
+                fa = wa / w_new; fb = wb / w_new
+                xi_new = clamp(fa * axi[best_ia] + fb * axi[best_ib], -1.0, 1.0)
+                et_new = clamp(fa * aet[best_ia] + fb * aet[best_ib], -1.0, 1.0)
+                xn, yn = element_map(g, sq, lf, xi_new, et_new)
+                @inbounds begin
+                    swarm.x[ka] = xn
+                    swarm.y[ka] = yn
+                    swarm.w[ka] = w_new
+                    for m in 1:nfields
+                        va = swarm.C[m, ka]; vb = swarm.C[m, kb]
+                        swarm.C[m, ka] = va == vb ? va : (fa * va + fb * vb)
+                    end
+                    if has_chi
+                        chv = swarm.chi::Vector{Float64}
+                        va = chv[ka]; vb = chv[kb]
+                        chv[ka] = va == vb ? va : (fa * va + fb * vb)
+                    end
+                    if has_tau
+                        for tv in (swarm.txx::Vector{Float64},
+                                   swarm.tyy::Vector{Float64},
+                                   swarm.txy::Vector{Float64})
+                            va = tv[ka]; vb = tv[kb]
+                            tv[ka] = va == vb ? va : (fa * va + fb * vb)
+                        end
+                    end
+                end
+                axi[best_ia] = xi_new
+                aet[best_ia] = et_new
+                keep[kb] = false
+                n_removed += 1
+                deleteat!(act, best_ib)
+                deleteat!(axi, best_ib)
+                deleteat!(aet, best_ib)
             end
         end
     end
-    # Prepare new particles for underpopulated leaves
-    has_chi = swarm.chi !== nothing
-    has_tau = swarm.txx !== nothing
+    # Stratified void-filling + donor-weight splitting for underpopulated leaves
+    # (`V2-P1-14`): maintains uniform spatial coverage across repeated AMR cycles
+    # while conserving total volume, compositional mass, and history integrals.
     add_x = Float64[]
     add_y = Float64[]
     add_C = Vector{Float64}[]
     add_lf = NTuple{3,Int}[]
+    add_w = Float64[]
+    add_donor = Int[]
     add_chi = Float64[]
     add_txx = Float64[]
     add_tyy = Float64[]
@@ -346,51 +429,108 @@ function control_tracer_population!(swarm::TracerSwarm, sq::SemQuad;
     n_inserted = 0
     if min_per_leaf > 0
         rng = Random.Xoshiro(seed)
-        global_mean = [isempty(swarm.x) ? 0.0 : sum(@view swarm.C[m, :]) / length(swarm.x)
+        w_tot_all = isempty(swarm.x) ? 0.0 : sum(swarm.w)
+        global_mean = [if isempty(swarm.x)
+                           0.0
+                       elseif w_tot_all > 0.0
+                           s = 0.0
+                           @inbounds for k in eachindex(swarm.x)
+                               s += swarm.w[k] * swarm.C[m, k]
+                           end
+                           s / w_tot_all
+                       else
+                           sum(@view swarm.C[m, :]) / length(swarm.x)
+                       end
                        for m in 1:nfields]
-        global_chi_mean = (has_chi && !isempty(swarm.x)) ?
-                          sum(swarm.chi) / length(swarm.x) : 0.0
+        global_chi_mean = if has_chi && !isempty(swarm.x)
+            if w_tot_all > 0.0
+                s = 0.0
+                chv = swarm.chi::Vector{Float64}
+                @inbounds for k in eachindex(swarm.x)
+                    s += swarm.w[k] * chv[k]
+                end
+                s / w_tot_all
+            else
+                sum(swarm.chi::Vector{Float64}) / length(swarm.x)
+            end
+        else
+            0.0
+        end
         eval_w = SemQuadEvalWork(sq.p + 1)
         surv_all = nothing
         is_per_x = _geom_periodic_x(g) && (g isa CartesianBox || g isa FreeSurfaceBox)
         Lx_per = is_per_x ? sq.Lx : 0.0
+        nx_s, ny_s = _tracer_subgrid_dims(min_per_leaf)
+        dxi_s = 2.0 / nx_s
+        det_s = 2.0 / ny_s
+        sub_cnt = zeros(Int, nx_s * ny_s)
+        donor_kids = zeros(Int, length(swarm.x))
         for lf in sq.leaves
             ids = buckets[lf]
             # Count surviving particles in this leaf
-            alive = [k for k in ids if keep[k]]
+            alive = Int[k for k in ids if keep[k]]
             need = min_per_leaf - length(alive)
             need <= 0 && continue
             if isempty(alive) && surv_all === nothing
                 surv_all = Int[k for k in eachindex(swarm.x) if keep[k]]
             end
+            # Count existing occupancy per sub-cell for stratified void-filling
+            fill!(sub_cnt, 0)
+            @inbounds for k in alive
+                S, T = element_inverse(g, sq, swarm.x[k], swarm.y[k])
+                xik, etk = leaf_ref(sq, lf, S, T)
+                ic = clamp(floor(Int, (xik + 1.0) / dxi_s) + 1, 1, nx_s)
+                jc = clamp(floor(Int, (etk + 1.0) / det_s) + 1, 1, ny_s)
+                sub_cnt[(jc - 1) * nx_s + ic] += 1
+            end
+            lmeas = leaf_measure(g, sq, lf)
             for _ in 1:need
-                xi = 2.0 * rand(rng) - 1.0
-                eta = 2.0 * rand(rng) - 1.0
+                # Pick least-occupied sub-cell deterministically
+                best_sc = 1
+                best_occ = sub_cnt[1]
+                @inbounds for sc in 2:(nx_s * ny_s)
+                    if sub_cnt[sc] < best_occ
+                        best_occ = sub_cnt[sc]
+                        best_sc = sc
+                    end
+                end
+                sub_cnt[best_sc] += 1
+                jc = div(best_sc - 1, nx_s) + 1
+                ic = mod(best_sc - 1, nx_s) + 1
+                xi = -1.0 + (ic - 0.5) * dxi_s + (rand(rng) - 0.5) * 0.8 * dxi_s
+                eta = -1.0 + (jc - 0.5) * det_s + (rand(rng) - 0.5) * 0.8 * det_s
                 xn, yn = element_map(g, sq, lf, xi, eta)
                 cvec = Vector{Float64}(undef, nfields)
                 chi_val = global_chi_mean
                 txx_val = 0.0; tyy_val = 0.0; txy_val = 0.0
+                donor_k = 0
+                w_init = lmeas > 0.0 ? (lmeas / need) : 1.0
                 if !isempty(alive)
-                    # Nearest existing particle in this leaf (ASPECT nearest_neighbor)
+                    # Nearest surviving donor in this leaf (tie-break by largest current share)
                     best_k = alive[1]
                     best_d2 = Inf
-                    for k in alive
+                    best_ws = -1.0
+                    @inbounds for k in alive
                         dx = swarm.x[k] - xn
                         dy = swarm.y[k] - yn
                         d2 = dx * dx + dy * dy
-                        if d2 < best_d2
+                        ws = swarm.w[k] / (1 + donor_kids[k])
+                        if d2 < best_d2 - 1.0e-14 || (abs(d2 - best_d2) <= 1.0e-14 && ws > best_ws)
                             best_d2 = d2
+                            best_ws = ws
                             best_k = k
                         end
                     end
-                    for m in 1:nfields
+                    donor_k = best_k
+                    donor_kids[best_k] += 1
+                    @inbounds for m in 1:nfields
                         cvec[m] = swarm.C[m, best_k]
                     end
-                    has_chi && (chi_val = swarm.chi[best_k])
+                    has_chi && (chi_val = (swarm.chi::Vector{Float64})[best_k])
                     if has_tau
-                        txx_val = swarm.txx[best_k]
-                        tyy_val = swarm.tyy[best_k]
-                        txy_val = swarm.txy[best_k]
+                        txx_val = (swarm.txx::Vector{Float64})[best_k]
+                        tyy_val = (swarm.tyy::Vector{Float64})[best_k]
+                        txy_val = (swarm.txy::Vector{Float64})[best_k]
                     end
                 else
                     # Empty leaf: locate nearest surviving particle across swarm so
@@ -417,20 +557,22 @@ function control_tracer_population!(swarm::TracerSwarm, sq::SemQuad;
                                                              xn, yn, lf)
                         end
                     elseif best_k > 0
-                        for m in 1:nfields
+                        donor_k = best_k
+                        donor_kids[best_k] += 1
+                        @inbounds for m in 1:nfields
                             cvec[m] = swarm.C[m, best_k]
                         end
                     else
-                        for m in 1:nfields
+                        @inbounds for m in 1:nfields
                             cvec[m] = global_mean[m]
                         end
                     end
                     if best_k > 0
-                        has_chi && (chi_val = swarm.chi[best_k])
+                        has_chi && (chi_val = (swarm.chi::Vector{Float64})[best_k])
                         if has_tau
-                            txx_val = swarm.txx[best_k]
-                            tyy_val = swarm.tyy[best_k]
-                            txy_val = swarm.txy[best_k]
+                            txx_val = (swarm.txx::Vector{Float64})[best_k]
+                            tyy_val = (swarm.tyy::Vector{Float64})[best_k]
+                            txy_val = (swarm.txy::Vector{Float64})[best_k]
                         end
                     end
                 end
@@ -438,6 +580,8 @@ function control_tracer_population!(swarm::TracerSwarm, sq::SemQuad;
                 push!(add_y, yn)
                 push!(add_C, cvec)
                 push!(add_lf, lf)
+                push!(add_w, w_init)
+                push!(add_donor, donor_k)
                 has_chi && push!(add_chi, chi_val)
                 if has_tau
                     push!(add_txx, txx_val)
@@ -447,6 +591,15 @@ function control_tracer_population!(swarm::TracerSwarm, sq::SemQuad;
                 n_inserted += 1
             end
         end
+        # Split each donor's weight equally among itself and its spawned children
+        @inbounds for k in eachindex(donor_kids)
+            nk = donor_kids[k]
+            nk > 0 && (swarm.w[k] /= (1 + nk))
+        end
+        @inbounds for j in 1:n_inserted
+            dk = add_donor[j]
+            dk > 0 && (add_w[j] = swarm.w[dk])
+        end
     end
     if n_removed > 0 || n_inserted > 0
         n_keep = count(keep)
@@ -455,6 +608,7 @@ function control_tracer_population!(swarm::TracerSwarm, sq::SemQuad;
         new_y = Vector{Float64}(undef, n_new)
         new_C = Matrix{Float64}(undef, nfields, n_new)
         new_lf = Vector{NTuple{3,Int}}(undef, n_new)
+        new_w = Vector{Float64}(undef, n_new)
         new_chi = has_chi ? Vector{Float64}(undef, n_new) : nothing
         new_txx = has_tau ? Vector{Float64}(undef, n_new) : nothing
         new_tyy = has_tau ? Vector{Float64}(undef, n_new) : nothing
@@ -466,6 +620,7 @@ function control_tracer_population!(swarm::TracerSwarm, sq::SemQuad;
             new_x[widx] = swarm.x[k]
             new_y[widx] = swarm.y[k]
             new_lf[widx] = swarm.leaf[k]
+            new_w[widx] = swarm.w[k]
             for m in 1:nfields
                 new_C[m, widx] = swarm.C[m, k]
             end
@@ -481,6 +636,7 @@ function control_tracer_population!(swarm::TracerSwarm, sq::SemQuad;
             new_x[widx] = add_x[j]
             new_y[widx] = add_y[j]
             new_lf[widx] = add_lf[j]
+            new_w[widx] = add_w[j]
             cj = add_C[j]
             for m in 1:nfields
                 new_C[m, widx] = cj[m]
@@ -496,6 +652,7 @@ function control_tracer_population!(swarm::TracerSwarm, sq::SemQuad;
         swarm.y = new_y
         swarm.C = new_C
         swarm.leaf = new_lf
+        swarm.w = new_w
         has_chi && (swarm.chi = new_chi)
         if has_tau
             swarm.txx = new_txx

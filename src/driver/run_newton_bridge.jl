@@ -116,6 +116,7 @@
         mm_nb = material_model
         nm_nb = mm_nmat
         has_cb_n = comp_buoy_active && comp_fields !== nothing
+        cb_lo_n, cb_hi_n = _comp_buoy_bounds(cfg, st, cf_nb, has_cb_n ? length(cbv_n) : 0)
         newton_comp_buoy = (x, y) -> begin
             s = 0.0
             if mm_B_n
@@ -126,7 +127,9 @@
             if has_cb_n
                 @inbounds for m in eachindex(cbv_n)
                     cbv_n[m] == 0.0 && continue
-                    s += cbv_n[m] * _semquad_eval_at(sq, cf_nb[m], x, y, lvs_n)
+                    cm = clamp(_semquad_eval_at(sq, cf_nb[m], x, y, lvs_n),
+                               cb_lo_n[m], cb_hi_n[m])
+                    s += cbv_n[m] * cm
                 end
             end
             s

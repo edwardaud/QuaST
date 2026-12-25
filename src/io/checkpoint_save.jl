@@ -182,6 +182,7 @@ function save_semquad_state(path::AbstractString, qt::Quadtree,
             f["tracer_y"] = collect(Float64, tracers.y)
             f["tracer_C"] = collect(Float64, tracers.C)
             f["tracer_names"] = collect(String, tracers.names)
+            f["tracer_w"] = collect(Float64, tracers.w)
             tracers.chi !== nothing && (f["tracer_chi"] = collect(Float64, tracers.chi))
             if tracers.txx !== nothing
                 f["tracer_txx"] = collect(Float64, tracers.txx)
