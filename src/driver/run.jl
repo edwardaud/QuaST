@@ -221,6 +221,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         newton_res = NaN
         newton_done = false
         fs_geom_step = cfg.fs_active ? cur_g : nothing
+        ss_next_ale = nothing
         ux_mesh_step = nothing
         uz_mesh_step = nothing
         melt_F_eq_step = nothing
@@ -359,6 +360,9 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                             surface_process=cfg.fs_hooks.surface_process,
                             ale_smoothing=cfg.fs_ale_sm_eff,
                             ale_stiff_wall=cfg.fs_ale_sw_eff)
+                        ss_next_ale = (fs_geom_step !== cur_g) ?
+                                      make_semstokes(st.qt, st.p; geom=fs_geom_step,
+                                                     pressure=cfg.pressure) : nothing
                     end
                     cfg.weak && (st.chi_iter = nrs.chi)
                     nrs.ev_field === nothing || (st.ev_field = copy(nrs.ev_field))
@@ -422,6 +426,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                 exp(-log(2.0) * (st.t + st.dt) / st.pr_step.H_half_life) : 1.0
             st.lat_theta_used = cfg.latent_scheme === :lagged ? nothing : theta_iter
             if cfg.fs_active
+                old_trial_g = ss_next_ale === nothing ? nothing : ss_next_ale.su.geom
                 fs_geom_step, ux_mesh_step, uz_mesh_step = _fs_advance_and_mesh_vel(
                     cur_g, st.sq, st.ux, st.uz, st.dt;
                     top=cfg.fs_top, bot=cfg.fs_bot,
@@ -430,7 +435,20 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                     surface_process=cfg.fs_hooks.surface_process,
                     ale_smoothing=cfg.fs_ale_sm_eff,
                     ale_stiff_wall=cfg.fs_ale_sw_eff)
+                if old_trial_g !== nothing && old_trial_g.stamp != cur_g.stamp &&
+                   old_trial_g.stamp != fs_geom_step.stamp
+                    evict_geometry_cache!(old_trial_g.stamp; ctx=cfg.run_ctx)
+                end
+                ss_next_ale = (fs_geom_step !== cur_g) ?
+                              make_semstokes(st.qt, st.p; geom=fs_geom_step,
+                                             pressure=cfg.pressure) : nothing
             end
+            sq_next_step = ss_next_ale === nothing ? nothing : ss_next_ale.su
+            # Two-mesh conservative ALE mass matrix `M(t^{n+1}) - M(t^n)` on
+            # energy is active under `advection = :conservative` (matching
+            # `step_newton_residual.jl` 1:1 for Newton-FSSA vs Picard parity).
+            sq_next_en = cfg.advection === :conservative ? sq_next_step : nothing
+            sq_prev_en = cfg.advection === :conservative ? st.sq_prev_ale : nothing
             rcp_e = nothing
             ar_e = nothing
             if cfg.has_mm_table
@@ -458,7 +476,9 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                              rho_cp_fun=rcp_e,
                                              alpha_rho_fun=ar_e,
                                              mass_form=cfg.mass_form,
-                                             assemble_threads=cfg.assemble_threads)
+                                             assemble_threads=cfg.assemble_threads,
+                                             sq_next=sq_next_en,
+                                             sq_prev=sq_prev_en)
             tprof !== nothing && (tprof[3] += (time_ns() - tp) / 1.0e9)
             change = norm(theta_new - theta_iter) / max(norm(theta_new), 1.0e-30)
             if aa_need_u
@@ -489,7 +509,8 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                 change = max(change, chi_change)
             end
             if cfg.tp_active && cfg.maxpic > 1
-                change = max(change, _driver_tp_picard_step!(cfg, st, ux_mesh_step, uz_mesh_step))
+                change = max(change, _driver_tp_picard_step!(cfg, st, ux_mesh_step, uz_mesh_step;
+                                                             sq_next=sq_next_step))
             end
             cfg.verbose && @printf("    Picard it=%d change=%.3e\n", it, change)
             push!(pic_changes, change)
@@ -649,7 +670,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         st.theta = theta_iter
         ss_next_ale, dg_ale_done = _driver_advance_post_step!(
             cfg, st, cur_g, ux_mesh_step, uz_mesh_step,
-            melt_F_eq_step, fs_geom_step)
+            melt_F_eq_step, fs_geom_step, ss_next_ale)
         theta_nm1_used = st.theta_prev
         st.theta_prev = theta_old
         st.t += st.dt

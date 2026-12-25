@@ -355,4 +355,6 @@ using QuaST
     include("t_g330_t1_twophase_gmres_axisym_grain.jl")
     # Campaign T, Stage T2: Volume-weighted conservative PIC, unbiased 2:1 AMR P2G & Q_2..Q_4 GL buoyancy clamp (G331)
     include("t_g331_t2_volume_weighted_pic.jl")
+    # Campaign T, Stage T3: Conservative ALE DG Piola GCL, local BFS limiter, ALE+AMR ordering & two-mesh CG ALE (G332)
+    include("t_g332_t3_ale_dg_limiter_amr.jl")
 end

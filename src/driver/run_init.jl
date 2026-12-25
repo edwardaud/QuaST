@@ -518,8 +518,15 @@
     cfg.run_ctx.pic_diag[] = cfg.pic_diag ? Any[] : nothing
     cfg.linear === :auto &&
         (cfg.run_ctx.last_auto_choice[] = _SEMSTOKES_AUTO_CHOICE_NONE)
+    sq_prev_ale_init = if restart !== nothing && cfg.fs_active &&
+                          hasproperty(restart, :free_surface_prev) &&
+                          restart.free_surface_prev !== nothing
+        make_semquad(qt, p; geom=restart.free_surface_prev::G)
+    else
+        nothing
+    end
     return _SimLoopState(
-        qt, p, ss, sq, cur_geom_init, fs_geom_ref,
+        qt, p, ss, sq, sq_prev_ale_init, cur_geom_init, fs_geom_ref,
         theta, theta_prev, ux, uz, pv,
         Float64[], Float64[], Float64[],
         t, dt, dt_prev, step, cfg.pic_relax_init,

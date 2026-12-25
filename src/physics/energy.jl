@@ -57,9 +57,28 @@ function solve_semquad_energy(sq::SemQuad, qt::Quadtree, pr::Params,
                               dissipation_fun::Union{Nothing,Function}=nothing,
                               mass_form::Symbol=:anelastic,
                               assemble_threads::Int=1,
-                              return_parts::Bool=false)
+                              return_parts::Bool=false,
+                              sq_next::Union{Nothing,SemQuad}=nothing,
+                              sq_prev::Union{Nothing,SemQuad}=nothing)
     rho_ref = (pr.rho_ref_weight && pr.refstate !== nothing) ?
               (y -> semquad_rho(pr.refstate, y) * semquad_cp(pr.refstate, y)) : nothing
+    # Stage T3 (V2-P2-07): conservative two-mesh CG ALE path when `sq_next` is provided
+    # on a moving mapped geometry (`FreeSurfaceBox` / `FreeSurfaceAnnulus`).
+    if sq_next !== nothing && !(sq.geom isa CartesianBox) && !(sq_next.geom isa CartesianBox)
+        return _solve_semquad_energy_ale_two_mesh(
+            sq, sq_next, sq_prev, qt, pr, theta_n, theta_nm1, ux, uz,
+            dt, dt_prev, firststep;
+            advection=advection, heating_scale=heating_scale,
+            ev=ev, ev_cmax=ev_cmax, ev_alpha=ev_alpha,
+            ev_timestep=ev_timestep, ev_out=ev_out,
+            eta_fun=eta_fun, flux_top=flux_top, flux_side=flux_side,
+            flux_bot=flux_bot, phases=phases, latent_theta=latent_theta,
+            k_fun=k_fun, H_fun=H_fun, ux_mesh=ux_mesh, uz_mesh=uz_mesh,
+            rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
+            dissipation_fun=dissipation_fun, mass_form=mass_form,
+            assemble_threads=assemble_threads, return_parts=return_parts,
+            rho_ref=rho_ref)
+    end
     # Cut 3: the entropy-viscosity globals are evaluated on the physical
     # geometry; the box call is the historical one (static), the mapped method
     # of `semquad_ev_globals` reads the mapped coordinates/height.
@@ -177,6 +196,227 @@ function solve_semquad_energy(sq::SemQuad, qt::Quadtree, pr::Params,
         return (M=M, K=K, C=C, F=F, A=A, rhs=rhs, u0=u0, Cfree=Cfree, free=free,
                 Ar=Ar, ca=ca, cb=cb, cc=cc, firststep=firststep,
                 ev_field=ev_out_used)
+    end
+    br = Cfree' * (rhs - A * u0)
+    ur = Ar \ br
+    return u0 + Cfree * ur
+end
+
+# Conservative two-mesh CG ALE energy step (Donea et al. 2004; Formaggia & Nobile 2004;
+# `V2-P2-07`): solves
+#   (a M(t^{n+1}) T^{n+1} - b M(t^n) T^n + c M(t^{n-1}) T^{n-1}) / dt
+#       + (K(t^{n+1}) + C_ale) T^{n+1} = F_phys
+# in perturbation coordinates `theta = T - Tbar`, preserving BOTH exact discrete
+# GCL (`T == const` to < 1e-13) and exact global enthalpy conservation under
+# `advection = :conservative` on kinematic moving boundaries.
+function _solve_semquad_energy_ale_two_mesh(
+        sq::SemQuad, sq_next::SemQuad, sq_prev::Union{Nothing,SemQuad},
+        qt::Quadtree, pr::Params,
+        theta_n::Vector{Float64}, theta_nm1::Vector{Float64},
+        ux::Vector{Float64}, uz::Vector{Float64},
+        dt::Float64, dt_prev::Float64, firststep::Bool;
+        advection::Symbol, heating_scale::Float64,
+        ev::Float64, ev_cmax::Float64, ev_alpha::Int, ev_timestep::Int,
+        ev_out::Union{Nothing,Vector{Float64}},
+        eta_fun::Union{Nothing,Function},
+        flux_top::Union{Nothing,Float64},
+        flux_side::Union{Nothing,Float64},
+        flux_bot::Union{Nothing,Float64},
+        phases::Vector{PhaseTransition},
+        latent_theta::Union{Nothing,Vector{Float64}},
+        k_fun::Union{Nothing,Function},
+        H_fun::Union{Nothing,Function},
+        ux_mesh::Union{Nothing,Vector{Float64}},
+        uz_mesh::Union{Nothing,Vector{Float64}},
+        rho_cp_fun::Union{Nothing,Function},
+        alpha_rho_fun::Union{Nothing,Function},
+        dissipation_fun::Union{Nothing,Function},
+        mass_form::Symbol,
+        assemble_threads::Int,
+        return_parts::Bool,
+        rho_ref::Union{Nothing,Function})
+    _ale_cg_check_compat(sq, sq_next, "solve_semquad_energy: sq_next")
+    sq_prev_use = firststep ? nothing : sq_prev
+    sq_prev_use !== nothing &&
+        _ale_cg_check_compat(sq, sq_prev_use, "solve_semquad_energy: sq_prev")
+    N = sq.N
+    g0 = sq.geom
+    g1 = sq_next.geom
+    fd = make_fedata(sq.p, max(sq.p - 1, 1))
+
+    if firststep
+        a_bdf = 1.0; b_bdf = 1.0; c_bdf = 0.0
+    else
+        w = dt / dt_prev
+        a_bdf = (2.0 * w + 1.0) / (1.0 + w)
+        b_bdf = 1.0 + w
+        c_bdf = w * w / (1.0 + w)
+    end
+    ca = a_bdf / dt; cb = b_bdf / dt; cc = c_bdf / dt
+
+    # Compute ALE-relative EV on `sq` using true `(u - w)` before assembling on `sq_next`.
+    ev_out_used = ev_out
+    if return_parts && ev > 0.0 && ev_out_used === nothing
+        ev_out_used = zeros(Float64, length(sq.leaves))
+    end
+    ev_field_pre = nothing
+    if ev > 0.0
+        inv_dt = 1.0 / dt
+        ux_m = ux_mesh !== nothing ? ux_mesh :
+               Float64[(sq_next.coords[i][1] - sq.coords[i][1]) * inv_dt for i in 1:N]
+        uz_m = uz_mesh !== nothing ? uz_mesh :
+               Float64[(sq_next.coords[i][2] - sq.coords[i][2]) * inv_dt for i in 1:N]
+        ux_ev = ux .- ux_m
+        uz_ev = uz .- uz_m
+        evg = semquad_ev_globals(g0, sq, qt, pr, theta_n, theta_nm1, ux_ev, uz_ev, dt / dt_prev)
+        fd_ev = make_fedata(sq.p, sq.p)
+        d2tab = [lagrange_d2(gll_rule_cached(sq.p), fd_ev.gl_x[k])[3] for k in 1:fd_ev.nq]
+        ev_field_pre = Float64[
+            semquad_ev_nu(g0, sq, pr, theta_n, theta_nm1, ux_ev, uz_ev, dt_prev, lf, evg;
+                          ev=ev, ev_cmax=ev_cmax, ev_alpha=ev_alpha,
+                          ev_timestep=ev_timestep, fd=fd_ev, d2tab=d2tab)
+            for lf in sq.leaves]
+        ev_out_used !== nothing && copyto!(ev_out_used, ev_field_pre)
+    end
+
+    # Assemble `M_next`, `K_next`, and `F_zero_adv = F_phys - K_next * Tbar_next`
+    # on `sq_next` by passing `ux_mesh = ux, uz_mesh = uz` (zeroing base-state
+    # advection while keeping true physical velocity `u` in adiabatic, viscous
+    # dissipation, and latent-source terms!).
+    M_next, K_next, _, F_zero_adv = assemble_semquad_energy(
+        sq_next, qt, pr, ux, uz;
+        advection=:galerkin,
+        theta=theta_n,
+        theta_lat=latent_theta,
+        phases=phases,
+        rho_heating=pr.rho_heating,
+        rho_cp=pr.rho_cp,
+        heating_adiabatic=pr.heating_adiabatic,
+        heating_dissipation=pr.heating_dissipation,
+        eta_fun=eta_fun, rho_ref=rho_ref,
+        ev=ev, ev_cmax=ev_cmax, ev_alpha=ev_alpha, ev_timestep=ev_timestep,
+        ev_field=ev_field_pre, ev_out=ev_out_used,
+        heating_scale=heating_scale,
+        k_fun=k_fun, H_fun=H_fun,
+        ux_mesh=ux, uz_mesh=uz,
+        rho_cp_fun=rho_cp_fun,
+        alpha_rho_fun=alpha_rho_fun,
+        dissipation_fun=dissipation_fun,
+        mass_form=mass_form,
+        assemble_threads=assemble_threads)
+
+    # Matching capacity weight `(1 + lat_cp) * rho` for `M_cur`, `M_prev`, and `C_ale`
+    lat_active = semquad_latent_active(pr, phases)
+    lcoef = lat_active ? semquad_latent_coefficients(pr, phases) : Float64[]
+    th_lat_use = latent_theta === nothing ? theta_n : latent_theta
+    has_cap = (rho_ref !== nothing || pr.rho_cp || pr.rho_heating ||
+               rho_cp_fun !== nothing || lat_active)
+    make_cap_fn = (g_cap::AbstractGeometry) -> begin
+        !has_cap && return nothing
+        return (li, lf, ids, qx, qy, xq, yq, phi_b) -> begin
+            h = height(g_cap, xq, yq)
+            rho_v = rho_ref === nothing ? 1.0 : Float64(rho_ref(h))
+            if pr.rho_cp || pr.rho_heating || rho_cp_fun !== nothing || lat_active
+                thq = 0.0
+                @inbounds for k in eachindex(ids)
+                    thq += theta_n[ids[k]] * phi_b[k]
+                end
+                Tq = semquad_base_T(pr, g_cap, xq, yq) + thq
+                if rho_cp_fun !== nothing
+                    rho_v = Float64(rho_cp_fun(xq, yq, Tq))
+                elseif pr.rho_cp || pr.rho_heating
+                    rho_v = max(1.0 - Tq, 1.0e-6)
+                end
+                if lat_active
+                    thl = th_lat_use === theta_n ? thq : begin
+                        s = 0.0
+                        @inbounds for k in eachindex(ids)
+                            s += th_lat_use[ids[k]] * phi_b[k]
+                        end
+                        s
+                    end
+                    Tl = semquad_base_T(pr, g_cap, xq, yq) + thl
+                    lcp = 0.0
+                    @inbounds for i in eachindex(phases)
+                        lcp += lcoef[i] * phase_dgamma_dT(phases[i], h, Tl)
+                    end
+                    rho_v *= (1.0 + lcp)
+                end
+            end
+            return rho_v
+        end
+    end
+    cap_cur = make_cap_fn(g0)
+    M_cur = _ale_cg_mass_matrix(sq, fd; cap_fn=cap_cur)
+    M_prev = sq_prev_use === nothing ? M_cur :
+             _ale_cg_mass_matrix(sq_prev_use, fd; cap_fn=make_cap_fn(sq_prev_use.geom))
+    C_ale = _ale_cg_advection(sq, sq_next, qt, ux, uz, dt, advection,
+                              M_next, M_cur;
+                              sq_prev=sq_prev_use, M_prev=M_prev,
+                              a_bdf=a_bdf, c_bdf=c_bdf,
+                              cap_fn=cap_cur)
+
+    # Boundary conditions on the t^{n+1} geometry (`sq_next`)
+    fixed = Dict{Int,Float64}()
+    side_fixed = pr.side_thermal === :fixed
+    side_fixed && flux_side !== nothing &&
+        throw(ArgumentError("side_thermal=:fixed and flux_side are exclusive"))
+    flux_top !== nothing && pr.top_thermal !== :fixed &&
+        throw(ArgumentError("flux_top keyword cannot be combined with " *
+                            "Params.top_thermal = :$(pr.top_thermal)"))
+    flux_bot !== nothing && pr.bot_thermal !== :fixed &&
+        throw(ArgumentError("flux_bot keyword cannot be combined with " *
+                            "Params.bot_thermal = :$(pr.bot_thermal)"))
+    _semquad_energy_fixed!(fixed, sq_next, pr, flux_top, flux_bot, side_fixed)
+    F = copy(F_zero_adv)
+    if flux_top !== nothing || flux_bot !== nothing
+        flux_top !== nothing && flux_bot !== nothing &&
+            throw(ArgumentError("at least one wall must keep a Dirichlet condition; " *
+                                "two flux walls leave theta undetermined"))
+        flux_top === nothing || _add_semquad_wall_flux!(F, sq_next, qt, flux_top, :top)
+        flux_bot === nothing || _add_semquad_wall_flux!(F, sq_next, qt, flux_bot, :bottom)
+    end
+    if pr.top_thermal !== :fixed || pr.bot_thermal !== :fixed
+        top_pinned = pr.top_thermal === :fixed ||
+                     (pr.top_thermal === :robin && pr.robin_alpha_top > 0.0)
+        bot_pinned = pr.bot_thermal === :fixed ||
+                     (pr.bot_thermal === :robin && pr.robin_alpha_bot > 0.0)
+        if !top_pinned && !bot_pinned && !side_fixed &&
+           (!isfinite(dt) || dt <= 0.0 || dt >= 1.0e20)
+            throw(ArgumentError("steady all-Neumann energy problem (both top_thermal " *
+                                "and bot_thermal are :flux with zero Robin transfer " *
+                                "and no Dirichlet walls) is singular; use a finite " *
+                                "transient dt or pin at least one wall with :fixed " *
+                                "or :robin (robin_alpha > 0)"))
+        end
+        var_k = k_fun !== nothing || _geom_weak_base(g1)
+        if pr.top_thermal !== :fixed
+            K_next, F = _add_semquad_thermal_bc!(K_next, F, sq_next, qt, pr, :top; var_k=var_k)
+        end
+        if pr.bot_thermal !== :fixed
+            K_next, F = _add_semquad_thermal_bc!(K_next, F, sq_next, qt, pr, :bottom; var_k=var_k)
+        end
+    end
+
+    # Shift total-temperature conservation into perturbation coordinates `theta = T - Tbar`
+    Tbar_next = Float64[semquad_base_T(pr, g1, x, y) for (x, y) in sq_next.coords]
+    Tbar_cur  = Float64[semquad_base_T(pr, g0, x, y) for (x, y) in sq.coords]
+    Tbar_prev = sq_prev_use === nothing ? Tbar_cur :
+                Float64[semquad_base_T(pr, sq_prev_use.geom, x, y) for (x, y) in sq_prev_use.coords]
+    T_n = theta_n .+ Tbar_cur
+    T_nm1 = theta_nm1 .+ Tbar_prev
+
+    A = ca * M_next + K_next + C_ale
+    rhs = cb * (M_cur * T_n) - (cc != 0.0 ? cc * (M_prev * T_nm1) : zeros(Float64, N)) +
+          F - ca * (M_next * Tbar_next) - (C_ale * Tbar_next)
+
+    cons = semquad_constraints(sq_next, qt)
+    u0, Cfree, free = _affine_constraint(N, cons, fixed)
+    Ar = Cfree' * A * Cfree
+    if return_parts
+        return (M=M_next, K=K_next, C=C_ale, F=F, A=A, rhs=rhs, u0=u0,
+                Cfree=Cfree, free=free, Ar=Ar, ca=ca, cb=cb, cc=cc,
+                firststep=firststep, ev_field=ev_out_used)
     end
     br = Cfree' * (rhs - A * u0)
     ur = Ar \ br

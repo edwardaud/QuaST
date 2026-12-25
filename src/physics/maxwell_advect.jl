@@ -55,7 +55,9 @@ function solve_semquad_maxwell_advect(sq::SemQuad, qt::Quadtree,
                                       advection::Symbol=:galerkin,
                                       ux_mesh::Union{Nothing,Vector{Float64}}=nothing,
                                       uz_mesh::Union{Nothing,Vector{Float64}}=nothing,
-                                      rho_fun::Union{Nothing,Function}=nothing)
+                                      rho_fun::Union{Nothing,Function}=nothing,
+                                      sq_next::Union{Nothing,SemQuad}=nothing,
+                                      sq_prev::Union{Nothing,SemQuad}=nothing)
     N = sq.N
     (length(txx_n) == N && length(tyy_n) == N && length(txy_n) == N &&
      length(ux) == N && length(uz) == N) ||
@@ -92,6 +94,78 @@ function solve_semquad_maxwell_advect(sq::SemQuad, qt::Quadtree,
     if all(iszero, txx_n) && all(iszero, tyy_n) && all(iszero, txy_n) &&
        (!use_bdf2 || (all(iszero, txx_nm1) && all(iszero, tyy_nm1) && all(iszero, txy_nm1)))
         return copy(txx_n), copy(tyy_n), copy(txy_n)
+    end
+
+    # Stage T3 (V2-P2-07): conservative two-mesh CG ALE path
+    if sq_next !== nothing && !(sq.geom isa CartesianBox) && !(sq_next.geom isa CartesianBox)
+        _ale_cg_check_compat(sq, sq_next, "solve_semquad_maxwell_advect: sq_next")
+        sq_prev_use = use_bdf2 ? sq_prev : nothing
+        sq_prev_use !== nothing &&
+            _ale_cg_check_compat(sq, sq_prev_use, "solve_semquad_maxwell_advect: sq_prev")
+        inv_dt = 1.0 / dt
+        ux_m = ux_mesh !== nothing ? ux_mesh :
+               Float64[(sq_next.coords[i][1] - sq.coords[i][1]) * inv_dt for i in 1:N]
+        uz_m = uz_mesh !== nothing ? uz_mesh :
+               Float64[(sq_next.coords[i][2] - sq.coords[i][2]) * inv_dt for i in 1:N]
+        ux_ev = ux .- ux_m
+        uz_ev = uz .- uz_m
+        nl = length(sq.leaves)
+        if ev > 0.0 && ev_cmax > 0.0
+            ev_first = firststep || !has_nm1 || dt_prev <= 0.0
+            nu_xx = _comp_ev_field(sq, txx_n, has_nm1 ? txx_nm1 : txx_n,
+                                   ux_ev, uz_ev, dt_prev, ev, ev_cmax, kappa, ev_first)
+            nu_yy = _comp_ev_field(sq, tyy_n, has_nm1 ? tyy_nm1 : tyy_n,
+                                   ux_ev, uz_ev, dt_prev, ev, ev_cmax, kappa, ev_first)
+            nu_xy = _comp_ev_field(sq, txy_n, has_nm1 ? txy_nm1 : txy_n,
+                                   ux_ev, uz_ev, dt_prev, ev, ev_cmax, kappa, ev_first)
+            nu_ev = Float64[max(nu_xx[li], nu_yy[li], nu_xy[li]) for li in 1:nl]
+        else
+            nu_ev = zeros(Float64, nl)
+        end
+        fd = make_fedata(sq.p, max(sq.p - 1, 1))
+        M_cur = _ale_cg_mass_matrix(sq, fd; rho_fun=rho_fun)
+        M_next = _ale_cg_mass_matrix(sq_next, fd; rho_fun=rho_fun)
+        M_prev = sq_prev_use === nothing ? M_cur :
+                 _ale_cg_mass_matrix(sq_prev_use, fd; rho_fun=rho_fun)
+        K_cur = _assemble_semquad_ev_stiffness(sq, nu_ev; kappa=kappa)
+        K_next = _assemble_semquad_ev_stiffness(sq_next, nu_ev; kappa=kappa)
+        K_eff = scheme === :cn ? (0.5 * (K_cur + K_next)) : K_next
+        if use_bdf2
+            w_b = dt / dt_prev
+            a_bdf = (2.0 * w_b + 1.0) / (1.0 + w_b)
+            b_bdf = 1.0 + w_b
+            c_bdf = w_b * w_b / (1.0 + w_b)
+        else
+            a_bdf = 1.0; b_bdf = 1.0; c_bdf = 0.0
+        end
+        Cmat = _ale_cg_advection(sq, sq_next, qt, ux, uz, dt, advection,
+                                 M_next, M_cur;
+                                 sq_prev=sq_prev_use, M_prev=M_prev,
+                                 a_bdf=a_bdf, c_bdf=c_bdf, rho_fun=rho_fun)
+        cons = semquad_constraints(sq_next, qt)
+        u0, Cfree, _ = _affine_constraint(N, cons, Dict{Int,Float64}())
+        KC = K_eff + Cmat
+        if scheme === :cn
+            A = (1.0 / dt) * M_next + 0.5 * KC
+            B = (1.0 / dt) * M_cur - 0.5 * KC
+            r_xx = B * txx_n; r_yy = B * tyy_n; r_xy = B * txy_n
+        elseif use_bdf2
+            A = (a_bdf / dt) * M_next + KC
+            r_xx = (b_bdf / dt) * (M_cur * txx_n) - (c_bdf / dt) * (M_prev * txx_nm1)
+            r_yy = (b_bdf / dt) * (M_cur * tyy_n) - (c_bdf / dt) * (M_prev * tyy_nm1)
+            r_xy = (b_bdf / dt) * (M_cur * txy_n) - (c_bdf / dt) * (M_prev * txy_nm1)
+        else
+            A = (1.0 / dt) * M_next + KC
+            r_xx = (1.0 / dt) * (M_cur * txx_n)
+            r_yy = (1.0 / dt) * (M_cur * tyy_n)
+            r_xy = (1.0 / dt) * (M_cur * txy_n)
+        end
+        Ar = Cfree' * A * Cfree
+        F = lu(Ar)
+        Au0 = A * u0
+        return (u0 + Cfree * (F \ (Cfree' * (r_xx - Au0))),
+                u0 + Cfree * (F \ (Cfree' * (r_yy - Au0))),
+                u0 + Cfree * (F \ (Cfree' * (r_xy - Au0))))
     end
 
     has_ale = (ux_mesh !== nothing || uz_mesh !== nothing)

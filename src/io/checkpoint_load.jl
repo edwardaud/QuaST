@@ -231,10 +231,13 @@ function load_semquad_state(path::AbstractString)
                                   ttxx, ttyy, ttxy, tw)
         end
         free_surface = nothing
+        free_surface_prev = nothing
         if haskey(f, "fs_top_h")
             fs_xs = _require_real_vector(f, "fs_xs", path)
             fs_top = _require_real_vector(f, "fs_top_h", path)
             fs_bot = _optional_real_vector(f, "fs_bot_h", path)
+            fs_prev_top = _optional_real_vector(f, "fs_prev_top_h", path)
+            fs_prev_bot = _optional_real_vector(f, "fs_prev_bot_h", path)
             fs_kind = haskey(attrs, "fs_kind") ?
                       _as_string_attr(attrs["fs_kind"], "fs_kind", path) :
                       "FreeSurfaceBox"
@@ -248,6 +251,8 @@ function load_semquad_state(path::AbstractString)
                        _as_int_attr(attrs["fs_h_res"], "fs_h_res", path) : 17
             fs_bot_v = fs_bot === nothing ? zeros(Float64, length(fs_xs)) :
                        collect(Float64, fs_bot)
+            fs_prev_bot_v = fs_prev_bot === nothing ? zeros(Float64, length(fs_xs)) :
+                            collect(Float64, fs_prev_bot)
             if fs_kind == "FreeSurfaceAnnulus"
                 fs_R0 = _require_real_attr(f, "fs_R0", path)
                 fs_R1 = _require_real_attr(f, "fs_R1", path)
@@ -267,6 +272,17 @@ function load_semquad_state(path::AbstractString)
                                                   ale_smoothing=fs_ale_sm,
                                                   ale_stiff_wall=fs_ale_sw,
                                                   nr_h=fs_h_res)
+                if fs_prev_top !== nothing && length(fs_prev_top) == length(fs_xs)
+                    free_surface_prev = FreeSurfaceAnnulus(fs_R0, fs_R1, fs_Phi,
+                                                           collect(Float64, fs_xs),
+                                                           collect(Float64, fs_prev_top);
+                                                           bot_h=fs_prev_bot_v,
+                                                           seam=fs_seam,
+                                                           spline_bc=fs_bc,
+                                                           ale_smoothing=fs_ale_sm,
+                                                           ale_stiff_wall=fs_ale_sw,
+                                                           nr_h=fs_h_res)
+                end
             elseif fs_kind == "FreeSurfaceBox"
                 fs_seam = haskey(attrs, "fs_seam") ?
                           Symbol(_as_string_attr(attrs["fs_seam"], "fs_seam", path)) :
@@ -281,6 +297,15 @@ function load_semquad_state(path::AbstractString)
                                               ale_smoothing=fs_ale_sm,
                                               ale_stiff_wall=fs_ale_sw,
                                               ny_h=fs_h_res)
+                if fs_prev_top !== nothing && length(fs_prev_top) == length(fs_xs)
+                    free_surface_prev = FreeSurfaceBox(qt.Lx, collect(Float64, fs_xs),
+                                                       collect(Float64, fs_prev_top);
+                                                       bot_h=fs_prev_bot_v, seam=fs_seam,
+                                                       spline_bc=fs_bc,
+                                                       ale_smoothing=fs_ale_sm,
+                                                       ale_stiff_wall=fs_ale_sw,
+                                                       ny_h=fs_h_res)
+                end
             else
                 throw(ArgumentError("checkpoint $path has unknown fs_kind = $(repr(fs_kind))"))
             end
@@ -381,6 +406,7 @@ function load_semquad_state(path::AbstractString)
          txy_prev = txy_prev,
          tracers = tracers,
          free_surface = free_surface,
+         free_surface_prev = free_surface_prev,
          dg_fields = dg_fields,
          comp_ev = comp_ev,
          comp_ev_prev = comp_ev_prev,

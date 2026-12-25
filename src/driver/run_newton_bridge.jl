@@ -168,7 +168,8 @@
             top=fs_top, bot=fs_bot, kappa_surf=fs_kappa_surf,
             scheme=fs_scheme, surface_process=fs_hooks.surface_process,
             ale_smoothing=fs_ale_sm_eff,
-            ale_stiff_wall=fs_ale_sw_eff)
+            ale_stiff_wall=fs_ale_sw_eff,
+            qt=qt, sq_prev=st.sq_prev_ale)
     end
     nrs = semquad_step_newton(ss, qt, pr_newton, theta_prev, theta_iter,
                               ux, uz, pv, newton_eta_cb;

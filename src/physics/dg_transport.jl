@@ -511,6 +511,7 @@ function advance_dg_field!(dg::DGField, sq::SemQuad, qt::Quadtree,
         end
     end
     fps = face_pairs(qt, sq.geom)
+    adj_lim = limit ? _dg_leaf_adjacency(dg, sq; fps=fps) : nothing
     bmask = _semquad_boundary_face_mask(qt, sq)
 
     U0 = dg.vals
@@ -526,7 +527,7 @@ function advance_dg_field!(dg::DGField, sq::SemQuad, qt::Quadtree,
         @. U1 = U0 + dts * rhs
         if limit
             dg.vals = U1
-            dg_limit_bounds!(dg, sq; bounds=bounds, masses=M)
+            dg_limit_bounds!(dg, sq; bounds=bounds, masses=M, adj=adj_lim)
         end
 
         # Stage 2: U2 = 3/4 U0 + 1/4 (U1 + dts * R(U1))
@@ -536,7 +537,7 @@ function advance_dg_field!(dg::DGField, sq::SemQuad, qt::Quadtree,
         @. U2 = 0.75 * U0 + 0.25 * (U1 + dts * rhs)
         if limit
             dg.vals = U2
-            dg_limit_bounds!(dg, sq; bounds=bounds, masses=M)
+            dg_limit_bounds!(dg, sq; bounds=bounds, masses=M, adj=adj_lim)
         end
 
         # Stage 3: U0 = 1/3 U0 + 2/3 (U2 + dts * R(U2))
@@ -546,7 +547,7 @@ function advance_dg_field!(dg::DGField, sq::SemQuad, qt::Quadtree,
         @. U0 = (1.0 / 3.0) * U0 + (2.0 / 3.0) * (U2 + dts * rhs)
         dg.vals = U0
         if limit
-            dg_limit_bounds!(dg, sq; bounds=bounds, masses=M)
+            dg_limit_bounds!(dg, sq; bounds=bounds, masses=M, adj=adj_lim)
         end
     end
     return dg

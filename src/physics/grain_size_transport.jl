@@ -13,7 +13,40 @@ function _solve_semquad_scalar_cn(sq::SemQuad, qt::Quadtree,
                                   ux_mesh::Union{Nothing,Vector{Float64}}=nothing,
                                   uz_mesh::Union{Nothing,Vector{Float64}}=nothing,
                                   rho_fun::Union{Nothing,Function}=nothing,
-                                  ev_n::Union{Nothing,Vector{Float64}}=nothing)
+                                  ev_n::Union{Nothing,Vector{Float64}}=nothing,
+                                  sq_next::Union{Nothing,SemQuad}=nothing)
+    if sq_next !== nothing && !(sq.geom isa CartesianBox) && !(sq_next.geom isa CartesianBox)
+        _ale_cg_check_compat(sq, sq_next, "_solve_semquad_scalar_cn: sq_next")
+        N = sq.N
+        inv_dt = 1.0 / dt
+        ux_m = ux_mesh !== nothing ? ux_mesh :
+               Float64[(sq_next.coords[i][1] - sq.coords[i][1]) * inv_dt for i in 1:N]
+        uz_m = uz_mesh !== nothing ? uz_mesh :
+               Float64[(sq_next.coords[i][2] - sq.coords[i][2]) * inv_dt for i in 1:N]
+        nu_ev = _comp_ev_field(sq, ev_n === nothing ? s_n : ev_n, s_nm1,
+                               ux .- ux_m, uz .- uz_m, dt_prev, ev, ev_cmax,
+                               kappa, firststep)
+        fd = make_fedata(sq.p, max(sq.p - 1, 1))
+        M_cur = _ale_cg_mass_matrix(sq, fd; rho_fun=rho_fun)
+        M_next = _ale_cg_mass_matrix(sq_next, fd; rho_fun=rho_fun)
+        K_mid = 0.5 * (_assemble_semquad_ev_stiffness(sq, nu_ev; kappa=kappa) +
+                       _assemble_semquad_ev_stiffness(sq_next, nu_ev; kappa=kappa))
+        Cmat = _ale_cg_advection(sq, sq_next, qt, ux, uz, dt, advection,
+                                 M_next, M_cur; a_bdf=1.0, c_bdf=0.0, rho_fun=rho_fun)
+        cons = semquad_constraints(sq_next, qt)
+        u0, Cfree, _ = _affine_constraint(N, cons, Dict{Int,Float64}())
+        L = K_mid + Cmat
+        A = (1.0 / dt) * M_next + 0.5 * L
+        rhs = (1.0 / dt) * (M_cur * s_n) - 0.5 * (L * s_n)
+        Ar = Cfree' * A * Cfree
+        br = Cfree' * (rhs - A * u0)
+        s_new = u0 + Cfree * (Ar \ br)
+        if clamp_bounds !== nothing
+            lo, hi = clamp_bounds
+            _enforce_hanging_c0_bounded!(s_new, sq_next, cons, lo, hi)
+        end
+        return s_new
+    end
     has_ale = (ux_mesh !== nothing || uz_mesh !== nothing)
     adv_div_w = (advection === :skew ? 0.5 : (advection === :conservative ? 1.0 : 0.0))
     ale_div_u = has_ale && adv_div_w != 0.0
@@ -165,7 +198,9 @@ function solve_semquad_grain_size(sq::SemQuad, qt::Quadtree, pr::Params,
                                   uz_mesh::Union{Nothing,Vector{Float64}}=nothing,
                                   work_rate::Union{Nothing,Vector{Float64}}=nothing,
                                   eta_fun::Union{Nothing,Function}=nothing,
-                                  rho_fun::Union{Nothing,Function}=nothing)
+                                  rho_fun::Union{Nothing,Function}=nothing,
+                                  sq_next::Union{Nothing,SemQuad}=nothing,
+                                  sq_prev::Union{Nothing,SemQuad}=nothing)
     N = sq.N
     (length(d_n) == N && length(d_nm1) == N && length(theta) == N &&
      length(ux) == N && length(uz) == N) ||
@@ -199,8 +234,10 @@ function solve_semquad_grain_size(sq::SemQuad, qt::Quadtree, pr::Params,
                                             method=react_method)
     end
 
-    # Check if advection/diffusion is nonzero
-    has_transport = kappa > 0.0
+    # Check if advection/diffusion or moving-mesh ALE is nonzero
+    use_two_mesh = (sq_next !== nothing && !(sq.geom isa CartesianBox) &&
+                    !(sq_next.geom isa CartesianBox))
+    has_transport = kappa > 0.0 || use_two_mesh
     if !has_transport
         @inbounds for gid in 1:N
             ux_g = ux_mesh === nothing ? ux[gid] : (ux[gid] - ux_mesh[gid])
@@ -230,7 +267,8 @@ function solve_semquad_grain_size(sq::SemQuad, qt::Quadtree, pr::Params,
                                      advection=advection,
                                      clamp_bounds=(log_lo, log_hi),
                                      ux_mesh=ux_mesh, uz_mesh=uz_mesh,
-                                     rho_fun=rho_fun, ev_n=s_n_cur)
+                                     rho_fun=rho_fun, ev_n=s_n_cur,
+                                     sq_next=sq_next)
         elseif adv_scheme === :be
             solve_semquad_composition_ev(sq, qt, s_half, s_prev, ux, uz,
                                          dt, dt_prev, true;
@@ -238,7 +276,7 @@ function solve_semquad_grain_size(sq::SemQuad, qt::Quadtree, pr::Params,
                                          advection=advection,
                                          clamp_bounds=(log_lo, log_hi),
                                          ux_mesh=ux_mesh, uz_mesh=uz_mesh,
-                                         rho_fun=rho_fun)
+                                         rho_fun=rho_fun, sq_next=sq_next)
         else
             # Self-starting 2nd-order L-stable TR-BDF2 (Bank et al. 1985) inside
             # Strang splitting (`V2-P2-06`): avoids mixing post-half-reaction
@@ -247,20 +285,45 @@ function solve_semquad_grain_size(sq::SemQuad, qt::Quadtree, pr::Params,
             gamma_tr = 2.0 - sqrt(2.0)
             dt1 = gamma_tr * dt
             dt2 = (1.0 - gamma_tr) * dt
-            s_gamma = _solve_semquad_scalar_cn(sq, qt, s_half, s_prev, ux, uz,
-                                               dt1, dt_prev, firststep;
-                                               ev=ev, ev_cmax=ev_cmax, kappa=kappa,
-                                               advection=advection,
-                                               clamp_bounds=(log_lo, log_hi),
-                                               ux_mesh=ux_mesh, uz_mesh=uz_mesh,
-                                               rho_fun=rho_fun, ev_n=s_n_cur)
-            solve_semquad_composition_ev(sq, qt, s_gamma, s_half, ux, uz,
-                                         dt2, dt1, false;
-                                         ev=ev, ev_cmax=ev_cmax, kappa=kappa,
-                                         advection=advection,
-                                         clamp_bounds=(log_lo, log_hi),
-                                         ux_mesh=ux_mesh, uz_mesh=uz_mesh,
-                                         rho_fun=rho_fun)
+            if use_two_mesh
+                g_gam = _fs_blend_geom(sq.geom, (sq_next::SemQuad).geom, gamma_tr)
+                sq_gam = make_semquad(qt, sq.p; geom=g_gam)
+                s_gamma = _solve_semquad_scalar_cn(sq, qt, s_half, s_prev, ux, uz,
+                                                   dt1, dt_prev, firststep;
+                                                   ev=ev, ev_cmax=ev_cmax, kappa=kappa,
+                                                   advection=advection,
+                                                   clamp_bounds=(log_lo, log_hi),
+                                                   ux_mesh=ux_mesh, uz_mesh=uz_mesh,
+                                                   rho_fun=rho_fun, ev_n=s_n_cur,
+                                                   sq_next=sq_gam)
+                s_out = solve_semquad_composition_ev(sq_gam, qt, s_gamma, s_half, ux, uz,
+                                                     dt2, dt1, false;
+                                                     ev=ev, ev_cmax=ev_cmax, kappa=kappa,
+                                                     advection=advection,
+                                                     clamp_bounds=(log_lo, log_hi),
+                                                     ux_mesh=ux_mesh, uz_mesh=uz_mesh,
+                                                     rho_fun=rho_fun,
+                                                     sq_next=sq_next, sq_prev=sq,
+                                                     sq_u=sq)
+                g_gam !== sq.geom && g_gam !== (sq_next::SemQuad).geom &&
+                    evict_geometry_cache!(g_gam.stamp)
+                s_out
+            else
+                s_gamma = _solve_semquad_scalar_cn(sq, qt, s_half, s_prev, ux, uz,
+                                                   dt1, dt_prev, firststep;
+                                                   ev=ev, ev_cmax=ev_cmax, kappa=kappa,
+                                                   advection=advection,
+                                                   clamp_bounds=(log_lo, log_hi),
+                                                   ux_mesh=ux_mesh, uz_mesh=uz_mesh,
+                                                   rho_fun=rho_fun, ev_n=s_n_cur)
+                solve_semquad_composition_ev(sq, qt, s_gamma, s_half, ux, uz,
+                                             dt2, dt1, false;
+                                             ev=ev, ev_cmax=ev_cmax, kappa=kappa,
+                                             advection=advection,
+                                             clamp_bounds=(log_lo, log_hi),
+                                             ux_mesh=ux_mesh, uz_mesh=uz_mesh,
+                                             rho_fun=rho_fun)
+            end
         end
         d_adv = Vector{Float64}(undef, N)
         @inbounds for gid in 1:N
@@ -276,5 +339,9 @@ function solve_semquad_grain_size(sq::SemQuad, qt::Quadtree, pr::Params,
                                            G_vec[gid], R_vec[gid], pr;
                                            method=react_method)
     end
+    sq_out = use_two_mesh ? (sq_next::SemQuad) : sq
+    cons_out = semquad_constraints(sq_out, qt)
+    isempty(cons_out) || _enforce_hanging_c0_bounded!(d_new, sq_out, cons_out,
+                                                      pr.grain_min, pr.grain_max)
     return d_new
 end

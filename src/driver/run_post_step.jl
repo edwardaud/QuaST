@@ -23,7 +23,9 @@ end
                                          ux_mesh_step, uz_mesh_step, t_mid::Float64,
                                          melt_gamma::Union{Nothing,Vector{Float64}}=nothing;
                                          phi_xi::Union{Nothing,Vector{Float64}}=nothing,
-                                         rho_fun::Union{Nothing,Function}=nothing)
+                                         rho_fun::Union{Nothing,Function}=nothing,
+                                         sq_next::Union{Nothing,SemQuad}=nothing,
+                                         sq_prev::Union{Nothing,SemQuad}=nothing)
     tp_m = cfg.tp_model::TwoPhaseModel
     sp_pc = (tp_m.mode === :coupled && st.ss.sp isa SemQuad) ? (st.ss.sp::SemQuad) : nothing
     gam_fn::Function = if tp_m.gamma_fun !== nothing && melt_gamma !== nothing
@@ -48,10 +50,24 @@ end
     phi_cur = st.porosity::Vector{Float64}
     phi_prev = st.porosity_prev::Vector{Float64}
     first_sub = (st.step == 0)
+    use_sub_ale = (sq_next !== nothing && !(st.sq.geom isa CartesianBox) &&
+                   !(sq_next.geom isa CartesianBox))
+    sq_sub_cur = st.sq
+    sq_sub_prev = sq_prev
+    temp_stamps = UInt64[]
     for k in 1:nsub
         dt_p_k = k == 1 ? st.dt_prev : dt_sub
+        sq_sub_next = if !use_sub_ale
+            nothing
+        elseif k == nsub
+            sq_next
+        else
+            g_k = _fs_blend_geom(st.sq.geom, (sq_next::SemQuad).geom, k / nsub)
+            push!(temp_stamps, g_k.stamp)
+            make_semquad(st.qt, st.p; geom=g_k)
+        end
         phi_next = solve_semquad_porosity_step(
-            st.sq, st.qt, phi_cur, phi_prev, st.ux, st.uz, st.p_c::Vector{Float64},
+            sq_sub_cur, st.qt, phi_cur, phi_prev, st.ux, st.uz, st.p_c::Vector{Float64},
             dt_sub, dt_p_k, first_sub && k == 1;
             sp_pc=sp_pc, eta_s=tp_m.eta_s, xi_fun=tp_m.xi_fun,
             phi_min=tp_m.phi_min, gamma_src=gam_fn,
@@ -60,9 +76,17 @@ end
             advection=tp_m.porosity_advection,
             clamp_bounds=tp_m.porosity_clamp,
             ux_mesh=ux_mesh_step, uz_mesh=uz_mesh_step,
-            phi_xi=phi_xi, rho_fun=rho_fun)
+            phi_xi=phi_xi, rho_fun=rho_fun,
+            sq_next=sq_sub_next, sq_prev=sq_sub_prev)
         phi_prev = phi_cur
         phi_cur = phi_next
+        if use_sub_ale && sq_sub_next !== nothing
+            sq_sub_prev = sq_sub_cur
+            sq_sub_cur = sq_sub_next
+        end
+    end
+    for stmp in temp_stamps
+        evict_geometry_cache!(stmp; ctx=cfg.run_ctx)
     end
     return phi_cur
 end
@@ -78,12 +102,14 @@ end
 end
 
 @noinline function _driver_tp_picard_step!(cfg::_SimConfig, st::_SimLoopState,
-                                           ux_mesh_step, uz_mesh_step)::Float64
+                                           ux_mesh_step, uz_mesh_step;
+                                           sq_next::Union{Nothing,SemQuad}=nothing)::Float64
     phi_flow = 0.5 .* (st.porosity .+ st.porosity_iter)
     rho_tp = _driver_ala_rho_fun(st.pr_step, st.sq.geom, cfg.mass_form)
     phi_target = _driver_step_porosity(cfg, st, ux_mesh_step, uz_mesh_step,
                                        st.t + 0.5 * st.dt, st.melt_gamma_step;
-                                       phi_xi=phi_flow, rho_fun=rho_tp)
+                                       phi_xi=phi_flow, rho_fun=rho_tp,
+                                       sq_next=sq_next, sq_prev=st.sq_prev_ale)
     phi_change = norm(phi_target .- st.porosity_iter) /
                  max(norm(phi_target), 1.0e-30)
     st.porosity_iter = (1.0 - st.pic_relax) .* st.porosity_iter .+
@@ -94,7 +120,8 @@ end
 @noinline function _driver_advance_post_step!(
         cfg::_SimConfig, st::_SimLoopState, cur_geom::G,
         ux_mesh_step, uz_mesh_step, melt_F_eq_step,
-        fs_geom_step=nothing) where {G<:AbstractGeometry}
+        fs_geom_step=nothing,
+        ss_next_in=nothing) where {G<:AbstractGeometry}
     pr = cfg.pr
     pr_step = st.pr_step
     sq = st.sq
@@ -104,12 +131,19 @@ end
     uz = st.uz
     pv = st.pv
     dt = st.dt
+    ss_next_ale = ss_next_in
+    if ss_next_ale === nothing && cfg.fs_active &&
+       fs_geom_step !== nothing && fs_geom_step !== cur_geom
+        ss_next_ale = make_semstokes(qt, st.p; geom=fs_geom_step, pressure=cfg.pressure)
+    end
+    sq_next_ale = ss_next_ale === nothing ? nothing : ss_next_ale.su
     # Density weight for compressible anelastic (`div(rho_bar u) = 0`) Eulerian
     # scalar/stress/grain/two-phase transport (`V2-P0-08`, `V2-P1-13`).
     rho_tr = _driver_ala_rho_fun(pr_step, cur_geom, cfg.mass_form)
     if cfg.weak
         st.chi_prev = st.chi
-        st.chi = clamp.(st.chi_iter, 0.0, 1.0)
+        st.chi = copy(st.chi_iter)
+        _enforce_hanging_c0_bounded!(st.chi, sq, semquad_constraints(sq, qt), 0.0, 1.0)
     end
     if cfg.stress && st.eta_base_probe !== nothing
         eta_nodes = _nodal_eta(st.eta_base_probe, sq)
@@ -166,7 +200,8 @@ end
                     ev_cmax=cfg.w5_hooks.maxwell_ev_cmax, kappa=cfg.w5_hooks.maxwell_kappa,
                     advection=cfg.advection,
                     ux_mesh=ux_mesh_step, uz_mesh=uz_mesh_step,
-                    rho_fun=rho_tr)
+                    rho_fun=rho_tr,
+                    sq_next=sq_next_ale, sq_prev=st.sq_prev_ale)
                 copyto!(st.txx, txx_a)
                 copyto!(st.tyy, tyy_a)
                 copyto!(st.txy, txy_a)
@@ -240,7 +275,8 @@ end
             ev=cfg.grain_ev, ev_cmax=cfg.ev_cmax, kappa=cfg.grain_kappa,
             advection=cfg.advection, adv_scheme=cfg.grain_adv_scheme,
             ux_mesh=ux_mesh_step, uz_mesh=uz_mesh_step,
-            eta_fun=st.eta_for_energy, rho_fun=rho_tr)
+            eta_fun=st.eta_for_energy, rho_fun=rho_tr,
+            sq_next=sq_next_ale, sq_prev=st.sq_prev_ale)
         st.grain_d_prev = gd_old
     end
     if cfg.tracer_history_weak && st.swarm !== nothing
@@ -262,7 +298,6 @@ end
                         clamp_geom=clamp_g,
                         nthreads=cfg.tracer_threads)
     end
-    ss_next_ale = nothing
     dg_ale_done = false
     if st.dg_vec !== nothing
         dg_closed = !any(f -> f !== nothing, pr.wall_un)
@@ -277,13 +312,12 @@ end
                 end
             end
         end
-        if cfg.fs_active && fs_geom_step !== nothing && fs_geom_step !== cur_geom
-            ss_next_ale = make_semstokes(qt, st.p; geom=fs_geom_step, pressure=cfg.pressure)
+        if sq_next_ale !== nothing
             for f in st.dg_vec
                 advance_dg_field!(f, sq, qt, ux, uz, dt;
                                   cfl=cfg.dg_cfl, limit=cfg.dg_limit,
                                   closed_walls=dg_closed,
-                                  sq_new=ss_next_ale.su,
+                                  sq_new=sq_next_ale,
                                   rho_fun=rho_tr,
                                   nthreads=cfg.dg_threads)
             end
@@ -309,7 +343,8 @@ end
                 kappa=cfg.comp_kappa,
                 advection=cfg.advection, clamp_bounds=cfg.comp_ev_clamp,
                 ux_mesh=ux_mesh_step, uz_mesh=uz_mesh_step,
-                rho_fun=rho_tr)
+                rho_fun=rho_tr,
+                sq_next=sq_next_ale, sq_prev=st.sq_prev_ale)
             st.comp_ev_prev[m] = c_old
             st.comp_fields[m] = c_new
         end
@@ -323,7 +358,9 @@ end
         else
             phi_new = _driver_step_porosity(cfg, st, ux_mesh_step, uz_mesh_step,
                                             st.t + 0.5 * dt, st.melt_gamma_step;
-                                            rho_fun=rho_tr)
+                                            rho_fun=rho_tr,
+                                            sq_next=sq_next_ale,
+                                            sq_prev=st.sq_prev_ale)
             st.porosity_prev = phi_old
             st.porosity = phi_new
         end
@@ -335,13 +372,15 @@ end
                 ev=tp_m.porosity_ev, ev_cmax=tp_m.porosity_ev_cmax,
                 kappa=tp_m.porosity_kappa, advection=tp_m.porosity_advection,
                 clamp_bounds=(0.0, 1.0), ux_mesh=ux_mesh_step,
-                uz_mesh=uz_mesh_step, rho_fun=rho_tr)
+                uz_mesh=uz_mesh_step, rho_fun=rho_tr,
+                sq_next=sq_next_ale, sq_prev=st.sq_prev_ale)
             if st.melt_gamma_step !== nothing
                 gam_d = st.melt_gamma_step::Vector{Float64}
                 @inbounds for i in eachindex(dep_new)
                     dep_new[i] += dt * gam_d[i]
                 end
-                _enforce_hanging_c0_bounded!(dep_new, sq, semquad_constraints(sq, qt), 0.0, 1.0)
+                sq_dep_c = sq_next_ale === nothing ? sq : sq_next_ale
+                _enforce_hanging_c0_bounded!(dep_new, sq_dep_c, semquad_constraints(sq_dep_c, qt), 0.0, 1.0)
             end
             st.melt_depletion_prev = dep_old
             st.melt_depletion = dep_new
@@ -352,10 +391,24 @@ end
             X_prev = st.volatile_prev::Vector{Float64}
             nsub = tp_m.substeps
             dt_sub = dt / nsub
+            use_sub_v = (sq_next_ale !== nothing && !(sq.geom isa CartesianBox) &&
+                         !(sq_next_ale.geom isa CartesianBox))
+            sq_vc = sq
+            sq_vp = st.sq_prev_ale
+            tmp_vstamps = UInt64[]
             for k in 1:nsub
                 dt_p_k = k == 1 ? st.dt_prev : dt_sub
+                sq_vn = if !use_sub_v
+                    nothing
+                elseif k == nsub
+                    sq_next_ale
+                else
+                    gk = _fs_blend_geom(sq.geom, (sq_next_ale::SemQuad).geom, k / nsub)
+                    push!(tmp_vstamps, gk.stamp)
+                    make_semquad(qt, st.p; geom=gk)
+                end
                 X_next = solve_semquad_volatile_step(
-                    sq, qt, X_cur, X_prev, st.porosity::Vector{Float64},
+                    sq_vc, qt, X_cur, X_prev, st.porosity::Vector{Float64},
                     ux, uz, st.ux_f::Vector{Float64}, st.uz_f::Vector{Float64},
                     dt_sub, dt_p_k, (st.step == 0 && k == 1);
                     D_part=tp_m.volatile_D, scheme=tp_m.porosity_scheme,
@@ -363,9 +416,17 @@ end
                     kappa=tp_m.volatile_kappa,
                     advection=tp_m.porosity_advection,
                     ux_mesh=ux_mesh_step, uz_mesh=uz_mesh_step,
-                    rho_fun=rho_tr)
+                    rho_fun=rho_tr,
+                    sq_next=sq_vn, sq_prev=sq_vp)
                 X_prev = X_cur
                 X_cur = X_next
+                if use_sub_v && sq_vn !== nothing
+                    sq_vp = sq_vc
+                    sq_vc = sq_vn
+                end
+            end
+            for stmp in tmp_vstamps
+                evict_geometry_cache!(stmp; ctx=cfg.run_ctx)
             end
             st.volatile_prev = X_old
             st.volatile = X_cur
@@ -374,10 +435,68 @@ end
     return ss_next_ale, dg_ale_done
 end
 
+@noinline function _driver_project_comp_fields!(cfg::_SimConfig, st::_SimLoopState)
+    if st.swarm !== nothing
+        st.comp_fields = [project_tracers_to_semquad(st.swarm, st.sq, st.qt;
+                                                     field=m,
+                                                     method=cfg.tracer_projection,
+                                                     clamp_bounds=cfg.tracer_clamp,
+                                                     nthreads=cfg.tracer_threads)
+                          for m in 1:size(st.swarm.C, 1)]
+        if cfg.tracer_history_weak
+            st.chi = project_tracer_property_to_semquad(st.swarm, st.swarm.chi,
+                                                        st.sq, st.qt;
+                                                        method=cfg.tracer_projection,
+                                                        clamp_bounds=(0.0, 1.0),
+                                                        nthreads=cfg.tracer_threads)
+            st.chi_prev = copy(st.chi)
+            st.chi_iter = copy(st.chi)
+        end
+        if cfg.tracer_history_stress
+            st.txx = project_tracer_property_to_semquad(st.swarm, st.swarm.txx,
+                                                        st.sq, st.qt;
+                                                        method=cfg.tracer_projection,
+                                                        nthreads=cfg.tracer_threads)
+            st.tyy = project_tracer_property_to_semquad(st.swarm, st.swarm.tyy,
+                                                        st.sq, st.qt;
+                                                        method=cfg.tracer_projection,
+                                                        nthreads=cfg.tracer_threads)
+            st.txy = project_tracer_property_to_semquad(st.swarm, st.swarm.txy,
+                                                        st.sq, st.qt;
+                                                        method=cfg.tracer_projection,
+                                                        nthreads=cfg.tracer_threads)
+        end
+    elseif st.dg_vec !== nothing
+        st.comp_fields = [dg_to_semquad(f, st.sq, st.qt; clamp_bounds=f.bounds)
+                          for f in st.dg_vec]
+    end
+    return nothing
+end
+
+@noinline function _driver_refresh_mm_pr!(cfg::_SimConfig, st::_SimLoopState)
+    cfg.has_mm || return nothing
+    pr_t = cfg.has_tdep ? _bind_params_time(cfg.pr, st.t) : cfg.pr
+    cfg.cc_active && (pr_t = _copy_params(pr_t; Twall_bot=st.T_cmb_cur))
+    st.pr_step = _step_pr_with_mm(cfg, st, pr_t, Set(st.sq.leaves))
+    return nothing
+end
+
 @noinline function _driver_amr_and_project!(
         cfg::_SimConfig, st::_SimLoopState, cur_geom::G,
         tprof) where {G<:AbstractGeometry}
     if cfg.amr_every > 0 && st.step % cfg.amr_every == 0
+        # Stage T3 (V2-P1-16): project advected tracers/DG onto the current
+        # post-ALE `st.sq` and refresh `st.pr_step` BEFORE `_amr_step!` so the
+        # AMR indicator sees the current-step composition/weakening fields and
+        # never dereferences evicted pre-ALE geometry closures.
+        _driver_project_comp_fields!(cfg, st)
+        _driver_refresh_mm_pr!(cfg, st)
+        if st.sq_prev_ale !== nothing
+            prev_stmp = st.sq_prev_ale.geom.stamp
+            prev_stmp != cur_geom.stamp &&
+                evict_geometry_cache!(prev_stmp; ctx=cfg.run_ctx)
+            st.sq_prev_ale = nothing
+        end
         sq_pre_amr = (st.dg_vec !== nothing || st.comp_ev_active || cfg.tp_active) ? st.sq : nothing
         amr = _amr_step!(st.ss, st.qt, st.theta, st.theta_prev;
                          diag=st.diag, sq=st.sq,
@@ -512,6 +631,7 @@ end
                                                  st.qt; limit=cfg.dg_limit)
             end
         elseif st.comp_ev_active
+            cons_ev = cfg.comp_ev_clamp !== nothing ? semquad_constraints(st.sq, st.qt) : nothing
             for m in eachindex(st.comp_fields)
                 st.comp_fields[m] = transfer_semquad(sq_pre_amr, st.comp_fields[m],
                                                      st.sq;
@@ -521,43 +641,20 @@ end
                                                       st.sq;
                                                       mode=cfg.transfer_mode,
                                                       zero_walls=false, qt_new=st.qt)
+                if cfg.comp_ev_clamp !== nothing
+                    lo_e, hi_e = cfg.comp_ev_clamp
+                    _enforce_hanging_c0_bounded!(st.comp_fields[m], st.sq, cons_ev,
+                                                 Float64(lo_e), Float64(hi_e))
+                    _enforce_hanging_c0_bounded!(st.comp_ev_prev[m], st.sq, cons_ev,
+                                                 Float64(lo_e), Float64(hi_e))
+                end
             end
         end
+        _driver_project_comp_fields!(cfg, st)
+        _driver_refresh_mm_pr!(cfg, st)
+        return nothing
     end
-    if st.swarm !== nothing
-        st.comp_fields = [project_tracers_to_semquad(st.swarm, st.sq, st.qt;
-                                                     field=m,
-                                                     method=cfg.tracer_projection,
-                                                     clamp_bounds=cfg.tracer_clamp,
-                                                     nthreads=cfg.tracer_threads)
-                          for m in 1:size(st.swarm.C, 1)]
-        if cfg.tracer_history_weak
-            st.chi = project_tracer_property_to_semquad(st.swarm, st.swarm.chi,
-                                                        st.sq, st.qt;
-                                                        method=cfg.tracer_projection,
-                                                        clamp_bounds=(0.0, 1.0),
-                                                        nthreads=cfg.tracer_threads)
-            st.chi_prev = copy(st.chi)
-            st.chi_iter = copy(st.chi)
-        end
-        if cfg.tracer_history_stress
-            st.txx = project_tracer_property_to_semquad(st.swarm, st.swarm.txx,
-                                                        st.sq, st.qt;
-                                                        method=cfg.tracer_projection,
-                                                        nthreads=cfg.tracer_threads)
-            st.tyy = project_tracer_property_to_semquad(st.swarm, st.swarm.tyy,
-                                                        st.sq, st.qt;
-                                                        method=cfg.tracer_projection,
-                                                        nthreads=cfg.tracer_threads)
-            st.txy = project_tracer_property_to_semquad(st.swarm, st.swarm.txy,
-                                                        st.sq, st.qt;
-                                                        method=cfg.tracer_projection,
-                                                        nthreads=cfg.tracer_threads)
-        end
-    elseif st.dg_vec !== nothing
-        st.comp_fields = [dg_to_semquad(f, st.sq, st.qt; clamp_bounds=f.bounds)
-                          for f in st.dg_vec]
-    end
+    _driver_project_comp_fields!(cfg, st)
     return nothing
 end
 
@@ -565,6 +662,8 @@ end
                                            run_config::Dict{String,Any};
                                            velocity_stale::Union{Nothing,Bool}=nothing)
     fs_out = st.fs_geom_ref === nothing ? nothing : st.cur_geom
+    fs_prev_out = (st.fs_geom_ref === nothing || st.sq_prev_ale === nothing) ?
+                  nothing : st.sq_prev_ale.geom
     vs_flag = velocity_stale === nothing ? false : velocity_stale
     save_semquad_state(cfg.checkpoint_path, st.qt, st.theta, st.theta_prev,
                        st.ux, st.uz, st.pv;
@@ -576,6 +675,7 @@ end
                        txx_prev=st.txx_prev, tyy_prev=st.tyy_prev, txy_prev=st.txy_prev,
                        tracers=st.swarm,
                        free_surface=fs_out,
+                       free_surface_prev=fs_prev_out,
                        dg_fields=st.dg_vec,
                        comp_ev=(st.comp_ev_active ? st.comp_fields : nothing),
                        comp_ev_prev=st.comp_ev_prev,

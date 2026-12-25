@@ -292,24 +292,26 @@ function _tp_time_step_solve(sq::SemQuad, qt::Quadtree,
                              y_n::Vector{Float64}, y_nm1::Vector{Float64},
                              rhs_src::Union{Nothing,Vector{Float64}},
                              dt::Float64, dt_prev::Float64,
-                             firststep::Bool, scheme::Symbol)
+                             firststep::Bool, scheme::Symbol;
+                             M_next::SparseMatrixCSC{Float64,Int}=M,
+                             M_prev::SparseMatrixCSC{Float64,Int}=M)
     N = sq.N
     cons = semquad_constraints(sq, qt)
     u0, Cfree, _ = _affine_constraint(N, cons, Dict{Int,Float64}())
     L = K + Cmat
     if scheme === :cn
-        A = (1.0 / dt) * M + 0.5 * L
+        A = (1.0 / dt) * M_next + 0.5 * L
         rhs = (1.0 / dt) * (M * y_n) - 0.5 * (L * y_n)
     elseif scheme === :be || firststep
-        A = (1.0 / dt) * M + L
+        A = (1.0 / dt) * M_next + L
         rhs = (1.0 / dt) * (M * y_n)
     else
         w = dt / dt_prev
         a = (2.0 * w + 1.0) / (1.0 + w)
         b = 1.0 + w
         c = w * w / (1.0 + w)
-        A = (a / dt) * M + L
-        rhs = (b / dt) * (M * y_n) - (c / dt) * (M * y_nm1)
+        A = (a / dt) * M_next + L
+        rhs = (b / dt) * (M * y_n) - (c / dt) * (M_prev * y_nm1)
     end
     if rhs_src !== nothing
         rhs .+= rhs_src
@@ -366,7 +368,9 @@ function solve_semquad_porosity_step(sq::SemQuad, qt::Quadtree,
                                      ux_mesh::Union{Nothing,Vector{Float64}}=nothing,
                                      uz_mesh::Union{Nothing,Vector{Float64}}=nothing,
                                      phi_xi::Union{Nothing,Vector{Float64}}=nothing,
-                                     rho_fun::Union{Nothing,Function}=nothing)
+                                     rho_fun::Union{Nothing,Function}=nothing,
+                                     sq_next::Union{Nothing,SemQuad}=nothing,
+                                     sq_prev::Union{Nothing,SemQuad}=nothing)
     N = sq.N
     length(phi_n) == N && length(phi_nm1) == N &&
         length(ux_s) == N && length(uz_s) == N ||
@@ -438,6 +442,54 @@ function solve_semquad_porosity_step(sq::SemQuad, qt::Quadtree,
         return comp_term + gamq
     end
 
+    use_two_mesh = (sq_next !== nothing && !(sq.geom isa CartesianBox) &&
+                    !(sq_next.geom isa CartesianBox))
+    if use_two_mesh
+        _ale_cg_check_compat(sq, sq_next, "solve_semquad_porosity_step: sq_next")
+        use_bdf2_tp = (scheme === :bdf2 && !firststep)
+        sq_prev_use = use_bdf2_tp ? sq_prev : nothing
+        sq_prev_use !== nothing &&
+            _ale_cg_check_compat(sq, sq_prev_use, "solve_semquad_porosity_step: sq_prev")
+        inv_dt = 1.0 / dt
+        ux_m = ux_mesh !== nothing ? ux_mesh :
+               Float64[(sq_next.coords[i][1] - sq.coords[i][1]) * inv_dt for i in 1:N]
+        uz_m = uz_mesh !== nothing ? uz_mesh :
+               Float64[(sq_next.coords[i][2] - sq.coords[i][2]) * inv_dt for i in 1:N]
+        nu_ev = _comp_ev_field(sq, phi_n, phi_nm1, ux_s .- ux_m, uz_s .- uz_m, dt_prev,
+                               evf, cmaxf, kapf, firststep)
+        # Assemble source RHS on `sq` so closed-domain compaction compatibility
+        # `int_{Omega^n} (rho / xi) p_c dV == 0` holds to machine precision.
+        M_cur, K_cur, _, rhs_src = _tp_assemble_transport(sq, qt, ux_s .- ux_m, uz_s .- uz_m,
+                                                          nu_ev, kapf, :galerkin, src_fn;
+                                                          rho_fun=rho_fun)
+        fd = make_fedata(sq.p, max(sq.p - 1, 1))
+        M_next = _ale_cg_mass_matrix(sq_next, fd; rho_fun=rho_fun)
+        M_prev = sq_prev_use === nothing ? M_cur :
+                 _ale_cg_mass_matrix(sq_prev_use, fd; rho_fun=rho_fun)
+        K_next = _assemble_semquad_ev_stiffness(sq_next, nu_ev; kappa=kapf)
+        K_eff = scheme === :cn ? (0.5 * (K_cur + K_next)) : K_next
+        if use_bdf2_tp
+            w_b = dt / dt_prev
+            a_bdf = (2.0 * w_b + 1.0) / (1.0 + w_b)
+            c_bdf = w_b * w_b / (1.0 + w_b)
+        else
+            a_bdf = 1.0; c_bdf = 0.0
+        end
+        Cmat = _ale_cg_advection(sq, sq_next, qt, ux_s, uz_s, dt, advection,
+                                 M_next, M_cur;
+                                 sq_prev=sq_prev_use, M_prev=M_prev,
+                                 a_bdf=a_bdf, c_bdf=c_bdf, rho_fun=rho_fun)
+        phi_new = _tp_time_step_solve(sq_next, qt, M_cur, K_eff, Cmat, phi_n, phi_nm1,
+                                      rhs_src, dt, dt_prev, firststep, scheme;
+                                      M_next=M_next, M_prev=M_prev)
+        if clamp_bounds !== nothing
+            lo = Float64(clamp_bounds[1]); hi = Float64(clamp_bounds[2])
+            cons = semquad_constraints(sq_next, qt)
+            _enforce_hanging_c0_bounded!(phi_new, sq_next, cons, lo, hi)
+        end
+        return phi_new
+    end
+
     M, K, Cmat, rhs_src = _tp_assemble_transport(sq, qt, ux_eff, uz_eff,
                                                  nu_ev, kapf, advection, src_fn;
                                                  ux_phys=(has_ale ? ux_s : nothing),
@@ -492,7 +544,9 @@ function solve_semquad_volatile_step(sq::SemQuad, qt::Quadtree,
                                      clamp_bounds::Union{Nothing,Tuple{Real,Real}}=(0.0, Inf),
                                      ux_mesh::Union{Nothing,Vector{Float64}}=nothing,
                                      uz_mesh::Union{Nothing,Vector{Float64}}=nothing,
-                                     rho_fun::Union{Nothing,Function}=nothing)
+                                     rho_fun::Union{Nothing,Function}=nothing,
+                                     sq_next::Union{Nothing,SemQuad}=nothing,
+                                     sq_prev::Union{Nothing,SemQuad}=nothing)
     N = sq.N
     (length(X_n) == N && length(X_nm1) == N && length(phi) == N &&
      length(ux_s) == N && length(uz_s) == N &&
@@ -533,6 +587,48 @@ function solve_semquad_volatile_step(sq::SemQuad, qt::Quadtree,
         uz_eff[i] = vz
     end
     evf = Float64(ev); cmaxf = Float64(ev_cmax); kapf = Float64(kappa)
+    if sq_next !== nothing && !(sq.geom isa CartesianBox) && !(sq_next.geom isa CartesianBox)
+        _ale_cg_check_compat(sq, sq_next, "solve_semquad_volatile_step: sq_next")
+        use_bdf2_v = (scheme === :bdf2 && !firststep)
+        sq_prev_use = use_bdf2_v ? sq_prev : nothing
+        sq_prev_use !== nothing &&
+            _ale_cg_check_compat(sq, sq_prev_use, "solve_semquad_volatile_step: sq_prev")
+        inv_dt = 1.0 / dt
+        ux_m = ux_mesh !== nothing ? ux_mesh :
+               Float64[(sq_next.coords[i][1] - sq.coords[i][1]) * inv_dt for i in 1:N]
+        uz_m = uz_mesh !== nothing ? uz_mesh :
+               Float64[(sq_next.coords[i][2] - sq.coords[i][2]) * inv_dt for i in 1:N]
+        nu_ev = _comp_ev_field(sq, X_n, X_nm1, ux_phys .- ux_m, uz_phys .- uz_m,
+                               dt_prev, evf, cmaxf, kapf, firststep)
+        fd = make_fedata(sq.p, max(sq.p - 1, 1))
+        M_cur = _ale_cg_mass_matrix(sq, fd; rho_fun=rho_fun)
+        M_next = _ale_cg_mass_matrix(sq_next, fd; rho_fun=rho_fun)
+        M_prev = sq_prev_use === nothing ? M_cur :
+                 _ale_cg_mass_matrix(sq_prev_use, fd; rho_fun=rho_fun)
+        K_cur = _assemble_semquad_ev_stiffness(sq, nu_ev; kappa=kapf)
+        K_next = _assemble_semquad_ev_stiffness(sq_next, nu_ev; kappa=kapf)
+        K_eff = scheme === :cn ? (0.5 * (K_cur + K_next)) : K_next
+        if use_bdf2_v
+            w_b = dt / dt_prev
+            a_bdf = (2.0 * w_b + 1.0) / (1.0 + w_b)
+            c_bdf = w_b * w_b / (1.0 + w_b)
+        else
+            a_bdf = 1.0; c_bdf = 0.0
+        end
+        Cmat = _ale_cg_advection(sq, sq_next, qt, ux_phys, uz_phys, dt, advection,
+                                 M_next, M_cur;
+                                 sq_prev=sq_prev_use, M_prev=M_prev,
+                                 a_bdf=a_bdf, c_bdf=c_bdf, rho_fun=rho_fun)
+        X_new = _tp_time_step_solve(sq_next, qt, M_cur, K_eff, Cmat, X_n, X_nm1,
+                                    nothing, dt, dt_prev, firststep, scheme;
+                                    M_next=M_next, M_prev=M_prev)
+        if clamp_bounds !== nothing
+            lo = Float64(clamp_bounds[1]); hi = Float64(clamp_bounds[2])
+            cons = semquad_constraints(sq_next, qt)
+            _enforce_hanging_c0_bounded!(X_new, sq_next, cons, lo, hi)
+        end
+        return X_new
+    end
     nu_ev = _comp_ev_field(sq, X_n, X_nm1, ux_eff, uz_eff, dt_prev,
                            evf, cmaxf, kapf, firststep)
     M, K, Cmat, _ = _tp_assemble_transport(sq, qt, ux_eff, uz_eff,

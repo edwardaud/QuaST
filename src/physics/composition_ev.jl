@@ -148,13 +148,66 @@ function solve_semquad_composition_ev(sq::SemQuad, qt::Quadtree,
                                       clamp_bounds::Union{Nothing,Tuple{Real,Real}}=(0.0, 1.0),
                                       ux_mesh::Union{Nothing,Vector{Float64}}=nothing,
                                       uz_mesh::Union{Nothing,Vector{Float64}}=nothing,
-                                      rho_fun::Union{Nothing,Function}=nothing)
+                                      rho_fun::Union{Nothing,Function}=nothing,
+                                      sq_next::Union{Nothing,SemQuad}=nothing,
+                                      sq_prev::Union{Nothing,SemQuad}=nothing,
+                                      sq_u::Union{Nothing,SemQuad}=nothing)
     advection in (:galerkin, :skew, :conservative) ||
         throw(ArgumentError("advection must be :galerkin, :skew, or :conservative (got :$advection)"))
     isfinite(dt) && dt > 0.0 ||
         throw(ArgumentError("dt must be finite and > 0 (got $dt)"))
     isfinite(kappa) && kappa >= 0.0 ||
         throw(ArgumentError("kappa must be finite and >= 0 (got $kappa)"))
+    # Stage T3 (V2-P2-07): conservative two-mesh CG ALE path
+    if sq_next !== nothing && !(sq.geom isa CartesianBox) && !(sq_next.geom isa CartesianBox)
+        _ale_cg_check_compat(sq, sq_next, "solve_semquad_composition_ev: sq_next")
+        sq_prev_use = firststep ? nothing : sq_prev
+        sq_prev_use !== nothing &&
+            _ale_cg_check_compat(sq, sq_prev_use, "solve_semquad_composition_ev: sq_prev")
+        N = sq.N
+        inv_dt = 1.0 / dt
+        ux_m = ux_mesh !== nothing ? ux_mesh :
+               Float64[(sq_next.coords[i][1] - sq.coords[i][1]) * inv_dt for i in 1:N]
+        uz_m = uz_mesh !== nothing ? uz_mesh :
+               Float64[(sq_next.coords[i][2] - sq.coords[i][2]) * inv_dt for i in 1:N]
+        nu_ev = _comp_ev_field(sq, C_n, C_nm1, ux .- ux_m, uz .- uz_m, dt_prev,
+                               ev, ev_cmax, kappa, firststep)
+        fd = make_fedata(sq.p, max(sq.p - 1, 1))
+        if firststep
+            a_bdf = 1.0; b_bdf = 1.0; c_bdf = 0.0
+        else
+            w = dt / dt_prev
+            a_bdf = (2.0 * w + 1.0) / (1.0 + w)
+            b_bdf = 1.0 + w
+            c_bdf = w * w / (1.0 + w)
+        end
+        M_cur = _ale_cg_mass_matrix(sq, fd; rho_fun=rho_fun)
+        M_next = _ale_cg_mass_matrix(sq_next, fd; rho_fun=rho_fun)
+        M_prev = sq_prev_use === nothing ? M_cur :
+                 _ale_cg_mass_matrix(sq_prev_use, fd; rho_fun=rho_fun)
+        K_next = _assemble_semquad_ev_stiffness(sq_next, nu_ev; kappa=kappa)
+        sq_u_use = sq_u === nothing ? sq : sq_u
+        sq_u_use !== sq &&
+            _ale_cg_check_compat(sq, sq_u_use, "solve_semquad_composition_ev: sq_u")
+        Cmat = _ale_cg_advection(sq, sq_next, qt, ux, uz, dt, advection,
+                                 M_next, M_cur;
+                                 sq_prev=sq_prev_use, M_prev=M_prev,
+                                 sq_u=sq_u_use,
+                                 a_bdf=a_bdf, c_bdf=c_bdf, rho_fun=rho_fun)
+        cons = semquad_constraints(sq_next, qt)
+        u0, Cfree, _ = _affine_constraint(N, cons, Dict{Int,Float64}())
+        A = (a_bdf / dt) * M_next + K_next + Cmat
+        rhs = (b_bdf / dt) * (M_cur * C_n) -
+              (c_bdf != 0.0 ? (c_bdf / dt) * (M_prev * C_nm1) : zeros(Float64, N))
+        Ar = Cfree' * A * Cfree
+        br = Cfree' * (rhs - A * u0)
+        C_new = u0 + Cfree * (Ar \ br)
+        if clamp_bounds !== nothing
+            lo = Float64(clamp_bounds[1]); hi = Float64(clamp_bounds[2])
+            _enforce_hanging_c0_bounded!(C_new, sq_next, cons, lo, hi)
+        end
+        return C_new
+    end
     has_ale = (ux_mesh !== nothing || uz_mesh !== nothing)
     adv_div_w = (advection === :skew ? 0.5 : (advection === :conservative ? 1.0 : 0.0))
     ale_div_u = has_ale && adv_div_w != 0.0

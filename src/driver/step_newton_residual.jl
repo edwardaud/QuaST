@@ -70,7 +70,10 @@ diagnostic: the measured orders and the benchmark recommendation are recorded.
 struct _NewtonALEHooks
     vel::Any
     vel_lin::Any
+    next_sq::Any
+    sq_prev::Union{Nothing,SemQuad}
 end
+_NewtonALEHooks(vel, vel_lin) = _NewtonALEHooks(vel, vel_lin, nothing, nothing)
 
 @noinline function _eval_ale_vel(h::_NewtonALEHooks, ux::Vector{Float64},
                                  uz::Vector{Float64})::Tuple{Vector{Float64},Vector{Float64}}
@@ -81,6 +84,12 @@ end
                                      uz::Vector{Float64}, dux::Vector{Float64},
                                      duz::Vector{Float64})::Tuple{Vector{Float64},Vector{Float64}}
     return h.vel_lin(ux, uz, dux, duz)
+end
+
+@noinline function _eval_ale_next_sq(h::_NewtonALEHooks, ux::Vector{Float64},
+                                     uz::Vector{Float64})::Union{Nothing,SemQuad}
+    h.next_sq === nothing && return nothing
+    return h.next_sq(ux, uz)
 end
 
 function _semquad_step_residual_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
@@ -276,21 +285,32 @@ function _semquad_step_residual_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
                              assemble_threads=assemble_threads,
                              return_parts=true)
     else
-        solve_semquad_energy(sq, qt, pr, theta_n, theta_nm1,
-                             u_energy[1:N], u_energy[(N + 1):(2N)], dt, dt_prev,
-                             firststep; advection=advection,
-                             heating_scale=heating_scale, ev=ev,
-                             ev_cmax=ev_cmax, ev_alpha=ev_alpha,
-                             ev_timestep=ev_timestep, eta_fun=eta_fun,
-                             dissipation_fun=diss_fun,
-                             phases=phases,
-                             latent_theta=latent_implicit ? theta : nothing,
-                             ux_mesh=ux_m_use, uz_mesh=uz_m_use,
-                             rho_cp_fun=rho_cp_fun,
-                             alpha_rho_fun=alpha_rho_fun,
-                             mass_form=mass_form,
-                             assemble_threads=assemble_threads,
-                             return_parts=true)
+        sq_n_ale = (advection === :conservative && ale_hooks.next_sq !== nothing) ?
+                   _eval_ale_next_sq(ale_hooks, u_energy[1:N], u_energy[(N + 1):(2N)]) :
+                   nothing
+        sq_p_ale = (advection === :conservative && sq_n_ale !== nothing) ?
+                   ale_hooks.sq_prev : nothing
+        parts_ale = solve_semquad_energy(sq, qt, pr, theta_n, theta_nm1,
+                                         u_energy[1:N], u_energy[(N + 1):(2N)], dt, dt_prev,
+                                         firststep; advection=advection,
+                                         heating_scale=heating_scale, ev=ev,
+                                         ev_cmax=ev_cmax, ev_alpha=ev_alpha,
+                                         ev_timestep=ev_timestep, eta_fun=eta_fun,
+                                         dissipation_fun=diss_fun,
+                                         phases=phases,
+                                         latent_theta=latent_implicit ? theta : nothing,
+                                         ux_mesh=ux_m_use, uz_mesh=uz_m_use,
+                                         rho_cp_fun=rho_cp_fun,
+                                         alpha_rho_fun=alpha_rho_fun,
+                                         mass_form=mass_form,
+                                         assemble_threads=assemble_threads,
+                                         sq_next=sq_n_ale,
+                                         sq_prev=sq_p_ale,
+                                         return_parts=true)
+        if sq_n_ale !== nothing && sq_n_ale.geom.stamp != sq.geom.stamp
+            evict_geometry_cache!(sq_n_ale.geom.stamp)
+        end
+        parts_ale
     end
     nf = size(sys.Cu, 2)
     nfp = size(sys.Cp, 2)

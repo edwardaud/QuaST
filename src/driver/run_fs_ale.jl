@@ -130,7 +130,9 @@ end
                                         kappa_surf::Float64, scheme::Symbol,
                                         surface_process::Union{Nothing,AbstractSurfaceProcess},
                                         ale_smoothing::Symbol,
-                                        ale_stiff_wall::Float64)::_NewtonALEHooks
+                                        ale_stiff_wall::Float64,
+                                        qt::Union{Nothing,Quadtree}=nothing,
+                                        sq_prev::Union{Nothing,SemQuad}=nothing)::_NewtonALEHooks
     is_linear_zero = (scheme !== :semi_implicit && surface_process === nothing &&
                       kappa_surf == 0.0)
     zN = zeros(Float64, sq.N)
@@ -172,7 +174,16 @@ end
                     (uzmp .- uzmm) .* inv_2e)
         end
     end
-    return _NewtonALEHooks(make_vel, make_vel_lin)
+    make_next_sq = qt === nothing ? nothing :
+        ((ux_v::Vector{Float64}, uz_v::Vector{Float64}) -> begin
+            g_n = advance_free_surface(g_old, sq, ux_v, uz_v, dt;
+                                       top=top, bot=bot, kappa_surf=kappa_surf,
+                                       scheme=scheme, surface_process=surface_process,
+                                       ale_smoothing=ale_smoothing,
+                                       ale_stiff_wall=ale_stiff_wall)
+            return g_n === g_old ? nothing : make_semquad(qt, sq.p; geom=g_n)
+        end)
+    return _NewtonALEHooks(make_vel, make_vel_lin, make_next_sq, sq_prev)
 end
 
 @noinline function _dg_ale_rescale!(dg_vec::Vector{DGField},
@@ -248,12 +259,19 @@ end
         fs_geom_step
     end
     old_stamp = g_prev_fs.stamp
+    prev_prev_sq = st.sq_prev_ale
     st.cur_geom = g_next_fs
     st.fs_geom_ref === nothing || (st.fs_geom_ref[] = g_next_fs)
-    if old_stamp != g_next_fs.stamp
-        evict_geometry_cache!(old_stamp; ctx=cfg.run_ctx)
+    # Keep `sq_prev_fs` cached for the next step's two-mesh BDF2 `M(t^{n-1})`,
+    # evicting the two-steps-old geometry instead (`V2-P2-07`).
+    if prev_prev_sq !== nothing
+        pp_stamp = prev_prev_sq.geom.stamp
+        if pp_stamp != old_stamp && pp_stamp != g_next_fs.stamp
+            evict_geometry_cache!(pp_stamp; ctx=cfg.run_ctx)
+        end
     end
     sq_prev_fs = st.sq
+    st.sq_prev_ale = sq_prev_fs
     st.ss = (reused_step && ss_next !== nothing) ? ss_next :
             make_semstokes(st.qt, st.p; geom=g_next_fs, pressure=cfg.pressure)
     st.sq = st.ss.su
@@ -261,7 +279,7 @@ end
         _dg_ale_rescale!(st.dg_vec, sq_prev_fs, st.sq)
         if cfg.dg_limit
             for f in st.dg_vec
-                dg_limit_bounds!(f, st.sq; bounds=f.bounds)
+                dg_limit_bounds!(f, st.sq; bounds=f.bounds, qt=st.qt)
             end
         end
     end

@@ -310,7 +310,7 @@ function transfer_dg_field(dg_old::DGField, sq_old::SemQuad,
     dg_new = DGField(p, n, leaves_new, lidx_new, vals_new,
                      dg_old.name, dg_old.bounds)
     if limit
-        dg_limit_bounds!(dg_new, sq_new; bounds=dg_old.bounds, masses=M_new)
+        dg_limit_bounds!(dg_new, sq_new; bounds=dg_old.bounds, masses=M_new, qt=qt_new)
     end
     return dg_new
 end

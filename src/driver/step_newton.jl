@@ -334,6 +334,14 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
         # energy row of a velocity direction: one energy assembly, no Stokes solve
         energy_coupling(du) = begin
             du_e = c.gauge_proj === nothing ? du : _semquad_apply_gauge_proj(c.gauge_proj, du)
+            if advection === :conservative && ale_hooks !== nothing && ale_hooks.next_sq !== nothing
+                return _semquad_ale_two_mesh_dE_du(
+                    c, sq, pr, theta, c.u_energy, du_e, ale_hooks;
+                    advection=advection, ev=ev, ev_cmax=ev_cmax,
+                    ev_alpha=ev_alpha, ev_timestep=ev_timestep,
+                    rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
+                    assemble_threads=assemble_threads)
+            end
             _, _, Cd, Fdu = if ale_hooks === nothing
                 assemble_semquad_energy(
                     sq, qt, pr, du_e[1:N], du_e[(N + 1):(2N)];

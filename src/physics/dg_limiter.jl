@@ -63,10 +63,230 @@
     return vmin, vmax
 end
 
+# Build leaf-neighbor adjacency list (1..nl) for strictly local conservative
+# bound-limiter redistribution (`V2-P1-15`).  Uses exact face-pair adjacency
+# when `fps` or `qt` is available, and falls back to shared-DOF adjacency on
+# `sq.elem` (which automatically captures 2:1 AMR & periodic seams) when neither
+# is supplied.
+function _dg_leaf_adjacency(dg::DGField, sq::SemQuad;
+                            qt::Union{Nothing,Quadtree}=nothing,
+                            fps::Union{Nothing,Vector{FacePair}}=nothing)::Vector{Vector{Int}}
+    nl = length(dg.leaves)
+    adj = [Int[] for _ in 1:nl]
+    lidx = dg.leaf_index
+    if fps !== nothing || qt !== nothing
+        pairs = fps !== nothing ? fps : face_pairs(qt::Quadtree, sq.geom)
+        @inbounds for fp in pairs
+            iL = get(lidx, fp.leafL, 0)
+            iR = get(lidx, fp.leafR, 0)
+            if iL > 0 && iR > 0 && iL != iR
+                (iR in adj[iL]) || push!(adj[iL], iR)
+                (iL in adj[iR]) || push!(adj[iR], iL)
+            end
+        end
+        for nbrs in adj
+            sort!(nbrs)
+        end
+        return adj
+    end
+    node_leaves = [Int[] for _ in 1:sq.N]
+    @inbounds for li in 1:nl
+        ids = sq.elem[dg.leaves[li]]
+        for gid in ids
+            lst = node_leaves[gid]
+            (isempty(lst) || lst[end] != li) && push!(lst, li)
+        end
+    end
+    @inbounds for lst in node_leaves
+        m = length(lst)
+        m <= 1 && continue
+        for a in 1:(m - 1)
+            la = lst[a]
+            for b in (a + 1):m
+                lb = lst[b]
+                (lb in adj[la]) || push!(adj[la], lb)
+                (la in adj[lb]) || push!(adj[lb], la)
+            end
+        end
+    end
+    for nbrs in adj
+        sort!(nbrs)
+    end
+    return adj
+end
+
+# Apply a strictly local, permutation-invariant, ring-by-ring BFS conservative
+# redistribution of per-leaf clipped mass residuals `src_dm` (`sign_pos == true`
+# distributes positive excess `> 0` into headroom `bhi - cbar`; `false` removes
+# negative deficit `< 0` from headroom `cbar - blo`).
+function _dg_redistribute_local!(V::Matrix{Float64},
+                                 cbars::Vector{Float64},
+                                 smass::Vector{Float64},
+                                 src_leaves::Vector{Int},
+                                 src_rem::Vector{Float64},
+                                 adj::Vector{Vector{Int}},
+                                 sign_pos::Bool,
+                                 blo::Float64, bhi::Float64,
+                                 n::Int,
+                                 phi_gl::Union{Nothing,Matrix{Float64}},
+                                 tmp_x::Matrix{Float64})
+    ns = length(src_leaves)
+    ns == 0 && return nothing
+    nv = n * n
+    nl = length(cbars)
+    ref_tot = sum(src_rem)
+    tol_rem = 1.0e-15 * max(ref_tot, 1.0e-30)
+
+    # Independent per-source BFS frontiers expanded synchronously ring-by-ring
+    visited = [falses(nl) for _ in 1:ns]
+    frontiers = Vector{Vector{Int}}(undef, ns)
+    @inbounds for s in 1:ns
+        li = src_leaves[s]
+        visited[s][li] = true
+        frontiers[s] = Int[li]
+    end
+    want = zeros(Float64, nl)
+    touched = Int[]
+    ring_rooms = zeros(Float64, ns)
+
+    while true
+        any_active = false
+        for s in 1:ns
+            src_rem[s] > tol_rem && !isempty(frontiers[s]) && (any_active = true; break)
+        end
+        any_active || break
+
+        # Advance every active source's frontier by one BFS ring
+        any_ring_room = false
+        @inbounds for s in 1:ns
+            if src_rem[s] <= tol_rem || isempty(frontiers[s])
+                ring_rooms[s] = 0.0
+                continue
+            end
+            nxt = Int[]
+            vis = visited[s]
+            rroom = 0.0
+            for u in frontiers[s]
+                for nb in adj[u]
+                    if !vis[nb]
+                        vis[nb] = true
+                        push!(nxt, nb)
+                        rm = sign_pos ? max(bhi - cbars[nb], 0.0) * smass[nb] :
+                                        max(cbars[nb] - blo, 0.0) * smass[nb]
+                        rroom += rm
+                    end
+                end
+            end
+            frontiers[s] = nxt
+            ring_rooms[s] = rroom
+            rroom > 0.0 && (any_ring_room = true)
+        end
+        any_ring_room || continue
+
+        # Accumulate symmetric demands across all leaves in the current ring
+        empty!(touched)
+        @inbounds for s in 1:ns
+            rem_s = src_rem[s]
+            rroom = ring_rooms[s]
+            (rem_s > tol_rem && rroom > 0.0) || continue
+            inv_rr = rem_s / rroom
+            for nb in frontiers[s]
+                rm = sign_pos ? max(bhi - cbars[nb], 0.0) * smass[nb] :
+                                max(cbars[nb] - blo, 0.0) * smass[nb]
+                rm > 0.0 || continue
+                want[nb] == 0.0 && push!(touched, nb)
+                want[nb] += inv_rr * rm
+            end
+        end
+        isempty(touched) && continue
+
+        # Compute exact capped acceptance ratio per touched neighbor leaf
+        @inbounds for s in 1:ns
+            rem_s = src_rem[s]
+            rroom = ring_rooms[s]
+            (rem_s > tol_rem && rroom > 0.0) || continue
+            inv_rr = rem_s / rroom
+            absorbed = 0.0
+            for nb in frontiers[s]
+                wnb = want[nb]
+                wnb > 0.0 || continue
+                rm = sign_pos ? max(bhi - cbars[nb], 0.0) * smass[nb] :
+                                max(cbars[nb] - blo, 0.0) * smass[nb]
+                rm > 0.0 || continue
+                req = inv_rr * rm
+                give = min(wnb, rm)
+                absorbed += req * (give / wnb)
+            end
+            src_rem[s] = max(0.0, rem_s - absorbed)
+        end
+
+        # Apply the capped conservative updates once per touched neighbor leaf
+        @inbounds for nb in touched
+            wnb = want[nb]
+            want[nb] = 0.0
+            wnb > 0.0 || continue
+            cb = cbars[nb]
+            sm = smass[nb]
+            rm = sign_pos ? max(bhi - cb, 0.0) * sm : max(cb - blo, 0.0) * sm
+            rm > 0.0 || continue
+            give = min(wnb, rm)
+            delta = give / sm
+            if sign_pos
+                cb_new = min(bhi, cb + delta)
+                if cb_new >= bhi
+                    for k in 1:nv
+                        V[k, nb] = bhi
+                    end
+                    cbars[nb] = bhi
+                else
+                    for k in 1:nv
+                        V[k, nb] += delta
+                    end
+                    cbars[nb] = cb_new
+                    vmin, vmax = _dg_leaf_extrema(V, nb, n, phi_gl, tmp_x)
+                    if vmin < blo || vmax > bhi
+                        th = 1.0
+                        vmin < blo && (th = min(th, (cb_new - blo) / (cb_new - vmin)))
+                        vmax > bhi && (th = min(th, (bhi - cb_new) / (vmax - cb_new)))
+                        th = clamp(th, 0.0, 1.0)
+                        for k in 1:nv
+                            V[k, nb] = clamp(cb_new + th * (V[k, nb] - cb_new), blo, bhi)
+                        end
+                    end
+                end
+            else
+                cb_new = max(blo, cb - delta)
+                if cb_new <= blo
+                    for k in 1:nv
+                        V[k, nb] = blo
+                    end
+                    cbars[nb] = blo
+                else
+                    for k in 1:nv
+                        V[k, nb] -= delta
+                    end
+                    cbars[nb] = cb_new
+                    vmin, vmax = _dg_leaf_extrema(V, nb, n, phi_gl, tmp_x)
+                    if vmin < blo || vmax > bhi
+                        th = 1.0
+                        vmin < blo && (th = min(th, (cb_new - blo) / (cb_new - vmin)))
+                        vmax > bhi && (th = min(th, (bhi - cb_new) / (vmax - cb_new)))
+                        th = clamp(th, 0.0, 1.0)
+                        for k in 1:nv
+                            V[k, nb] = clamp(cb_new + th * (V[k, nb] - cb_new), blo, bhi)
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return nothing
+end
+
 """
     dg_limit_bounds!(dg::DGField, sq::SemQuad;
                      bounds=dg.bounds, masses=nothing,
-                     conserve_mass=true) -> DGField
+                     conserve_mass=true, qt=nothing, adj=nothing) -> DGField
 
 Apply the Zhang & Shu (2010, JCP 229:3091–3120) positivity/bound-preserving
 scaling limiter to every leaf of `dg`:
@@ -74,21 +294,26 @@ scaling limiter to every leaf of `dg`:
     C_k <- C_bar + theta_K * (C_k - C_bar),
     theta_K = min(1, (C_bar - C_min)/(C_bar - m_K), (C_max - C_bar)/(M_K - C_bar)),
 
-enforcing `bounds[1] <= C_k <= bounds[2]` at every GLL node while preserving
-each leaf's cell mean `C_bar` to machine precision and retaining optimal
-high-order accuracy in smooth regions.
+enforcing `bounds[1] <= C_k <= bounds[2]` at every GLL node and Gauss–Legendre
+volume/edge quadrature point while preserving each leaf's cell mean `C_bar` to
+machine precision and retaining optimal high-order accuracy in smooth regions.
 
 When `conserve_mass = true` (default) and a non-locally-divergence-free velocity
-field (such as Taylor–Hood `Q_2/Q_1` Stokes) pushes any individual leaf's cell
-mean slightly outside `bounds`, the tiny clipped mass residual is conservatively
-redistributed across interior leaves proportionally to available bound headroom
-(Bochev, Ridzal & Shashkov 2013), preserving global mass to machine precision
-(`< 1e-13`) together with strict pointwise bounds.
+field (such as Taylor–Hood `Q_2/Q_1` Stokes) or closed-wall surface diffusion
+pushes any individual leaf's cell mean slightly outside `bounds`, the clipped
+mass residual is conservatively redistributed through **strictly local,
+ring-by-ring BFS face-neighbor neighborhoods** around each clipped leaf
+(Bochev, Ridzal & Shashkov 2013; `V2-P1-15`), preserving global mass to machine
+precision (`< 1e-13`) and strict pointwise/GL bounds without cross-domain mass
+teleportation.  Pass `qt` or precomputed `adj` to reuse face-pair adjacency;
+otherwise shared-DOF leaf adjacency is built lazily only when clipping occurs.
 """
 function dg_limit_bounds!(dg::DGField, sq::SemQuad;
                           bounds::Tuple{Real,Real}=dg.bounds,
                           masses::Union{Nothing,Matrix{Float64}}=nothing,
-                          conserve_mass::Bool=true)
+                          conserve_mass::Bool=true,
+                          qt::Union{Nothing,Quadtree}=nothing,
+                          adj::Union{Nothing,Vector{Vector{Int}}}=nothing)
     blo = Float64(bounds[1]); bhi = Float64(bounds[2])
     (!isfinite(blo) && !isfinite(bhi)) && return dg
     M = masses === nothing ? _dg_leaf_masses(sq, dg.leaves) : masses
@@ -99,9 +324,12 @@ function dg_limit_bounds!(dg::DGField, sq::SemQuad;
     phi_gl = dg.p >= 2 ? make_fedata(dg.p, max(dg.p - 1, 1)).phi_v : nothing
     tmp_x = phi_gl === nothing ? Matrix{Float64}(undef, 0, 0) :
             Matrix{Float64}(undef, size(phi_gl, 2), n)
-    dm = 0.0
     cbars = conserve_mass ? Vector{Float64}(undef, nl) : Float64[]
     smass = conserve_mass ? Vector{Float64}(undef, nl) : Float64[]
+    pos_leaves = Int[]
+    pos_rem = Float64[]
+    neg_leaves = Int[]
+    neg_rem = Float64[]
 
     @inbounds for li in 1:nl
         s_val = 0.0
@@ -119,15 +347,27 @@ function dg_limit_bounds!(dg::DGField, sq::SemQuad;
         vmin, vmax = _dg_leaf_extrema(V, li, n, phi_gl, tmp_x)
         (vmin >= blo && vmax <= bhi) && continue
         if isfinite(blo) && cbar <= blo
-            dm += s_val - blo * s_m
-            conserve_mass && (cbars[li] = blo)
+            if conserve_mass
+                dmi = blo * s_m - s_val
+                if dmi > 0.0
+                    push!(neg_leaves, li)
+                    push!(neg_rem, dmi)
+                end
+                cbars[li] = blo
+            end
             for k in 1:nv
                 V[k, li] = blo
             end
             continue
         elseif isfinite(bhi) && cbar >= bhi
-            dm += s_val - bhi * s_m
-            conserve_mass && (cbars[li] = bhi)
+            if conserve_mass
+                dmi = s_val - bhi * s_m
+                if dmi > 0.0
+                    push!(pos_leaves, li)
+                    push!(pos_rem, dmi)
+                end
+                cbars[li] = bhi
+            end
             for k in 1:nv
                 V[k, li] = bhi
             end
@@ -146,67 +386,17 @@ function dg_limit_bounds!(dg::DGField, sq::SemQuad;
         end
     end
 
-    # Conservative mass-redistribution pass (zero-op whenever dm == 0).
-    if conserve_mass && abs(dm) > 0.0 && isfinite(blo) && isfinite(bhi)
-        room = 0.0
-        if dm > 0.0
-            @inbounds for li in 1:nl
-                cb = cbars[li]
-                if cb < bhi
-                    room += (bhi - cb) * smass[li]
-                end
-            end
-            if room > 0.0
-                alpha = min(1.0, dm / room)
-                @inbounds for li in 1:nl
-                    cb = cbars[li]
-                    cb < bhi || continue
-                    delta = alpha * (bhi - cb)
-                    cb_new = cb + delta
-                    for k in 1:nv
-                        V[k, li] += delta
-                    end
-                    vmin, vmax = _dg_leaf_extrema(V, li, n, phi_gl, tmp_x)
-                    if vmin < blo || vmax > bhi
-                        th = 1.0
-                        vmin < blo && (th = min(th, (cb_new - blo) / (cb_new - vmin)))
-                        vmax > bhi && (th = min(th, (bhi - cb_new) / (vmax - cb_new)))
-                        th = clamp(th, 0.0, 1.0)
-                        for k in 1:nv
-                            V[k, li] = clamp(cb_new + th * (V[k, li] - cb_new), blo, bhi)
-                        end
-                    end
-                end
-            end
-        else
-            @inbounds for li in 1:nl
-                cb = cbars[li]
-                if cb > blo
-                    room += (cb - blo) * smass[li]
-                end
-            end
-            if room > 0.0
-                alpha = min(1.0, (-dm) / room)
-                @inbounds for li in 1:nl
-                    cb = cbars[li]
-                    cb > blo || continue
-                    delta = alpha * (cb - blo)
-                    cb_new = cb - delta
-                    for k in 1:nv
-                        V[k, li] -= delta
-                    end
-                    vmin, vmax = _dg_leaf_extrema(V, li, n, phi_gl, tmp_x)
-                    if vmin < blo || vmax > bhi
-                        th = 1.0
-                        vmin < blo && (th = min(th, (cb_new - blo) / (cb_new - vmin)))
-                        vmax > bhi && (th = min(th, (bhi - cb_new) / (vmax - cb_new)))
-                        th = clamp(th, 0.0, 1.0)
-                        for k in 1:nv
-                            V[k, li] = clamp(cb_new + th * (V[k, li] - cb_new), blo, bhi)
-                        end
-                    end
-                end
-            end
+    # Strictly local BFS ring-by-ring conservative mass redistribution (zero-op if no clip).
+    if conserve_mass && isfinite(blo) && isfinite(bhi) &&
+       (!isempty(pos_leaves) || !isempty(neg_leaves))
+        adj_use = adj !== nothing ? adj : _dg_leaf_adjacency(dg, sq; qt=qt)
+        if !isempty(pos_leaves)
+            _dg_redistribute_local!(V, cbars, smass, pos_leaves, pos_rem,
+                                    adj_use, true, blo, bhi, n, phi_gl, tmp_x)
+        end
+        if !isempty(neg_leaves)
+            _dg_redistribute_local!(V, cbars, smass, neg_leaves, neg_rem,
+                                    adj_use, false, blo, bhi, n, phi_gl, tmp_x)
         end
     end
     return dg

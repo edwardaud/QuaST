@@ -64,6 +64,7 @@ function save_semquad_state(path::AbstractString, qt::Quadtree,
                             txy_prev::Union{Nothing,AbstractVector{<:Real}}=nothing,
                             tracers::Union{Nothing,TracerSwarm}=nothing,
                             free_surface::Union{Nothing,FreeSurfaceBox,FreeSurfaceAnnulus}=nothing,
+                            free_surface_prev::Union{Nothing,FreeSurfaceBox,FreeSurfaceAnnulus}=nothing,
                             dg_fields::Union{Nothing,Vector{DGField}}=nothing,
                             comp_ev::Union{Nothing,Vector{Vector{Float64}}}=nothing,
                             comp_ev_prev::Union{Nothing,Vector{Vector{Float64}}}=nothing,
@@ -199,6 +200,10 @@ function save_semquad_state(path::AbstractString, qt::Quadtree,
                 f["fs_xs"] = collect(Float64, free_surface.phis)
                 f["fs_top_h"] = collect(Float64, free_surface.top_h)
                 f["fs_bot_h"] = collect(Float64, free_surface.bot_h)
+            end
+            if free_surface_prev !== nothing && typeof(free_surface_prev) === typeof(free_surface)
+                f["fs_prev_top_h"] = collect(Float64, free_surface_prev.top_h)
+                f["fs_prev_bot_h"] = collect(Float64, free_surface_prev.bot_h)
             end
         end
         if dg_fields !== nothing && !isempty(dg_fields)

@@ -120,12 +120,15 @@ function _amr_step!(ss::SemStokes, qt::Quadtree, theta::Vector{Float64},
     sq = ss.su
     # The weakening field lives on the scalar space, so it follows the
     # same transfer as theta (no wall Dirichlet data: `zero_walls=false`).
+    cons_post_amr = (weak || grain_size !== nothing) ? semquad_constraints(sq, qt) : nothing
     if weak
         chi = transfer_semquad(old_sq, chi, sq; mode=transfer_mode,
                                zero_walls=false, qt_new=qt)
         chi_prev = transfer_semquad(old_sq, chi_prev, sq;
                                     mode=transfer_mode,
                                     zero_walls=false, qt_new=qt)
+        _enforce_hanging_c0_bounded!(chi, sq, cons_post_amr, 0.0, 1.0)
+        _enforce_hanging_c0_bounded!(chi_prev, sq, cons_post_amr, 0.0, 1.0)
         chi_iter = copy(chi)
     end
     # The Maxwell stress history is a set of scalar fields on the same
@@ -146,19 +149,20 @@ function _amr_step!(ss::SemStokes, qt::Quadtree, theta::Vector{Float64},
                                         zero_walls=false, qt_new=qt)
         end
     end
-    # Stage W2: positivity-preserving log-space grain-size transfer across AMR.
+    # Stage W2/T3 (`V2-P1-16`): positivity- and hanging-C^0-preserving log-space
+    # grain-size transfer across AMR.
     if grain_size !== nothing
         log_d = log.(clamp.(grain_size, grain_min, grain_max))
-        grain_size = clamp.(exp.(transfer_semquad(old_sq, log_d, sq;
-                                                  mode=transfer_mode,
-                                                  zero_walls=false, qt_new=qt)),
-                            grain_min, grain_max)
+        grain_size = exp.(transfer_semquad(old_sq, log_d, sq;
+                                           mode=transfer_mode,
+                                           zero_walls=false, qt_new=qt))
+        _enforce_hanging_c0_bounded!(grain_size, sq, cons_post_amr, grain_min, grain_max)
         if grain_size_prev !== nothing
             log_dp = log.(clamp.(grain_size_prev, grain_min, grain_max))
-            grain_size_prev = clamp.(exp.(transfer_semquad(old_sq, log_dp, sq;
-                                                           mode=transfer_mode,
-                                                           zero_walls=false, qt_new=qt)),
-                                     grain_min, grain_max)
+            grain_size_prev = exp.(transfer_semquad(old_sq, log_dp, sq;
+                                                    mode=transfer_mode,
+                                                    zero_walls=false, qt_new=qt))
+            _enforce_hanging_c0_bounded!(grain_size_prev, sq, cons_post_amr, grain_min, grain_max)
         end
     end
     ux = zeros(Float64, sq.N)

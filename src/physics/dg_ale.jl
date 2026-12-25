@@ -261,27 +261,36 @@ function _dg_ale_rhs_uninverted!(res::Matrix{Float64}, C::Matrix{Float64},
                     end
                     kq = (qy - 1) * nq + qx
                     x0 = lm0.xq[kq]; x1 = lm1.xq[kq]
+                    y0 = lm0.yq[kq]; y1 = lm1.yq[kq]
                     wx_m = (x1 - x0) * inv_dt
-                    wy_m = (lm1.yq[kq] - lm0.yq[kq]) * inv_dt
-                    fx = (uxq - wx_m) * cq
-                    fz = (uzq - wy_m) * cq
+                    wy_m = (y1 - y0) * inv_dt
                     mw0 = is_axisym ? (2.0 * pi * x0) : 1.0
                     mw1 = is_axisym ? (2.0 * pi * x1) : 1.0
                     d0 = is_axisym ? (lm0.detJ[kq] / mw0) : lm0.detJ[kq]
                     d1 = is_axisym ? (lm1.detJ[kq] / mw1) : lm1.detJ[kq]
-                    yet = omt * (d0 * lm0.jinv[1][kq]) + tau * (d1 * lm1.jinv[1][kq])
-                    xet = omt * (-d0 * lm0.jinv[3][kq]) + tau * (-d1 * lm1.jinv[3][kq])
-                    yxi = omt * (-d0 * lm0.jinv[2][kq]) + tau * (-d1 * lm1.jinv[2][kq])
-                    xxi = omt * (d0 * lm0.jinv[4][kq]) + tau * (d1 * lm1.jinv[4][kq])
-                    mw = is_axisym ? (2.0 * pi * (omt * x0 + tau * x1)) : 1.0
-                    wq = glw[qx] * wy * mw
+                    yet0 = d0 * lm0.jinv[1][kq]; xet0 = -d0 * lm0.jinv[3][kq]
+                    yxi0 = -d0 * lm0.jinv[2][kq]; xxi0 = d0 * lm0.jinv[4][kq]
+                    yet1 = d1 * lm1.jinv[1][kq]; xet1 = -d1 * lm1.jinv[3][kq]
+                    yxi1 = -d1 * lm1.jinv[2][kq]; xxi1 = d1 * lm1.jinv[4][kq]
+                    yet = omt * yet0 + tau * yet1
+                    xet = omt * xet0 + tau * xet1
+                    yxi = omt * yxi0 + tau * yxi1
+                    xxi = omt * xxi0 + tau * xxi1
+                    mw_t = is_axisym ? (2.0 * pi * (omt * x0 + tau * x1)) : 1.0
+                    w_gl = glw[qx] * wy
+                    wq0 = w_gl * mw0
+                    wqt = w_gl * mw_t
                     if rho_fun !== nothing
-                        xt_r = omt * x0 + tau * x1
-                        yt_r = omt * lm0.yq[kq] + tau * lm1.yq[kq]
-                        wq *= Float64(rho_fun(xt_r, yt_r))
+                        wq0 *= Float64(rho_fun(x0, y0))
+                        wqt *= Float64(rho_fun(omt * x0 + tau * x1, omt * y0 + tau * y1))
                     end
-                    Fxi[qx, qy] = wq * (yet * fx - xet * fz)
-                    Feta[qx, qy] = wq * (-yxi * fx + xxi * fz)
+                    # Exact Piola-mapped fluid flux on Omega(0) minus blended
+                    # tau-metric mesh flux on Omega(tau) (`V2-P1-15`): preserves
+                    # BOTH exact tangential-flow GCL (C == 1) and exact global mass.
+                    Fxi[qx, qy] = (wq0 * (yet0 * uxq - xet0 * uzq) -
+                                   wqt * (yet * wx_m - xet * wy_m)) * cq
+                    Feta[qx, qy] = (wq0 * (-yxi0 * uxq + xxi0 * uzq) -
+                                    wqt * (-yxi * wx_m + xxi * wy_m)) * cq
                 end
             end
             for b in 1:n, qx in 1:nq
@@ -328,15 +337,18 @@ function _dg_ale_rhs_uninverted!(res::Matrix{Float64}, C::Matrix{Float64},
         fm1 = fm1_sides[sR][idx1[iR]]
         for q in 1:nq
             xf0 = fm0.xq[q]; xf1 = fm1.xq[q]
+            yf0 = fm0.yq[q]; yf1 = fm1.yq[q]
             mw_f0 = is_axisym ? (2.0 * pi * xf0) : 1.0
             mw_f1 = is_axisym ? (2.0 * pi * xf1) : 1.0
             j0 = is_axisym ? (mw_f0 > 0.0 ? fm0.jac[q] / mw_f0 : 0.0) : fm0.jac[q]
             j1 = is_axisym ? (mw_f1 > 0.0 ? fm1.jac[q] / mw_f1 : 0.0) : fm1.jac[q]
-            nsxL = -(omt * j0 * fm0.nx[q] + tau * j1 * fm1.nx[q])
-            nsyL = -(omt * j0 * fm0.ny[q] + tau * j1 * fm1.ny[q])
+            nsxL0 = -(j0 * fm0.nx[q])
+            nsyL0 = -(j0 * fm0.ny[q])
+            nsxLt = -(omt * j0 * fm0.nx[q] + tau * j1 * fm1.nx[q])
+            nsyLt = -(omt * j0 * fm0.ny[q] + tau * j1 * fm1.ny[q])
             wx_f = (xf1 - xf0) * inv_dt
-            wy_f = (fm1.yq[q] - fm0.yq[q]) * inv_dt
-            mw = is_axisym ? (2.0 * pi * (omt * xf0 + tau * xf1)) : 1.0
+            wy_f = (yf1 - yf0) * inv_dt
+            mw_ft = is_axisym ? (2.0 * pi * (omt * xf0 + tau * xf1)) : 1.0
             cL = 0.0; cR = 0.0; vx = 0.0; vz = 0.0
             for k in 1:n
                 pr = phi_full[k, q]
@@ -347,14 +359,13 @@ function _dg_ale_rhs_uninverted!(res::Matrix{Float64}, C::Matrix{Float64},
                 vx += pr * ux[gidR]
                 vz += pr * uz[gidR]
             end
-            un_ds = (vx - wx_f) * nsxL + (vz - wy_f) * nsyL
-            if rho_fun !== nothing
-                xq_f = omt * xf0 + tau * xf1
-                yq_f = omt * fm0.yq[q] + tau * fm1.yq[q]
-                un_ds *= Float64(rho_fun(xq_f, yq_f))
-            end
+            rho_f0 = rho_fun === nothing ? 1.0 : Float64(rho_fun(xf0, yf0))
+            rho_ft = rho_fun === nothing ? 1.0 :
+                     Float64(rho_fun(omt * xf0 + tau * xf1, omt * yf0 + tau * yf1))
+            un_ds = (mw_f0 * rho_f0) * (vx * nsxL0 + vz * nsyL0) -
+                    (mw_ft * rho_ft) * (wx_f * nsxLt + wy_f * nsyLt)
             fn = un_ds >= 0.0 ? (un_ds * cL) : (un_ds * cR)
-            wfn = glw[q] * mw * fn
+            wfn = glw[q] * fn
             for k in 1:n
                 res[edgeL[k], iL] -= wfn * phiL[k, q]
                 res[edgeR[k], iR] += wfn * phi_full[k, q]
@@ -380,17 +391,20 @@ function _dg_ale_rhs_uninverted!(res::Matrix{Float64}, C::Matrix{Float64},
                 fm1 = fm1_sides[s_i][i1]
                 for q in 1:nq
                     xf0 = fm0.xq[q]; xf1 = fm1.xq[q]
+                    yf0 = fm0.yq[q]; yf1 = fm1.yq[q]
                     mw_f0 = is_axisym ? (2.0 * pi * xf0) : 1.0
                     mw_f1 = is_axisym ? (2.0 * pi * xf1) : 1.0
                     j0 = is_axisym ? (mw_f0 > 0.0 ? fm0.jac[q] / mw_f0 : 0.0) : fm0.jac[q]
                     j1 = is_axisym ? (mw_f1 > 0.0 ? fm1.jac[q] / mw_f1 : 0.0) : fm1.jac[q]
-                    nsx = omt * j0 * fm0.nx[q] + tau * j1 * fm1.nx[q]
-                    nsy = omt * j0 * fm0.ny[q] + tau * j1 * fm1.ny[q]
+                    nsx0 = j0 * fm0.nx[q]
+                    nsy0 = j0 * fm0.ny[q]
+                    nsxt = omt * j0 * fm0.nx[q] + tau * j1 * fm1.nx[q]
+                    nsyt = omt * j0 * fm0.ny[q] + tau * j1 * fm1.ny[q]
                     wx_f = (xf1 - xf0) * inv_dt
-                    wy_f = (fm1.yq[q] - fm0.yq[q]) * inv_dt
+                    wy_f = (yf1 - yf0) * inv_dt
                     xq = omt * xf0 + tau * xf1
-                    yq = omt * fm0.yq[q] + tau * fm1.yq[q]
-                    mw = is_axisym ? (2.0 * pi * xq) : 1.0
+                    yq = omt * yf0 + tau * yf1
+                    mw_ft = is_axisym ? (2.0 * pi * xq) : 1.0
                     cL = 0.0; vx = 0.0; vz = 0.0
                     for k in 1:n
                         pk = phi_full[k, q]
@@ -400,13 +414,15 @@ function _dg_ale_rhs_uninverted!(res::Matrix{Float64}, C::Matrix{Float64},
                         vx += pk * ux[gid]
                         vz += pk * uz[gid]
                     end
-                    un_ds = (vx - wx_f) * nsx + (vz - wy_f) * nsy
+                    rho_f0 = rho_fun === nothing ? 1.0 : Float64(rho_fun(xf0, yf0))
+                    rho_ft = rho_fun === nothing ? 1.0 : Float64(rho_fun(xq, yq))
+                    un_ds = (mw_f0 * rho_f0) * (vx * nsx0 + vz * nsy0) -
+                            (mw_ft * rho_ft) * (wx_f * nsxt + wy_f * nsyt)
                     abs(un_ds) <= 1.0e-15 && continue
-                    rho_fun !== nothing && (un_ds *= Float64(rho_fun(xq, yq)))
                     c_ext = (un_ds < 0.0 && inflow_fun !== nothing) ?
                             Float64(inflow_fun(xq, yq)) : cL
                     fn = un_ds >= 0.0 ? (un_ds * cL) : (un_ds * c_ext)
-                    wfn = glw[q] * mw * fn
+                    wfn = glw[q] * fn
                     for k in 1:n
                         res[edgeL[k], li] -= wfn * phi_full[k, q]
                     end
@@ -497,6 +513,7 @@ function _advance_dg_field_ale!(dg::DGField, sq_old::SemQuad, sq_new::SemQuad,
         end
     end
     fps = face_pairs(qt, g0)
+    adj_lim = limit ? _dg_leaf_adjacency(dg, sq_old; fps=fps) : nothing
     bmask = _semquad_boundary_face_mask(qt, sq_old)
 
     # Fetch old/new geometry metric tables ONCE (zero per-leaf cache thrashing
@@ -570,7 +587,7 @@ function _advance_dg_field_ale!(dg::DGField, sq_old::SemQuad, sq_new::SemQuad,
         _dg_ale_solve_moments!(C1, m_stage, Q1, M1)
         if limit
             dg.vals = C1
-            dg_limit_bounds!(dg, sq_old; bounds=bounds, masses=m_stage)
+            dg_limit_bounds!(dg, sq_old; bounds=bounds, masses=m_stage, adj=adj_lim)
             _dg_ale_moments_from_vals!(Q1, C1, M1)
         end
 
@@ -584,7 +601,7 @@ function _advance_dg_field_ale!(dg::DGField, sq_old::SemQuad, sq_new::SemQuad,
         _dg_ale_solve_moments!(C2, m_stage, Q2, M2)
         if limit
             dg.vals = C2
-            dg_limit_bounds!(dg, sq_old; bounds=bounds, masses=m_stage)
+            dg_limit_bounds!(dg, sq_old; bounds=bounds, masses=m_stage, adj=adj_lim)
             _dg_ale_moments_from_vals!(Q2, C2, M2)
         end
 
@@ -598,7 +615,7 @@ function _advance_dg_field_ale!(dg::DGField, sq_old::SemQuad, sq_new::SemQuad,
         _dg_ale_solve_moments!(C0, m_stage, Q0, M3)
         dg.vals = C0
         if limit
-            dg_limit_bounds!(dg, sq_new; bounds=bounds, masses=m_stage)
+            dg_limit_bounds!(dg, sq_new; bounds=bounds, masses=m_stage, adj=adj_lim)
             _dg_ale_moments_from_vals!(Q0, C0, M3)
         end
         for li in 1:nl

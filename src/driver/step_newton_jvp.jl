@@ -543,6 +543,74 @@ function _semquad_jvp_ku_vep_corr(sq::SemQuad, pr::Params,
     return out
 end
 
+# Exact centered directional derivative of two-mesh conservative CG ALE energy
+# residual `Cfree' * (A(u)*theta - rhs(u))` w.r.t. velocity perturbation `du_e`
+# (capturing shape derivatives of `M_next(u)`, `K_next(u)`, `C_ale(u)`, `F(u)`).
+function _semquad_ale_two_mesh_dE_du(ctx, sq::SemQuad, pr::Params,
+                                     theta::Vector{Float64},
+                                     u_e::Vector{Float64},
+                                     du_e::Vector{Float64},
+                                     ale_hooks::_NewtonALEHooks;
+                                     advection::Symbol,
+                                     ev::Float64=0.0, ev_cmax::Float64=0.052,
+                                     ev_alpha::Int=2, ev_timestep::Int=0,
+                                     rho_cp_fun::Union{Nothing,Function}=nothing,
+                                     alpha_rho_fun::Union{Nothing,Function}=nothing,
+                                     assemble_threads::Int=1)
+    N = sq.N
+    Cfree = ctx.parts.Cfree
+    ndu = norm(du_e)
+    ndu == 0.0 && return zeros(Float64, size(Cfree, 2))
+    eps_u = 1.0e-7 * max(norm(u_e), 1.0) / ndu
+    dt_c = Float64(ctx.dt)
+    dt_p = Float64(ctx.dt_prev)
+    fstep = ctx.parts.firststep
+    hs_c = hasproperty(ctx, :heating_scale) ? Float64(ctx.heating_scale) : 1.0
+    mf_c = hasproperty(ctx, :mass_form) ? ctx.mass_form : :anelastic
+    diss_c = hasproperty(ctx, :dissipation_fun) ? ctx.dissipation_fun : nothing
+    ux_p = u_e[1:N] .+ eps_u .* du_e[1:N]
+    uz_p = u_e[(N + 1):(2N)] .+ eps_u .* du_e[(N + 1):(2N)]
+    ux_m = u_e[1:N] .- eps_u .* du_e[1:N]
+    uz_m = u_e[(N + 1):(2N)] .- eps_u .* du_e[(N + 1):(2N)]
+    uxm_p, uzm_p = _eval_ale_vel(ale_hooks, ux_p, uz_p)
+    uxm_m, uzm_m = _eval_ale_vel(ale_hooks, ux_m, uz_m)
+    sq_np = _eval_ale_next_sq(ale_hooks, ux_p, uz_p)
+    sq_nm = _eval_ale_next_sq(ale_hooks, ux_m, uz_m)
+    pp = solve_semquad_energy(sq, ctx.qt, pr, ctx.theta_n, ctx.theta_nm1,
+                              ux_p, uz_p, dt_c, dt_p, fstep;
+                              advection=advection, heating_scale=hs_c,
+                              ev=ev, ev_cmax=ev_cmax, ev_alpha=ev_alpha,
+                              ev_timestep=ev_timestep, eta_fun=ctx.eta_fun,
+                              dissipation_fun=diss_c, phases=ctx.phases,
+                              latent_theta=ctx.latent_implicit ? theta : nothing,
+                              ux_mesh=uxm_p, uz_mesh=uzm_p,
+                              rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
+                              mass_form=mf_c, assemble_threads=assemble_threads,
+                              sq_next=sq_np, sq_prev=ale_hooks.sq_prev,
+                              return_parts=true)
+    pm = solve_semquad_energy(sq, ctx.qt, pr, ctx.theta_n, ctx.theta_nm1,
+                              ux_m, uz_m, dt_c, dt_p, fstep;
+                              advection=advection, heating_scale=hs_c,
+                              ev=ev, ev_cmax=ev_cmax, ev_alpha=ev_alpha,
+                              ev_timestep=ev_timestep, eta_fun=ctx.eta_fun,
+                              dissipation_fun=diss_c, phases=ctx.phases,
+                              latent_theta=ctx.latent_implicit ? theta : nothing,
+                              ux_mesh=uxm_m, uz_mesh=uzm_m,
+                              rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
+                              mass_form=mf_c, assemble_threads=assemble_threads,
+                              sq_next=sq_nm, sq_prev=ale_hooks.sq_prev,
+                              return_parts=true)
+    if sq_np !== nothing && sq_np.geom.stamp != sq.geom.stamp
+        evict_geometry_cache!(sq_np.geom.stamp)
+    end
+    if sq_nm !== nothing && sq_nm.geom.stamp != sq.geom.stamp
+        evict_geometry_cache!(sq_nm.geom.stamp)
+    end
+    rp = Cfree' * (pp.A * theta - pp.rhs)
+    rm = Cfree' * (pm.A * theta - pm.rhs)
+    return (rp .- rm) .* (0.5 / eps_u)
+end
+
 function semquad_step_jvp(ctx, theta::Vector{Float64}, ufull::Vector{Float64},
                           x::Vector{Float64}, Mv; N::Int,
                           sq::SemQuad, q::Int, pr::Params,
@@ -686,110 +754,121 @@ function semquad_step_jvp(ctx, theta::Vector{Float64}, ufull::Vector{Float64},
               (y -> semquad_rho(pr.refstate, y) * semquad_cp(pr.refstate, y)) : nothing
     rho_cp_eff = pr.rho_cp || pr.rho_heating
     mf_ctx = hasproperty(ctx, :mass_form) ? ctx.mass_form : :anelastic
-    _, _, Cd, Fdu = if ale_hooks === nothing
-        assemble_semquad_energy(
-            sq, ctx.qt, pr, du_e[1:N], du_e[(N + 1):(2N)];
-            advection=advection, theta=ctx.theta_n,
-            theta_lat=ctx.latent_implicit ? theta : nothing,
-            rho_cp=rho_cp_eff,
-            heating_adiabatic=pr.heating_adiabatic,
-            rho_ref=rho_ref,
-            rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
-            mass_form=mf_ctx,
-            ev=ev, ev_cmax=ev_cmax,
+    use_two_mesh_ale_jvp = (advection === :conservative && ale_hooks !== nothing &&
+                            ale_hooks.next_sq !== nothing)
+    if use_two_mesh_ale_jvp
+        yE = _semquad_ale_two_mesh_dE_du(
+            ctx, sq, pr, theta, u_e, du_e, ale_hooks;
+            advection=advection, ev=ev, ev_cmax=ev_cmax,
             ev_alpha=ev_alpha, ev_timestep=ev_timestep,
-            ev_field=ctx.parts.ev_field, phases=ctx.phases,
-            assemble_threads=assemble_threads)
+            rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
+            assemble_threads=assemble_threads) + Cfree' * (ctx.parts.A * dth)
     else
-        dux_m, duz_m = _eval_ale_vel_lin(ale_hooks, u_e[1:N], u_e[(N + 1):(2N)],
-                                         du_e[1:N], du_e[(N + 1):(2N)])
-        assemble_semquad_energy(
-            sq, ctx.qt, pr, du_e[1:N], du_e[(N + 1):(2N)];
-            advection=advection, theta=ctx.theta_n,
-            theta_lat=ctx.latent_implicit ? theta : nothing,
-            rho_cp=rho_cp_eff,
-            heating_adiabatic=pr.heating_adiabatic,
-            rho_ref=rho_ref,
-            rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
-            ux_mesh=dux_m, uz_mesh=duz_m,
-            mass_form=mf_ctx,
-            ev=ev, ev_cmax=ev_cmax,
-            ev_alpha=ev_alpha, ev_timestep=ev_timestep,
-            ev_field=ctx.parts.ev_field, phases=ctx.phases,
-            assemble_threads=assemble_threads)
-    end
-    # UPG-022 / V2-BUG-005: on refstate (box or mapped) or curved/affine mapped
-    # geometries with H != 0, base-curvature adds a `du`-independent constant
-    # offset into `Fdu` that breaks Krylov linearity (`F(0) != 0`); subtract
-    # `F(0)` to isolate the exact linear directional derivative `dF/du * du`.
-    if pr.refstate !== nothing || (!(sq.geom isa CartesianBox) && pr.H != 0.0) ||
-       _geom_weak_base(sq.geom) ||
-       pr.k_fun !== nothing || pr.H_fun !== nothing ||
-       rho_cp_fun !== nothing || alpha_rho_fun !== nothing
-        z0 = zeros(Float64, N)
-        _, _, _, F0 = assemble_semquad_energy(
-            sq, ctx.qt, pr, z0, z0;
-            advection=advection, theta=ctx.theta_n,
-            theta_lat=ctx.latent_implicit ? theta : nothing,
-            rho_cp=rho_cp_eff,
-            heating_adiabatic=pr.heating_adiabatic,
-            rho_ref=rho_ref,
-            rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
-            ev=ev, ev_cmax=ev_cmax,
-            ev_alpha=ev_alpha, ev_timestep=ev_timestep,
-            ev_field=ctx.parts.ev_field, phases=ctx.phases,
-            assemble_threads=assemble_threads)
-        Fdu = Fdu .- F0
-    end
-    if pr.Di > 0.0 && pr.heating_dissipation
-        diss_c = hasproperty(ctx, :dissipation_fun) ? ctx.dissipation_fun : nothing
-        if diss_c !== nothing
-            mk_d = hasproperty(ctx, :make_dissipation) ? ctx.make_dissipation : nothing
-            dp_use = hasproperty(ctx, :pfull) && ctx.pfull !== nothing ? (Cp * xp) : nothing
-            s_dir = max(norm(du), norm(dth),
-                        dp_use === nothing ? 0.0 : norm(dp_use),
-                        dchi_jvp === nothing ? 0.0 : norm(dchi_jvp))
-            if s_dir > 0.0
-                s_ref = max(norm(ufull), norm(theta), 1.0)
-                eps_fd = 1.0e-7 * s_ref / s_dir
-                if mk_d !== nothing
-                    pf_b = hasproperty(ctx, :pfull) ? ctx.pfull : nothing
-                    ch_b = ctx.weak ? ctx.chi : nothing
-                    df_p = mk_d(theta .+ eps_fd .* dth,
-                                ufull .+ eps_fd .* du,
-                                (pf_b === nothing || dp_use === nothing) ? pf_b : (pf_b .+ eps_fd .* dp_use),
-                                (ch_b === nothing || dchi_jvp === nothing) ? ch_b : (ch_b .+ eps_fd .* dchi_jvp))
-                    df_m = mk_d(theta .- eps_fd .* dth,
-                                ufull .- eps_fd .* du,
-                                (pf_b === nothing || dp_use === nothing) ? pf_b : (pf_b .- eps_fd .* dp_use),
-                                (ch_b === nothing || dchi_jvp === nothing) ? ch_b : (ch_b .- eps_fd .* dchi_jvp))
-                else
-                    df_p = diss_c
-                    df_m = diss_c
+        _, _, Cd, Fdu = if ale_hooks === nothing
+            assemble_semquad_energy(
+                sq, ctx.qt, pr, du_e[1:N], du_e[(N + 1):(2N)];
+                advection=advection, theta=ctx.theta_n,
+                theta_lat=ctx.latent_implicit ? theta : nothing,
+                rho_cp=rho_cp_eff,
+                heating_adiabatic=pr.heating_adiabatic,
+                rho_ref=rho_ref,
+                rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
+                mass_form=mf_ctx,
+                ev=ev, ev_cmax=ev_cmax,
+                ev_alpha=ev_alpha, ev_timestep=ev_timestep,
+                ev_field=ctx.parts.ev_field, phases=ctx.phases,
+                assemble_threads=assemble_threads)
+        else
+            dux_m, duz_m = _eval_ale_vel_lin(ale_hooks, u_e[1:N], u_e[(N + 1):(2N)],
+                                             du_e[1:N], du_e[(N + 1):(2N)])
+            assemble_semquad_energy(
+                sq, ctx.qt, pr, du_e[1:N], du_e[(N + 1):(2N)];
+                advection=advection, theta=ctx.theta_n,
+                theta_lat=ctx.latent_implicit ? theta : nothing,
+                rho_cp=rho_cp_eff,
+                heating_adiabatic=pr.heating_adiabatic,
+                rho_ref=rho_ref,
+                rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
+                ux_mesh=dux_m, uz_mesh=duz_m,
+                mass_form=mf_ctx,
+                ev=ev, ev_cmax=ev_cmax,
+                ev_alpha=ev_alpha, ev_timestep=ev_timestep,
+                ev_field=ctx.parts.ev_field, phases=ctx.phases,
+                assemble_threads=assemble_threads)
+        end
+        # UPG-022 / V2-BUG-005: on refstate (box or mapped) or curved/affine mapped
+        # geometries with H != 0, base-curvature adds a `du`-independent constant
+        # offset into `Fdu` that breaks Krylov linearity (`F(0) != 0`); subtract
+        # `F(0)` to isolate the exact linear directional derivative `dF/du * du`.
+        if pr.refstate !== nothing || (!(sq.geom isa CartesianBox) && pr.H != 0.0) ||
+           _geom_weak_base(sq.geom) ||
+           pr.k_fun !== nothing || pr.H_fun !== nothing ||
+           rho_cp_fun !== nothing || alpha_rho_fun !== nothing
+            z0 = zeros(Float64, N)
+            _, _, _, F0 = assemble_semquad_energy(
+                sq, ctx.qt, pr, z0, z0;
+                advection=advection, theta=ctx.theta_n,
+                theta_lat=ctx.latent_implicit ? theta : nothing,
+                rho_cp=rho_cp_eff,
+                heating_adiabatic=pr.heating_adiabatic,
+                rho_ref=rho_ref,
+                rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
+                ev=ev, ev_cmax=ev_cmax,
+                ev_alpha=ev_alpha, ev_timestep=ev_timestep,
+                ev_field=ctx.parts.ev_field, phases=ctx.phases,
+                assemble_threads=assemble_threads)
+            Fdu = Fdu .- F0
+        end
+        if pr.Di > 0.0 && pr.heating_dissipation
+            diss_c = hasproperty(ctx, :dissipation_fun) ? ctx.dissipation_fun : nothing
+            if diss_c !== nothing
+                mk_d = hasproperty(ctx, :make_dissipation) ? ctx.make_dissipation : nothing
+                dp_use = hasproperty(ctx, :pfull) && ctx.pfull !== nothing ? (Cp * xp) : nothing
+                s_dir = max(norm(du), norm(dth),
+                            dp_use === nothing ? 0.0 : norm(dp_use),
+                            dchi_jvp === nothing ? 0.0 : norm(dchi_jvp))
+                if s_dir > 0.0
+                    s_ref = max(norm(ufull), norm(theta), 1.0)
+                    eps_fd = 1.0e-7 * s_ref / s_dir
+                    if mk_d !== nothing
+                        pf_b = hasproperty(ctx, :pfull) ? ctx.pfull : nothing
+                        ch_b = ctx.weak ? ctx.chi : nothing
+                        df_p = mk_d(theta .+ eps_fd .* dth,
+                                    ufull .+ eps_fd .* du,
+                                    (pf_b === nothing || dp_use === nothing) ? pf_b : (pf_b .+ eps_fd .* dp_use),
+                                    (ch_b === nothing || dchi_jvp === nothing) ? ch_b : (ch_b .+ eps_fd .* dchi_jvp))
+                        df_m = mk_d(theta .- eps_fd .* dth,
+                                    ufull .- eps_fd .* du,
+                                    (pf_b === nothing || dp_use === nothing) ? pf_b : (pf_b .- eps_fd .* dp_use),
+                                    (ch_b === nothing || dchi_jvp === nothing) ? ch_b : (ch_b .- eps_fd .* dchi_jvp))
+                    else
+                        df_p = diss_c
+                        df_m = diss_c
+                    end
+                    dF_diss = _semquad_energy_dissipation_jvp(
+                        sq, pr, u_e, du_e, ctx.eta_fun;
+                        dissipation_fun=diss_c,
+                        dissipation_fun_p=df_p,
+                        dissipation_fun_m=df_m,
+                        fd_eps=eps_fd)
+                    Fdu = Fdu .+ dF_diss
                 end
+            else
                 dF_diss = _semquad_energy_dissipation_jvp(
                     sq, pr, u_e, du_e, ctx.eta_fun;
-                    dissipation_fun=diss_c,
-                    dissipation_fun_p=df_p,
-                    dissipation_fun_m=df_m,
-                    fd_eps=eps_fd)
+                    dth=dth, dp=dp, dchi=dchi_jvp,
+                    deta_T_fun=ctx.deta_T_fun,
+                    deta_eps_fun=ctx.deta_eps_fun,
+                    dp_fun=ctx.dp_fun,
+                    dchi_fun=ctx.dchi_fun,
+                    pfull=hasproperty(ctx, :pfull) ? ctx.pfull : nothing,
+                    sp=hasproperty(ctx, :sp) ? ctx.sp : nothing,
+                    u_eta=ufull, du_eta=du, theta=theta)
                 Fdu = Fdu .+ dF_diss
             end
-        else
-            dF_diss = _semquad_energy_dissipation_jvp(
-                sq, pr, u_e, du_e, ctx.eta_fun;
-                dth=dth, dp=dp, dchi=dchi_jvp,
-                deta_T_fun=ctx.deta_T_fun,
-                deta_eps_fun=ctx.deta_eps_fun,
-                dp_fun=ctx.dp_fun,
-                dchi_fun=ctx.dchi_fun,
-                pfull=hasproperty(ctx, :pfull) ? ctx.pfull : nothing,
-                sp=hasproperty(ctx, :sp) ? ctx.sp : nothing,
-                u_eta=ufull, du_eta=du, theta=theta)
-            Fdu = Fdu .+ dF_diss
         end
+        yE = Cfree' * (Cd * theta - Fdu) + Cfree' * (ctx.parts.A * dth)
     end
-    yE = Cfree' * (Cd * theta - Fdu) + Cfree' * (ctx.parts.A * dth)
     if ctx.latent_implicit && latent_tangent
         ux_m_lat = hasproperty(ctx, :ux_mesh) ? ctx.ux_mesh : nothing
         uz_m_lat = hasproperty(ctx, :uz_mesh) ? ctx.uz_mesh : nothing
