@@ -467,9 +467,9 @@ end
         uf = zeros(Float64, 2 * N); pf = zeros(Float64, ss.sp.N)
         Mv = buoyancy_mass_matrix(sq, pr_ok)
 
-        # 1. `semquad_adjoint_jtvp` refuses ctx built with unsupported advection / EV / ALE / VEP
+        # 1. `semquad_adjoint_jtvp` refuses ctx built with unsupported EV / ALE / VEP
+        #    (advection=:skew/:conservative was lifted and verified in Stage T4, G333)
         for (lbl, kw) in (
-            ("advection=:skew", (advection=:skew,)),
             ("ev=0.5", (ev=0.5,)),
             ("ale_hooks", (ale_hooks=QuaST._NewtonALEHooks((ux, uz) -> (zeros(N), zeros(N)),
                                                            (ux, uz, dux, duz) -> (zeros(N), zeros(N))),)),
@@ -484,22 +484,19 @@ end
                 ctx_bad, th, uf, lam_bad, Mv; N=N, sq=sq, q=ss.q, pr=pr_ok)
         end
 
-        # 2. `_validate_adjoint_physics` refuses grain_active, comp_B != 0, deta_C != 1, time-dep eta_custom
+        # 2. Stage T4 (G333) lifted frozen grain_m>0, comp_B!=0, deta_C!=1, and
+        #    time-dep eta_custom(x,y,t); missing deta_T_fun with grain_m>0 or
+        #    deta_C!=1 on T-dependent eta_law is STILL explicitly refused!
         pr_grain = Params(; Ra=1.0e3, eta_law=:composite, eta_T0=0.5,
                           comp_Ad=1.0, comp_Ed=2.0, comp_As=0.5, comp_Es=1.5, comp_n=3.0,
                           grain_m=3.0)
-        @test_throws ArgumentError QuaST._validate_adjoint_physics(pr_grain)
+        @test QuaST._validate_adjoint_physics(pr_grain) === nothing
+        @test_throws ArgumentError QuaST._validate_adjoint_deta_T(pr_grain, nothing)
 
-        pr_cB = Params(; Ra=1.0e3, comp_B=0.5)
-        @test_throws ArgumentError QuaST._validate_adjoint_physics(pr_cB)
+        pr_dC = Params(; Ra=1.0e3, eta_law=:expT, deta_T=2.0, deta_C=5.0)
+        @test QuaST._validate_adjoint_physics(pr_dC) === nothing
+        @test_throws ArgumentError QuaST._validate_adjoint_deta_T(pr_dC, nothing)
 
-        pr_dC = Params(; Ra=1.0e3, deta_C=5.0)
-        @test_throws ArgumentError QuaST._validate_adjoint_physics(pr_dC)
-
-        pr_ec_t = Params(; Ra=1.0e3, eta_custom=(x, y, t) -> 1.0 + 0.1 * t)
-        @test_throws ArgumentError QuaST._validate_adjoint_physics(pr_ec_t)
-
-        # 2-arg spatial eta_custom is NOT rejected as time-dependent
         pr_ec_xy = Params(; Ra=1.0e3, eta_custom=(x, y) -> 1.0 + 0.1 * y)
         @test QuaST._validate_adjoint_physics(pr_ec_xy) === nothing
 

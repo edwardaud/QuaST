@@ -224,13 +224,14 @@ end
 
 # Exact transpose of `d r_E / d(u, p, theta_diss)` acting on energy adjoint
 # `w = Cfree * lth`, returning `(gu_full, gth_diss, gp_diss)`.
-# Matches `assemble_semquad_energy` (`advection = :galerkin`) +
-# `_semquad_energy_dissipation_jvp` to machine precision (~1e-14).
+# Matches `assemble_semquad_energy` (`advection = :galerkin`, `:skew`, or
+# `:conservative`) + `_semquad_energy_dissipation_jvp` to machine precision (~1e-14).
 function _semquad_adj_energy_u_T(sq::SemQuad, pr::Params,
                                  theta::Vector{Float64},
                                  theta_n::Vector{Float64},
                                  ufull::Vector{Float64},
                                  w_adj::Vector{Float64};
+                                 advection::Symbol=:galerkin,
                                  eta_fun::Union{Nothing,Function}=nothing,
                                  deta_T_fun::Union{Nothing,Function}=nothing,
                                  deta_eps_fun::Union{Nothing,Function}=nothing,
@@ -319,10 +320,12 @@ function _semquad_adj_energy_u_T(sq::SemQuad, pr::Params,
                 h = height(g, x, y)
             end
             wq = 0.0
+            dwx = 0.0; dwz = 0.0
             dthx = 0.0; dthz = 0.0
             thn_q = 0.0; th_q = 0.0
             duxdx = 0.0; duxdz = 0.0; duzdx = 0.0; duzdz = 0.0; uxq = 0.0
             suxx = 0.0; suxz = 0.0; suzx = 0.0; suzz = 0.0; suxq = 0.0
+            need_dw = advection !== :galerkin
             @inbounds for j in 1:n, i in 1:n
                 k = (j - 1) * n + i
                 gid = ids[k]
@@ -335,7 +338,12 @@ function _semquad_adj_energy_u_T(sq::SemQuad, pr::Params,
                     gxk, gzk = basis_grad(lm, fd, qx, qy, i, j)
                 end
                 gx[k] = gxk; gz[k] = gzk
-                wq += w_adj[gid] * phk
+                wk = w_adj[gid]
+                wq += wk * phk
+                if need_dw
+                    dwx += wk * gxk
+                    dwz += wk * gzk
+                end
                 thk = theta[gid]
                 th_q += thk * phk
                 dthx += thk * gxk
@@ -354,7 +362,11 @@ function _semquad_adj_energy_u_T(sq::SemQuad, pr::Params,
                     end
                 end
             end
-            wq == 0.0 && continue
+            if !need_dw
+                wq == 0.0 && continue
+            else
+                (wq == 0.0 && dwx == 0.0 && dwz == 0.0) && continue
+            end
             Tbase = is_box ? semquad_base_T(pr, y) : semquad_base_T(pr, g, x, y)
             Tq = Tbase + thn_q
             rho = if has_rcp_fun
@@ -377,53 +389,68 @@ function _semquad_adj_energy_u_T(sq::SemQuad, pr::Params,
                 end
             end
             # Advection C(du)*theta contribution to gu:
-            #   int (1 + lat_cp) * rho * w_adj * (dthx * dux + dthz * duz) dV
-            c_adv = (1.0 + lat_cp) * rho * wq * w
-            fx_u = c_adv * dthx
-            fz_u = c_adv * dthz
+            #   :galerkin     -> int (1+lat_cp)*rho * w * (du . grad th) dV
+            #   :conservative -> -int (1+lat_cp)*rho * th * (du . grad w) dV
+            #   :skew         -> 0.5 * int (1+lat_cp)*rho * (w*(du.grad th) - th*(du.grad w)) dV
+            c_adv_m = (1.0 + lat_cp) * rho * w
+            if advection === :galerkin
+                c_adv = c_adv_m * wq
+                fx_u = c_adv * dthx
+                fz_u = c_adv * dthz
+            elseif advection === :conservative
+                c_adv = -c_adv_m * th_q
+                fx_u = c_adv * dwx
+                fz_u = c_adv * dwz
+            else # :skew
+                c_half = 0.5 * c_adv_m
+                fx_u = c_half * (wq * dthx - th_q * dwx)
+                fz_u = c_half * (wq * dthz - th_q * dwz)
+            end
             # Minus base-state advection -F_base(du) contribution to gu:
             #   F_base = -int rho * (du . grad Tbar) * phi dV  ->  -F_base adds +rho * w_adj * grad Tbar
-            if nodal_weak_base
-                dTbx = 0.0; dTby = 0.0
-                @inbounds for k in 1:nv
-                    tbk = tb_loc[k]
-                    dTbx += tbk * gx[k]
-                    dTby += tbk * gz[k]
-                end
-                fx_u += (rho * wq * w) * dTbx
-                fz_u += (rho * wq * w) * dTby
-            elseif is_box
-                dTb_dz = semquad_base_gradient(pr, y)
-                fz_u += (rho * wq * w) * dTb_dz
-            else
-                dTb_dh = semquad_base_gradient(pr, g, x, y)
-                ghx, ghy = grad_height(g, x, y)
-                fx_u += (rho * wq * w) * dTb_dh * ghx
-                fz_u += (rho * wq * w) * dTb_dh * ghy
-            end
-            # Latent advective source: F_lat = -sum Li Gamma_z * ugh -> -F_lat adds +lat_z_coef * ugh
-            if lat_z_coef != 0.0
-                if is_box
-                    fz_u += (lat_z_coef * wq * w)
+            if wq != 0.0
+                if nodal_weak_base
+                    dTbx = 0.0; dTby = 0.0
+                    @inbounds for k in 1:nv
+                        tbk = tb_loc[k]
+                        dTbx += tbk * gx[k]
+                        dTby += tbk * gz[k]
+                    end
+                    fx_u += (rho * wq * w) * dTbx
+                    fz_u += (rho * wq * w) * dTby
+                elseif is_box
+                    dTb_dz = semquad_base_gradient(pr, y)
+                    fz_u += (rho * wq * w) * dTb_dz
                 else
+                    dTb_dh = semquad_base_gradient(pr, g, x, y)
                     ghx, ghy = grad_height(g, x, y)
-                    fx_u += (lat_z_coef * wq * w) * ghx
-                    fz_u += (lat_z_coef * wq * w) * ghy
+                    fx_u += (rho * wq * w) * dTb_dh * ghx
+                    fz_u += (rho * wq * w) * dTb_dh * ghy
                 end
-            end
-            # Adiabatic heating: F_ad = -Di * rho_ad * Tq * ugh -> -F_ad adds +Di * rho_ad * Tq * ugh
-            if do_adiab
-                rho_ad = has_ar_fun ? Float64(alpha_rho_fun(x, y, Tq)) :
-                         (pr.refstate === nothing ? 1.0 :
-                          Float64(semquad_rho(pr.refstate, h) *
-                                  semquad_alpha(pr.refstate, h)))
-                cad = pr.Di * rho_ad * Tq * wq * w
-                if is_box
-                    fz_u += cad
-                else
-                    ghx, ghy = grad_height(g, x, y)
-                    fx_u += cad * ghx
-                    fz_u += cad * ghy
+                # Latent advective source: F_lat = -sum Li Gamma_z * ugh -> -F_lat adds +lat_z_coef * ugh
+                if lat_z_coef != 0.0
+                    if is_box
+                        fz_u += (lat_z_coef * wq * w)
+                    else
+                        ghx, ghy = grad_height(g, x, y)
+                        fx_u += (lat_z_coef * wq * w) * ghx
+                        fz_u += (lat_z_coef * wq * w) * ghy
+                    end
+                end
+                # Adiabatic heating: F_ad = -Di * rho_ad * Tq * ugh -> -F_ad adds +Di * rho_ad * Tq * ugh
+                if do_adiab
+                    rho_ad = has_ar_fun ? Float64(alpha_rho_fun(x, y, Tq)) :
+                             (pr.refstate === nothing ? 1.0 :
+                              Float64(semquad_rho(pr.refstate, h) *
+                                      semquad_alpha(pr.refstate, h)))
+                    cad = pr.Di * rho_ad * Tq * wq * w
+                    if is_box
+                        fz_u += cad
+                    else
+                        ghx, ghy = grad_height(g, x, y)
+                        fx_u += cad * ghx
+                        fz_u += cad * ghy
+                    end
                 end
             end
             @inbounds for k in 1:nv
@@ -433,7 +460,7 @@ function _semquad_adj_energy_u_T(sq::SemQuad, pr::Params,
                 gu[N + gid] += fz_u * phk
             end
             # Minus viscous dissipation -dF_diss(du, dth) transpose
-            if do_diss
+            if do_diss && wq != 0.0
                 exz = 0.5 * (duxdz + duzdx)
                 ephi = is_axisym ? (uxq / x) : 0.0
                 eed = duxdx * duxdx + duzdz * duzdz + ephi * ephi + 2.0 * exz * exz
@@ -536,8 +563,11 @@ function _semquad_adj_energy_u_T(sq::SemQuad, pr::Params,
     return gu_out, gth_diss, gp_diss
 end
 
-# Shared Stage R4 (P0-15) explicit validator refusing physics modes whose
-# discrete adjoint tangent is not implemented, preventing silent wrong gradients.
+# Shared Stage R4/T4 explicit validator refusing physics modes whose discrete
+# adjoint tangent is not implemented, preventing silent wrong gradients.
+# Stage T4 (V2-P1-19) lifted advection=:skew/:conservative, time-dependent
+# (x,y,t) closures / H_half_life, and frozen-field composition/grain-size
+# coupling (when `make_eta` returns an explicit `deta_T_fun`).
 function _validate_adjoint_physics(pr::Params;
                                    mass_form::Symbol=:anelastic,
                                    advection::Symbol=:galerkin,
@@ -548,6 +578,8 @@ function _validate_adjoint_physics(pr::Params;
                                    moving_ale::Bool=false)
     mass_form in (:anelastic, :boussinesq) ||
         throw(ArgumentError("discrete adjoint mass_form must be :anelastic or :boussinesq (got :$mass_form)"))
+    advection in (:galerkin, :skew, :conservative) ||
+        throw(ArgumentError("discrete adjoint advection must be :galerkin, :skew, or :conservative (got :$advection)"))
     if pr.shear_modulus > 0.0 || pr.G_fun !== nothing
         throw(ArgumentError("discrete adjoint does not support Maxwell viscoelasticity / VEP (shear_modulus > 0 or G_fun)"))
     end
@@ -557,26 +589,24 @@ function _validate_adjoint_physics(pr::Params;
     if semquad_latent_active(pr, phases) && latent_scheme === :implicit
         throw(ArgumentError("discrete adjoint does not support latent_scheme=:implicit; use latent_scheme=:lagged"))
     end
-    if advection !== :galerkin
-        throw(ArgumentError("discrete adjoint currently requires advection=:galerkin (got :$advection)"))
-    end
     if Float64(ev) > 0.0
         throw(ArgumentError("discrete adjoint does not support entropy viscosity (ev > 0)"))
     end
-    if isfinite(pr.H_half_life)
-        throw(ArgumentError("discrete adjoint does not support time-dependent radiogenic decay (H_half_life)"))
-    end
-    if _has_time_dep_closures(pr) || _is_time_fn(pr.eta_custom)
-        throw(ArgumentError("discrete adjoint does not support time-dependent (x, y, t) closures"))
-    end
-    if grain_active(pr)
-        throw(ArgumentError("discrete adjoint does not support grain-size evolution (grain_active(pr))"))
-    end
-    if pr.comp_B != 0.0 || pr.deta_C != 1.0
-        throw(ArgumentError("discrete adjoint does not support compositional buoyancy/viscosity coupling (comp_B != 0 or deta_C != 1)"))
-    end
     if ale_hooks !== nothing || moving_ale
         throw(ArgumentError("discrete adjoint does not support moving-mesh ALE free-surface evolution"))
+    end
+    return nothing
+end
+
+# Guard against silent `_semquad_default_deta_T` fallback missing frozen
+# composition (`deta_C != 1`) or grain-size (`grain_m > 0`) viscosity factors.
+function _validate_adjoint_deta_T(pr::Params, deta_T_fun)
+    if (pr.deta_C != 1.0 || grain_active(pr)) && deta_T_fun === nothing &&
+       pr.eta_law !== :const
+        throw(ArgumentError(
+            "discrete adjoint with deta_C != 1 or grain_m > 0 and temperature-dependent " *
+            "eta_law=:$(pr.eta_law) requires make_eta to return a non-nothing deta_T_fun " *
+            "encoding the frozen composition/grain-size field"))
     end
     return nothing
 end
@@ -640,6 +670,7 @@ function semquad_adjoint_jtvp(ctx, theta::Vector{Float64},
                               latent_scheme=:lagged,
                               ale_hooks=ale_ctx,
                               moving_ale=mov_ale)
+    _validate_adjoint_deta_T(pr, ctx.deta_T_fun)
     if hasproperty(ctx, :dissipation_fun) && ctx.dissipation_fun !== nothing &&
        pr.Di > 0.0 && pr.heating_dissipation
         throw(ArgumentError(
@@ -687,6 +718,7 @@ function semquad_adjoint_jtvp(ctx, theta::Vector{Float64},
     end
     gu_E, gth_diss, gp_diss = _semquad_adj_energy_u_T(
         sq, pr, theta, ctx.theta_n, u_e, w_th;
+        advection=adv_ctx,
         eta_fun=ctx.eta_fun, deta_T_fun=ctx.deta_T_fun,
         deta_eps_fun=ctx.deta_eps_fun,
         dp_fun=ctx.dp_fun,
@@ -743,6 +775,7 @@ function semquad_adjoint_jtvp(ctx, theta::Vector{Float64},
         g_lag = _semquad_adj_energy_thn_T(
             sq, pr, theta, ctx.theta_n, ctx.theta_nm1, u_e, w_th,
             ctx.parts.ca, ctx.parts.cb, ctx.parts.cc;
+            advection=adv_ctx,
             phases=ctx.phases, rho_cp_fun=rho_cp_fun,
             alpha_rho_fun=alpha_rho_fun, heating_scale=hs_ctx)
         g_lag === nothing || (yth .-= Cfree' * g_lag)

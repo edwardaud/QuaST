@@ -7,7 +7,8 @@
 @inline _is_time_fn(f::Function) = applicable(f, 0.0, 0.0, 0.0)
 
 function _has_time_dep_closures(pr::Params)
-    return _is_time_fn(pr.eta_multiplier) || _is_time_fn(pr.rho_multiplier) ||
+    return _is_time_fn(pr.eta_custom) ||
+           _is_time_fn(pr.eta_multiplier) || _is_time_fn(pr.rho_multiplier) ||
            _is_time_fn(pr.H_fun) ||
            any(_is_time_fn, pr.wall_u) || any(_is_time_fn, pr.wall_un) ||
            any(_is_time_fn, pr.wall_t) || any(_is_time_fn, pr.wall_tn)
@@ -58,6 +59,7 @@ const _NO_W5_HOOKS = _W5RunHooks(nothing, nothing, nothing, 0.0, 1, 1, 1,
 function _copy_params(pr::Params;
                       Ra=pr.Ra,
                       H=pr.H,
+                      eta_custom=pr.eta_custom,
                       eta_multiplier=pr.eta_multiplier,
                       rho_multiplier=pr.rho_multiplier,
                       wall_u=pr.wall_u,
@@ -74,7 +76,7 @@ function _copy_params(pr::Params;
         pr.yield_c, pr.yield_phi, pr.yield_taumax,
         pr.yield_eps_min, pr.yield_damper, pr.eta_const,
         pr.eta_min, pr.eta_max, pr.bc, pr.supg,
-        pr.eta_soft, pr.div_penalty, pr.eta_custom,
+        pr.eta_soft, pr.div_penalty, eta_custom,
         eta_multiplier, rho_multiplier,
         pr.shear_modulus,
         wall_u, wall_un, wall_t, wall_tn,
@@ -105,6 +107,7 @@ end
 
 function _bind_params_time(pr::Params, t::Float64)
     return _copy_params(pr;
+                        eta_custom=_bind_time_fn(pr.eta_custom, t),
                         eta_multiplier=_bind_time_fn(pr.eta_multiplier, t),
                         rho_multiplier=_bind_time_fn(pr.rho_multiplier, t),
                         wall_u=_bind_time_tuple(pr.wall_u, t),

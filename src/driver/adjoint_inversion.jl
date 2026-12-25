@@ -307,14 +307,24 @@ function invert_semquad_initial_condition(ss::SemStokes, qt::Quadtree, pr::Param
                                           theta_init::Union{Nothing,Vector{Float64}}=nothing,
                                           reg_l2::Real=0.0, reg_h1::Real=0.0,
                                           snaps::Union{Nothing,Int}=nothing,
+                                          t0::Float64=0.0,
+                                          advection::Symbol=:galerkin,
                                           m::Int=7, maxiter::Int=20,
                                           gtol::Float64=1.0e-6,
                                           ftol::Float64=1.0e-12,
                                           adj_tol::Float64=1.0e-10,
                                           newton_tol::Float64=1.0e-11,
                                           mass_form::Symbol=:anelastic,
+                                          make_eta_for_pr::Union{Nothing,Function}=nothing,
+                                          phases::Vector{PhaseTransition}=PhaseTransition[],
+                                          comp_buoy::Union{Nothing,Function}=nothing,
+                                          make_buoy::Union{Nothing,Function}=nothing,
+                                          make_buoy_for_pr::Union{Nothing,Function}=nothing,
+                                          rho_cp_fun::Union{Nothing,Function}=nothing,
+                                          alpha_rho_fun::Union{Nothing,Function}=nothing,
+                                          K_extra::Union{Nothing,SparseMatrixCSC{Float64,Int}}=nothing,
                                           verbose::Bool=false)
-    _validate_adjoint_physics(pr; mass_form=mass_form)
+    _validate_adjoint_physics(pr; mass_form=mass_form, advection=advection, phases=phases)
     sq = ss.su
     N = sq.N
     Np = ss.sp.N
@@ -329,9 +339,13 @@ function invert_semquad_initial_condition(ss::SemStokes, qt::Quadtree, pr::Param
     # Build temperature constraint space (u0 + Cfree * x_free) and L^2 / H^1 operators
     M = semquad_mass(sq)
     K_h1 = rh1 > 0.0 ? _assemble_semquad_h1_stiffness(sq) : spzeros(Float64, N, N)
-    e_parts = solve_semquad_energy(sq, qt, pr, zeros(Float64, N), zeros(Float64, N),
+    pr_e1, hs_e1 = _adjoint_step_params(pr, t0 + Float64(dts[1]))
+    e_parts = solve_semquad_energy(sq, qt, pr_e1, zeros(Float64, N), zeros(Float64, N),
                                    zeros(Float64, N), zeros(Float64, N),
                                    Float64(dts[1]), Float64(dts[1]), true;
+                                   advection=advection, heating_scale=hs_e1,
+                                   phases=phases, rho_cp_fun=rho_cp_fun,
+                                   alpha_rho_fun=alpha_rho_fun,
                                    return_parts=true)
     Cfree = e_parts.Cfree
     u0_bc = e_parts.u0
@@ -358,8 +372,13 @@ function invert_semquad_initial_condition(ss::SemStokes, qt::Quadtree, pr::Param
         end
         rev = solve_semquad_adjoint_revolve(
             ss, qt, pr, th0, dts, make_eta, dPhi_step;
-            snaps=sn_eff, tol=adj_tol, newton_tol=newton_tol,
-            mass_form=mass_form)
+            snaps=sn_eff, t0=t0, advection=advection,
+            tol=adj_tol, newton_tol=newton_tol,
+            mass_form=mass_form, make_eta_for_pr=make_eta_for_pr,
+            phases=phases, comp_buoy=comp_buoy,
+            make_buoy=make_buoy, make_buoy_for_pr=make_buoy_for_pr,
+            rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
+            K_extra=K_extra)
         fs = rev.final_state
         diff = fs.theta .- theta_obs
         mis = 0.5 * dot(diff, M * diff)
@@ -409,12 +428,21 @@ function invert_semquad_initial_condition(ss::SemStokes, qt::Quadtree, pr::Param
         th_nm1_r = copy(th0_opt); th_n_r = copy(th0_opt)
         ux_r = zeros(Float64, N); uz_r = zeros(Float64, N); pv_r = zeros(Float64, Np)
         dt_vec_r = Float64[Float64(d) for d in dts]
+        t_acc_r = t0
         for k in 1:Nsteps
             dt_k = dt_vec_r[k]
             dt_p = k == 1 ? dt_k : dt_vec_r[k - 1]
+            t_acc_r += dt_k
+            pr_kr, hs_kr = _adjoint_step_params(pr, t_acc_r)
+            mk_kr = make_eta_for_pr === nothing ? make_eta : make_eta_for_pr(pr_kr)
+            mb_kr = make_buoy_for_pr === nothing ? make_buoy : make_buoy_for_pr(pr_kr)
             rk = _revolve_default_forward_step(
-                ss, qt, pr, make_eta, k, th_nm1_r, th_n_r, dt_k, dt_p,
-                ux_r, uz_r, pv_r; newton_tol=newton_tol, mass_form=mass_form)
+                ss, qt, pr_kr, mk_kr, k, th_nm1_r, th_n_r, dt_k, dt_p,
+                ux_r, uz_r, pv_r; t_step=t_acc_r, heating_scale=hs_kr,
+                advection=advection, newton_tol=newton_tol, mass_form=mass_form,
+                phases=phases, comp_buoy=comp_buoy, make_buoy=mb_kr,
+                rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
+                K_extra=K_extra)
             th_nm1_r = th_n_r; th_n_r = rk.theta
             ux_r = rk.ux; uz_r = rk.uz; pv_r = rk.pv
         end
@@ -455,18 +483,31 @@ function invert_semquad_parameters(ss::SemStokes, qt::Quadtree, pr::Params,
                                    snaps::Union{Nothing,Int}=nothing,
                                    reg_prior::Real=0.0,
                                    prior::Union{Nothing,AbstractVector{<:Real}}=nothing,
+                                   t0::Float64=0.0,
+                                   advection::Symbol=:galerkin,
                                    m::Int=7, maxiter::Int=20,
                                    gtol::Float64=1.0e-6, ftol::Float64=1.0e-12,
                                    adj_tol::Float64=1.0e-10,
                                    newton_tol::Float64=1.0e-11,
                                    mass_form::Symbol=:anelastic,
                                    make_eta_for_pr::Union{Nothing,Function}=nothing,
+                                   phases::Vector{PhaseTransition}=PhaseTransition[],
+                                   comp_buoy::Union{Nothing,Function}=nothing,
+                                   make_buoy::Union{Nothing,Function}=nothing,
+                                   make_buoy_for_pr::Union{Nothing,Function}=nothing,
+                                   rho_cp_fun::Union{Nothing,Function}=nothing,
+                                   alpha_rho_fun::Union{Nothing,Function}=nothing,
+                                   K_extra::Union{Nothing,SparseMatrixCSC{Float64,Int}}=nothing,
                                    verbose::Bool=false)
-    _validate_adjoint_physics(pr; mass_form=mass_form)
+    _validate_adjoint_physics(pr; mass_form=mass_form, advection=advection, phases=phases)
     isempty(params_list) && throw(ArgumentError("params_list must be non-empty"))
     for p_sym in params_list
         p_sym in (:Ra, :H, :Twall_bot) || throw(ArgumentError(
             "invert_semquad_parameters: unsupported param :$p_sym (expected :Ra, :H, or :Twall_bot)"))
+        if make_buoy !== nothing && make_buoy_for_pr === nothing && p_sym in (:Ra, :H)
+            throw(ArgumentError(
+                "invert_semquad_parameters does not support :$p_sym with make_buoy !== nothing unless make_buoy_for_pr is supplied"))
+        end
     end
     if (:H in params_list) && make_eta_for_pr === nothing && pr.eta_law !== :const
         throw(ArgumentError(
@@ -498,6 +539,7 @@ function invert_semquad_parameters(ss::SemStokes, qt::Quadtree, pr::Params,
         end
         pr_x = _pr_from_x(xv)
         mk_x = make_eta_for_pr === nothing ? make_eta : make_eta_for_pr(pr_x)
+        mb_x = make_buoy_for_pr === nothing ? make_buoy : make_buoy_for_pr(pr_x)
         phi_acc = Ref(0.0)
         dPhi_step = (n, st) -> begin
             pn, gu, gp, gth = target_fn(n, st)
@@ -507,8 +549,13 @@ function invert_semquad_parameters(ss::SemStokes, qt::Quadtree, pr::Params,
         rev = solve_semquad_adjoint_revolve(
             ss, qt, pr_x, theta0, dts, mk_x, dPhi_step;
             snaps=sn_eff, sens_params=params_list,
+            t0=t0, advection=advection,
             tol=adj_tol, newton_tol=newton_tol,
-            mass_form=mass_form, make_eta_for_pr=make_eta_for_pr)
+            mass_form=mass_form, make_eta_for_pr=make_eta_for_pr,
+            phases=phases, comp_buoy=comp_buoy,
+            make_buoy=mb_x, make_buoy_for_pr=make_buoy_for_pr,
+            rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
+            K_extra=K_extra)
         g = Float64[Float64(rev.sens[p_sym]) for p_sym in params_list]
         fval = phi_acc[]
         if rp > 0.0

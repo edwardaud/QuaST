@@ -149,19 +149,23 @@ function semquad_sensitivity_gradient(ss::SemStokes, qt::Quadtree, pr::Params,
                                       theta0::Union{Nothing,Vector{Float64}}=nothing,
                                       dPhi_dm_partial::Union{Real,Vector{Float64}}=0.0,
                                       eps::Float64=1.0e-6,
+                                      t0::Float64=0.0,
+                                      t_eval::Float64=0.0,
+                                      advection::Symbol=:galerkin,
                                       mass_form::Symbol=:anelastic,
                                       make_eta_for_pr::Union{Nothing,Function}=nothing,
                                       phases::Vector{PhaseTransition}=PhaseTransition[],
                                       comp_buoy::Union{Nothing,Function}=nothing,
                                       make_buoy::Union{Nothing,Function}=nothing,
+                                      make_buoy_for_pr::Union{Nothing,Function}=nothing,
                                       rho_cp_fun::Union{Nothing,Function}=nothing,
                                       alpha_rho_fun::Union{Nothing,Function}=nothing,
                                       K_extra::Union{Nothing,SparseMatrixCSC{Float64,Int}}=nothing)
-    _validate_adjoint_physics(pr; mass_form=mass_form, phases=phases)
+    _validate_adjoint_physics(pr; mass_form=mass_form, advection=advection, phases=phases)
     param in (:Ra, :H, :Twall_bot, :eta_field) ||
         throw(ArgumentError("semquad_sensitivity_gradient: param must be :Ra, :H, :Twall_bot, or :eta_field (got :$param)"))
-    if make_buoy !== nothing && param in (:Ra, :H)
-        throw(ArgumentError("semquad_sensitivity_gradient does not support :$param sensitivity with make_buoy !== nothing (custom buoyancy closure does not see perturbed Params)"))
+    if make_buoy !== nothing && make_buoy_for_pr === nothing && param in (:Ra, :H)
+        throw(ArgumentError("semquad_sensitivity_gradient does not support :$param sensitivity with make_buoy !== nothing unless make_buoy_for_pr is supplied"))
     end
     st_list = states isa AbstractVector ? states : [states]
     adj_list = adjoints isa AbstractVector ? adjoints : [adjoints]
@@ -202,14 +206,11 @@ function semquad_sensitivity_gradient(ss::SemStokes, qt::Quadtree, pr::Params,
 
     base_val = param === :Ra ? pr.Ra : (param === :H ? pr.H : pr.Twall_bot)
     dm = eps * max(abs(base_val), 1.0)
-    pr_p = _perturb_pr(pr, dm)
-    pr_m = _perturb_pr(pr, -dm)
-    mk_p = make_eta_for_pr === nothing ? make_eta : make_eta_for_pr(pr_p)
-    mk_m = make_eta_for_pr === nothing ? make_eta : make_eta_for_pr(pr_m)
     theta0_eff = theta0 !== nothing ? theta0 :
                  (Nsteps >= 1 && hasproperty(adj_list[1].ctx, :theta_n) ?
                   adj_list[1].ctx.theta_n : nothing)
     total = Float64(dPhi_dm_partial)
+    t_acc = t0
     for n in 1:Nsteps
         st = st_list[n]; adj = adj_list[n]
         uf_raw = vcat(st.ux, st.uz)
@@ -229,7 +230,21 @@ function semquad_sensitivity_gradient(ss::SemStokes, qt::Quadtree, pr::Params,
         else
             (n == 1)
         end
-        hs_n = hasproperty(adj.ctx, :heating_scale) ? Float64(adj.ctx.heating_scale) : 1.0
+        t_n = if is_trans
+            t_acc += dt_n
+            t_acc
+        else
+            t_eval
+        end
+        pr_n, hs_default = _adjoint_step_params(pr, t_n)
+        hs_n = hasproperty(adj.ctx, :heating_scale) ? Float64(adj.ctx.heating_scale) : hs_default
+        adv_n = hasproperty(adj.ctx, :advection) ? adj.ctx.advection : advection
+        pr_p = _perturb_pr(pr_n, dm)
+        pr_m = _perturb_pr(pr_n, -dm)
+        mk_p = make_eta_for_pr === nothing ? make_eta : make_eta_for_pr(pr_p)
+        mk_m = make_eta_for_pr === nothing ? make_eta : make_eta_for_pr(pr_m)
+        mb_p = make_buoy_for_pr === nothing ? make_buoy : make_buoy_for_pr(pr_p)
+        mb_m = make_buoy_for_pr === nothing ? make_buoy : make_buoy_for_pr(pr_m)
         th_n = if !is_trans
             st.theta
         elseif n == 1
@@ -253,15 +268,17 @@ function semquad_sensitivity_gradient(ss::SemStokes, qt::Quadtree, pr::Params,
         cp = _semquad_step_residual_ctx(
             ss, qt, pr_p, th_nm1, th_n, st.theta, uf, st.pv, mk_p, leaves;
             dt=dt_n, dt_prev=dt_prev, firststep=firststep,
+            advection=adv_n,
             mass_form=mass_form, phases=phases, latent_scheme=:lagged,
-            comp_buoy=comp_buoy, make_buoy=make_buoy,
+            comp_buoy=comp_buoy, make_buoy=mb_p,
             rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
             K_extra=K_extra, heating_scale=hs_n, use_mg=false)
         cm = _semquad_step_residual_ctx(
             ss, qt, pr_m, th_nm1, th_n, st.theta, uf, st.pv, mk_m, leaves;
             dt=dt_n, dt_prev=dt_prev, firststep=firststep,
+            advection=adv_n,
             mass_form=mass_form, phases=phases, latent_scheme=:lagged,
-            comp_buoy=comp_buoy, make_buoy=make_buoy,
+            comp_buoy=comp_buoy, make_buoy=mb_m,
             rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
             K_extra=K_extra, heating_scale=hs_n, use_mg=false)
         if param === :Twall_bot || (param === :H && pr.side_thermal === :fixed)
@@ -287,15 +304,17 @@ function semquad_sensitivity_gradient(ss::SemStokes, qt::Quadtree, pr::Params,
             cp = _semquad_step_residual_ctx(
                 ss, qt, pr_p, thnm1_p, thn_p, th_p, uf, st.pv, mk_p, leaves;
                 dt=dt_n, dt_prev=dt_prev, firststep=firststep,
+                advection=adv_n,
                 mass_form=mass_form, phases=phases, latent_scheme=:lagged,
-                comp_buoy=comp_buoy, make_buoy=make_buoy,
+                comp_buoy=comp_buoy, make_buoy=mb_p,
                 rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
                 K_extra=K_extra, heating_scale=hs_n, use_mg=false)
             cm = _semquad_step_residual_ctx(
                 ss, qt, pr_m, thnm1_m, thn_m, th_m, uf, st.pv, mk_m, leaves;
                 dt=dt_n, dt_prev=dt_prev, firststep=firststep,
+                advection=adv_n,
                 mass_form=mass_form, phases=phases, latent_scheme=:lagged,
-                comp_buoy=comp_buoy, make_buoy=make_buoy,
+                comp_buoy=comp_buoy, make_buoy=mb_m,
                 rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
                 K_extra=K_extra, heating_scale=hs_n, use_mg=false)
         end
@@ -307,7 +326,7 @@ function semquad_sensitivity_gradient(ss::SemStokes, qt::Quadtree, pr::Params,
            (adj.ctx.deta_T_fun !== nothing ||
             !(pr.eta_law in (:const, :tosi, :composite)))
             u_e = hasproperty(adj.ctx, :u_energy) ? adj.ctx.u_energy : uf
-            total += _semquad_adj_eta_dH(sq, ss.q, pr, pr_p, pr_m, dm,
+            total += _semquad_adj_eta_dH(sq, ss.q, pr_n, pr_p, pr_m, dm,
                                          uf, u_e, adj.lambda_u, adj.lambda_theta,
                                          adj.ctx.deta_T_fun; theta=st.theta)
         end

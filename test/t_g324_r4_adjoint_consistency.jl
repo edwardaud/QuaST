@@ -319,10 +319,10 @@ end
         pr_gf = Params(; Ra=1.0e3, eta_law=:const, G_fun=(x, y) -> 10.0)
         pr_wk = Params(; Ra=1.0e3, eta_law=:const, yield_c=1.0, eta_min=1.0e-3,
                        weak_f=0.5, weak_eps_ref=1.0)
-        pr_hl = Params(; Ra=1.0e3, eta_law=:const, H=1.0, H_half_life=0.5)
-        pr_td = Params(; Ra=1.0e3, eta_law=:const, eta_multiplier=(x, y, t) -> 1.0 + 0.1 * t)
-
-        for pr_bad in (pr_ve, pr_gf, pr_wk, pr_hl, pr_td)
+        # Note: H_half_life and time-dependent (x,y,t) closures were lifted and
+        # verified to O(eps^2) in Stage T4 (G333); Maxwell/VEP and 4-block
+        # weakening remain explicitly refused.
+        for pr_bad in (pr_ve, pr_gf, pr_wk)
             @test_throws ArgumentError solve_semquad_adjoint_steady(
                 ss, qt, pr_bad, zN, zN, zN, zP, mk0, z2N, zP, zN)
             @test_throws ArgumentError solve_semquad_adjoint_transient(

@@ -1,3 +1,13 @@
+# Bind time-dependent `(x, y, t)` closures and `H_half_life` radiogenic decay
+# scale at step evaluation time `t_step`.
+@inline function _adjoint_step_params(pr::Params, t_step::Float64,
+                                      hs_override::Union{Nothing,Float64}=nothing)
+    pr_t = _has_time_dep_closures(pr) ? _bind_params_time(pr, t_step) : pr
+    hs_t = hs_override !== nothing ? hs_override :
+           (isfinite(pr.H_half_life) ? exp(-log(2.0) * t_step / pr.H_half_life) : 1.0)
+    return pr_t, hs_t
+end
+
 # Build `_semquad_step_residual_ctx` at a solved forward state `(theta, ux, uz, pv)`,
 # automatically recovering the exact pinned Stokes velocity `u_stokes` when a
 # `:rotation` or `:x_translation` gauge is active so `ctx.rS/rC` match the
@@ -12,6 +22,7 @@ function _semquad_adjoint_step_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
                                    leaves::Set{NTuple{3,Int}};
                                    dt::Float64, dt_prev::Float64,
                                    firststep::Bool,
+                                   advection::Symbol=:galerkin,
                                    mass_form::Symbol=:anelastic,
                                    phases::Vector{PhaseTransition}=PhaseTransition[],
                                    comp_buoy::Union{Nothing,Function}=nothing,
@@ -24,16 +35,19 @@ function _semquad_adjoint_step_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
     ctx = _semquad_step_residual_ctx(
         ss, qt, pr, th_nm1, th_n, theta, uf, pv, make_eta, leaves;
         dt=dt, dt_prev=dt_prev, firststep=firststep,
+        advection=advection,
         mass_form=mass_form, phases=phases, latent_scheme=:lagged,
         comp_buoy=comp_buoy, make_buoy=make_buoy,
         rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
         K_extra=K_extra, heating_scale=heating_scale, use_mg=false)
+    _validate_adjoint_deta_T(pr, ctx.deta_T_fun)
     if ctx.sys.gauge !== :none && ctx.sys.gauge_dof > 0
         u_s = _semquad_unproject_gauge(uf, ss.su, ctx.sys.gauge, ctx.sys.gauge_dof)
         if u_s !== uf
             ctx = _semquad_step_residual_ctx(
                 ss, qt, pr, th_nm1, th_n, theta, u_s, pv, make_eta, leaves;
                 dt=dt, dt_prev=dt_prev, firststep=firststep,
+                advection=advection,
                 mass_form=mass_form, phases=phases, latent_scheme=:lagged,
                 comp_buoy=comp_buoy, make_buoy=make_buoy,
                 rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
@@ -57,6 +71,7 @@ function _semquad_adj_energy_thn_T(sq::SemQuad, pr::Params,
                                    u_energy::Vector{Float64},
                                    w_adj::Vector{Float64},
                                    ca::Float64, cb::Float64, cc::Float64;
+                                   advection::Symbol=:galerkin,
                                    phases::Vector{PhaseTransition}=PhaseTransition[],
                                    rho_cp_fun::Union{Nothing,Function}=nothing,
                                    alpha_rho_fun::Union{Nothing,Function}=nothing,
@@ -134,7 +149,7 @@ function _semquad_adj_energy_thn_T(sq::SemQuad, pr::Params,
                 gx[k] = gxk; gz[k] = gzk
                 wk = w_adj[gid]
                 wq += wk * phk
-                if k_takes_T
+                if k_takes_T || advection !== :galerkin
                     dwx += wk * gxk
                     dwz += wk * gzk
                 end
@@ -178,7 +193,14 @@ function _semquad_adj_energy_thn_T(sq::SemQuad, pr::Params,
                 end
             end
 
-            r_time_adv = (ca * th_q - cb * thn_q + cc * thnm1_q) + (uxq * dthx + uzq * dthz)
+            adv_q = if advection === :galerkin
+                wq * (uxq * dthx + uzq * dthz)
+            elseif advection === :conservative
+                -th_q * (uxq * dwx + uzq * dwz)
+            else # :skew
+                0.5 * (wq * (uxq * dthx + uzq * dthz) - th_q * (uxq * dwx + uzq * dwz))
+            end
+            L_time_adv = wq * (ca * th_q - cb * thn_q + cc * thnm1_q) + adv_q
             dL_dT = 0.0
             if drho_dT != 0.0
                 r_base = if nodal_weak_base
@@ -194,10 +216,10 @@ function _semquad_adj_energy_thn_T(sq::SemQuad, pr::Params,
                 else
                     ugh * semquad_base_gradient(pr, g, x, y)
                 end
-                dL_dT += drho_dT * ((1.0 + lat_cp) * r_time_adv + r_base) * wq
+                dL_dT += drho_dT * ((1.0 + lat_cp) * L_time_adv + r_base * wq)
             end
             if dlat_cp_dT != 0.0 || dlat_z_dT != 0.0
-                dL_dT += (dlat_cp_dT * rho * r_time_adv + dlat_z_dT * ugh) * wq
+                dL_dT += dlat_cp_dT * rho * L_time_adv + dlat_z_dT * ugh * wq
             end
             if pr.rho_heating
                 dL_dT += pr.H * heating_scale * wq
@@ -341,18 +363,21 @@ function solve_semquad_adjoint_steady(ss::SemStokes, qt::Quadtree, pr::Params,
                                       dt::Float64=1.0e30,
                                       dt_prev::Float64=dt,
                                       firststep::Bool=true,
+                                      t_eval::Float64=0.0,
+                                      advection::Symbol=:galerkin,
                                       tol::Float64=1.0e-10,
                                       krylov::Int=80, restart::Int=30,
                                       mass_form::Symbol=:anelastic,
+                                      make_eta_for_pr::Union{Nothing,Function}=nothing,
                                       phases::Vector{PhaseTransition}=PhaseTransition[],
                                       comp_buoy::Union{Nothing,Function}=nothing,
                                       make_buoy::Union{Nothing,Function}=nothing,
                                       rho_cp_fun::Union{Nothing,Function}=nothing,
                                       alpha_rho_fun::Union{Nothing,Function}=nothing,
                                       K_extra::Union{Nothing,SparseMatrixCSC{Float64,Int}}=nothing,
-                                      heating_scale::Float64=1.0,
+                                      heating_scale::Union{Nothing,Float64}=nothing,
                                       check_residual::Bool=false)
-    _validate_adjoint_physics(pr; mass_form=mass_form, phases=phases)
+    _validate_adjoint_physics(pr; mass_form=mass_form, advection=advection, phases=phases)
     sq = ss.su
     N = sq.N
     length(dPhi_du) == 2 * N || throw(ArgumentError("dPhi_du must have length 2*N = $(2*N)"))
@@ -362,16 +387,19 @@ function solve_semquad_adjoint_steady(ss::SemStokes, qt::Quadtree, pr::Params,
     steady_mode = (theta_n === nothing) && (theta_nm1 === nothing) && (dt >= 1.0e20)
     th_n_use = theta_n === nothing ? theta : theta_n
     th_nm1_use = theta_nm1 === nothing ? th_n_use : theta_nm1
+    pr_t, hs_t = _adjoint_step_params(pr, t_eval, heating_scale)
+    mk_t = make_eta_for_pr === nothing ? make_eta : make_eta_for_pr(pr_t)
     leaves = Set(qt.leaves)
     ctx, ufull = _semquad_adjoint_step_ctx(
-        ss, qt, pr, th_nm1_use, th_n_use, theta, ux, uz, pv, make_eta, leaves;
+        ss, qt, pr_t, th_nm1_use, th_n_use, theta, ux, uz, pv, mk_t, leaves;
         dt=dt, dt_prev=dt_prev, firststep=firststep,
+        advection=advection,
         mass_form=mass_form, phases=phases,
         comp_buoy=comp_buoy, make_buoy=make_buoy,
         rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
-        K_extra=K_extra, heating_scale=heating_scale)
+        K_extra=K_extra, heating_scale=hs_t)
     check_residual && _check_adjoint_forward_residual(ctx, theta, tol, "steady")
-    return _solve_adjoint_from_ctx(ctx, ss, qt, pr, theta, ufull,
+    return _solve_adjoint_from_ctx(ctx, ss, qt, pr_t, theta, ufull,
                                    dPhi_du, dPhi_dp, dPhi_dtheta;
                                    dPhi_dtheta_raw=dPhi_dtheta,
                                    tol=tol, krylov=krylov, restart=restart,
@@ -447,8 +475,10 @@ function _solve_adjoint_from_ctx(ctx, ss::SemStokes, qt::Quadtree, pr::Params,
         z = zeros(Float64, nf + nfp + nt)
         zth = FArT \ b[(nf + nfp + 1):end]
         z[(nf + nfp + 1):end] = zth
+        adv_ctx = hasproperty(ctx, :advection) ? ctx.advection : :galerkin
         gu_E, _, gp_diss = _semquad_adj_energy_u_T(
             sq, pr, theta, ctx.theta_n, u_e, Cfree * zth;
+            advection=adv_ctx,
             eta_fun=ctx.eta_fun, deta_T_fun=ctx.deta_T_fun,
             deta_eps_fun=ctx.deta_eps_fun,
             dp_fun=ctx.dp_fun,
@@ -515,9 +545,12 @@ function solve_semquad_adjoint_transient(ss::SemStokes, qt::Quadtree, pr::Params
                                          dPhi_du_list::AbstractVector,
                                          dPhi_dp_list::AbstractVector,
                                          dPhi_dtheta_list::AbstractVector;
+                                         t0::Float64=0.0,
+                                         advection::Symbol=:galerkin,
                                          tol::Float64=1.0e-10,
                                          krylov::Int=80, restart::Int=30,
                                          mass_form::Symbol=:anelastic,
+                                         make_eta_for_pr::Union{Nothing,Function}=nothing,
                                          phases::Vector{PhaseTransition}=PhaseTransition[],
                                          comp_buoy::Union{Nothing,Function}=nothing,
                                          make_buoy::Union{Nothing,Function}=nothing,
@@ -525,7 +558,7 @@ function solve_semquad_adjoint_transient(ss::SemStokes, qt::Quadtree, pr::Params
                                          alpha_rho_fun::Union{Nothing,Function}=nothing,
                                          K_extra::Union{Nothing,SparseMatrixCSC{Float64,Int}}=nothing,
                                          check_residual::Bool=false)
-    _validate_adjoint_physics(pr; mass_form=mass_form, phases=phases)
+    _validate_adjoint_physics(pr; mass_form=mass_form, advection=advection, phases=phases)
     Nsteps = length(trajectory)
     Nsteps >= 1 || throw(ArgumentError("trajectory must be non-empty"))
     length(dPhi_du_list) == Nsteps && length(dPhi_dp_list) == Nsteps &&
@@ -536,6 +569,12 @@ function solve_semquad_adjoint_transient(ss::SemStokes, qt::Quadtree, pr::Params
     leaves = Set(qt.leaves)
     adjoints = Vector{Any}(undef, Nsteps)
     max_rel = 0.0
+    t_steps = Vector{Float64}(undef, Nsteps)
+    t_acc = t0
+    for k in 1:Nsteps
+        t_acc += Float64(trajectory[k].dt)
+        t_steps[k] = t_acc
+    end
 
     # Reverse sweep n = Nsteps, ..., 1
     next1_M_lth = zeros(Float64, N)   # c_b^{n+1} * (M^{n+1})' * lth + lagged th_n deriv
@@ -551,13 +590,16 @@ function solve_semquad_adjoint_transient(ss::SemStokes, qt::Quadtree, pr::Params
         dt_n = Float64(st.dt)
         dt_prev = n == 1 ? dt_n : Float64(trajectory[n - 1].dt)
         firststep = (n == 1)
+        pr_n, hs_n = _adjoint_step_params(pr, t_steps[n])
+        mk_n = make_eta_for_pr === nothing ? make_eta : make_eta_for_pr(pr_n)
         ctx, ufull = _semquad_adjoint_step_ctx(
-            ss, qt, pr, th_nm1, th_n, st.theta, st.ux, st.uz, st.pv, make_eta, leaves;
+            ss, qt, pr_n, th_nm1, th_n, st.theta, st.ux, st.uz, st.pv, mk_n, leaves;
             dt=dt_n, dt_prev=dt_prev, firststep=firststep,
+            advection=advection,
             mass_form=mass_form, phases=phases,
             comp_buoy=comp_buoy, make_buoy=make_buoy,
             rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
-            K_extra=K_extra)
+            K_extra=K_extra, heating_scale=hs_n)
         check_residual && _check_adjoint_forward_residual(ctx, st.theta, tol, "step $n")
         # Augmented energy RHS from future BDF2 levels (n+1 and n+2):
         #   dPhi/dtheta^n + c_b^{n+1} M_{n+1}' lth_{n+1} + g_lag_{n+1} - c_c^{n+2} M_{n+2}' lth_{n+2}
@@ -568,7 +610,7 @@ function solve_semquad_adjoint_transient(ss::SemStokes, qt::Quadtree, pr::Params
         if n <= Nsteps - 2
             dth_rhs .-= next2_M_lth
         end
-        adj = _solve_adjoint_from_ctx(ctx, ss, qt, pr, st.theta, ufull,
+        adj = _solve_adjoint_from_ctx(ctx, ss, qt, pr_n, st.theta, ufull,
                                       dPhi_du_list[n], dPhi_dp_list[n], dth_rhs;
                                       dPhi_dtheta_raw=dPhi_dtheta_list[n],
                                       tol=tol, krylov=krylov, restart=restart,
@@ -578,9 +620,11 @@ function solve_semquad_adjoint_transient(ss::SemStokes, qt::Quadtree, pr::Params
         max_rel = max(max_rel, adj.rel)
 
         g_lag_n = _semquad_adj_energy_thn_T(
-            sq, pr, st.theta, th_n, th_nm1, ctx.u_energy, adj.lambda_theta,
+            sq, pr_n, st.theta, th_n, th_nm1, ctx.u_energy, adj.lambda_theta,
             ctx.parts.ca, ctx.parts.cb, ctx.parts.cc;
-            phases=phases, rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun)
+            advection=advection,
+            phases=phases, rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
+            heating_scale=hs_n)
 
         # Shift reverse BDF2 mass-coupling terms for step n - 1
         if n == 2

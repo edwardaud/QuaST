@@ -357,4 +357,6 @@ using QuaST
     include("t_g331_t2_volume_weighted_pic.jl")
     # Campaign T, Stage T3: Conservative ALE DG Piola GCL, local BFS limiter, ALE+AMR ordering & two-mesh CG ALE (G332)
     include("t_g332_t3_ale_dg_limiter_amr.jl")
+    # Campaign T, Stage T4: Lifted discrete adjoint physics (skew/conservative advection, (x,y,t) & H_half_life, frozen comp/grain, make_buoy_for_pr) (G333)
+    include("t_g333_t4_adjoint_physics_lift.jl")
 end
