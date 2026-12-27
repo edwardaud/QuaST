@@ -137,39 +137,67 @@ function _dg_redistribute_local!(V::Matrix{Float64},
     ref_tot = sum(src_rem)
     tol_rem = 1.0e-15 * max(ref_tot, 1.0e-30)
 
-    # Independent per-source BFS frontiers expanded synchronously ring-by-ring
-    visited = [falses(nl) for _ in 1:ns]
+    # Exact 2-ring timestamped per-source BFS (`seen_stamp` is O(nl) instead of
+    # O(ns * nl) BitVectors): by the triangle inequality on shortest-path distance
+    # on any undirected graph, every neighbor of Ring k has distance in {k-1,k,k+1},
+    # so stamping Ring k-1 and Ring k (plus newly discovered Ring k+1 nodes) is
+    # mathematically identical to per-source visited bitmasks (`V3-P1-02`).
+    seen_stamp = zeros(Int, nl)
+    stamp_id = 0
+    prev_frontiers = [Int[] for _ in 1:ns]
     frontiers = Vector{Vector{Int}}(undef, ns)
+    active = Vector{Int}(undef, ns)
     @inbounds for s in 1:ns
-        li = src_leaves[s]
-        visited[s][li] = true
-        frontiers[s] = Int[li]
+        frontiers[s] = Int[src_leaves[s]]
+        active[s] = s
     end
     want = zeros(Float64, nl)
     touched = Int[]
     ring_rooms = zeros(Float64, ns)
+    next_active = Int[]
+    sizehint!(next_active, ns)
+    fallback_multisource = false
 
-    while true
-        any_active = false
-        for s in 1:ns
-            src_rem[s] > tol_rem && !isempty(frontiers[s]) && (any_active = true; break)
+    while !isempty(active)
+        # Compact active sources and check total frontier work for plateau guard
+        empty!(next_active)
+        work_est = 0
+        @inbounds for s in active
+            if src_rem[s] > tol_rem && !isempty(frontiers[s])
+                push!(next_active, s)
+                work_est += length(frontiers[s])
+            else
+                ring_rooms[s] = 0.0
+            end
         end
-        any_active || break
+        isempty(next_active) && break
+        # If many sources traverse the same huge zero-headroom plateau, switch
+        # remaining deficit to a single O(nl) synchronous multi-source BFS so
+        # worst-case runtime & memory stay strictly O(nl) while preserving
+        # symmetry, ring-by-ring locality, and exact mass conservation.
+        if work_est > 2 * nl
+            fallback_multisource = true
+            break
+        end
+        resize!(active, length(next_active))
+        copyto!(active, next_active)
 
         # Advance every active source's frontier by one BFS ring
         any_ring_room = false
-        @inbounds for s in 1:ns
-            if src_rem[s] <= tol_rem || isempty(frontiers[s])
-                ring_rooms[s] = 0.0
-                continue
+        @inbounds for s in active
+            stamp_id += 1
+            for u in prev_frontiers[s]
+                seen_stamp[u] = stamp_id
+            end
+            for u in frontiers[s]
+                seen_stamp[u] = stamp_id
             end
             nxt = Int[]
-            vis = visited[s]
             rroom = 0.0
             for u in frontiers[s]
                 for nb in adj[u]
-                    if !vis[nb]
-                        vis[nb] = true
+                    if seen_stamp[nb] != stamp_id
+                        seen_stamp[nb] = stamp_id
                         push!(nxt, nb)
                         rm = sign_pos ? max(bhi - cbars[nb], 0.0) * smass[nb] :
                                         max(cbars[nb] - blo, 0.0) * smass[nb]
@@ -177,6 +205,7 @@ function _dg_redistribute_local!(V::Matrix{Float64},
                     end
                 end
             end
+            prev_frontiers[s] = frontiers[s]
             frontiers[s] = nxt
             ring_rooms[s] = rroom
             rroom > 0.0 && (any_ring_room = true)
@@ -185,7 +214,7 @@ function _dg_redistribute_local!(V::Matrix{Float64},
 
         # Accumulate symmetric demands across all leaves in the current ring
         empty!(touched)
-        @inbounds for s in 1:ns
+        @inbounds for s in active
             rem_s = src_rem[s]
             rroom = ring_rooms[s]
             (rem_s > tol_rem && rroom > 0.0) || continue
@@ -201,7 +230,7 @@ function _dg_redistribute_local!(V::Matrix{Float64},
         isempty(touched) && continue
 
         # Compute exact capped acceptance ratio per touched neighbor leaf
-        @inbounds for s in 1:ns
+        @inbounds for s in active
             rem_s = src_rem[s]
             rroom = ring_rooms[s]
             (rem_s > tol_rem && rroom > 0.0) || continue
@@ -244,10 +273,10 @@ function _dg_redistribute_local!(V::Matrix{Float64},
                     end
                     cbars[nb] = cb_new
                     vmin, vmax = _dg_leaf_extrema(V, nb, n, phi_gl, tmp_x)
-                    if vmin < blo || vmax > bhi
+                    if (isfinite(blo) && vmin < blo) || (isfinite(bhi) && vmax > bhi)
                         th = 1.0
-                        vmin < blo && (th = min(th, (cb_new - blo) / (cb_new - vmin)))
-                        vmax > bhi && (th = min(th, (bhi - cb_new) / (vmax - cb_new)))
+                        isfinite(blo) && vmin < blo && (th = min(th, (cb_new - blo) / (cb_new - vmin)))
+                        isfinite(bhi) && vmax > bhi && (th = min(th, (bhi - cb_new) / (vmax - cb_new)))
                         th = clamp(th, 0.0, 1.0)
                         for k in 1:nv
                             V[k, nb] = clamp(cb_new + th * (V[k, nb] - cb_new), blo, bhi)
@@ -267,10 +296,10 @@ function _dg_redistribute_local!(V::Matrix{Float64},
                     end
                     cbars[nb] = cb_new
                     vmin, vmax = _dg_leaf_extrema(V, nb, n, phi_gl, tmp_x)
-                    if vmin < blo || vmax > bhi
+                    if (isfinite(blo) && vmin < blo) || (isfinite(bhi) && vmax > bhi)
                         th = 1.0
-                        vmin < blo && (th = min(th, (cb_new - blo) / (cb_new - vmin)))
-                        vmax > bhi && (th = min(th, (bhi - cb_new) / (vmax - cb_new)))
+                        isfinite(blo) && vmin < blo && (th = min(th, (cb_new - blo) / (cb_new - vmin)))
+                        isfinite(bhi) && vmax > bhi && (th = min(th, (bhi - cb_new) / (vmax - cb_new)))
                         th = clamp(th, 0.0, 1.0)
                         for k in 1:nv
                             V[k, nb] = clamp(cb_new + th * (V[k, nb] - cb_new), blo, bhi)
@@ -278,6 +307,98 @@ function _dg_redistribute_local!(V::Matrix{Float64},
                     end
                 end
             end
+        end
+    end
+
+    if fallback_multisource
+        rem_tot = 0.0
+        vis_ms = falses(nl)
+        cur_f = Int[]
+        nxt_f = Int[]
+        @inbounds for s in next_active
+            rem_tot += src_rem[s]
+            li = src_leaves[s]
+            if !vis_ms[li]
+                vis_ms[li] = true
+                push!(cur_f, li)
+            end
+        end
+        while rem_tot > tol_rem && !isempty(cur_f)
+            empty!(nxt_f)
+            rroom = 0.0
+            @inbounds for u in cur_f
+                for nb in adj[u]
+                    if !vis_ms[nb]
+                        vis_ms[nb] = true
+                        push!(nxt_f, nb)
+                        rm = sign_pos ? max(bhi - cbars[nb], 0.0) * smass[nb] :
+                                        max(cbars[nb] - blo, 0.0) * smass[nb]
+                        rroom += rm
+                    end
+                end
+            end
+            if rroom > 0.0
+                scale = min(1.0, rem_tot / rroom)
+                absorbed = 0.0
+                @inbounds for nb in nxt_f
+                    cb = cbars[nb]
+                    sm = smass[nb]
+                    rm = sign_pos ? max(bhi - cb, 0.0) * sm : max(cb - blo, 0.0) * sm
+                    rm > 0.0 || continue
+                    give = scale * rm
+                    absorbed += give
+                    delta = give / sm
+                    if sign_pos
+                        cb_new = min(bhi, cb + delta)
+                        if cb_new >= bhi
+                            for k in 1:nv
+                                V[k, nb] = bhi
+                            end
+                            cbars[nb] = bhi
+                        else
+                            for k in 1:nv
+                                V[k, nb] += delta
+                            end
+                            cbars[nb] = cb_new
+                            vmin, vmax = _dg_leaf_extrema(V, nb, n, phi_gl, tmp_x)
+                            if (isfinite(blo) && vmin < blo) || (isfinite(bhi) && vmax > bhi)
+                                th = 1.0
+                                isfinite(blo) && vmin < blo && (th = min(th, (cb_new - blo) / (cb_new - vmin)))
+                                isfinite(bhi) && vmax > bhi && (th = min(th, (bhi - cb_new) / (vmax - cb_new)))
+                                th = clamp(th, 0.0, 1.0)
+                                for k in 1:nv
+                                    V[k, nb] = clamp(cb_new + th * (V[k, nb] - cb_new), blo, bhi)
+                                end
+                            end
+                        end
+                    else
+                        cb_new = max(blo, cb - delta)
+                        if cb_new <= blo
+                            for k in 1:nv
+                                V[k, nb] = blo
+                            end
+                            cbars[nb] = blo
+                        else
+                            for k in 1:nv
+                                V[k, nb] -= delta
+                            end
+                            cbars[nb] = cb_new
+                            vmin, vmax = _dg_leaf_extrema(V, nb, n, phi_gl, tmp_x)
+                            if (isfinite(blo) && vmin < blo) || (isfinite(bhi) && vmax > bhi)
+                                th = 1.0
+                                isfinite(blo) && vmin < blo && (th = min(th, (cb_new - blo) / (cb_new - vmin)))
+                                isfinite(bhi) && vmax > bhi && (th = min(th, (bhi - cb_new) / (vmax - cb_new)))
+                                th = clamp(th, 0.0, 1.0)
+                                for k in 1:nv
+                                    V[k, nb] = clamp(cb_new + th * (V[k, nb] - cb_new), blo, bhi)
+                                end
+                            end
+                        end
+                    end
+                end
+                rem_tot = max(0.0, rem_tot - absorbed)
+            end
+            cur_f, nxt_f = nxt_f, cur_f
         end
     end
     return nothing
@@ -387,8 +508,8 @@ function dg_limit_bounds!(dg::DGField, sq::SemQuad;
     end
 
     # Strictly local BFS ring-by-ring conservative mass redistribution (zero-op if no clip).
-    if conserve_mass && isfinite(blo) && isfinite(bhi) &&
-       (!isempty(pos_leaves) || !isempty(neg_leaves))
+    # Supports both two-sided and half-bounded intervals (e.g. `(0.0, Inf)`, `V3-P2-01`).
+    if conserve_mass && (!isempty(pos_leaves) || !isempty(neg_leaves))
         adj_use = adj !== nothing ? adj : _dg_leaf_adjacency(dg, sq; qt=qt)
         if !isempty(pos_leaves)
             _dg_redistribute_local!(V, cbars, smass, pos_leaves, pos_rem,

@@ -478,7 +478,9 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                              mass_form=cfg.mass_form,
                                              assemble_threads=cfg.assemble_threads,
                                              sq_next=sq_next_en,
-                                             sq_prev=sq_prev_en)
+                                             sq_prev=sq_prev_en,
+                                             ux_prev=(sq_prev_en === nothing ? nothing : st.ux_prev_ale),
+                                             uz_prev=(sq_prev_en === nothing ? nothing : st.uz_prev_ale))
             tprof !== nothing && (tprof[3] += (time_ns() - tp) / 1.0e9)
             change = norm(theta_new - theta_iter) / max(norm(theta_new), 1.0e-30)
             if aa_need_u

@@ -75,9 +75,13 @@ end
             ev_cmax=tp_m.porosity_ev_cmax, kappa=tp_m.porosity_kappa,
             advection=tp_m.porosity_advection,
             clamp_bounds=tp_m.porosity_clamp,
-            ux_mesh=ux_mesh_step, uz_mesh=uz_mesh_step,
+            ux_mesh=(use_sub_ale && nsub > 1 ? nothing : ux_mesh_step),
+            uz_mesh=(use_sub_ale && nsub > 1 ? nothing : uz_mesh_step),
             phi_xi=phi_xi, rho_fun=rho_fun,
-            sq_next=sq_sub_next, sq_prev=sq_sub_prev)
+            sq_next=sq_sub_next, sq_prev=sq_sub_prev,
+            sq_u=st.sq,
+            ux_prev=(k == 1 ? st.ux_prev_ale : st.ux),
+            uz_prev=(k == 1 ? st.uz_prev_ale : st.uz))
         phi_prev = phi_cur
         phi_cur = phi_next
         if use_sub_ale && sq_sub_next !== nothing
@@ -201,7 +205,8 @@ end
                     advection=cfg.advection,
                     ux_mesh=ux_mesh_step, uz_mesh=uz_mesh_step,
                     rho_fun=rho_tr,
-                    sq_next=sq_next_ale, sq_prev=st.sq_prev_ale)
+                    sq_next=sq_next_ale, sq_prev=st.sq_prev_ale,
+                    ux_prev=st.ux_prev_ale, uz_prev=st.uz_prev_ale)
                 copyto!(st.txx, txx_a)
                 copyto!(st.tyy, tyy_a)
                 copyto!(st.txy, txy_a)
@@ -312,13 +317,22 @@ end
                 end
             end
         end
+        if dg_closed && cfg.fs_active &&
+           (cfg.fs_kappa_surf > 0.0 || cfg.fs_hooks.surface_process !== nothing)
+            # Surface diffusion/erosion/deposition makes the free surface
+            # non-kinematic ((u - w) . n != 0); keep boundary flux enabled (`V3-P1-07`).
+            dg_closed = false
+        end
         if sq_next_ale !== nothing
+            rho_tr_next = rho_tr === nothing ? nothing :
+                          _driver_ala_rho_fun(pr_step, sq_next_ale.geom, cfg.mass_form)
             for f in st.dg_vec
                 advance_dg_field!(f, sq, qt, ux, uz, dt;
                                   cfl=cfg.dg_cfl, limit=cfg.dg_limit,
                                   closed_walls=dg_closed,
                                   sq_new=sq_next_ale,
                                   rho_fun=rho_tr,
+                                  rho_fun_new=rho_tr_next,
                                   nthreads=cfg.dg_threads)
             end
             dg_ale_done = true
@@ -344,7 +358,8 @@ end
                 advection=cfg.advection, clamp_bounds=cfg.comp_ev_clamp,
                 ux_mesh=ux_mesh_step, uz_mesh=uz_mesh_step,
                 rho_fun=rho_tr,
-                sq_next=sq_next_ale, sq_prev=st.sq_prev_ale)
+                sq_next=sq_next_ale, sq_prev=st.sq_prev_ale,
+                ux_prev=st.ux_prev_ale, uz_prev=st.uz_prev_ale)
             st.comp_ev_prev[m] = c_old
             st.comp_fields[m] = c_new
         end
@@ -415,9 +430,11 @@ end
                     ev=tp_m.volatile_ev, ev_cmax=tp_m.porosity_ev_cmax,
                     kappa=tp_m.volatile_kappa,
                     advection=tp_m.porosity_advection,
-                    ux_mesh=ux_mesh_step, uz_mesh=uz_mesh_step,
+                    ux_mesh=(use_sub_v && nsub > 1 ? nothing : ux_mesh_step),
+                    uz_mesh=(use_sub_v && nsub > 1 ? nothing : uz_mesh_step),
                     rho_fun=rho_tr,
-                    sq_next=sq_vn, sq_prev=sq_vp)
+                    sq_next=sq_vn, sq_prev=sq_vp,
+                    sq_u=st.sq)
                 X_prev = X_cur
                 X_cur = X_next
                 if use_sub_v && sq_vn !== nothing
@@ -491,12 +508,7 @@ end
         # never dereferences evicted pre-ALE geometry closures.
         _driver_project_comp_fields!(cfg, st)
         _driver_refresh_mm_pr!(cfg, st)
-        if st.sq_prev_ale !== nothing
-            prev_stmp = st.sq_prev_ale.geom.stamp
-            prev_stmp != cur_geom.stamp &&
-                evict_geometry_cache!(prev_stmp; ctx=cfg.run_ctx)
-            st.sq_prev_ale = nothing
-        end
+        sq_pre_amr_all = st.sq
         sq_pre_amr = (st.dg_vec !== nothing || st.comp_ev_active || cfg.tp_active) ? st.sq : nothing
         amr = _amr_step!(st.ss, st.qt, st.theta, st.theta_prev;
                          diag=st.diag, sq=st.sq,
@@ -543,6 +555,17 @@ end
         st.theta = amr.theta
         st.theta_prev = amr.theta_prev
         st.sq = amr.sq
+        # Only invalidate 3-mesh BDF2 history when AMR actually mutated the
+        # quadtree topology (`V3-P1-04`); no-op cycles preserve 2nd-order BDF2.
+        if st.sq_prev_ale !== nothing &&
+           (amr.sq.N != sq_pre_amr_all.N || amr.sq.leaves != sq_pre_amr_all.leaves)
+            prev_stmp = st.sq_prev_ale.geom.stamp
+            prev_stmp != cur_geom.stamp &&
+                evict_geometry_cache!(prev_stmp; ctx=cfg.run_ctx)
+            st.sq_prev_ale = nothing
+            st.ux_prev_ale = nothing
+            st.uz_prev_ale = nothing
+        end
         if !cfg.zero_walls_theta
             sq_n = st.sq
             pr_s = st.pr_step

@@ -32,7 +32,7 @@ function _fs_blend_geom(g0::FreeSurfaceBox, g1::FreeSurfaceBox, tau::Float64)
     bot_b = omt .* g0.bot_h .+ tau .* g1.bot_h
     sm = g0.harmonic === nothing ? :linear : g0.harmonic.mode
     sw = g0.harmonic === nothing ? 0.0 : g0.harmonic.stiff_wall
-    ny_h = g0.harmonic === nothing ? 17 : length(g0.harmonic.ys)
+    ny_h = g0.harmonic === nothing ? 17 : length(g0.harmonic.t_knots)
     return FreeSurfaceBox(g0.Lx, g0.xs, top_b, bot_b, g0.spline_bc;
                           seam=g0.seam, ale_smoothing=sm,
                           ale_stiff_wall=sw, ny_h=ny_h)
@@ -44,7 +44,7 @@ function _fs_blend_geom(g0::FreeSurfaceAnnulus, g1::FreeSurfaceAnnulus, tau::Flo
     bot_b = omt .* g0.bot_h .+ tau .* g1.bot_h
     sm = g0.harmonic === nothing ? :linear : g0.harmonic.mode
     sw = g0.harmonic === nothing ? 0.0 : g0.harmonic.stiff_wall
-    nr_h = g0.harmonic === nothing ? 17 : length(g0.harmonic.ys)
+    nr_h = g0.harmonic === nothing ? 17 : length(g0.harmonic.s_knots)
     return FreeSurfaceAnnulus(g0.R0, g0.R1, g0.Φ, g0.seam, g0.phis,
                               top_b, bot_b, g0.spline_bc;
                               ale_smoothing=sm, ale_stiff_wall=sw, nr_h=nr_h)
@@ -86,7 +86,7 @@ function _ale_cg_mass_matrix(sq::SemQuad, fd::FEData;
                 phi[(j - 1) * n + i] = fd.phi_v[i, qx] * fd.phi_v[j, qy]
             end
             if rho_fun !== nothing || cap_fn !== nothing
-                xq, yq = quad_point(lm, sq_u, lf, fd, qx, qy)
+                xq, yq = quad_point(lm, sq, lf, fd, qx, qy)
                 rho_fun !== nothing && (w *= Float64(rho_fun(xq, yq)))
                 cap_fn !== nothing && (w *= Float64(cap_fn(li, lf, ids, qx, qy, xq, yq, phi)))
             end
@@ -310,54 +310,34 @@ function _ale_cg_accum_mesh_interval!(
     return nothing
 end
 
-# Assemble conservative/Galerkin/skew two-mesh ALE advection matrix `C_ale`
-# pairing Piola-consistent fluid flux on `sq` (Omega^n) with exact 2-point
-# tau-GL moving-mesh flux on `sq -> sq_next` (and `sq_prev -> sq` for BDF2).
-function _ale_cg_advection(sq::SemQuad, sq_next::SemQuad, qt::Quadtree,
-                           ux::Vector{Float64}, uz::Vector{Float64},
-                           dt::Float64, advection::Symbol,
-                           M_next::SparseMatrixCSC{Float64,Int},
-                           M_cur::SparseMatrixCSC{Float64,Int};
-                           sq_prev::Union{Nothing,SemQuad}=nothing,
-                           M_prev::Union{Nothing,SparseMatrixCSC{Float64,Int}}=nothing,
-                           sq_u::SemQuad=sq,
-                           a_bdf::Float64=1.0,
-                           c_bdf::Float64=0.0,
-                           rho_fun::Union{Nothing,Function}=nothing,
-                           cap_fn::Union{Nothing,Function}=nothing)
-    g0 = sq_u.geom
-    is_axisym = g0 isa AxisymmetricShell
-    N = sq.N
-    n = sq.p + 1
+# Accumulate weighted fluid volume + boundary advection flux on mesh `sq_f`
+# with velocity `(ux_f, uz_f)` and scalar multiplier `coeff`.
+function _ale_cg_accum_fluid!(IG::Vector{Int}, JG::Vector{Int}, VG::Vector{Float64},
+                              IC::Vector{Int}, JC::Vector{Int}, VC::Vector{Float64},
+                              sq_f::SemQuad, ux_f::Vector{Float64}, uz_f::Vector{Float64},
+                              fd::FEData, bmask::Vector{UInt8}, coeff::Float64,
+                              need_gal::Bool, need_con::Bool;
+                              rho_fun::Union{Nothing,Function}=nothing,
+                              cap_fn::Union{Nothing,Function}=nothing)
+    coeff == 0.0 && return nothing
+    g0 = sq_f.geom
+    n = sq_f.p + 1
     nv = n * n
-    fd = make_fedata(sq.p, max(sq.p - 1, 1))
     nq = fd.nq
-    nl = length(sq.leaves)
-    need_gal = (advection === :galerkin || advection === :skew)
-    need_con = (advection === :conservative || advection === :skew)
-
-    IG = Int[]; JG = Int[]; VG = Float64[]
-    IC = Int[]; JC = Int[]; VC = Float64[]
-    if need_gal
-        sizehint!(IG, nv * nv * nl); sizehint!(JG, nv * nv * nl); sizehint!(VG, nv * nv * nl)
-    end
-    if need_con
-        sizehint!(IC, nv * nv * nl); sizehint!(JC, nv * nv * nl); sizehint!(VC, nv * nv * nl)
-    end
+    nl = length(sq_f.leaves)
 
     phi = Vector{Float64}(undef, nv)
     gx = Vector{Float64}(undef, nv)
     gz = Vector{Float64}(undef, nv)
     Cge = need_gal ? zeros(Float64, nv, nv) : Matrix{Float64}(undef, 0, 0)
     Cce = need_con ? zeros(Float64, nv, nv) : Matrix{Float64}(undef, 0, 0)
-    bmask = _semquad_boundary_face_mask(qt, sq)
 
-    # 1. Fluid volume flux on `sq_u` (Omega(t^n), where `(ux, uz)` live)
-    @inbounds for (li, lf) in enumerate(sq_u.leaves)
-        ids = sq_u.elem[lf]
-        lm = leaf_metric(g0, sq_u, lf, fd)
+    # 1. Fluid volume flux on `sq_f`
+    @inbounds for (li, lf) in enumerate(sq_f.leaves)
+        ids = sq_f.elem[lf]
+        lm = leaf_metric(g0, sq_f, lf, fd)
         for qy in 1:nq, qx in 1:nq
-            w = quad_measure(lm, fd, qx, qy)
+            w = coeff * quad_measure(lm, fd, qx, qy)
             uxq = 0.0; uzq = 0.0
             for j in 1:n, i in 1:n
                 k = (j - 1) * n + i
@@ -365,12 +345,12 @@ function _ale_cg_advection(sq::SemQuad, sq_next::SemQuad, qt::Quadtree,
                 phi[k] = pk
                 gx[k], gz[k] = basis_grad(lm, fd, qx, qy, i, j)
                 gid = ids[k]
-                uxq += ux[gid] * pk
-                uzq += uz[gid] * pk
+                uxq += ux_f[gid] * pk
+                uzq += uz_f[gid] * pk
             end
             (uxq == 0.0 && uzq == 0.0) && continue
             if rho_fun !== nothing || cap_fn !== nothing
-                xq, yq = quad_point(lm, sq_u, lf, fd, qx, qy)
+                xq, yq = quad_point(lm, sq_f, lf, fd, qx, qy)
                 rho_fun !== nothing && (w *= Float64(rho_fun(xq, yq)))
                 cap_fn !== nothing && (w *= Float64(cap_fn(li, lf, ids, qx, qy, xq, yq, phi)))
             end
@@ -415,9 +395,9 @@ function _ale_cg_advection(sq::SemQuad, sq_next::SemQuad, qt::Quadtree,
         end
     end
 
-    # 2. Fluid boundary flux `+int_{bdy Omega(sq_u)} phi_i phi_j rho_0 (u_0 . n_0) dS_0`
+    # 2. Fluid boundary flux `+coeff * int_{bdy Omega(sq_f)} phi_i phi_j rho (u . n) dS`
     if need_con
-        tab0 = _geom_cache(g0, sq_u, fd)
+        tab0 = _geom_cache(g0, sq_f, fd)
         fm0_sides = ntuple(s -> _ensure_face_metrics!(tab0, LOGICAL_SIDES[s], fd.gl_x)::Vector{MappedFaceMetric}, 4)
         edge_ids = Vector{Int}(undef, n)
         phi_1d = Vector{Float64}(undef, n)
@@ -426,8 +406,8 @@ function _ale_cg_advection(sq::SemQuad, sq_next::SemQuad, qt::Quadtree,
             b = 4 * (li - 1)
             (bmask[b + 1] | bmask[b + 2] | bmask[b + 3] | bmask[b + 4]) != 0x00 ||
                 continue
-            lf = sq_u.leaves[li]
-            ids = sq_u.elem[lf]
+            lf = sq_f.leaves[li]
+            ids = sq_f.elem[lf]
             i0 = tab0.index[lf]
             for (s_i, side) in enumerate(LOGICAL_SIDES)
                 bmask[b + s_i] != 0x00 || continue
@@ -441,12 +421,12 @@ function _ale_cg_advection(sq::SemQuad, sq_next::SemQuad, qt::Quadtree,
                         pk = fd.phi_v[k, q]
                         phi_1d[k] = pk
                         gid = edge_ids[k]
-                        vx += ux[gid] * pk
-                        vz += uz[gid] * pk
+                        vx += ux_f[gid] * pk
+                        vz += uz_f[gid] * pk
                     end
                     un = vx * fm0.nx[q] + vz * fm0.ny[q]
                     abs(un) <= 1.0e-16 && continue
-                    wq = fd.gl_w[q] * fm0.jac[q] * un
+                    wq = coeff * fd.gl_w[q] * fm0.jac[q] * un
                     if rho_fun !== nothing || cap_fn !== nothing
                         xq = fm0.xq[q]; yq = fm0.yq[q]
                         rho_fun !== nothing && (wq *= Float64(rho_fun(xq, yq)))
@@ -466,6 +446,70 @@ function _ale_cg_advection(sq::SemQuad, sq_next::SemQuad, qt::Quadtree,
                 fill!(Be, 0.0)
             end
         end
+    end
+    return nothing
+end
+
+# Assemble conservative/Galerkin/skew two-mesh ALE advection matrix `C_ale`
+# pairing Piola-consistent fluid flux on `sq_u` (Omega^n) with exact 2-point
+# tau-GL moving-mesh flux on `sq -> sq_next` (and `sq_prev -> sq` for BDF2).
+# When `ux_prev, uz_prev` are provided on a 3-mesh BDF2 step, fluid fluxes are
+# weighted by `a_bdf` on `(sq_u, u^n)` and `-c_bdf * (dt_prev/dt)` on
+# `(sq_prev, u^{n-1})` (note `a_bdf - c_bdf * dt_prev / dt == 1`), achieving
+# exact pairwise kinematic boundary-flux cancellation even on arbitrarily
+# accelerating free surfaces (`V3-P1-05`).
+function _ale_cg_advection(sq::SemQuad, sq_next::SemQuad, qt::Quadtree,
+                           ux::Vector{Float64}, uz::Vector{Float64},
+                           dt::Float64, advection::Symbol,
+                           M_next::SparseMatrixCSC{Float64,Int},
+                           M_cur::SparseMatrixCSC{Float64,Int};
+                           sq_prev::Union{Nothing,SemQuad}=nothing,
+                           M_prev::Union{Nothing,SparseMatrixCSC{Float64,Int}}=nothing,
+                           sq_u::SemQuad=sq,
+                           a_bdf::Float64=1.0,
+                           c_bdf::Float64=0.0,
+                           dt_prev::Float64=dt,
+                           ux_prev::Union{Nothing,Vector{Float64}}=nothing,
+                           uz_prev::Union{Nothing,Vector{Float64}}=nothing,
+                           rho_fun::Union{Nothing,Function}=nothing,
+                           cap_fn::Union{Nothing,Function}=nothing)
+    N = sq.N
+    n = sq.p + 1
+    nv = n * n
+    fd = make_fedata(sq.p, max(sq.p - 1, 1))
+    nl = length(sq.leaves)
+    need_gal = (advection === :galerkin || advection === :skew)
+    need_con = (advection === :conservative || advection === :skew)
+
+    IG = Int[]; JG = Int[]; VG = Float64[]
+    IC = Int[]; JC = Int[]; VC = Float64[]
+    if need_gal
+        sizehint!(IG, nv * nv * nl); sizehint!(JG, nv * nv * nl); sizehint!(VG, nv * nv * nl)
+    end
+    if need_con
+        sizehint!(IC, nv * nv * nl); sizehint!(JC, nv * nv * nl); sizehint!(VC, nv * nv * nl)
+    end
+
+    bmask = _semquad_boundary_face_mask(qt, sq)
+
+    # 1-2. Fluid volume & boundary fluxes (matched to BDF2 mesh-interval weights
+    #      when previous velocity `(ux_prev, uz_prev)` is supplied).
+    use_paired_bdf2 = (c_bdf != 0.0 && sq_prev !== nothing &&
+                       ux_prev !== nothing && uz_prev !== nothing &&
+                       length(ux_prev) == N && length(uz_prev) == N &&
+                       dt_prev > 0.0)
+    if use_paired_bdf2
+        w_prev_f = -c_bdf * (dt_prev / dt)
+        _ale_cg_accum_fluid!(IG, JG, VG, IC, JC, VC, sq_u, ux, uz, fd, bmask,
+                             a_bdf, need_gal, need_con;
+                             rho_fun=rho_fun, cap_fn=cap_fn)
+        _ale_cg_accum_fluid!(IG, JG, VG, IC, JC, VC, sq_prev, ux_prev, uz_prev,
+                             fd, bmask, w_prev_f, need_gal, need_con;
+                             rho_fun=rho_fun, cap_fn=cap_fn)
+    else
+        _ale_cg_accum_fluid!(IG, JG, VG, IC, JC, VC, sq_u, ux, uz, fd, bmask,
+                             1.0, need_gal, need_con;
+                             rho_fun=rho_fun, cap_fn=cap_fn)
     end
 
     # 3. Mesh-velocity interval(s): `a_bdf * C_mesh(sq -> sq_next) - c_bdf * C_mesh(sq_prev -> sq)`

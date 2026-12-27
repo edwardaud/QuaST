@@ -169,7 +169,11 @@ function semquad_mg_gmres(applyK!::Function, b::Vector{Float64}, mg::SemQuadMG;
             hjp1 = norm(w)
         end
         H[j + 1, j] = hjp1
-        if hjp1 > 0.0 && isfinite(hjp1)
+        # Saad (2003) §6.5 / §9.4.1: V[:,1] = b/||b|| has unit norm, so Arnoldi
+        # happy breakdown must be judged relative to ||K M^{-1} v_j|| = wn0,
+        # never relative to ||b|| (which breaks scale invariance at large ||b||).
+        h_tol = 1.0e-14 * wn0
+        if hjp1 > h_tol && isfinite(hjp1)
             inv_h = 1.0 / hjp1
             @inbounds @simd for r in 1:n
                 V[r, j + 1] = w[r] * inv_h
@@ -195,7 +199,7 @@ function semquad_mg_gmres(applyK!::Function, b::Vector{Float64}, mg::SemQuadMG;
         g[j + 1] = g_next
         k = j
         rel = abs(g[j + 1]) * inv_bn
-        if rel <= tol || hjp1 <= 1.0e-15 * bn
+        if rel <= tol || !(hjp1 > h_tol && isfinite(hjp1))
             break
         end
     end

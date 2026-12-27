@@ -27,7 +27,8 @@ function _dg_ale_leaf_mass_and_dot!(Me::Matrix{Float64}, Mdot::Matrix{Float64},
                                     phi::Vector{Float64},
                                     lm0::MappedLeafMetric, lm1::MappedLeafMetric,
                                     fd::FEData, tau::Float64, is_axisym::Bool;
-                                    rho_fun::Union{Nothing,Function}=nothing)
+                                    rho_fun::Union{Nothing,Function}=nothing,
+                                    rho_fun_new::Union{Nothing,Function}=nothing)
     n = size(fd.phi_v, 1)
     nv = n * n
     nq = fd.nq
@@ -65,18 +66,25 @@ function _dg_ale_leaf_mass_and_dot!(Me::Matrix{Float64}, Mdot::Matrix{Float64},
             end
             if rho_fun !== nothing
                 y0 = lm0.yq[kq]; y1 = lm1.yq[kq]
-                xt_r = omt * x0 + tau * x1
-                yt_r = omt * y0 + tau * y1
-                rh = Float64(rho_fun(xt_r, yt_r))
-                dx_r = x1 - x0; dy_r = y1 - y0
-                ds_r = hypot(dx_r, dy_r)
-                drh_dtau = if ds_r > 0.0
-                    h_tau = min(1.0e-6, 1.0e-6 / ds_r)
-                    (Float64(rho_fun(xt_r + h_tau * dx_r, yt_r + h_tau * dy_r)) -
-                     Float64(rho_fun(xt_r - h_tau * dx_r, yt_r - h_tau * dy_r))) /
-                    (2.0 * h_tau)
+                if rho_fun_new !== nothing
+                    r0 = Float64(rho_fun(x0, y0))
+                    r1 = Float64(rho_fun_new(x1, y1))
+                    rh = omt * r0 + tau * r1
+                    drh_dtau = r1 - r0
                 else
-                    0.0
+                    xt_r = omt * x0 + tau * x1
+                    yt_r = omt * y0 + tau * y1
+                    rh = Float64(rho_fun(xt_r, yt_r))
+                    dx_r = x1 - x0; dy_r = y1 - y0
+                    ds_r = hypot(dx_r, dy_r)
+                    drh_dtau = if ds_r > 0.0
+                        h_tau = min(1.0e-6, 1.0e-6 / ds_r)
+                        (Float64(rho_fun(xt_r + h_tau * dx_r, yt_r + h_tau * dy_r)) -
+                         Float64(rho_fun(xt_r - h_tau * dx_r, yt_r - h_tau * dy_r))) /
+                        (2.0 * h_tau)
+                    else
+                        0.0
+                    end
                 end
                 w_d = w_d * rh + w_m * drh_dtau
                 w_m = w_m * rh
@@ -109,7 +117,8 @@ end
 function _dg_ale_max_dtau(lm0_list::Vector{MappedLeafMetric},
                           lm1_list::Vector{MappedLeafMetric},
                           nq::Int, is_axisym::Bool;
-                          rho_fun::Union{Nothing,Function}=nothing)::Float64
+                          rho_fun::Union{Nothing,Function}=nothing,
+                          rho_fun_new::Union{Nothing,Function}=nothing)::Float64
     dtau_max = 1.0
     n2 = nq * nq
     @inbounds for li in eachindex(lm0_list)
@@ -173,7 +182,7 @@ function _dg_ale_max_dtau(lm0_list::Vector{MappedLeafMetric},
             if rho_fun !== nothing
                 y0 = lm0.yq[kq]; y1 = lm1.yq[kq]
                 r0 = Float64(rho_fun(x0, y0))
-                r1 = Float64(rho_fun(x1, y1))
+                r1 = rho_fun_new !== nothing ? Float64(rho_fun_new(x1, y1)) : Float64(rho_fun(x1, y1))
                 dr = abs(r1 - r0)
                 rmin = min(r0, r1)
                 if dr > 1.0e-14 * rmin
@@ -206,6 +215,7 @@ function _dg_ale_rhs_uninverted!(res::Matrix{Float64}, C::Matrix{Float64},
                                  inflow_fun::Union{Nothing,Function},
                                  closed_walls::Bool;
                                  rho_fun::Union{Nothing,Function}=nothing,
+                                 rho_fun_new::Union{Nothing,Function}=nothing,
                                  nthreads::Int=1)
     fill!(res, 0.0)
     n = dg.n
@@ -281,8 +291,11 @@ function _dg_ale_rhs_uninverted!(res::Matrix{Float64}, C::Matrix{Float64},
                     wq0 = w_gl * mw0
                     wqt = w_gl * mw_t
                     if rho_fun !== nothing
-                        wq0 *= Float64(rho_fun(x0, y0))
-                        wqt *= Float64(rho_fun(omt * x0 + tau * x1, omt * y0 + tau * y1))
+                        r0_v = Float64(rho_fun(x0, y0))
+                        wq0 *= r0_v
+                        wqt *= rho_fun_new !== nothing ?
+                               (omt * r0_v + tau * Float64(rho_fun_new(x1, y1))) :
+                               Float64(rho_fun(omt * x0 + tau * x1, omt * y0 + tau * y1))
                     end
                     # Exact Piola-mapped fluid flux on Omega(0) minus blended
                     # tau-metric mesh flux on Omega(tau) (`V2-P1-15`): preserves
@@ -360,8 +373,13 @@ function _dg_ale_rhs_uninverted!(res::Matrix{Float64}, C::Matrix{Float64},
                 vz += pr * uz[gidR]
             end
             rho_f0 = rho_fun === nothing ? 1.0 : Float64(rho_fun(xf0, yf0))
-            rho_ft = rho_fun === nothing ? 1.0 :
-                     Float64(rho_fun(omt * xf0 + tau * xf1, omt * yf0 + tau * yf1))
+            rho_ft = if rho_fun === nothing
+                1.0
+            elseif rho_fun_new !== nothing
+                omt * rho_f0 + tau * Float64(rho_fun_new(xf1, yf1))
+            else
+                Float64(rho_fun(omt * xf0 + tau * xf1, omt * yf0 + tau * yf1))
+            end
             un_ds = (mw_f0 * rho_f0) * (vx * nsxL0 + vz * nsyL0) -
                     (mw_ft * rho_ft) * (wx_f * nsxLt + wy_f * nsyLt)
             fn = un_ds >= 0.0 ? (un_ds * cL) : (un_ds * cR)
@@ -415,7 +433,13 @@ function _dg_ale_rhs_uninverted!(res::Matrix{Float64}, C::Matrix{Float64},
                         vz += pk * uz[gid]
                     end
                     rho_f0 = rho_fun === nothing ? 1.0 : Float64(rho_fun(xf0, yf0))
-                    rho_ft = rho_fun === nothing ? 1.0 : Float64(rho_fun(xq, yq))
+                    rho_ft = if rho_fun === nothing
+                        1.0
+                    elseif rho_fun_new !== nothing
+                        omt * rho_f0 + tau * Float64(rho_fun_new(xf1, yf1))
+                    else
+                        Float64(rho_fun(xq, yq))
+                    end
                     un_ds = (mw_f0 * rho_f0) * (vx * nsx0 + vz * nsy0) -
                             (mw_ft * rho_ft) * (wx_f * nsxt + wy_f * nsyt)
                     abs(un_ds) <= 1.0e-15 && continue
@@ -473,8 +497,9 @@ function _advance_dg_field_ale!(dg::DGField, sq_old::SemQuad, sq_new::SemQuad,
                                 limit::Bool=true,
                                 bounds::Tuple{Real,Real}=dg.bounds,
                                 inflow_fun::Union{Nothing,Function}=nothing,
-                                closed_walls::Bool=(inflow_fun === nothing),
+                                closed_walls::Bool=false,
                                 rho_fun::Union{Nothing,Function}=nothing,
+                                rho_fun_new::Union{Nothing,Function}=nothing,
                                 nthreads::Int=1)
     g0 = sq_old.geom
     g1 = sq_new.geom
@@ -531,7 +556,8 @@ function _advance_dg_field_ale!(dg::DGField, sq_old::SemQuad, sq_new::SemQuad,
 
     # Enforce geometric SPD substep bound so GCL stage masses M1, M2, M3 stay
     # strictly positive definite even under severe nonlinear contraction.
-    dtau_max = _dg_ale_max_dtau(lm0_list, lm1_list, nq, is_axisym; rho_fun=rho_fun)
+    dtau_max = _dg_ale_max_dtau(lm0_list, lm1_list, nq, is_axisym;
+                                rho_fun=rho_fun, rho_fun_new=rho_fun_new)
     nsub = max(nsub_cfl, ceil(Int, 1.0 / dtau_max))
     dtau = 1.0 / nsub
     dts = dt * dtau
@@ -557,7 +583,7 @@ function _advance_dg_field_ale!(dg::DGField, sq_old::SemQuad, sq_new::SemQuad,
     # Initialize M0 = M(0) and Q0 = M(0) * C0
     for li in 1:nl
         _dg_ale_leaf_mass_and_dot!(M0[li], Md_tmp, phi_tmp, lm0_list[li], lm1_list[li],
-                                   fd, 0.0, is_axisym; rho_fun=rho_fun)
+                                   fd, 0.0, is_axisym; rho_fun=rho_fun, rho_fun_new=rho_fun_new)
     end
     _dg_ale_moments_from_vals!(Q0, C0, M0)
 
@@ -569,11 +595,11 @@ function _advance_dg_field_ale!(dg::DGField, sq_old::SemQuad, sq_new::SemQuad,
         # Build GCL-consistent SSP-RK3 stage mass matrices M1, M2, M3 (= M(tau0+dtau))
         for li in 1:nl
             lm0 = lm0_list[li]; lm1 = lm1_list[li]
-            _dg_ale_leaf_mass_and_dot!(Mc_tmp, Md_tmp, phi_tmp, lm0, lm1, fd, tau0, is_axisym; rho_fun=rho_fun)
+            _dg_ale_leaf_mass_and_dot!(Mc_tmp, Md_tmp, phi_tmp, lm0, lm1, fd, tau0, is_axisym; rho_fun=rho_fun, rho_fun_new=rho_fun_new)
             @. M1[li] = M0[li] + dtau * Md_tmp
-            _dg_ale_leaf_mass_and_dot!(Mc_tmp, Md_tmp, phi_tmp, lm0, lm1, fd, tau_s1, is_axisym; rho_fun=rho_fun)
+            _dg_ale_leaf_mass_and_dot!(Mc_tmp, Md_tmp, phi_tmp, lm0, lm1, fd, tau_s1, is_axisym; rho_fun=rho_fun, rho_fun_new=rho_fun_new)
             @. M2[li] = 0.75 * M0[li] + 0.25 * (M1[li] + dtau * Md_tmp)
-            _dg_ale_leaf_mass_and_dot!(Mc_tmp, Md_tmp, phi_tmp, lm0, lm1, fd, tau_s2, is_axisym; rho_fun=rho_fun)
+            _dg_ale_leaf_mass_and_dot!(Mc_tmp, Md_tmp, phi_tmp, lm0, lm1, fd, tau_s2, is_axisym; rho_fun=rho_fun, rho_fun_new=rho_fun_new)
             @. M3[li] = (1.0 / 3.0) * M0[li] + (2.0 / 3.0) * (M2[li] + dtau * Md_tmp)
         end
 
@@ -582,7 +608,7 @@ function _advance_dg_field_ale!(dg::DGField, sq_old::SemQuad, sq_new::SemQuad,
                                 fm0_sides, fm1_sides, idx0, idx1, is_axisym,
                                 ux, uz, dt, tau0, fd, fps, phi_full, phi_lo,
                                 phi_hi, bmask, inflow_fun, closed_walls;
-                                rho_fun=rho_fun, nthreads=nthreads)
+                                rho_fun=rho_fun, rho_fun_new=rho_fun_new, nthreads=nthreads)
         @. Q1 = Q0 + dts * res
         _dg_ale_solve_moments!(C1, m_stage, Q1, M1)
         if limit
@@ -596,7 +622,7 @@ function _advance_dg_field_ale!(dg::DGField, sq_old::SemQuad, sq_new::SemQuad,
                                 fm0_sides, fm1_sides, idx0, idx1, is_axisym,
                                 ux, uz, dt, tau_s1, fd, fps, phi_full, phi_lo,
                                 phi_hi, bmask, inflow_fun, closed_walls;
-                                rho_fun=rho_fun, nthreads=nthreads)
+                                rho_fun=rho_fun, rho_fun_new=rho_fun_new, nthreads=nthreads)
         @. Q2 = 0.75 * Q0 + 0.25 * (Q1 + dts * res)
         _dg_ale_solve_moments!(C2, m_stage, Q2, M2)
         if limit
@@ -610,7 +636,7 @@ function _advance_dg_field_ale!(dg::DGField, sq_old::SemQuad, sq_new::SemQuad,
                                 fm0_sides, fm1_sides, idx0, idx1, is_axisym,
                                 ux, uz, dt, tau_s2, fd, fps, phi_full, phi_lo,
                                 phi_hi, bmask, inflow_fun, closed_walls;
-                                rho_fun=rho_fun, nthreads=nthreads)
+                                rho_fun=rho_fun, rho_fun_new=rho_fun_new, nthreads=nthreads)
         @. Q0 = (1.0 / 3.0) * Q0 + (2.0 / 3.0) * (Q2 + dts * res)
         _dg_ale_solve_moments!(C0, m_stage, Q0, M3)
         dg.vals = C0

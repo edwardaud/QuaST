@@ -254,7 +254,8 @@ function _semquad_adj_energy_u_T(sq::SemQuad, pr::Params,
     is_box = g isa CartesianBox
     is_axisym = g isa AxisymmetricShell
     weak_base = (pr.k_fun !== nothing) || _geom_weak_base(g)
-    nodal_weak_base = weak_base && (g isa FreeSurfaceAnnulus)
+    nodal_weak_base = weak_base && (g isa FreeSurfaceAnnulus ||
+                                    (g isa FreeSurfaceBox && g.harmonic !== nothing))
     rho_cp_eff = pr.rho_cp || pr.rho_heating
     rho_ref = (pr.rho_ref_weight && pr.refstate !== nothing) ?
               (y -> semquad_rho(pr.refstate, y) * semquad_cp(pr.refstate, y)) : nothing

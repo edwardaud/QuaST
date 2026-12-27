@@ -137,7 +137,8 @@ function _semquad_adj_energy_thn_T(sq::SemQuad, pr::Params,
     g = sq.geom
     is_box = g isa CartesianBox
     weak_base = (pr.k_fun !== nothing) || _geom_weak_base(g)
-    nodal_weak_base = weak_base && (g isa FreeSurfaceAnnulus)
+    nodal_weak_base = weak_base && (g isa FreeSurfaceAnnulus ||
+                                    (g isa FreeSurfaceBox && g.harmonic !== nothing))
     rho_ref = (pr.rho_ref_weight && pr.refstate !== nothing) ?
               (y -> semquad_rho(pr.refstate, y) * semquad_cp(pr.refstate, y)) : nothing
     lcoef = lat_active ? semquad_latent_coefficients(pr, phases) : Float64[]
@@ -485,7 +486,8 @@ function solve_semquad_adjoint_steady(ss::SemStokes, qt::Quadtree, pr::Params,
                                    mg_vel_solver=mg_vel_solver,
                                    mg_tol=mg_tol,
                                    mg_pressure_eta_tol=mg_pressure_eta_tol,
-                                   mg_threads=mg_nt)
+                                   mg_threads=mg_nt,
+                                   t_eval=t_eval)
 end
 
 function _solve_adjoint_from_ctx(ctx, ss::SemStokes, qt::Quadtree, pr::Params,
@@ -505,7 +507,8 @@ function _solve_adjoint_from_ctx(ctx, ss::SemStokes, qt::Quadtree, pr::Params,
                                  mg_vel_solver::Symbol=:auto,
                                  mg_tol::Float64=1.0e-4,
                                  mg_pressure_eta_tol::Float64=SEMQUAD_PRESSURE_DEFAULT_ETA_TOL,
-                                 mg_threads::Int=1)
+                                 mg_threads::Int=1,
+                                 t_eval::Union{Nothing,Float64}=nothing)
     sq = ss.su
     N = sq.N
     g = sq.geom
@@ -547,7 +550,7 @@ function _solve_adjoint_from_ctx(ctx, ss::SemStokes, qt::Quadtree, pr::Params,
                 lambda_p=zeros(Float64, ss.sp.N),
                 lambda_theta=zeros(Float64, N),
                 dPhi_dtheta_raw=dth_raw_copy,
-                rel=0.0, iters=0, ctx=ctx)
+                rel=0.0, iters=0, ctx=ctx, t_eval=t_eval)
     end
 
     if g isa CartesianBox
@@ -580,11 +583,21 @@ function _solve_adjoint_from_ctx(ctx, ss::SemStokes, qt::Quadtree, pr::Params,
         vel_s = mg_vel_solver === :auto ? ((has_geo || is_nonsym_K) ? :gmres : :vcycle) :
                 mg_vel_solver
 
+        # `ctx.sys.mfapplyK` already bakes in `K_extra_red * v` (solve_var_core.jl:463-480),
+        # so when `ke_red_T !== nothing` we must apply the bare matrix-free viscous
+        # operator `K_pic` first and add `ke_red_T * vu` ONCE (never double-counting
+        # or cancelling skew-symmetric `K_extra`, `V3-P1-03`).
         applyK_pic_T = if ke_red_T === nothing
             ctx.sys.mfapplyK
+        elseif par_mf !== nothing
+            (out_u, vu) -> begin
+                _semquad_apply_Kred_threaded!(out_u, op_mf, Cu, etav_mf, vu, work_mf, par_mf)
+                mul!(out_u, ke_red_T, vu, 1.0, 1.0)
+                return out_u
+            end
         else
             (out_u, vu) -> begin
-                ctx.sys.mfapplyK(out_u, vu)
+                _semquad_apply_Kred!(out_u, op_mf, Cu, etav_mf, vu, work_mf)
                 mul!(out_u, ke_red_T, vu, 1.0, 1.0)
                 return out_u
             end
@@ -743,7 +756,7 @@ function _solve_adjoint_from_ctx(ctx, ss::SemStokes, qt::Quadtree, pr::Params,
     return (lambda=lam, lu=lu_v, lp=lp_v, lth=lth_v,
             lambda_u=Cu * lu_v, lambda_p=Cp * lp_v, lambda_theta=Cfree * lth_v,
             dPhi_dtheta_raw=dth_raw_copy,
-            rel=rel, iters=nit, ctx=ctx)
+            rel=rel, iters=nit, ctx=ctx, t_eval=t_eval)
 end
 
 """
@@ -880,7 +893,8 @@ function solve_semquad_adjoint_transient(ss::SemStokes, qt::Quadtree, pr::Params
                                       mg_vel_solver=mg_vel_solver,
                                       mg_tol=mg_tol,
                                       mg_pressure_eta_tol=mg_pressure_eta_tol,
-                                      mg_threads=mg_nt_n)
+                                      mg_threads=mg_nt_n,
+                                      t_eval=t_steps[n])
         adjoints[n] = adj
         max_rel = max(max_rel, adj.rel)
 

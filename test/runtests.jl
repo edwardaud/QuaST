@@ -361,4 +361,6 @@ using QuaST
     include("t_g333_t4_adjoint_physics_lift.jl")
     # Campaign T, Stage T5: Public matrix-free MG discrete adjoints & L-BFGS inversion (G334)
     include("t_g334_t5_mf_mg_adjoints.jl")
+    # Campaign U, Stage U1: Historical gate recovery, --check-bounds=yes safety & S/T regression closure (G335)
+    include("t_g335_u1_regressions_bounds_ale.jl")
 end

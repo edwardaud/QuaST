@@ -169,6 +169,8 @@ mutable struct _SimLoopState
     ss::SemStokes
     sq::SemQuad
     sq_prev_ale::Union{Nothing,SemQuad}
+    ux_prev_ale::Union{Nothing,Vector{Float64}}
+    uz_prev_ale::Union{Nothing,Vector{Float64}}
     cur_geom::AbstractGeometry
     fs_geom_ref::Any
     theta::Vector{Float64}

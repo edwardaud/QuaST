@@ -189,8 +189,8 @@ struct SemQuadKScratch
     bF2::Union{Nothing,Array{Float64,3}} # (BLK, nq, nq)
     bF3::Union{Nothing,Array{Float64,3}}
     bF4::Union{Nothing,Array{Float64,3}}
-    box::Array{Float64,3}                # (BLK, n, n) leaf-local x output
-    boz::Array{Float64,3}                # (BLK, n, n) leaf-local z output
+    box::Matrix{Float64}                 # (BLK, n*n) leaf-local x output
+    boz::Matrix{Float64}                 # (BLK, n*n) leaf-local z output
     bshx::Vector{Float64}                # (BLK) 2/hx per block lane
     bshy::Vector{Float64}                # (BLK) 2/hy per block lane
     bswf::Vector{Float64}                # (BLK) hx hy / 4 per block lane
@@ -214,7 +214,7 @@ function SemQuadKScratch(n::Int, nq::Int; mapped::Bool=false)
                     zeros(B, nq, nq), zeros(B, nq, nq), zeros(B, nq, nq),
                     zeros(B, nq, nq), zeros(B, n, nq), zeros(B, nq, nq),
                     xs[1], xs[2], xs[3],
-                    zeros(B, n, n), zeros(B, n, n),
+                    zeros(B, n * n), zeros(B, n * n),
                     zeros(Float64, B), zeros(Float64, B), zeros(Float64, B),
                     ones(Float64, B), zeros(Int, B))
 end

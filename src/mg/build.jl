@@ -438,9 +438,19 @@ function make_semquad_mg(ss::SemStokes, qt::Quadtree, p::Int, bc::Symbol,
                                             assemble_only=true)
             A1 = SparseMatrixCSC{Float64,Int}(sparse(asm1.Kred))
             isempty(Kextra_all) || (A1 = SparseMatrixCSC{Float64,Int}(sparse(A1 + Kextra_all[1])))
-            cA = cholesky(Symmetric(A1); check=false)
-            issuccess(cA) ||
-                throw(ArgumentError("coarsest matrix-free velocity operator is not SPD"))
+            ke1_nonsym = !isempty(Kextra_all) &&
+                         norm(Kextra_all[1] - transpose(Kextra_all[1]), Inf) >
+                         1.0e-12 * max(norm(Kextra_all[1], Inf), 1.0)
+            if ke1_nonsym
+                cA = lu(A1)
+            elseif !isempty(Kextra_all)
+                Fc = cholesky(Symmetric(A1); check=false)
+                cA = issuccess(Fc) ? Fc : lu(A1)
+            else
+                cA = cholesky(Symmetric(A1); check=false)
+                issuccess(cA) ||
+                    throw(ArgumentError("coarsest matrix-free velocity operator is not SPD"))
+            end
         else
             n1 = geo.nfs[1]
             A1 = Matrix{Float64}(undef, n1, n1)
@@ -448,9 +458,19 @@ function make_semquad_mg(ss::SemStokes, qt::Quadtree, p::Int, bc::Symbol,
                                      mfetas[1]::SemQuadEtaLane,
                                      mfwork[1]::SemQuadKWork)
             isempty(Kextra_all) || (A1 .+= Matrix(Kextra_all[1]))
-            cA = cholesky(Symmetric(A1); check=false)
-            issuccess(cA) ||
-                throw(ArgumentError("coarsest matrix-free velocity operator is not SPD"))
+            ke1_nonsym = !isempty(Kextra_all) &&
+                         norm(Kextra_all[1] - transpose(Kextra_all[1]), Inf) >
+                         1.0e-12 * max(norm(Kextra_all[1], Inf), 1.0)
+            if ke1_nonsym
+                cA = lu(A1)
+            elseif !isempty(Kextra_all)
+                Fc = cholesky(Symmetric(A1); check=false)
+                cA = issuccess(Fc) ? Fc : lu(A1)
+            else
+                cA = cholesky(Symmetric(A1); check=false)
+                issuccess(cA) ||
+                    throw(ArgumentError("coarsest matrix-free velocity operator is not SPD"))
+            end
         end
     else
         A = Vector{SparseMatrixCSC{Float64,Int}}(undef, L + 1)
@@ -486,8 +506,14 @@ function make_semquad_mg(ss::SemStokes, qt::Quadtree, p::Int, bc::Symbol,
         size(A[L + 1], 1) == geo.nfs[L + 1] ||
             error("fine MG operator has $(size(A[L + 1],1)) rows, expected $(geo.nfs[L + 1])")
         D = [Vector{Float64}(diag(A[k])) for k in 1:(L + 1)]
-        Fc = cholesky(Symmetric(A[1]); check=false)
-        cA = issuccess(Fc) ? Fc : lu(A[1])
+        a1_nonsym = norm(A[1] - transpose(A[1]), Inf) >
+                    1.0e-12 * max(norm(A[1], Inf), 1.0)
+        if a1_nonsym
+            cA = lu(A[1])
+        else
+            Fc = cholesky(Symmetric(A[1]); check=false)
+            cA = issuccess(Fc) ? Fc : lu(A[1])
+        end
     end
     any(x -> x <= 0.0, D[L + 1]) &&
         throw(ArgumentError("velocity block has a non-positive diagonal; " *

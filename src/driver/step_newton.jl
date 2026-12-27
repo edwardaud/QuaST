@@ -335,12 +335,27 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
         energy_coupling(du) = begin
             du_e = c.gauge_proj === nothing ? du : _semquad_apply_gauge_proj(c.gauge_proj, du)
             if advection === :conservative && ale_hooks !== nothing && ale_hooks.next_sq !== nothing
-                return _semquad_ale_two_mesh_dE_du(
+                yE_c = _semquad_ale_two_mesh_dE_du(
                     c, sq, pr, theta, c.u_energy, du_e, ale_hooks;
                     advection=advection, ev=ev, ev_cmax=ev_cmax,
                     ev_alpha=ev_alpha, ev_timestep=ev_timestep,
                     rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
                     assemble_threads=assemble_threads)
+                if pr.Di > 0.0 && pr.heating_dissipation &&
+                   c.dissipation_fun === nothing && c.deta_eps_fun !== nothing
+                    sq_dc = _eval_ale_next_sq(ale_hooks, c.u_energy[1:N], c.u_energy[(N + 1):(2N)])
+                    sq_dc_use = sq_dc === nothing ? sq : sq_dc
+                    dF_dc = _semquad_energy_dissipation_jvp(
+                        sq_dc_use, pr, c.u_energy, du_e, c.eta_fun;
+                        deta_eps_fun=c.deta_eps_fun,
+                        u_eta=ufull, du_eta=du, theta=theta,
+                        include_direct_u=false)
+                    yE_c = yE_c .- (c.parts.Cfree' * dF_dc)
+                    if sq_dc !== nothing && sq_dc.geom.stamp != sq.geom.stamp
+                        evict_geometry_cache!(sq_dc.geom.stamp)
+                    end
+                end
+                return yE_c
             end
             _, _, Cd, Fdu = if ale_hooks === nothing
                 assemble_semquad_energy(

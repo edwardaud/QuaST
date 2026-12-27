@@ -99,7 +99,7 @@ end
 end
 
 # dest[b,(j-1)N+i] += sum_{qx,qy} B[i,qx] * F[b,qx,qy] * CT[qy,j]
-@inline function _semquad_accum_blk!(dest::Array{Float64,3}, B::Matrix{Float64},
+@inline function _semquad_accum_blk!(dest::Matrix{Float64}, B::Matrix{Float64},
                                      F::Array{Float64,3}, CT::Matrix{Float64},
                                      tmp::Array{Float64,3},
                                      ::Val{N}) where {N}

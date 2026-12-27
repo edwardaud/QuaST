@@ -526,7 +526,7 @@
         nothing
     end
     return _SimLoopState(
-        qt, p, ss, sq, sq_prev_ale_init, cur_geom_init, fs_geom_ref,
+        qt, p, ss, sq, sq_prev_ale_init, nothing, nothing, cur_geom_init, fs_geom_ref,
         theta, theta_prev, ux, uz, pv,
         Float64[], Float64[], Float64[],
         t, dt, dt_prev, step, cfg.pic_relax_init,

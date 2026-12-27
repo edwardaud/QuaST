@@ -82,11 +82,14 @@ function _semquad_assemble_energy_block_mapped!(buf::SemQuadEnergyBuf,
     # the weak form `-int k grad(phi) . grad(Tbar)` instead of strong `lap(Tbar)`
     # eliminates quadrature mismatch and guarantees exact discrete GCL (`T = const` to 1e-14).
     weak_base = var_k || _geom_weak_base(g)
-    # On `FreeSurfaceAnnulus`, `Tbar(r_eff)` is logarithmic (non-polynomial in S),
-    # so discretizing `grad(Tbar)` from the nodal Q_p interpolant `Tbar_h` makes
+    # On `FreeSurfaceAnnulus` (`Tbar(r_eff)` is logarithmic) and harmonic-smoothed
+    # `FreeSurfaceBox` (`height(g, x, y)` is non-polynomial in (xi, eta)),
+    # discretizing `grad(Tbar)` from the nodal Q_p interpolant `Tbar_h` makes
     # `grad(theta_h + Tbar_h) == 0` identically for any constant `T = const`,
-    # giving exact machine-precision discrete GCL (`< 1e-14`) even on coarse meshes.
-    nodal_weak_base = weak_base && (g isa FreeSurfaceAnnulus)
+    # giving exact machine-precision discrete GCL (`< 1e-14`) while keeping
+    # linear-stretch flat `FreeSurfaceBox + refstate` bit-aligned with `CartesianBox`.
+    nodal_weak_base = weak_base && (g isa FreeSurfaceAnnulus ||
+                                    (g isa FreeSurfaceBox && g.harmonic !== nothing))
     k_takes_T = var_k && applicable(k_fun, 0.0, 0.0, 0.0)
     diss_takes_ephi = (g isa AxisymmetricShell) && dissipation_fun !== nothing &&
                       applicable(dissipation_fun, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)

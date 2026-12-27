@@ -150,7 +150,7 @@ function semquad_sensitivity_gradient(ss::SemStokes, qt::Quadtree, pr::Params,
                                       dPhi_dm_partial::Union{Real,Vector{Float64}}=0.0,
                                       eps::Float64=1.0e-6,
                                       t0::Float64=0.0,
-                                      t_eval::Float64=0.0,
+                                      t_eval::Union{Nothing,Float64}=nothing,
                                       advection::Symbol=:galerkin,
                                       mass_form::Symbol=:anelastic,
                                       make_eta_for_pr::Union{Nothing,Function}=nothing,
@@ -232,11 +232,15 @@ function semquad_sensitivity_gradient(ss::SemStokes, qt::Quadtree, pr::Params,
         else
             (n == 1)
         end
-        t_n = if is_trans
+        t_n = if t_eval !== nothing && Nsteps == 1
+            t_eval
+        elseif hasproperty(adj, :t_eval) && adj.t_eval !== nothing
+            Float64(adj.t_eval)
+        elseif is_trans
             t_acc += dt_n
             t_acc
         else
-            t_eval
+            0.0
         end
         pr_n, hs_default = _adjoint_step_params(pr, t_n)
         hs_n = hasproperty(adj.ctx, :heating_scale) ? Float64(adj.ctx.heating_scale) : hs_default

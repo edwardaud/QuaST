@@ -96,15 +96,35 @@ function advance_tracer_stress!(swarm::TracerSwarm, sq::SemQuad,
                                 eta_damper=0.0,
                                 leaves::Union{Nothing,Set{NTuple{3,Int}}}=nothing,
                                 nthreads::Int=1)
-    swarm.txx !== nothing ||
+    (swarm.txx !== nothing && swarm.tyy !== nothing && swarm.txy !== nothing) ||
         throw(ArgumentError("advance_tracer_stress!: swarm has no stress history " *
                             "(initialise with init_tracers(...; track_stress=true))"))
+    np = length(swarm.x)
+    (length(swarm.y) == np && length(swarm.leaf) == np &&
+     length(swarm.txx) == np && length(swarm.tyy) == np && length(swarm.txy) == np) ||
+        throw(ArgumentError("advance_tracer_stress!: swarm field lengths must match length(swarm) ($np)"))
     corotation in (:linear, :exact) ||
         throw(ArgumentError("corotation must be :linear or :exact, got :$corotation"))
     (isfinite(dt) && dt >= 0.0) ||
         throw(ArgumentError("dt must be finite and >= 0, got $dt"))
     length(ux) == sq.N && length(uz) == sq.N ||
         throw(ArgumentError("velocity length must match sq.N ($(sq.N))"))
+    if eta_eval isa AbstractVector
+        (firstindex(eta_eval) == 1 && length(eta_eval) == np) ||
+            throw(ArgumentError("advance_tracer_stress!: eta_eval length ($(length(eta_eval))) must match length(swarm) ($np)"))
+    end
+    if G_eval isa AbstractVector
+        (firstindex(G_eval) == 1 && length(G_eval) == np) ||
+            throw(ArgumentError("advance_tracer_stress!: G_eval length ($(length(G_eval))) must match length(swarm) ($np)"))
+    end
+    if tau_y_eval isa AbstractVector
+        (firstindex(tau_y_eval) == 1 && length(tau_y_eval) == np) ||
+            throw(ArgumentError("advance_tracer_stress!: tau_y_eval length ($(length(tau_y_eval))) must match length(swarm) ($np)"))
+    end
+    if eta_damper isa AbstractVector
+        (firstindex(eta_damper) == 1 && length(eta_damper) == np) ||
+            throw(ArgumentError("advance_tracer_stress!: eta_damper length ($(length(eta_damper))) must match length(swarm) ($np)"))
+    end
     dt == 0.0 && return swarm
     lset = leaves === nothing ? Set(sq.leaves) : leaves
     return _advance_tracer_stress_typed!(swarm, sq.geom, sq, ux, uz, dt,

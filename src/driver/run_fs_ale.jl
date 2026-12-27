@@ -132,7 +132,9 @@ end
                                         ale_smoothing::Symbol,
                                         ale_stiff_wall::Float64,
                                         qt::Union{Nothing,Quadtree}=nothing,
-                                        sq_prev::Union{Nothing,SemQuad}=nothing)::_NewtonALEHooks
+                                        sq_prev::Union{Nothing,SemQuad}=nothing,
+                                        ux_prev::Union{Nothing,Vector{Float64}}=nothing,
+                                        uz_prev::Union{Nothing,Vector{Float64}}=nothing)::_NewtonALEHooks
     is_linear_zero = (scheme !== :semi_implicit && surface_process === nothing &&
                       kappa_surf == 0.0)
     zN = zeros(Float64, sq.N)
@@ -183,7 +185,7 @@ end
                                        ale_stiff_wall=ale_stiff_wall)
             return g_n === g_old ? nothing : make_semquad(qt, sq.p; geom=g_n)
         end)
-    return _NewtonALEHooks(make_vel, make_vel_lin, make_next_sq, sq_prev)
+    return _NewtonALEHooks(make_vel, make_vel_lin, make_next_sq, sq_prev, ux_prev, uz_prev)
 end
 
 @noinline function _dg_ale_rescale!(dg_vec::Vector{DGField},
@@ -272,6 +274,8 @@ end
     end
     sq_prev_fs = st.sq
     st.sq_prev_ale = sq_prev_fs
+    st.ux_prev_ale = copy(st.ux)
+    st.uz_prev_ale = copy(st.uz)
     st.ss = (reused_step && ss_next !== nothing) ? ss_next :
             make_semstokes(st.qt, st.p; geom=g_next_fs, pressure=cfg.pressure)
     st.sq = st.ss.su

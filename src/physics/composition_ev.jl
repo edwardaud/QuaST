@@ -151,7 +151,9 @@ function solve_semquad_composition_ev(sq::SemQuad, qt::Quadtree,
                                       rho_fun::Union{Nothing,Function}=nothing,
                                       sq_next::Union{Nothing,SemQuad}=nothing,
                                       sq_prev::Union{Nothing,SemQuad}=nothing,
-                                      sq_u::Union{Nothing,SemQuad}=nothing)
+                                      sq_u::Union{Nothing,SemQuad}=nothing,
+                                      ux_prev::Union{Nothing,Vector{Float64}}=nothing,
+                                      uz_prev::Union{Nothing,Vector{Float64}}=nothing)
     advection in (:galerkin, :skew, :conservative) ||
         throw(ArgumentError("advection must be :galerkin, :skew, or :conservative (got :$advection)"))
     isfinite(dt) && dt > 0.0 ||
@@ -161,7 +163,8 @@ function solve_semquad_composition_ev(sq::SemQuad, qt::Quadtree,
     # Stage T3 (V2-P2-07): conservative two-mesh CG ALE path
     if sq_next !== nothing && !(sq.geom isa CartesianBox) && !(sq_next.geom isa CartesianBox)
         _ale_cg_check_compat(sq, sq_next, "solve_semquad_composition_ev: sq_next")
-        sq_prev_use = firststep ? nothing : sq_prev
+        use_be = firststep || sq_prev === nothing
+        sq_prev_use = use_be ? nothing : sq_prev
         sq_prev_use !== nothing &&
             _ale_cg_check_compat(sq, sq_prev_use, "solve_semquad_composition_ev: sq_prev")
         N = sq.N
@@ -173,7 +176,7 @@ function solve_semquad_composition_ev(sq::SemQuad, qt::Quadtree,
         nu_ev = _comp_ev_field(sq, C_n, C_nm1, ux .- ux_m, uz .- uz_m, dt_prev,
                                ev, ev_cmax, kappa, firststep)
         fd = make_fedata(sq.p, max(sq.p - 1, 1))
-        if firststep
+        if use_be
             a_bdf = 1.0; b_bdf = 1.0; c_bdf = 0.0
         else
             w = dt / dt_prev
@@ -193,7 +196,9 @@ function solve_semquad_composition_ev(sq::SemQuad, qt::Quadtree,
                                  M_next, M_cur;
                                  sq_prev=sq_prev_use, M_prev=M_prev,
                                  sq_u=sq_u_use,
-                                 a_bdf=a_bdf, c_bdf=c_bdf, rho_fun=rho_fun)
+                                 a_bdf=a_bdf, c_bdf=c_bdf,
+                                 dt_prev=dt_prev, ux_prev=ux_prev, uz_prev=uz_prev,
+                                 rho_fun=rho_fun)
         cons = semquad_constraints(sq_next, qt)
         u0, Cfree, _ = _affine_constraint(N, cons, Dict{Int,Float64}())
         A = (a_bdf / dt) * M_next + K_next + Cmat

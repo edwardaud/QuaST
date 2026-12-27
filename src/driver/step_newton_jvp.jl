@@ -115,7 +115,8 @@ function _semquad_energy_dissipation_jvp(sq::SemQuad, pr::Params,
                                          dissipation_fun::Union{Nothing,Function}=nothing,
                                          dissipation_fun_p::Union{Nothing,Function}=nothing,
                                          dissipation_fun_m::Union{Nothing,Function}=nothing,
-                                         fd_eps::Float64=0.0)
+                                         fd_eps::Float64=0.0,
+                                         include_direct_u::Bool=true)
     N = sq.N
     dF = zeros(Float64, N)
     (pr.Di > 0.0 && pr.heating_dissipation) || return dF
@@ -326,7 +327,7 @@ function _semquad_energy_dissipation_jvp(sq::SemQuad, pr::Params,
             if dchi_fun !== nothing && dchi !== nothing
                 deta += dchi_fun(x, y, edot)::Float64 * dchiq
             end
-            dsrc = c_di * (2.0 * eta_q * deed + 2.0 * deta * eed) * w
+            dsrc = c_di * ((include_direct_u ? (2.0 * eta_q * deed) : 0.0) + 2.0 * deta * eed) * w
             dsrc == 0.0 && continue
             for k in 1:nv
                 dF[ids[k]] += dsrc * phi[k]
@@ -587,6 +588,7 @@ function _semquad_ale_two_mesh_dE_du(ctx, sq::SemQuad, pr::Params,
                               rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
                               mass_form=mf_c, assemble_threads=assemble_threads,
                               sq_next=sq_np, sq_prev=ale_hooks.sq_prev,
+                              ux_prev=ale_hooks.ux_prev, uz_prev=ale_hooks.uz_prev,
                               return_parts=true)
     pm = solve_semquad_energy(sq, ctx.qt, pr, ctx.theta_n, ctx.theta_nm1,
                               ux_m, uz_m, dt_c, dt_p, fstep;
@@ -599,6 +601,7 @@ function _semquad_ale_two_mesh_dE_du(ctx, sq::SemQuad, pr::Params,
                               rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
                               mass_form=mf_c, assemble_threads=assemble_threads,
                               sq_next=sq_nm, sq_prev=ale_hooks.sq_prev,
+                              ux_prev=ale_hooks.ux_prev, uz_prev=ale_hooks.uz_prev,
                               return_parts=true)
     if sq_np !== nothing && sq_np.geom.stamp != sq.geom.stamp
         evict_geometry_cache!(sq_np.geom.stamp)
@@ -763,6 +766,64 @@ function semquad_step_jvp(ctx, theta::Vector{Float64}, ufull::Vector{Float64},
             ev_alpha=ev_alpha, ev_timestep=ev_timestep,
             rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
             assemble_threads=assemble_threads) + Cfree' * (ctx.parts.A * dth)
+        # `_semquad_ale_two_mesh_dE_du` already differentiates the explicit
+        # velocity dependence `2 * eta_frozen * eed(u)` and mesh motion via
+        # centered FD; add the constitutive shear-heating derivative
+        # `d(eta)/d(theta, u, p, chi)` (or VEP `make_dissipation` closure) with
+        # `include_direct_u = false` so direct `u` terms are never double-counted (`V3-P1-10`).
+        if pr.Di > 0.0 && pr.heating_dissipation
+            sq_diss_ale = _eval_ale_next_sq(ale_hooks, u_e[1:N], u_e[(N + 1):(2N)])
+            sq_diss_use = sq_diss_ale === nothing ? sq : sq_diss_ale
+            diss_c = hasproperty(ctx, :dissipation_fun) ? ctx.dissipation_fun : nothing
+            dF_diss_ale = nothing
+            if diss_c !== nothing
+                mk_d = hasproperty(ctx, :make_dissipation) ? ctx.make_dissipation : nothing
+                if mk_d !== nothing
+                    dp_use = hasproperty(ctx, :pfull) && ctx.pfull !== nothing ? (Cp * xp) : nothing
+                    s_dir = max(norm(du), norm(dth),
+                                dp_use === nothing ? 0.0 : norm(dp_use),
+                                dchi_jvp === nothing ? 0.0 : norm(dchi_jvp))
+                    if s_dir > 0.0
+                        s_ref = max(norm(ufull), norm(theta), 1.0)
+                        eps_fd = 1.0e-7 * s_ref / s_dir
+                        pf_b = hasproperty(ctx, :pfull) ? ctx.pfull : nothing
+                        ch_b = ctx.weak ? ctx.chi : nothing
+                        df_p = mk_d(theta .+ eps_fd .* dth,
+                                    ufull .+ eps_fd .* du,
+                                    (pf_b === nothing || dp_use === nothing) ? pf_b : (pf_b .+ eps_fd .* dp_use),
+                                    (ch_b === nothing || dchi_jvp === nothing) ? ch_b : (ch_b .+ eps_fd .* dchi_jvp))
+                        df_m = mk_d(theta .- eps_fd .* dth,
+                                    ufull .- eps_fd .* du,
+                                    (pf_b === nothing || dp_use === nothing) ? pf_b : (pf_b .- eps_fd .* dp_use),
+                                    (ch_b === nothing || dchi_jvp === nothing) ? ch_b : (ch_b .- eps_fd .* dchi_jvp))
+                        dF_diss_ale = _semquad_energy_dissipation_jvp(
+                            sq_diss_use, pr, u_e, zeros(Float64, 2 * N), ctx.eta_fun;
+                            dissipation_fun=diss_c,
+                            dissipation_fun_p=df_p,
+                            dissipation_fun_m=df_m,
+                            fd_eps=eps_fd)
+                    end
+                end
+            else
+                dF_diss_ale = _semquad_energy_dissipation_jvp(
+                    sq_diss_use, pr, u_e, du_e, ctx.eta_fun;
+                    dth=dth, dp=dp, dchi=dchi_jvp,
+                    deta_T_fun=ctx.deta_T_fun,
+                    deta_eps_fun=ctx.deta_eps_fun,
+                    dp_fun=ctx.dp_fun,
+                    dchi_fun=ctx.dchi_fun,
+                    pfull=hasproperty(ctx, :pfull) ? ctx.pfull : nothing,
+                    sp=hasproperty(ctx, :sp) ? ctx.sp : nothing,
+                    u_eta=ufull, du_eta=du, theta=theta,
+                    include_direct_u=false)
+            end
+            if dF_diss_ale !== nothing
+                yE = yE .- (Cfree' * dF_diss_ale)
+            end
+            if sq_diss_ale !== nothing && sq_diss_ale.geom.stamp != sq.geom.stamp
+                evict_geometry_cache!(sq_diss_ale.geom.stamp)
+            end
+        end
     else
         _, _, Cd, Fdu = if ale_hooks === nothing
             assemble_semquad_energy(

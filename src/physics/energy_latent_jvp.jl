@@ -101,11 +101,12 @@ function assemble_semquad_energy_latent_jvp(sq::SemQuad, qt::Quadtree,
                 phi[k] = fd.phi_v[i, qx] * fd.phi_v[j, qy]
                 gx[k] = fd.dphi_v[i, qx] * fd.phi_v[j, qy] * (2.0 / hx)
                 gz[k] = fd.phi_v[i, qx] * fd.dphi_v[j, qy] * (2.0 / hy)
-                uxq += ux[ids[k]] * phi[k]
-                uzq += uz[ids[k]] * phi[k]
-                Tq += theta[ids[k]] * phi[k]
-                Trq += th_rho[ids[k]] * phi[k]
-                dthq += dtheta[ids[k]] * phi[k]
+                gid = ids[k]
+                uxq += ux[gid] * phi[k]
+                uzq += uz[gid] * phi[k]
+                Tq += theta[gid] * phi[k]
+                Trq += th_rho[gid] * phi[k]
+                dthq += dtheta[gid] * phi[k]
             end
             Tb = semquad_base_T(pr, y)
             Tq += Tb
@@ -143,8 +144,7 @@ function assemble_semquad_energy_latent_jvp(sq::SemQuad, qt::Quadtree,
             end
             for l in 1:nv
                 pl = phi[l]
-                cx = ux_adv * gx[l] + uz_adv * gz[l]
-                ale_div_u && (cx += adv_div_w * div_eff * pl)
+                cx = uxq * gx[l] + uzq * gz[l]
                 @simd for k in 1:nv
                     pk = phi[k]
                     ck = cM * pk
@@ -164,12 +164,10 @@ function assemble_semquad_energy_latent_jvp(sq::SemQuad, qt::Quadtree,
     end
     Md = sparse(IM, JM, VM, N, N)
     Cd = sparse(IC, JC, VC, N, N)
-    if !has_ale
-        if advection === :skew
-            Cd = 0.5 * (Cd - Cd')
-        elseif advection === :conservative
-            Cd = -Cd'
-        end
+    if advection === :skew
+        Cd = 0.5 * (Cd - Cd')
+    elseif advection === :conservative
+        Cd = -Cd'
     end
     return (Md, Cd, F)
 end

@@ -72,8 +72,12 @@ struct _NewtonALEHooks
     vel_lin::Any
     next_sq::Any
     sq_prev::Union{Nothing,SemQuad}
+    ux_prev::Union{Nothing,Vector{Float64}}
+    uz_prev::Union{Nothing,Vector{Float64}}
 end
-_NewtonALEHooks(vel, vel_lin) = _NewtonALEHooks(vel, vel_lin, nothing, nothing)
+_NewtonALEHooks(vel, vel_lin) = _NewtonALEHooks(vel, vel_lin, nothing, nothing, nothing, nothing)
+_NewtonALEHooks(vel, vel_lin, next_sq, sq_prev) =
+    _NewtonALEHooks(vel, vel_lin, next_sq, sq_prev, nothing, nothing)
 
 @noinline function _eval_ale_vel(h::_NewtonALEHooks, ux::Vector{Float64},
                                  uz::Vector{Float64})::Tuple{Vector{Float64},Vector{Float64}}
@@ -306,6 +310,8 @@ function _semquad_step_residual_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
                                          assemble_threads=assemble_threads,
                                          sq_next=sq_n_ale,
                                          sq_prev=sq_p_ale,
+                                         ux_prev=(sq_p_ale === nothing ? nothing : ale_hooks.ux_prev),
+                                         uz_prev=(sq_p_ale === nothing ? nothing : ale_hooks.uz_prev),
                                          return_parts=true)
         if sq_n_ale !== nothing && sq_n_ale.geom.stamp != sq.geom.stamp
             evict_geometry_cache!(sq_n_ale.geom.stamp)

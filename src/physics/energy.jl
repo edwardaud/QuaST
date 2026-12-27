@@ -59,7 +59,9 @@ function solve_semquad_energy(sq::SemQuad, qt::Quadtree, pr::Params,
                               assemble_threads::Int=1,
                               return_parts::Bool=false,
                               sq_next::Union{Nothing,SemQuad}=nothing,
-                              sq_prev::Union{Nothing,SemQuad}=nothing)
+                              sq_prev::Union{Nothing,SemQuad}=nothing,
+                              ux_prev::Union{Nothing,Vector{Float64}}=nothing,
+                              uz_prev::Union{Nothing,Vector{Float64}}=nothing)
     rho_ref = (pr.rho_ref_weight && pr.refstate !== nothing) ?
               (y -> semquad_rho(pr.refstate, y) * semquad_cp(pr.refstate, y)) : nothing
     # Stage T3 (V2-P2-07): conservative two-mesh CG ALE path when `sq_next` is provided
@@ -77,7 +79,7 @@ function solve_semquad_energy(sq::SemQuad, qt::Quadtree, pr::Params,
             rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
             dissipation_fun=dissipation_fun, mass_form=mass_form,
             assemble_threads=assemble_threads, return_parts=return_parts,
-            rho_ref=rho_ref)
+            rho_ref=rho_ref, ux_prev=ux_prev, uz_prev=uz_prev)
     end
     # Cut 3: the entropy-viscosity globals are evaluated on the physical
     # geometry; the box call is the historical one (static), the mapped method
@@ -234,9 +236,14 @@ function _solve_semquad_energy_ale_two_mesh(
         mass_form::Symbol,
         assemble_threads::Int,
         return_parts::Bool,
-        rho_ref::Union{Nothing,Function})
+        rho_ref::Union{Nothing,Function},
+        ux_prev::Union{Nothing,Vector{Float64}}=nothing,
+        uz_prev::Union{Nothing,Vector{Float64}}=nothing)
     _ale_cg_check_compat(sq, sq_next, "solve_semquad_energy: sq_next")
-    sq_prev_use = firststep ? nothing : sq_prev
+    # 3-mesh BDF2 requires `sq_prev !== nothing`; otherwise fall back cleanly to
+    # 1-step Backward Euler so post-AMR / cold-restart steps stay strictly conservative (`V3-P1-04`).
+    use_be = firststep || sq_prev === nothing
+    sq_prev_use = use_be ? nothing : sq_prev
     sq_prev_use !== nothing &&
         _ale_cg_check_compat(sq, sq_prev_use, "solve_semquad_energy: sq_prev")
     N = sq.N
@@ -244,7 +251,7 @@ function _solve_semquad_energy_ale_two_mesh(
     g1 = sq_next.geom
     fd = make_fedata(sq.p, max(sq.p - 1, 1))
 
-    if firststep
+    if use_be
         a_bdf = 1.0; b_bdf = 1.0; c_bdf = 0.0
     else
         w = dt / dt_prev
@@ -354,6 +361,7 @@ function _solve_semquad_energy_ale_two_mesh(
                               M_next, M_cur;
                               sq_prev=sq_prev_use, M_prev=M_prev,
                               a_bdf=a_bdf, c_bdf=c_bdf,
+                              dt_prev=dt_prev, ux_prev=ux_prev, uz_prev=uz_prev,
                               cap_fn=cap_cur)
 
     # Boundary conditions on the t^{n+1} geometry (`sq_next`)
@@ -416,7 +424,7 @@ function _solve_semquad_energy_ale_two_mesh(
     if return_parts
         return (M=M_next, K=K_next, C=C_ale, F=F, A=A, rhs=rhs, u0=u0,
                 Cfree=Cfree, free=free, Ar=Ar, ca=ca, cb=cb, cc=cc,
-                firststep=firststep, ev_field=ev_out_used)
+                firststep=use_be, ev_field=ev_out_used)
     end
     br = Cfree' * (rhs - A * u0)
     ur = Ar \ br

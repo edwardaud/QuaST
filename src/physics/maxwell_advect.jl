@@ -57,7 +57,9 @@ function solve_semquad_maxwell_advect(sq::SemQuad, qt::Quadtree,
                                       uz_mesh::Union{Nothing,Vector{Float64}}=nothing,
                                       rho_fun::Union{Nothing,Function}=nothing,
                                       sq_next::Union{Nothing,SemQuad}=nothing,
-                                      sq_prev::Union{Nothing,SemQuad}=nothing)
+                                      sq_prev::Union{Nothing,SemQuad}=nothing,
+                                      ux_prev::Union{Nothing,Vector{Float64}}=nothing,
+                                      uz_prev::Union{Nothing,Vector{Float64}}=nothing)
     N = sq.N
     (length(txx_n) == N && length(tyy_n) == N && length(txy_n) == N &&
      length(ux) == N && length(uz) == N) ||
@@ -99,7 +101,8 @@ function solve_semquad_maxwell_advect(sq::SemQuad, qt::Quadtree,
     # Stage T3 (V2-P2-07): conservative two-mesh CG ALE path
     if sq_next !== nothing && !(sq.geom isa CartesianBox) && !(sq_next.geom isa CartesianBox)
         _ale_cg_check_compat(sq, sq_next, "solve_semquad_maxwell_advect: sq_next")
-        sq_prev_use = use_bdf2 ? sq_prev : nothing
+        use_bdf2_2m = use_bdf2 && sq_prev !== nothing
+        sq_prev_use = use_bdf2_2m ? sq_prev : nothing
         sq_prev_use !== nothing &&
             _ale_cg_check_compat(sq, sq_prev_use, "solve_semquad_maxwell_advect: sq_prev")
         inv_dt = 1.0 / dt
@@ -130,7 +133,7 @@ function solve_semquad_maxwell_advect(sq::SemQuad, qt::Quadtree,
         K_cur = _assemble_semquad_ev_stiffness(sq, nu_ev; kappa=kappa)
         K_next = _assemble_semquad_ev_stiffness(sq_next, nu_ev; kappa=kappa)
         K_eff = scheme === :cn ? (0.5 * (K_cur + K_next)) : K_next
-        if use_bdf2
+        if use_bdf2_2m
             w_b = dt / dt_prev
             a_bdf = (2.0 * w_b + 1.0) / (1.0 + w_b)
             b_bdf = 1.0 + w_b
@@ -141,7 +144,9 @@ function solve_semquad_maxwell_advect(sq::SemQuad, qt::Quadtree,
         Cmat = _ale_cg_advection(sq, sq_next, qt, ux, uz, dt, advection,
                                  M_next, M_cur;
                                  sq_prev=sq_prev_use, M_prev=M_prev,
-                                 a_bdf=a_bdf, c_bdf=c_bdf, rho_fun=rho_fun)
+                                 a_bdf=a_bdf, c_bdf=c_bdf,
+                                 dt_prev=dt_prev, ux_prev=ux_prev, uz_prev=uz_prev,
+                                 rho_fun=rho_fun)
         cons = semquad_constraints(sq_next, qt)
         u0, Cfree, _ = _affine_constraint(N, cons, Dict{Int,Float64}())
         KC = K_eff + Cmat
@@ -149,7 +154,7 @@ function solve_semquad_maxwell_advect(sq::SemQuad, qt::Quadtree,
             A = (1.0 / dt) * M_next + 0.5 * KC
             B = (1.0 / dt) * M_cur - 0.5 * KC
             r_xx = B * txx_n; r_yy = B * tyy_n; r_xy = B * txy_n
-        elseif use_bdf2
+        elseif use_bdf2_2m
             A = (a_bdf / dt) * M_next + KC
             r_xx = (b_bdf / dt) * (M_cur * txx_n) - (c_bdf / dt) * (M_prev * txx_nm1)
             r_yy = (b_bdf / dt) * (M_cur * tyy_n) - (c_bdf / dt) * (M_prev * tyy_nm1)

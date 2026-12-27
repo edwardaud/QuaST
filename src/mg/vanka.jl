@@ -642,8 +642,11 @@ function semquad_vanka_smooth!(u::Vector{Float64}, p::Vector{Float64},
                                symmetric::Bool=false)
     sweeps >= 0 || throw(ArgumentError("sweeps must be >= 0"))
     (0.0 < omega < 2.0) || throw(ArgumentError("omega must be in (0, 2)"))
-    length(u) == vk.nf && length(p) == vk.nfp ||
-        throw(ArgumentError("semquad_vanka_smooth!: vector lengths do not match saddle size"))
+    length(u) == vk.nf && length(p) == vk.nfp &&
+        length(fu) == vk.nf && length(fp) == vk.nfp ||
+        throw(ArgumentError("semquad_vanka_smooth!: vector lengths do not match saddle size " *
+                            "(got u=$(length(u)), p=$(length(p)), fu=$(length(fu)), fp=$(length(fp)); " *
+                            "expected nf=$(vk.nf), nfp=$(vk.nfp))"))
     max_nt = 0
     for li in 1:vk.npatches
         nt = length(vk.u_dofs[li]) + length(vk.p_dofs[li])

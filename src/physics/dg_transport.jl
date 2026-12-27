@@ -447,9 +447,10 @@ function advance_dg_field!(dg::DGField, sq::SemQuad, qt::Quadtree,
                            limit::Bool=true,
                            bounds::Tuple{Real,Real}=dg.bounds,
                            inflow_fun::Union{Nothing,Function}=nothing,
-                           closed_walls::Bool=(inflow_fun === nothing),
+                           closed_walls::Union{Nothing,Bool}=nothing,
                            sq_new::Union{Nothing,SemQuad}=nothing,
                            rho_fun::Union{Nothing,Function}=nothing,
+                           rho_fun_new::Union{Nothing,Function}=nothing,
                            nthreads::Int=1)
     isfinite(dt) && dt >= 0.0 ||
         throw(ArgumentError("advance_dg_field!: dt must be finite and >= 0 (got $dt)"))
@@ -458,12 +459,14 @@ function advance_dg_field!(dg::DGField, sq::SemQuad, qt::Quadtree,
     length(ux) == sq.N && length(uz) == sq.N ||
         throw(ArgumentError("advance_dg_field!: velocity lengths ($(length(ux)), $(length(uz))) != sq.N ($(sq.N))"))
     dt == 0.0 && return dg
+    cw = closed_walls === nothing ? (inflow_fun === nothing && sq_new === nothing) : closed_walls
     if sq_new !== nothing && !(sq.geom isa CartesianBox) && !(sq_new.geom isa CartesianBox)
         return _advance_dg_field_ale!(dg, sq, sq_new, qt, ux, uz, dt;
                                       cfl=cfl, limit=limit, bounds=bounds,
                                       inflow_fun=inflow_fun,
-                                      closed_walls=closed_walls,
+                                      closed_walls=cw,
                                       rho_fun=rho_fun,
+                                      rho_fun_new=rho_fun_new,
                                       nthreads=nthreads)
     end
 
@@ -522,7 +525,7 @@ function advance_dg_field!(dg::DGField, sq::SemQuad, qt::Quadtree,
     for _ in 1:nsub
         # Stage 1: U1 = U0 + dts * R(U0)
         _dg_rhs!(rhs, U0, dg, sq, qt, ux, uz, Minv1d, Minv_mapped, fd, fps,
-                 phi_full, phi_lo, phi_hi, bmask, inflow_fun, closed_walls;
+                 phi_full, phi_lo, phi_hi, bmask, inflow_fun, cw;
                  rho_fun=rho_fun, nthreads=nthreads)
         @. U1 = U0 + dts * rhs
         if limit
@@ -532,7 +535,7 @@ function advance_dg_field!(dg::DGField, sq::SemQuad, qt::Quadtree,
 
         # Stage 2: U2 = 3/4 U0 + 1/4 (U1 + dts * R(U1))
         _dg_rhs!(rhs, U1, dg, sq, qt, ux, uz, Minv1d, Minv_mapped, fd, fps,
-                 phi_full, phi_lo, phi_hi, bmask, inflow_fun, closed_walls;
+                 phi_full, phi_lo, phi_hi, bmask, inflow_fun, cw;
                  rho_fun=rho_fun, nthreads=nthreads)
         @. U2 = 0.75 * U0 + 0.25 * (U1 + dts * rhs)
         if limit
@@ -542,7 +545,7 @@ function advance_dg_field!(dg::DGField, sq::SemQuad, qt::Quadtree,
 
         # Stage 3: U0 = 1/3 U0 + 2/3 (U2 + dts * R(U2))
         _dg_rhs!(rhs, U2, dg, sq, qt, ux, uz, Minv1d, Minv_mapped, fd, fps,
-                 phi_full, phi_lo, phi_hi, bmask, inflow_fun, closed_walls;
+                 phi_full, phi_lo, phi_hi, bmask, inflow_fun, cw;
                  rho_fun=rho_fun, nthreads=nthreads)
         @. U0 = (1.0 / 3.0) * U0 + (2.0 / 3.0) * (U2 + dts * rhs)
         dg.vals = U0
