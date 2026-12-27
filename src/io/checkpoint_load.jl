@@ -255,9 +255,25 @@ function load_semquad_state(path::AbstractString)
                         0.0
             fs_h_res = haskey(attrs, "fs_h_res") ?
                        _as_int_attr(attrs["fs_h_res"], "fs_h_res", path) : 17
+            has_prev_sm = haskey(attrs, "fs_prev_ale_smoothing")
+            fs_prev_ale_sm = has_prev_sm ?
+                             Symbol(_as_string_attr(attrs["fs_prev_ale_smoothing"],
+                                                    "fs_prev_ale_smoothing", path)) :
+                             fs_ale_sm
+            fs_prev_ale_sw = has_prev_sm ?
+                             (haskey(attrs, "fs_prev_ale_stiff_wall") ?
+                              _as_real_attr(attrs["fs_prev_ale_stiff_wall"],
+                                            "fs_prev_ale_stiff_wall", path) : 0.0) :
+                             fs_ale_sw
+            fs_prev_h_res = has_prev_sm ?
+                            (haskey(attrs, "fs_prev_h_res") ?
+                             _as_int_attr(attrs["fs_prev_h_res"], "fs_prev_h_res", path) : 17) :
+                            fs_h_res
             fs_bot_v = fs_bot === nothing ? zeros(Float64, length(fs_xs)) :
                        collect(Float64, fs_bot)
-            fs_prev_bot_v = fs_prev_bot === nothing ? zeros(Float64, length(fs_xs)) :
+            fs_prev_bot_ok = fs_prev_bot === nothing || length(fs_prev_bot) == length(fs_xs)
+            fs_prev_bot_v = (fs_prev_bot === nothing || !fs_prev_bot_ok) ?
+                            zeros(Float64, length(fs_xs)) :
                             collect(Float64, fs_prev_bot)
             if fs_kind == "FreeSurfaceAnnulus"
                 fs_R0 = _require_real_attr(f, "fs_R0", path)
@@ -278,16 +294,16 @@ function load_semquad_state(path::AbstractString)
                                                   ale_smoothing=fs_ale_sm,
                                                   ale_stiff_wall=fs_ale_sw,
                                                   nr_h=fs_h_res)
-                if fs_prev_top !== nothing && length(fs_prev_top) == length(fs_xs)
+                if fs_prev_top !== nothing && length(fs_prev_top) == length(fs_xs) && fs_prev_bot_ok
                     free_surface_prev = FreeSurfaceAnnulus(fs_R0, fs_R1, fs_Phi,
                                                            collect(Float64, fs_xs),
                                                            collect(Float64, fs_prev_top);
                                                            bot_h=fs_prev_bot_v,
                                                            seam=fs_seam,
                                                            spline_bc=fs_bc,
-                                                           ale_smoothing=fs_ale_sm,
-                                                           ale_stiff_wall=fs_ale_sw,
-                                                           nr_h=fs_h_res)
+                                                           ale_smoothing=fs_prev_ale_sm,
+                                                           ale_stiff_wall=fs_prev_ale_sw,
+                                                           nr_h=fs_prev_h_res)
                 end
             elseif fs_kind == "FreeSurfaceBox"
                 fs_seam = haskey(attrs, "fs_seam") ?
@@ -303,14 +319,14 @@ function load_semquad_state(path::AbstractString)
                                               ale_smoothing=fs_ale_sm,
                                               ale_stiff_wall=fs_ale_sw,
                                               ny_h=fs_h_res)
-                if fs_prev_top !== nothing && length(fs_prev_top) == length(fs_xs)
+                if fs_prev_top !== nothing && length(fs_prev_top) == length(fs_xs) && fs_prev_bot_ok
                     free_surface_prev = FreeSurfaceBox(qt.Lx, collect(Float64, fs_xs),
                                                        collect(Float64, fs_prev_top);
                                                        bot_h=fs_prev_bot_v, seam=fs_seam,
                                                        spline_bc=fs_bc,
-                                                       ale_smoothing=fs_ale_sm,
-                                                       ale_stiff_wall=fs_ale_sw,
-                                                       ny_h=fs_h_res)
+                                                       ale_smoothing=fs_prev_ale_sm,
+                                                       ale_stiff_wall=fs_prev_ale_sw,
+                                                       ny_h=fs_prev_h_res)
                 end
             else
                 throw(ArgumentError("checkpoint $path has unknown fs_kind = $(repr(fs_kind))"))

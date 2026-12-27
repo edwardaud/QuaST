@@ -61,6 +61,7 @@ const CHECKPOINT_RESERVED_ATTRS = (
     "cooldown_cycle", "velocity_stale", "config",
     "fs_kind", "fs_spline_bc", "fs_R0", "fs_R1", "fs_Phi", "fs_seam",
     "fs_ale_smoothing", "fs_ale_stiff_wall", "fs_h_res",
+    "fs_prev_ale_smoothing", "fs_prev_ale_stiff_wall", "fs_prev_h_res",
     "T_cmb", "q_cmb_prev", "melt_extracted",
 )
 const _QUAST_VERSION_STR = let v = Base.pkgversion(@__MODULE__)

@@ -1,3 +1,81 @@
+# Validate and pack all tracer point-cloud arrays BEFORE opening output files
+# (`V3-P2-07`: atomic rejection of NaN/Inf coordinates or fields).
+function _pack_tracer_export(swarm::TracerSwarm, caller::String;
+                             include_leaf_level::Bool,
+                             include_history::Bool)
+    np = length(swarm.x)
+    length(swarm.y) == np || throw(ArgumentError(
+        "$caller: swarm.y length ($(length(swarm.y))) != length(swarm.x) ($np)"))
+    nf = size(swarm.C, 1)
+    size(swarm.C, 2) == np || throw(ArgumentError(
+        "$caller: size(swarm.C, 2) ($(size(swarm.C, 2))) != length(swarm.x) ($np)"))
+    length(swarm.names) == nf || throw(ArgumentError(
+        "$caller: length(swarm.names) ($(length(swarm.names))) != size(swarm.C, 1) ($nf)"))
+    if include_leaf_level
+        length(swarm.leaf) == np || throw(ArgumentError(
+            "$caller: length(swarm.leaf) ($(length(swarm.leaf))) != length(swarm.x) ($np)"))
+    end
+    pts = Matrix{Float64}(undef, 3, np)
+    conn = Vector{Int32}(undef, np)
+    offsets = Vector{Int32}(undef, np)
+    @inbounds for i in 1:np
+        xi = Float64(swarm.x[i])
+        yi = Float64(swarm.y[i])
+        (isfinite(xi) && isfinite(yi)) || throw(ArgumentError(
+            "$caller: non-finite particle coordinate at index $i: ($xi, $yi)"))
+        pts[1, i] = xi
+        pts[2, i] = yi
+        pts[3, i] = 0.0
+        conn[i] = Int32(i - 1)
+        offsets[i] = Int32(i)
+    end
+    comp_arrs = Tuple{String,Vector{Float64}}[]
+    sizehint!(comp_arrs, nf)
+    for k in 1:nf
+        nm = String(swarm.names[k])
+        isempty(nm) && throw(ArgumentError("$caller: compositional field name at $k is empty"))
+        arr = Float64.(vec(swarm.C[k, :]))
+        all(isfinite, arr) || throw(ArgumentError(
+            "$caller: compositional field \"$nm\" contains non-finite values"))
+        push!(comp_arrs, (nm, arr))
+    end
+    lvls = include_leaf_level ? Int32[Int32(lf[1]) for lf in swarm.leaf] : nothing
+    chi_arr = nothing
+    stress_arrs = nothing
+    if include_history
+        if swarm.chi !== nothing
+            length(swarm.chi) == np || throw(ArgumentError(
+                "$caller: swarm.chi length ($(length(swarm.chi))) != $np"))
+            chi_arr = Float64.(swarm.chi)
+            all(isfinite, chi_arr) || throw(ArgumentError(
+                "$caller: swarm.chi contains non-finite values"))
+        end
+        has_any_s = swarm.txx !== nothing || swarm.tyy !== nothing || swarm.txy !== nothing
+        if has_any_s
+            (swarm.txx !== nothing && swarm.tyy !== nothing && swarm.txy !== nothing) ||
+                throw(ArgumentError("$caller: swarm stress history must have all of txx, tyy, txy"))
+            (length(swarm.txx) == np && length(swarm.tyy) == np && length(swarm.txy) == np) ||
+                throw(ArgumentError("$caller: swarm stress history lengths must match $np"))
+            txx = Float64.(swarm.txx)
+            tyy = Float64.(swarm.tyy)
+            txy = Float64.(swarm.txy)
+            (all(isfinite, txx) && all(isfinite, tyy) && all(isfinite, txy)) ||
+                throw(ArgumentError("$caller: swarm stress history contains non-finite values"))
+            tau2 = Vector{Float64}(undef, np)
+            @inbounds for i in 1:np
+                a = txx[i]; b = tyy[i]; c = txy[i]
+                tv = sqrt(max(a * a + b * b + a * b + c * c, 0.0))
+                isfinite(tv) || throw(ArgumentError(
+                    "$caller: derived tau_II is non-finite at particle $i"))
+                tau2[i] = tv
+            end
+            stress_arrs = (txx=txx, tyy=tyy, txy=txy, tau2=tau2)
+        end
+    end
+    return (np=np, pts=pts, conn=conn, offsets=offsets, comp=comp_arrs,
+            lvls=lvls, chi=chi_arr, stress=stress_arrs)
+end
+
 """
     export_vtu_tracers(path, swarm::TracerSwarm; encoding=:binary,
                        include_leaf_level=true, include_history=true) -> String
@@ -17,19 +95,11 @@ function export_vtu_tracers(path::AbstractString, swarm::TracerSwarm;
                             include_leaf_level::Bool=true,
                             include_history::Bool=true)
     _vtk_check_encoding(encoding)
-    np = length(swarm.x)
-    nf = size(swarm.C, 1)
-    pts = Matrix{Float64}(undef, 3, np)
-    conn = Vector{Int32}(undef, np)
-    offsets = Vector{Int32}(undef, np)
+    pk = _pack_tracer_export(swarm, "export_vtu_tracers";
+                             include_leaf_level=include_leaf_level,
+                             include_history=include_history)
+    np = pk.np
     types = fill(_VTK_VERTEX_TYPE, np)
-    @inbounds for i in 1:np
-        pts[1, i] = swarm.x[i]
-        pts[2, i] = swarm.y[i]
-        pts[3, i] = 0.0
-        conn[i] = Int32(i - 1)
-        offsets[i] = Int32(i)
-    end
     dir = dirname(abspath(path))
     isdir(dir) || mkpath(dir)
     open(path, "w") do io
@@ -38,41 +108,29 @@ function export_vtu_tracers(path::AbstractString, swarm::TracerSwarm;
         println(io, "  <UnstructuredGrid>")
         println(io, "    <Piece NumberOfPoints=\"$np\" NumberOfCells=\"$np\">")
         println(io, "      <PointData>")
-        for k in 1:nf
-            _vtk_write_data_array(io, String(swarm.names[k]),
-                                  Float64.(vec(swarm.C[k, :])), encoding; ncomp=1)
+        for (nm, arr) in pk.comp
+            _vtk_write_data_array(io, nm, arr, encoding; ncomp=1)
         end
-        if include_leaf_level
-            lvls = Int32[Int32(lf[1]) for lf in swarm.leaf]
-            _vtk_write_data_array(io, "leaf_level", lvls, encoding; ncomp=1)
+        if pk.lvls !== nothing
+            _vtk_write_data_array(io, "leaf_level", pk.lvls, encoding; ncomp=1)
         end
-        if include_history
-            if swarm.chi !== nothing
-                _vtk_write_data_array(io, "chi", Float64.(swarm.chi), encoding; ncomp=1)
-            end
-            if swarm.txx !== nothing
-                txx = Float64.(swarm.txx)
-                tyy = Float64.(swarm.tyy)
-                txy = Float64.(swarm.txy)
-                tau2 = Vector{Float64}(undef, np)
-                @inbounds for i in 1:np
-                    a = txx[i]; b = tyy[i]; c = txy[i]
-                    tau2[i] = sqrt(max(a * a + b * b + a * b + c * c, 0.0))
-                end
-                _vtk_write_data_array(io, "txx", txx, encoding; ncomp=1)
-                _vtk_write_data_array(io, "tyy", tyy, encoding; ncomp=1)
-                _vtk_write_data_array(io, "txy", txy, encoding; ncomp=1)
-                _vtk_write_data_array(io, "tau_II", tau2, encoding; ncomp=1)
-            end
+        if pk.chi !== nothing
+            _vtk_write_data_array(io, "chi", pk.chi, encoding; ncomp=1)
+        end
+        if pk.stress !== nothing
+            _vtk_write_data_array(io, "txx", pk.stress.txx, encoding; ncomp=1)
+            _vtk_write_data_array(io, "tyy", pk.stress.tyy, encoding; ncomp=1)
+            _vtk_write_data_array(io, "txy", pk.stress.txy, encoding; ncomp=1)
+            _vtk_write_data_array(io, "tau_II", pk.stress.tau2, encoding; ncomp=1)
         end
         println(io, "      </PointData>")
         println(io, "      <CellData/>")
         println(io, "      <Points>")
-        _vtk_write_data_array(io, "Points", vec(pts), encoding; ncomp=3)
+        _vtk_write_data_array(io, "Points", vec(pk.pts), encoding; ncomp=3)
         println(io, "      </Points>")
         println(io, "      <Cells>")
-        _vtk_write_data_array(io, "connectivity", conn, encoding; ncomp=1)
-        _vtk_write_data_array(io, "offsets", offsets, encoding; ncomp=1)
+        _vtk_write_data_array(io, "connectivity", pk.conn, encoding; ncomp=1)
+        _vtk_write_data_array(io, "offsets", pk.offsets, encoding; ncomp=1)
         _vtk_write_data_array(io, "types", types, encoding; ncomp=1)
         println(io, "      </Cells>")
         println(io, "    </Piece>")
@@ -99,18 +157,10 @@ function export_vtp_tracers(path::AbstractString, swarm::TracerSwarm;
                             include_leaf_level::Bool=true,
                             include_history::Bool=true)
     _vtk_check_encoding(encoding)
-    np = length(swarm.x)
-    nf = size(swarm.C, 1)
-    pts = Matrix{Float64}(undef, 3, np)
-    conn = Vector{Int32}(undef, np)
-    offsets = Vector{Int32}(undef, np)
-    @inbounds for i in 1:np
-        pts[1, i] = swarm.x[i]
-        pts[2, i] = swarm.y[i]
-        pts[3, i] = 0.0
-        conn[i] = Int32(i - 1)
-        offsets[i] = Int32(i)
-    end
+    pk = _pack_tracer_export(swarm, "export_vtp_tracers";
+                             include_leaf_level=include_leaf_level,
+                             include_history=include_history)
+    np = pk.np
     dir = dirname(abspath(path))
     isdir(dir) || mkpath(dir)
     open(path, "w") do io
@@ -119,41 +169,29 @@ function export_vtp_tracers(path::AbstractString, swarm::TracerSwarm;
         println(io, "  <PolyData>")
         println(io, "    <Piece NumberOfPoints=\"$np\" NumberOfVerts=\"$np\" NumberOfLines=\"0\" NumberOfStrips=\"0\" NumberOfPolys=\"0\">")
         println(io, "      <PointData>")
-        for k in 1:nf
-            _vtk_write_data_array(io, String(swarm.names[k]),
-                                  Float64.(vec(swarm.C[k, :])), encoding; ncomp=1)
+        for (nm, arr) in pk.comp
+            _vtk_write_data_array(io, nm, arr, encoding; ncomp=1)
         end
-        if include_leaf_level
-            lvls = Int32[Int32(lf[1]) for lf in swarm.leaf]
-            _vtk_write_data_array(io, "leaf_level", lvls, encoding; ncomp=1)
+        if pk.lvls !== nothing
+            _vtk_write_data_array(io, "leaf_level", pk.lvls, encoding; ncomp=1)
         end
-        if include_history
-            if swarm.chi !== nothing
-                _vtk_write_data_array(io, "chi", Float64.(swarm.chi), encoding; ncomp=1)
-            end
-            if swarm.txx !== nothing
-                txx = Float64.(swarm.txx)
-                tyy = Float64.(swarm.tyy)
-                txy = Float64.(swarm.txy)
-                tau2 = Vector{Float64}(undef, np)
-                @inbounds for i in 1:np
-                    a = txx[i]; b = tyy[i]; c = txy[i]
-                    tau2[i] = sqrt(max(a * a + b * b + a * b + c * c, 0.0))
-                end
-                _vtk_write_data_array(io, "txx", txx, encoding; ncomp=1)
-                _vtk_write_data_array(io, "tyy", tyy, encoding; ncomp=1)
-                _vtk_write_data_array(io, "txy", txy, encoding; ncomp=1)
-                _vtk_write_data_array(io, "tau_II", tau2, encoding; ncomp=1)
-            end
+        if pk.chi !== nothing
+            _vtk_write_data_array(io, "chi", pk.chi, encoding; ncomp=1)
+        end
+        if pk.stress !== nothing
+            _vtk_write_data_array(io, "txx", pk.stress.txx, encoding; ncomp=1)
+            _vtk_write_data_array(io, "tyy", pk.stress.tyy, encoding; ncomp=1)
+            _vtk_write_data_array(io, "txy", pk.stress.txy, encoding; ncomp=1)
+            _vtk_write_data_array(io, "tau_II", pk.stress.tau2, encoding; ncomp=1)
         end
         println(io, "      </PointData>")
         println(io, "      <CellData/>")
         println(io, "      <Points>")
-        _vtk_write_data_array(io, "Points", vec(pts), encoding; ncomp=3)
+        _vtk_write_data_array(io, "Points", vec(pk.pts), encoding; ncomp=3)
         println(io, "      </Points>")
         println(io, "      <Verts>")
-        _vtk_write_data_array(io, "connectivity", conn, encoding; ncomp=1)
-        _vtk_write_data_array(io, "offsets", offsets, encoding; ncomp=1)
+        _vtk_write_data_array(io, "connectivity", pk.conn, encoding; ncomp=1)
+        _vtk_write_data_array(io, "offsets", pk.offsets, encoding; ncomp=1)
         println(io, "      </Verts>")
         println(io, "    </Piece>")
         println(io, "  </PolyData>")

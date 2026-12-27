@@ -200,10 +200,12 @@ function solve_semquad_grain_size(sq::SemQuad, qt::Quadtree, pr::Params,
                                   eta_fun::Union{Nothing,Function}=nothing,
                                   rho_fun::Union{Nothing,Function}=nothing,
                                   sq_next::Union{Nothing,SemQuad}=nothing,
-                                  sq_prev::Union{Nothing,SemQuad}=nothing)
+                                  sq_prev::Union{Nothing,SemQuad}=nothing,
+                                  theta_n::Union{Nothing,Vector{Float64}}=nothing)
     N = sq.N
     (length(d_n) == N && length(d_nm1) == N && length(theta) == N &&
-     length(ux) == N && length(uz) == N) ||
+     length(ux) == N && length(uz) == N &&
+     (theta_n === nothing || length(theta_n) == N)) ||
         throw(ArgumentError("solve_semquad_grain_size: field lengths must match sq.N ($N)"))
     adv_scheme in (:cn, :be, :bdf2) ||
         throw(ArgumentError("adv_scheme must be :cn, :be or :bdf2, got :$adv_scheme"))
@@ -211,21 +213,35 @@ function solve_semquad_grain_size(sq::SemQuad, qt::Quadtree, pr::Params,
         throw(ArgumentError("dt must be finite and >= 0, got $dt"))
     dt == 0.0 && return clamp.(d_n, pr.grain_min, pr.grain_max)
 
+    use_two_mesh = (sq_next !== nothing && !(sq.geom isa CartesianBox) &&
+                    !(sq_next.geom isa CartesianBox))
+    use_two_mesh && _ale_cg_check_compat(sq, sq_next::SemQuad, "solve_semquad_grain_size: sq_next")
+
+    # Align Strang reaction half-step 1 on `(sq_r1, th_r1)` (`V3-P2-04`):
+    # - Moving ALE with `theta_n`: evaluate half-step 1 on `(sq, theta_n)` (Omega^n)
+    #   and half-step 2 on `(sq_next, theta)` (Omega^{n+1}).
+    # - Moving ALE without `theta_n` (standalone post-step `theta`): evaluate G_vec
+    #   on `(sq_next, theta)` so post-step `theta` is never paired with stale `sq`.
+    # - Static mesh without `theta_n`: exact historical `(sq, theta)` path bit-for-bit.
+    sq_r1 = (use_two_mesh && theta_n === nothing) ? (sq_next::SemQuad) : sq
+    th_r1 = theta_n === nothing ? theta : theta_n
+    th_work = (use_two_mesh && theta_n !== nothing) ? theta_n : theta
+
     psi = work_rate !== nothing ? work_rate :
-          grain_dislocation_work(sq, pr, theta, ux, uz, d_n; eta_fun=eta_fun)
+          grain_dislocation_work(sq, pr, th_work, ux, uz, d_n; eta_fun=eta_fun)
     length(psi) == N ||
         throw(ArgumentError("work_rate length ($(length(psi))) != sq.N ($N)"))
 
-    g = sq.geom
-    is_box = g isa CartesianBox
+    g1 = sq_r1.geom
+    is_box1 = g1 isa CartesianBox
     G_vec = Vector{Float64}(undef, N)
     R_vec = Vector{Float64}(undef, N)
     d_half = Vector{Float64}(undef, N)
     half_dt = 0.5 * dt
     @inbounds for gid in 1:N
-        x, y = sq.coords[gid]
-        h = is_box ? y : height(g, x, y)
-        T = (is_box ? semquad_base_T(pr, y) : semquad_base_T(pr, g, x, y)) + theta[gid]
+        x, y = sq_r1.coords[gid]
+        h = is_box1 ? y : height(g1, x, y)
+        T = (is_box1 ? semquad_base_T(pr, y) : semquad_base_T(pr, g1, x, y)) + th_r1[gid]
         Gg = grain_growth_rate(T, h, pr)
         Rw = pr.grain_recryst * max(psi[gid], 0.0)
         G_vec[gid] = Gg
@@ -235,8 +251,6 @@ function solve_semquad_grain_size(sq::SemQuad, qt::Quadtree, pr::Params,
     end
 
     # Check if advection/diffusion or moving-mesh ALE is nonzero
-    use_two_mesh = (sq_next !== nothing && !(sq.geom isa CartesianBox) &&
-                    !(sq_next.geom isa CartesianBox))
     has_transport = kappa > 0.0 || use_two_mesh
     if !has_transport
         @inbounds for gid in 1:N
@@ -333,13 +347,28 @@ function solve_semquad_grain_size(sq::SemQuad, qt::Quadtree, pr::Params,
         d_adv = d_half
     end
 
-    d_new = Vector{Float64}(undef, N)
-    @inbounds for gid in 1:N
-        d_new[gid] = grain_size_react_step(d_adv[gid], half_dt,
-                                           G_vec[gid], R_vec[gid], pr;
-                                           method=react_method)
-    end
     sq_out = use_two_mesh ? (sq_next::SemQuad) : sq
+    recompute_G2 = (sq_r1 !== sq_out || th_r1 !== theta)
+    d_new = Vector{Float64}(undef, N)
+    if recompute_G2
+        g2 = sq_out.geom
+        is_box2 = g2 isa CartesianBox
+        @inbounds for gid in 1:N
+            x, y = sq_out.coords[gid]
+            h2 = is_box2 ? y : height(g2, x, y)
+            T2 = (is_box2 ? semquad_base_T(pr, y) : semquad_base_T(pr, g2, x, y)) + theta[gid]
+            Gg2 = grain_growth_rate(T2, h2, pr)
+            d_new[gid] = grain_size_react_step(d_adv[gid], half_dt,
+                                               Gg2, R_vec[gid], pr;
+                                               method=react_method)
+        end
+    else
+        @inbounds for gid in 1:N
+            d_new[gid] = grain_size_react_step(d_adv[gid], half_dt,
+                                               G_vec[gid], R_vec[gid], pr;
+                                               method=react_method)
+        end
+    end
     cons_out = semquad_constraints(sq_out, qt)
     isempty(cons_out) || _enforce_hanging_c0_bounded!(d_new, sq_out, cons_out,
                                                       pr.grain_min, pr.grain_max)

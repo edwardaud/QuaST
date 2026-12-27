@@ -130,7 +130,9 @@ function _step_diagnostics(sq::SemQuad, qt::Quadtree, pr::Params,
     # `latent_int` (the latent enthalpy) is NOT one of them: its time
     # derivative is the transient, not a steady source.
     if g isa CartesianBox
-        closure_nolatent = Nut - Nub - (pr.H - Ibase)
+        A_box = _nusselt_area(sq, qt)
+        Ibase_norm = A_box == 1.0 ? Ibase : (Ibase / A_box)
+        closure_nolatent = Nut - Nub - (pr.H - Ibase_norm)
         closure = closure_nolatent
         if semquad_latent_active(pr, phases)
             lb = semquad_heat_budget(sq, qt, pr, theta; phases=phases,
@@ -139,7 +141,7 @@ function _step_diagnostics(sq::SemQuad, qt::Quadtree, pr::Params,
             # `latent_dgdt` is a Float64 here: the velocity is always supplied.
             # The Nusselt-unit normalisation is the box's `total_area(qt)` (bit
             # for bit); a mapped geometry uses the physical measure below.
-            closure += (lb.latent_dgdt::Float64) / _nusselt_area(sq, qt)
+            closure += (lb.latent_dgdt::Float64) / A_box
         end
     else
         # Mapped: the same physical steady-balance residual with the physical
@@ -150,7 +152,8 @@ function _step_diagnostics(sq::SemQuad, qt::Quadtree, pr::Params,
                                   ux=ux, uz=uz, eta_fun=eta_for_energy,
                                   dissipation_fun=diss_for_energy)
         Aphys = total_measure(g, sq)
-        base_curv = pr.refstate === nothing ? 0.0 :
+        base_curv = (pr.refstate === nothing &&
+                     (g isa PolarAnnulus || g isa AxisymmetricShell)) ? 0.0 :
                     _semquad_base_curvature_integral(g, sq, pr)
         closure_nolatent = (lbm.base_adv - lbm.flux - base_curv) / Aphys
         closure = closure_nolatent

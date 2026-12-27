@@ -114,7 +114,8 @@ end
         cfg::_SimConfig, st::_SimLoopState, cur_geom::G,
         ux_mesh_step, uz_mesh_step, melt_F_eq_step,
         fs_geom_step=nothing,
-        ss_next_in=nothing) where {G<:AbstractGeometry}
+        ss_next_in=nothing,
+        theta_old::Union{Nothing,Vector{Float64}}=nothing) where {G<:AbstractGeometry}
     pr = cfg.pr
     pr_step = st.pr_step
     sq = st.sq
@@ -270,12 +271,14 @@ end
             advection=cfg.advection, adv_scheme=cfg.grain_adv_scheme,
             ux_mesh=ux_mesh_step, uz_mesh=uz_mesh_step,
             eta_fun=st.eta_for_energy, rho_fun=rho_tr,
-            sq_next=sq_next_ale, sq_prev=st.sq_prev_ale)
+            sq_next=sq_next_ale, sq_prev=st.sq_prev_ale,
+            theta_n=(sq_next_ale === nothing ? nothing : theta_old))
         st.grain_d_prev = gd_old
     end
     if cfg.tracer_history_weak && st.swarm !== nothing
+        th_tr = (sq_next_ale === nothing || theta_old === nothing) ? st.theta : theta_old
         _ss_advance_tracer_plastic!(st.swarm, sq, ss, ux, uz, pv,
-                                    st.theta, pr_step, dt;
+                                    th_tr, pr_step, dt;
                                     material_model=cfg.material_model,
                                     nthreads=cfg.tracer_threads)
     end

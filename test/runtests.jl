@@ -369,4 +369,6 @@ using QuaST
     include("t_g337_u3_io_restart_toml_cli.jl")
     # Campaign V, Stage V1: ALA rho-weighted DG AMR, constrained L2 conservation, symmetry=:x joint admission, wall_strip & harmonic rtsafe (G338)
     include("t_g338_v1_amr_transfer_harmonic_parallel.jl")
+    # Campaign V, Stage V2: Cylindrical multipole gravity/geoid, AxisymmetricShell spherical plate divergence, ALE diagnostics alignment & XDMF/VTP/fs_prev IO hygiene (G339)
+    include("t_g339_v2_geodynamics_diagnostics_io.jl")
 end

@@ -116,7 +116,20 @@ function semquad_plate_diagnostics(sq::SemQuad, qt::Quadtree,
                 end
                 mw = measure_weight(g, xq, yq)
                 jf_arc = mw > 0.0 ? (jf / mw) : jf
-                div_t = dut_dxi / jf_arc
+                dut_ds = dut_dxi / jf_arc
+                # 3-D spherical surface divergence on AxisymmetricShell (`V3-P2-05`):
+                # div_s(u_t e_phi) = du_t/ds + (u_t / R) * dR/ds = du_t/ds + (u_t * t_x) / x,
+                # with exact L'Hopital near-pole limit `2 * du_t/ds` as `R = x -> 0`.
+                div_t = if g isa AxisymmetricShell
+                    if xq > _axisym_pole_tol(g)
+                        txq, _ = face_tangent(fm, qq)
+                        dut_ds + (utq * txq) / xq
+                    else
+                        2.0 * dut_ds
+                    end
+                else
+                    dut_ds
+                end
                 vmag = hypot(uxq, uzq)
                 umag2_int += wq * (uxq * uxq + uzq * uzq)
                 umax = max(umax, vmag)

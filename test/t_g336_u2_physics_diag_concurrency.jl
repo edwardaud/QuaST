@@ -274,9 +274,13 @@ using QuaST
         @test maximum(pd.s) > 2.0 * pi * g_da.R1 * 0.9
         @test issorted(pd.s)
 
-        # V3-P2-05: Uplifted FreeSurfaceAnnulus gravity_geoid guard & convergent R_obs
+        # V3-P2-05: Uplifted FreeSurfaceAnnulus gravity_geoid (lifted in Campaign V Stage V2
+        # via exact interior/exterior piecewise cylindrical harmonic multipoles; invalid R_obs <= 0 still refused)
         drho_da = [cos(2.0 * atan(y, x)) for (x, y) in sq_da.coords]
-        @test_throws ArgumentError semquad_gravity_geoid(sq_da, qt_a, drho_da; modes=1:4)
+        gg_r1 = semquad_gravity_geoid(sq_da, qt_a, drho_da; modes=1:4)
+        @test all(isfinite, gg_r1.geoid) && all(isfinite, gg_r1.gravity)
+        @test maximum(abs, gg_r1.geoid) > 0.0
+        @test_throws ArgumentError semquad_gravity_geoid(sq_da, qt_a, drho_da; modes=1:4, R_obs=0.0)
         gg_ok = semquad_gravity_geoid(sq_da, qt_a, drho_da; modes=1:4, R_obs=g_da.R1 + 0.1)
         @test all(isfinite, gg_ok.geoid) && all(isfinite, gg_ok.gravity)
         @test maximum(abs, gg_ok.geoid) > 0.0

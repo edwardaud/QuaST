@@ -323,6 +323,18 @@ function save_semquad_state(path::AbstractString, qt::Quadtree,
                                                   length(hf.t_knots) :
                                                   length(hf.s_knots))
             end
+            if free_surface_prev !== nothing && typeof(free_surface_prev) === typeof(free_surface)
+                if free_surface_prev.harmonic !== nothing
+                    hfp = free_surface_prev.harmonic
+                    HDF5.attrs(f)["fs_prev_ale_smoothing"] = String(hfp.mode)
+                    HDF5.attrs(f)["fs_prev_ale_stiff_wall"] = Float64(hfp.stiff_wall)
+                    HDF5.attrs(f)["fs_prev_h_res"] = Int64(free_surface_prev isa FreeSurfaceBox ?
+                                                           length(hfp.t_knots) :
+                                                           length(hfp.s_knots))
+                else
+                    HDF5.attrs(f)["fs_prev_ale_smoothing"] = "linear"
+                end
+            end
         end
         if !isempty(config)
             HDF5.attrs(f)["config"] = join([string(k, "=", config_value_string(v))

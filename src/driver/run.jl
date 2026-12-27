@@ -672,7 +672,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         st.theta = theta_iter
         ss_next_ale, dg_ale_done = _driver_advance_post_step!(
             cfg, st, cur_g, ux_mesh_step, uz_mesh_step,
-            melt_F_eq_step, fs_geom_step, ss_next_ale)
+            melt_F_eq_step, fs_geom_step, ss_next_ale, theta_old)
         theta_nm1_used = st.theta_prev
         st.theta_prev = theta_old
         st.t += st.dt
@@ -691,6 +691,13 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                 error("wall CFL $(cfl_step) exceeds cfl_tol=$(cfg.cfl_tol) at " *
                       "step $(st.step) (dt=$(st.dt), hmin=$hmin, umax=$umax); reduce dt")
             end
+        end
+
+        if cfg.fs_active
+            _driver_commit_ale!(cfg, st, fs_geom_step;
+                                ss_next=ss_next_ale,
+                                dg_ale_done=dg_ale_done)
+            cur_g = st.cur_geom::G
         end
 
         tp = cfg.profile_steps ? time_ns() : 0
@@ -727,13 +734,6 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
             st.avg_sut += Nut; st.avg_sub += Nub; st.avg_sv += Vr; st.avg_st += Ta
             st.avg_sut2 += Nut^2; st.avg_sub2 += Nub^2
             st.avg_sv2 += Vr^2; st.avg_st2 += Ta^2
-        end
-
-        if cfg.fs_active
-            _driver_commit_ale!(cfg, st, fs_geom_step;
-                                ss_next=ss_next_ale,
-                                dg_ale_done=dg_ale_done)
-            cur_g = st.cur_geom::G
         end
 
         _driver_amr_and_project!(cfg, st, cur_g, tprof)

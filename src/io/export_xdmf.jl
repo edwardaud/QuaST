@@ -55,6 +55,54 @@ function _xdmf_write_uniform_grid(io::IO, grid_name::String, h5_rel::String,
     println(io, indent, "</Grid>")
 end
 
+function _xdmf_validate_field_name(s::AbstractString, kind::AbstractString,
+                                   caller::AbstractString)
+    (isempty(s) || s == "." || s == "..") &&
+        throw(ArgumentError("$caller: invalid $kind name $(repr(String(s)))"))
+    for c in s
+        if c == '/' || c == ':' || c == '\n' || c == '\r' || c == '\0' ||
+           iscntrl(c) || c == '&' || c == '<' || c == '>' || c == '"' || c == '\''
+            throw(ArgumentError(
+                "$caller: invalid character $(repr(c)) in $kind name $(repr(String(s)))"))
+        end
+    end
+    return nothing
+end
+
+function _xdmf_validate_grid_name(s::AbstractString, caller::AbstractString)
+    isempty(s) && throw(ArgumentError("$caller: grid name must be non-empty"))
+    for c in s
+        iscntrl(c) && throw(ArgumentError(
+            "$caller: grid name cannot contain control character $(repr(c))"))
+    end
+    return nothing
+end
+
+function _xdmf_validate_field_lists(pt_sc::Vector{String}, pt_vc::Vector{String},
+                                    cl_sc::Vector{String}, caller::AbstractString)
+    seen_pt = Set{String}()
+    for nm in pt_sc
+        _xdmf_validate_field_name(nm, "point scalar", caller)
+        nm in seen_pt && throw(ArgumentError(
+            "$caller: duplicate point data name $(repr(nm))"))
+        push!(seen_pt, nm)
+    end
+    for nm in pt_vc
+        _xdmf_validate_field_name(nm, "point vector", caller)
+        nm in seen_pt && throw(ArgumentError(
+            "$caller: point vector name $(repr(nm)) collides with an existing point scalar/vector"))
+        push!(seen_pt, nm)
+    end
+    seen_cl = Set{String}()
+    for nm in cl_sc
+        _xdmf_validate_field_name(nm, "cell scalar", caller)
+        nm in seen_cl && throw(ArgumentError(
+            "$caller: duplicate cell scalar name $(repr(nm))"))
+        push!(seen_cl, nm)
+    end
+    return nothing
+end
+
 """
     export_xdmf(h5_path, xdmf_path, sq::SemQuad; fields=nothing,
                 vectors=nothing, cell_fields=nothing, p_field=nothing,
@@ -100,6 +148,8 @@ function export_xdmf(h5_path::AbstractString, xdmf_path::AbstractString,
     pt_scalar_names = String[p[1] for p in pt_scalars]
     pt_vector_names = String[p[1] for p in pt_vectors]
     cl_scalar_names = String[p[1] for p in cl_scalars]
+    _xdmf_validate_grid_name(name, "export_xdmf")
+    _xdmf_validate_field_lists(pt_scalar_names, pt_vector_names, cl_scalar_names, "export_xdmf")
     cl_scalar_types = String[p[2] isa Vector{Int32} ? "Int32" : "Float64" for p in cl_scalars]
     cl_scalar_meta = Tuple{String,String}[(cl_scalar_names[i], cl_scalar_types[i])
                                           for i in eachindex(cl_scalar_names)]
@@ -180,8 +230,7 @@ Each snapshot can carry its own AMR mesh size and topology. Returns
 """
 function export_xdmf_series(xdmf_path::AbstractString, snapshots::AbstractVector;
                             name::AbstractString="TimeSeries")
-    dir = dirname(abspath(xdmf_path))
-    isdir(dir) || mkpath(dir)
+    _xdmf_validate_grid_name(name, "export_xdmf_series")
     entries = NamedTuple[]
     for (idx, item) in enumerate(snapshots)
         if item isa AbstractString
@@ -210,6 +259,7 @@ function export_xdmf_series(xdmf_path::AbstractString, snapshots::AbstractVector
             cl_ty = _split_attr_list(String(read_attribute(f, "cell_scalar_types")))
             length(cl_sc) == length(cl_ty) || throw(ArgumentError(
                 "export_xdmf_series: corrupted cell_scalars metadata in $h5_path"))
+            _xdmf_validate_field_lists(pt_sc, pt_vc, cl_sc, "export_xdmf_series")
             cl_meta = Tuple{String,String}[(cl_sc[i], cl_ty[i]) for i in eachindex(cl_sc)]
             (grid_name = "step_$idx",
              h5_rel = _xdmf_rel_h5(xdmf_path, h5_path),
@@ -219,6 +269,8 @@ function export_xdmf_series(xdmf_path::AbstractString, snapshots::AbstractVector
         end
         push!(entries, info)
     end
+    dir = dirname(abspath(xdmf_path))
+    isdir(dir) || mkpath(dir)
     open(xdmf_path, "w") do io
         println(io, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
         println(io, "<Xdmf Version=\"2.0\">")

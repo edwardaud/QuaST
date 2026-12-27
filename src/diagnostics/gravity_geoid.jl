@@ -261,48 +261,136 @@ function semquad_gravity_geoid(sq::SemQuad, qt::Quadtree,
         R_eval = R_obs === nothing ? R1 : Float64(R_obs)
         (isfinite(R_eval) && R_eval > 0.0) ||
             throw(ArgumentError("semquad_gravity_geoid: R_obs must be finite and > 0 (got $R_eval)"))
-        # Validate exterior harmonic convergence radius `r_q <= R_eval` across the
-        # domain (prevents divergent `(r_q / R1)^m` series on uplifted `FreeSurfaceAnnulus`
-        # unless a bounding observation radius `R_obs >= max(r)` is supplied).
-        r_max_dom = R1
-        if geom isa FreeSurfaceAnnulus
-            r_max_dom = max(R1, maximum(R1 .+ geom.top_h))
-        end
-        if r_max_dom > R_eval + 1.0e-12
-            throw(ArgumentError(
-                "semquad_gravity_geoid: uplifted FreeSurfaceAnnulus reaches r_max = " *
-                "$(r_max_dom) > R_obs = $(R_eval), where the exterior cylindrical harmonic " *
-                "expansion (r/R_obs)^m diverges. Pass R_obs >= $(r_max_dom) to evaluate " *
-                "the convergent exterior field above the maximum topography."))
-        end
-        I_acc = zeros(ComplexF64, nm)
+        # Exact piecewise interior/exterior 2-D cylindrical harmonic Green's function
+        # (`V3-P2-05`): sources with `r_q <= R_eval` enter `I_in` with `(r_q / R_eval)^m`
+        # (inward gravity `+k_p U_in`) while exterior sources `r_q > R_eval` (e.g.
+        # uplifted `FreeSurfaceAnnulus` topography evaluated at `R_eval = R1` or any
+        # interior `R_obs`) enter `I_out` with `(R_eval / r_q)^m` (inward gravity
+        # `-k_p U_out`).  Radial rays straddling `r == R_eval` are split at the exact
+        # root `xi_star` so the Heaviside gravity jump integrates to spectral accuracy.
+        tol_r = 1.0e-13 * max(R_eval, 1.0)
+        I_in = zeros(ComplexF64, nm)
+        I_out = zeros(ComplexF64, nm)
         inv_pi = 1.0 / pi
+        rule_u = gll_rule_cached(sq.p)
         for lf in sq.leaves
             lm = leaf_metric(geom, sq, lf, fd)
             ids = sq.elem[lf]
-            for qy in 1:fd.nq, qx in 1:fd.nq
-                w = quad_measure(lm, fd, qx, qy)
-                xq, yq = quad_point(lm, sq, lf, fd, qx, qy)
-                rq = hypot(xq, yq)
-                rq <= R_eval + 1.0e-12 || throw(ArgumentError(
-                    "semquad_gravity_geoid: quadrature radius r_q = $rq exceeds R_obs = $R_eval; pass a larger R_obs."))
-                phiq = atan(yq, xq)
-                drq = if drho isa Vector{Float64}
-                    s = 0.0
-                    @inbounds for j in 1:n, i in 1:n
-                        s += drho[ids[(j - 1) * n + i]] * fd.phi_v[i, qx] * fd.phi_v[j, qy]
+            for qy in 1:fd.nq
+                eta_q = fd.gl_x[qy]
+                x_lo, y_lo = element_map(geom, sq, lf, -1.0, eta_q)
+                x_hi, y_hi = element_map(geom, sq, lf, 1.0, eta_q)
+                r_lo = hypot(x_lo, y_lo)
+                r_hi = hypot(x_hi, y_hi)
+                if r_hi <= R_eval + tol_r
+                    # Purely interior ray (fast path, bitwise identical on PolarAnnulus)
+                    for qx in 1:fd.nq
+                        w = quad_measure(lm, fd, qx, qy)
+                        xq, yq = quad_point(lm, sq, lf, fd, qx, qy)
+                        rq = hypot(xq, yq)
+                        phiq = atan(yq, xq)
+                        drq = if drho isa Vector{Float64}
+                            s = 0.0
+                            @inbounds for j in 1:n, i in 1:n
+                                s += drho[ids[(j - 1) * n + i]] * fd.phi_v[i, qx] * fd.phi_v[j, qy]
+                            end
+                            s
+                        else
+                            Float64(drho(xq, yq))
+                        end
+                        wdr = inv_pi * (Df * Df) * w * drq
+                        rr = rq > R_eval ? 1.0 : rq / R_eval
+                        @inbounds for im in 1:nm
+                            m = modes[im]
+                            att = rr^m
+                            sv, cv = sincos(m * phiq)
+                            I_in[im] += wdr * att * ComplexF64(cv, sv)
+                        end
                     end
-                    s
+                elseif r_lo >= R_eval - tol_r
+                    # Purely exterior ray (`r_q >= R_eval`)
+                    for qx in 1:fd.nq
+                        w = quad_measure(lm, fd, qx, qy)
+                        xq, yq = quad_point(lm, sq, lf, fd, qx, qy)
+                        rq = hypot(xq, yq)
+                        phiq = atan(yq, xq)
+                        drq = if drho isa Vector{Float64}
+                            s = 0.0
+                            @inbounds for j in 1:n, i in 1:n
+                                s += drho[ids[(j - 1) * n + i]] * fd.phi_v[i, qx] * fd.phi_v[j, qy]
+                            end
+                            s
+                        else
+                            Float64(drho(xq, yq))
+                        end
+                        wdr = inv_pi * (Df * Df) * w * drq
+                        rr = rq < R_eval ? 1.0 : R_eval / rq
+                        @inbounds for im in 1:nm
+                            m = modes[im]
+                            att = rr^m
+                            sv, cv = sincos(m * phiq)
+                            I_out[im] += wdr * att * ComplexF64(cv, sv)
+                        end
+                    end
                 else
-                    Float64(drho(xq, yq))
-                end
-                wdr = inv_pi * (Df * Df) * w * drq
-                rr = rq / R_eval
-                @inbounds for im in 1:nm
-                    m = modes[im]
-                    att = rr^m
-                    sv, cv = sincos(m * phiq)
-                    I_acc[im] += wdr * att * ComplexF64(cv, sv)
+                    # Straddling ray (`r_lo < R_eval < r_hi`): find exact crossing `xi_star`
+                    xi_star = -1.0 + 2.0 * (R_eval - r_lo) / (r_hi - r_lo)
+                    if geom isa FreeSurfaceAnnulus && geom.harmonic !== nothing
+                        lo_x = -1.0; hi_x = 1.0
+                        xi_c = clamp(xi_star, -1.0 + 1.0e-12, 1.0 - 1.0e-12)
+                        dS_dxi = 0.5 / leaf_nside_x(sq, lf[1])
+                        for _ in 1:48
+                            Sc, Tc = global_logical(sq, lf, xi_c, eta_q)
+                            rc, r_Sc, _, _, _, _ = _fsa_r_and_derivs(geom, Sc, Tc)
+                            res = rc - R_eval
+                            abs(res) <= 1.0e-14 * max(R_eval, 1.0) && break
+                            res < 0.0 ? (lo_x = xi_c) : (hi_x = xi_c)
+                            (hi_x - lo_x) <= 4.0 * eps(Float64) && (xi_c = 0.5 * (lo_x + hi_x); break)
+                            dr_dx = r_Sc * dS_dxi
+                            cand = dr_dx > 1.0e-12 ? (xi_c - res / dr_dx) : 0.5 * (lo_x + hi_x)
+                            xi_c = (cand > lo_x && cand < hi_x) ? cand : 0.5 * (lo_x + hi_x)
+                        end
+                        xi_star = xi_c
+                    end
+                    for (sub_a, sub_b, is_interior) in ((-1.0, xi_star, true),
+                                                        (xi_star, 1.0, false))
+                        half = 0.5 * (sub_b - sub_a)
+                        half <= 0.0 && continue
+                        mid = 0.5 * (sub_a + sub_b)
+                        acc = is_interior ? I_in : I_out
+                        for qx in 1:fd.nq
+                            xi_k = mid + half * fd.gl_x[qx]
+                            xq, yq = element_map(geom, sq, lf, xi_k, eta_q)
+                            _, detJ = element_jacobian(geom, sq, lf, xi_k, eta_q)
+                            dj = abs(detJ)
+                            w = measure_weight(geom, xq, yq) * dj * (half * fd.gl_w[qx]) * fd.gl_w[qy]
+                            rq = hypot(xq, yq)
+                            phiq = atan(yq, xq)
+                            drq = if drho isa Vector{Float64}
+                                Lx = lagrange_values(rule_u, xi_k)
+                                s = 0.0
+                                @inbounds for j in 1:n
+                                    py = fd.phi_v[j, qy]
+                                    off = (j - 1) * n
+                                    for i in 1:n
+                                        s += drho[ids[off + i]] * Lx[i] * py
+                                    end
+                                end
+                                s
+                            else
+                                Float64(drho(xq, yq))
+                            end
+                            wdr = inv_pi * (Df * Df) * w * drq
+                            rr = is_interior ? (rq > R_eval ? 1.0 : rq / R_eval) :
+                                               (rq < R_eval ? 1.0 : R_eval / rq)
+                            @inbounds for im in 1:nm
+                                m = modes[im]
+                                att = rr^m
+                                sv, cv = sincos(m * phiq)
+                                acc[im] += wdr * att * ComplexF64(cv, sv)
+                            end
+                        end
+                    end
                 end
             end
         end
@@ -315,12 +403,28 @@ function semquad_gravity_geoid(sq::SemQuad, qt::Quadtree,
                    _wall_spectral_project_annulus(sq, geom, wb_top, ht_src, m, fd)
             hb_m = (hb_src === nothing || drb == 0.0) ? ComplexF64(0.0, 0.0) :
                    _wall_spectral_project_annulus(sq, geom, wb_bot, hb_src, m, fd)
-            U_int[im] = pref * I_acc[im]
-            U_top[im] = pref * (Df * R1) * ((R1 / R_eval)^m) * drt * ht_m
-            U_bot[im] = pref * (Df * R0) * ((R0 / R_eval)^m) * drb * hb_m
+            U_in_m = pref * I_in[im]
+            U_out_m = pref * I_out[im]
+            U_int[im] = U_in_m + U_out_m
+            if R1 <= R_eval + tol_r
+                att_t = R1 > R_eval ? 1.0 : (R1 / R_eval)^m
+                sgn_t = 1.0
+            else
+                att_t = (R_eval / R1)^m
+                sgn_t = -1.0
+            end
+            if R0 <= R_eval + tol_r
+                att_b = R0 > R_eval ? 1.0 : (R0 / R_eval)^m
+                sgn_b = 1.0
+            else
+                att_b = (R_eval / R0)^m
+                sgn_b = -1.0
+            end
+            U_top[im] = pref * (Df * R1) * att_t * drt * ht_m
+            U_bot[im] = pref * (Df * R0) * att_b * drb * hb_m
             U_tot[im] = U_int[im] + U_top[im] + U_bot[im]
             N_m[im] = U_tot[im] / gf
-            dg_m[im] = kp * U_tot[im]
+            dg_m[im] = kp * (U_in_m - U_out_m) + (sgn_t * kp) * U_top[im] + (sgn_b * kp) * U_bot[im]
             ht_mag = abs(ht_m)
             adm[im] = ht_mag > 1.0e-30 ?
                       real(dg_m[im] * conj(ht_m)) / (ht_mag * ht_mag) : NaN
@@ -354,6 +458,6 @@ function semquad_gravity_geoid(sq::SemQuad, qt::Quadtree,
                 geoid_int=geoid_int, geoid_top=geoid_top, geoid_bot=geoid_bot,
                 basis=eff_basis)
     else
-        throw(ArgumentError("semquad_gravity_geoid supports CartesianBox and PolarAnnulus; got $(geometry_name(geom))"))
+        throw(ArgumentError("semquad_gravity_geoid supports CartesianBox, PolarAnnulus, and FreeSurfaceAnnulus; got $(geometry_name(geom))"))
     end
 end

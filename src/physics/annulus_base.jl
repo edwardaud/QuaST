@@ -243,8 +243,28 @@ end
            semquad_base_gradient(pr, h) * height_laplacian(g, x, y)
 end
 
-# ---------------------------------------------------------------------------
-# Stage 0.5b2: the documented annular initial conditions
+# Deformed FreeSurfaceAnnulus base curvature `lap(T_base) + H`:
+# on a flat annulus `|grad h| = 1/dR`, `lap(h) = 1/(r*dR)` so the radial log/H
+# profile satisfies `lap(Tbar) + H == 0` identically; on deformed walls the exact
+# chain-rule Laplacian `Tbar''(r_eff) dR^2 |grad h|^2 + Tbar'(r_eff) dR lap(h) + H`
+# captures the geometric base curvature (`V3-P2-04`).
+@inline function _mapped_base_curvature(pr, g::FreeSurfaceAnnulus, x, y)
+    h = height(g, x, y)
+    ghx, ghy = grad_height(g, x, y)
+    gh2 = ghx * ghx + ghy * ghy
+    lap_h = height_laplacian(g, x, y)
+    if pr.refstate !== nothing
+        return semquad_base_laplacian(pr, h) * gh2 +
+               semquad_base_gradient(pr, h) * lap_h
+    end
+    dR = g.R1 - g.R0
+    r_eff = g.R0 + dR * h
+    lnr = _annulus_ln_ratio(g)
+    drop = (pr.Twall_bot - pr.Twall_top) - 0.25 * pr.H * (g.R1 * g.R1 - g.R0 * g.R0)
+    d1 = -drop / (r_eff * lnr) - 0.5 * pr.H * r_eff
+    d2 = drop / (r_eff * r_eff * lnr) - 0.5 * pr.H
+    return d2 * (dR * dR * gh2) + d1 * (dR * lap_h) + pr.H
+end
 # ---------------------------------------------------------------------------
 # The benchmarks' initial conditions are **total temperatures** `T_ic(x,y)`
 # (ANNULUS_REFS §4.6), linear in `r` plus a 4-fold angular perturbation that
@@ -314,3 +334,4 @@ end
 
 Base.Experimental.@max_methods 7 function semquad_base_T end
 Base.Experimental.@max_methods 7 function semquad_base_gradient end
+Base.Experimental.@max_methods 12 function _mapped_base_curvature end
