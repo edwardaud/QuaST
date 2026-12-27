@@ -9,13 +9,13 @@ line in one process.
 
 ## Recorded run
 
-Recorded full-suite totals: **152 086 total / 152 084 passed / 0 failed / 2 broken**, 100 m 06.3 s on 8 threads, on 2026-12-20.
+Recorded full-suite totals: **153 111 total / 153 109 passed / 0 failed / 2 broken**, 184 m 31.6 s on 8 threads, on 2026-12-27.
 
 This is the canonical (non-superseded) record of a full-suite run; the public pages link here
 for the full record. The tree has 256 gate files
 and `runtests.jl` includes each of them exactly once.
 The run's log is untracked
-on the machine that produced it: `out_julia/full_suite_campaign_r_clean.log`
+on the machine that produced it: `out_julia/full_suite_campaign_u_freeze.log`
 (the `out_julia/` tree is git-ignored), so it is not part of the repository.
 
 `scripts/check_counts.jl` (run by hand, not part of the suite) checks the
@@ -37,7 +37,7 @@ julia --project=. --threads=8 test/runtests.jl                             # ful
 ```
 
 A warm kernel gate takes about two seconds; the checkpoint and regression gates
-take minutes. The full suite takes about 100 minutes on eight threads (see
+take minutes. The full suite takes about 185 minutes on eight threads (see
 Recorded run above). CI runs the same file at four threads via manual workflow
 dispatch (`gh workflow run gates`). A failing gate exits non-zero and prints
 the failing testset.
