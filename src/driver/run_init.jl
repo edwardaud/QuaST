@@ -66,11 +66,11 @@
     for gid in 1:sq.N
         x = sq.coords[gid][1]
         y = sq.coords[gid][2]
-        h = geom isa CartesianBox ? y : height(geom, x, y)
+        h = cur_geom_init isa CartesianBox ? y : height(cur_geom_init, x, y)
         wall = (h <= 1.0e-14 && pr.bot_thermal === :fixed) ? Tbot_init_chk :
                ((h >= 1.0 - 1.0e-14 && pr.top_thermal === :fixed) ? pr.Twall_top : NaN)
         isnan(wall) && continue
-        target = wall - semquad_base_T(pr, geom, x, y)
+        target = wall - semquad_base_T(pr, cur_geom_init, x, y)
         if target == 0.0 && abs(theta0[gid]) > 1.0e-12
             throw(ArgumentError("theta0 is the perturbation T-Tbar and must " *
                                 "vanish on the top/bottom walls; node $gid at " *
@@ -511,9 +511,24 @@
         p_c = zeros(Float64, np_tp)
         p_f = zeros(Float64, np_tp)
     end
-    melt_depletion = (cfg.melt_active && swarm === nothing && cfg.tp_active) ?
-                     clamp.(porosity::Vector{Float64}, 0.0, 1.0) : nothing
-    melt_depletion_prev = melt_depletion === nothing ? nothing : copy(melt_depletion)
+    melt_depletion = nothing
+    melt_depletion_prev = nothing
+    if cfg.melt_active && swarm === nothing && cfg.tp_active
+        if restart !== nothing && hasproperty(restart, :melt_depletion) &&
+           restart.melt_depletion !== nothing
+            length(restart.melt_depletion) == sq.N ||
+                throw(ArgumentError("checkpoint melt_depletion has $(length(restart.melt_depletion)) entries, mesh needs $(sq.N)"))
+            melt_depletion = copy(restart.melt_depletion)
+            melt_depletion_prev = (hasproperty(restart, :melt_depletion_prev) &&
+                                   restart.melt_depletion_prev !== nothing) ?
+                                  copy(restart.melt_depletion_prev) : copy(melt_depletion)
+            length(melt_depletion_prev) == sq.N ||
+                throw(ArgumentError("checkpoint melt_depletion_prev has $(length(melt_depletion_prev)) entries, mesh needs $(sq.N)"))
+        else
+            melt_depletion = clamp.(porosity::Vector{Float64}, 0.0, 1.0)
+            melt_depletion_prev = copy(melt_depletion)
+        end
+    end
     cfg.run_ctx.step_profile[] = cfg.profile_steps ? Any[] : nothing
     cfg.run_ctx.pic_diag[] = cfg.pic_diag ? Any[] : nothing
     cfg.linear === :auto &&

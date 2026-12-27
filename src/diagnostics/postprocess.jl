@@ -496,17 +496,15 @@ function make_postprocess_callback(cfg::PostprocessConfig, pr::Params)
                                          extra_cols=res.history_extra)
         end
 
-        if cfg.write_final && (cfg.vtu_every > 0 || isempty(vtu_files))
-            if cfg.vtu_every > 0 && last_vtu_step[] != res.steps
-                vdir = joinpath(outdir, "vtu")
-                isdir(vdir) || mkpath(vdir)
-                vfile = joinpath(vdir, "final.vtu")
-                export_vtu(vfile, sq; fields=fdict, vectors=vdict,
-                           p_field=res.pv, sp=sp,
-                           mode=cfg.vtu_mode, encoding=cfg.vtu_encoding)
-                push!(vtu_files, vfile)
-                push!(vtu_entries, (Float64(res.t), "vtu/final.vtu"))
-            end
+        if cfg.write_final && last_vtu_step[] != res.steps && (cfg.vtu_every > 0 || isempty(vtu_files))
+            vdir = joinpath(outdir, "vtu")
+            isdir(vdir) || mkpath(vdir)
+            vfile = joinpath(vdir, "final.vtu")
+            export_vtu(vfile, sq; fields=fdict, vectors=vdict,
+                       p_field=res.pv, sp=sp,
+                       mode=cfg.vtu_mode, encoding=cfg.vtu_encoding)
+            push!(vtu_files, vfile)
+            push!(vtu_entries, (Float64(res.t), "vtu/final.vtu"))
         end
         pvd_file = nothing
         if cfg.pvd && !isempty(vtu_entries)

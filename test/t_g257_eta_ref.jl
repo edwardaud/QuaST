@@ -450,7 +450,9 @@ const G257_REF_UZ = [0.0, 0.0, 0.0, 9.499488123024632, 5.299472576614657, -2.099
         @test occursin(@sprintf("%.6e", val), msgs[1])
     end
     @test occursin(@sprintf("%.6e", pr_rep.Ra / st1.interior), msgs[1])
-    @test occursin(@sprintf("%.6e", st1.interior * unit), msgs[1])
+    # `st1.interior` is already the mean of `eta / eta_ref`, and `eta0` is the
+    # physical Pa s corresponding to `eta = eta_ref`, so interior viscosity is `st1.interior * eta0`.
+    @test occursin(@sprintf("%.6e", st1.interior * eta0), msgs[1])
     # the end record is measured on the closure of the last solve, i.e. on the
     # theta at the start of step 2 (the callback state of step 1)
     th_last = caps[end - 1].theta

@@ -47,7 +47,7 @@ QuaST 使用 2:1 平衡四叉树网格，任意相邻叶单元的加密级别差
 
 对角 Jacobi 光滑子在光滑黏度场下高效省内存，但当粗网格块内出现 `10^6` 量级尖锐黏度夹杂，或大振幅 ALE 变形拉长单元纵横比时，逐点光滑因子会迅速恶化。
 
-- **重叠速度块 Vanka 光滑子（`mg_smoother = :vanka`，已接入 `run_semquad_simulation`、TOML 参数卡、`solve_semquad_stokes_var` 与 `make_semquad_mg`）：** 在每个叶单元片上精确分解缩减刚度块 $A\_K$ ，并以纯 Julia 列主序三角回代组合为无权 SPD 加性 Schwarz 光滑子（`B_0 = sum_K R_K' A_K^{-1} R_K`）。每层通过 `16–32` 步确定性幂迭代标定真实谱半径 $\lambda\_{\max}(B\_0 A)$ ，按 `min(1.5 * omega, 1.0) / (1.10 * lam_max)` 缩放，既避免 2:1 AMR 网格上的过度欠松弛，又严格保持对称正定性，可直接嵌入内层 CG（`mg_vel_solver = :cg`）及稀疏/无矩阵多重网格。
+- **重叠速度块 Vanka 光滑子（`mg_smoother = :vanka`，已接入 `run_semquad_simulation`、TOML 参数卡、`solve_semquad_stokes_var` 与 `QuaST.make_semquad_mg`）：** 在每个叶单元片上精确分解缩减刚度块 $A\_K$ ，并以纯 Julia 列主序三角回代组合为无权 SPD 加性 Schwarz 光滑子（`B_0 = sum_K R_K' A_K^{-1} R_K`）。每层通过 `16–32` 步确定性幂迭代标定真实谱半径 $\lambda\_{\max}(B\_0 A)$ ，按 `min(1.5 * omega, 1.0) / (1.10 * lam_max)` 缩放，既避免 2:1 AMR 网格上的过度欠松弛，又严格保持对称正定性，可直接嵌入内层 CG（`mg_vel_solver = :cg`）及稀疏/无矩阵多重网格。
 - **独立耦合 `(u_K, p_K)` 鞍点 Vanka 光滑子（`make_semquad_vanka` / `semquad_vanka_smooth!`）：** 在单个局部块上同步求解速度与压力未知量，兼容连续 Taylor–Hood 与不连续 `SemDGP` 空间（独立于 `SemQuadMG`），用于直接消除局部强耦合散度误差。
 
 默认 `mg_smoother = :auto` 在 `CartesianBox` 及光滑低阶映射网格上保持 `:jacobi` 以节省构造开销；在曲边映射网格 `p >= 4` 或黏度反差 `>= 1e3` 时自动切换至 `:vanka`。在含 `10^6` 尖锐夹杂或大变形 ALE 的方盒问题上可直接显式指定 `mg_smoother = :vanka`。

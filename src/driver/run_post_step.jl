@@ -713,6 +713,8 @@ end
                        melt_extracted=(cfg.melt_active ? st.melt_extracted_total : nothing),
                        porosity=st.porosity, porosity_prev=st.porosity_prev,
                        volatile=st.volatile, volatile_prev=st.volatile_prev,
+                       melt_depletion=st.melt_depletion,
+                       melt_depletion_prev=st.melt_depletion_prev,
                        cooldown=st.cooldown_state,
                        velocity_stale=vs_flag)
     return nothing

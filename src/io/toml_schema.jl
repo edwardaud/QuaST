@@ -142,7 +142,7 @@ const _TOML_AMR_KEYS = Set([
     "amr_every", "amr_passes", "initial_refine", "refine_frac", "coarsen_frac",
     "max_leaves", "max_level", "wall_min_level", "wall_strip", "symmetry",
     "transfer_mode", "amr_hysteresis", "amr_coarsen_gate", "amr_cap_aware",
-    "amr_indicator", "amr_weights", "amr_policy",
+    "amr_indicator", "amr_weights",
     "hotspot_weight", "hotspot_frac", "hotspot_min_level", "hotspot_mode",
     "hotspot_zmin", "zero_side_eta", "side_strip", "top_wall_level",
     "top_wall_frac",
@@ -163,6 +163,21 @@ const _TOML_DG_KEYS = Set([
 
 const _TOML_COMP_EV_KEYS = Set([
     "comp_ev_c", "comp_ev_cmax", "comp_kappa", "comp_ev_clamp",
+])
+
+# Keys in driver/amr/tracers/dg_fields/comp_ev/free_surface that expect `Int`
+# (all other numeric keys in those sections accept `Float64`, so TOML integer
+# literals like `tstop = 1` or `cfl = 0` are promoted cleanly to `Float64`).
+const _TOML_INT_KEYS = Set([
+    "maxsteps", "schur_maxiter", "mg_threads", "assemble_threads",
+    "tracer_threads", "dg_threads", "maxpic", "pic_div_window",
+    "anderson_m", "pic_reject_max", "newton_maxit", "newton_krylov",
+    "newton_restart", "newton_ls", "ev_alpha", "steady_window",
+    "checkpoint_every",
+    "amr_every", "amr_passes", "initial_refine", "max_leaves", "max_level",
+    "wall_min_level", "amr_hysteresis", "hotspot_min_level", "top_wall_level",
+    "per_leaf", "seed", "tracer_min_per_leaf", "tracer_max_per_leaf",
+    "tracer_substeps",
 ])
 
 const _TOML_INITIAL_CONDITION_KEYS = Set([

@@ -46,7 +46,7 @@ steps=4 newton_iters=[1, 1, 5, 5] Nu_top=4.887661 Vrms=327.185267
 
 ### Use the overlapping Vanka patch smoother on `1e6` viscosity jumps
 
-When sharp `10^6` viscosity inclusions or strongly distorted ALE meshes cause diagonal Jacobi smoothing to stall, pass `mg_smoother = :vanka` to `run_semquad_simulation`, `solve_semquad_stokes_var`, or `make_semquad_mg` (on mapped curved geometries, `mg_smoother = :auto` already selects `:vanka` automatically for `p >= 4` or contrast `>= 1e3`):
+When sharp `10^6` viscosity inclusions or strongly distorted ALE meshes cause diagonal Jacobi smoothing to stall, pass `mg_smoother = :vanka` to `run_semquad_simulation`, `solve_semquad_stokes_var`, or `QuaST.make_semquad_mg` (on mapped curved geometries, `mg_smoother = :auto` already selects `:vanka` automatically for `p >= 4` or contrast `>= 1e3`):
 
 ```julia
 using QuaST, Printf

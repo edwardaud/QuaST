@@ -688,7 +688,7 @@ function run_case(mode::String; cfg=card_config(), restart_from::String="",
         "max_level" => cfg.max_level, "max_leaves" => cfg.max_leaves,
         "mode" => mode, "linear" => string(cfg.linear),
         "wall_min_level" => cfg.wall_min_level, "wall_strip" => cfg.wall_strip,
-        "amr_policy" => "balanced", "amr_hysteresis" => cfg.amr_hysteresis,
+        "amr_hysteresis" => cfg.amr_hysteresis,
         "amr_coarsen_gate" => cfg.amr_gate,
         "edot_ref" => 1.65e3, "cfl" => 0.5)
     # Only an opt-in run records it, so the checkpoints of the default card stay

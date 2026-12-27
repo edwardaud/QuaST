@@ -141,7 +141,7 @@ function _eta_ref_message(pr::Params, st::NamedTuple, step::Int, t::Real,
                           @sprintf("%.6e", pr.eta_ref),
                           " (one material-law unit = ", @sprintf("%.6e", unit),
                           " Pa s, and the interior viscosity is ",
-                          @sprintf("%.6e", st.interior * unit), " Pa s).  ")
+                          @sprintf("%.6e", st.interior * eta0), " Pa s).  ")
         end
     end
     return string(body,

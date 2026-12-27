@@ -12,7 +12,7 @@ line in one process.
 Recorded full-suite totals: **152 086 total / 152 084 passed / 0 failed / 2 broken**, 100 m 06.3 s on 8 threads, on 2026-12-20.
 
 This is the canonical (non-superseded) record of a full-suite run; the public pages link here
-for the full record. The tree has 255 gate files
+for the full record. The tree has 256 gate files
 and `runtests.jl` includes each of them exactly once.
 The run's log is untracked
 on the machine that produced it: `out_julia/full_suite_campaign_r_clean.log`
@@ -44,8 +44,8 @@ the failing testset.
 
 ## Gate families
 
-The 255 files group by the subsystem they mostly exercise; a gate that spans two
-layers is listed once, under the layer it drives. The file counts sum to 255.
+The 256 files group by the subsystem they mostly exercise; a gate that spans two
+layers is listed once, under the layer it drives. The file counts sum to 256.
 
 | Subsystem | Gate numbers | What it pins | Files |
 |---|---|---|---:|
@@ -56,7 +56,7 @@ layers is listed once, under the layer it drives. The file counts sum to 255.
 | Linear solvers | G152–G153, G159, G174–G177, G180–G181, G183–G184, G187–G188, G190–G191, G202, G205, G207, G217–G225, G289, G304, G306, G320, G322, G324, G328–G329, G333–G334 | `:auto` selection and fallback; matrix-free hierarchy and V-cycle; unweighted SPD calibrated Additive Schwarz overlapping velocity-patch Vanka (`mg_smoother = :vanka`) and standalone coupled `(u, p)` Vanka smoothers; inner GMRES-MG for nonsymmetric `K + Kgeo` / `K + Kgeo'` blocks; Walker–Ni QR Anderson acceleration; matrix-free Newton–Krylov + GMG and full orthogonality (mapped, per-wall/`:open`, TALA/ALA, `deviatoric`, `H_half_life`, `nu_cbf`, Maxwell/VEP, `tracer_history_weak`); Griewank–Walther Revolve checkpointed transient adjoints and L-BFGS PDE inversion (both direct and zero-sparse-`K` matrix-free MG); pressure preconditioners, caches and S1 solves; kernel specialisation and threading pins; multigrid convergence, Stage R2/R4, Campaign S S3/S4, and Campaign T Stage T4–T5 adjoint physics lift and matrix-free MG adjoints | 37 |
 | Boundary conditions and regional cases | G113, G121, G138, G235–G236, G238, G241, G243, G258–G265, G305 | Per-wall free, rigid and open conditions; prescribed normal velocity and traction; time-dependent `(x, y, t)` closures and Neumann/Robin heat-flux BCs; gauge handling; channel and subduction-style cases | 17 |
 | Geometry, mapping and annulus | G266–G279, G290, G292–G293, G299, G309, G313–G314, G326 | Affine, curved and generalized ALE free-surface (`FreeSurfaceBox`, `FreeSurfaceAnnulus`, harmonic/weighted-Laplace smoothing, surface processes, water/GIA loads, Newton–FSSA) maps; mapped operators, diagnostics, transfer, AMR and mapped-physics orthogonality (refstate/EOS, Maxwell, rho_multiplier, annulus nu_cbf/extdiag, wedge side_thermal); polar annulus geometry and benchmarks; locally conservative `Q_p / P_{-(p-1)}` discontinuous pressure (`SemDGP`) and 2-D axisymmetric spherical shell (`AxisymmetricShell`); ASPECT state import; demonstration frame stream; Stage S1 gauge/cache/axisym/ALE-DG closure | 22 |
-| Guards, restart, API and configuration | G245, G252, G281–G288, G291, G298, G301, G319, G325 | Non-finite and positive-input guards; restart guard, configuration keys and physics revision; restart physics policy; tiered public API, docstrings and reference sync; VTU/PVD/HDF5+XDMF export, TOML parameter cards with safe math expressions, declarative postprocessors/depth profiles, unified `scripts/quast.jl` CLI, and Stage R5 orthogonal regression matrix | 15 |
+| Guards, restart, API and configuration | G245, G252, G281–G288, G291, G298, G301, G319, G325, G337 | Non-finite and positive-input guards; restart guard, configuration keys and physics revision; restart physics policy; tiered public API, docstrings and reference sync; VTU/PVD/HDF5+XDMF export, TOML parameter cards with safe math expressions, declarative postprocessors/depth profiles, unified `scripts/quast.jl` CLI, Stage R5 orthogonal regression matrix, and Campaign U Stage U3 restart/checkpoint/TOML/CLI/eta_ref closure | 16 |
 
 ## Broken entries
 
@@ -102,6 +102,6 @@ a bare checkout.
 ## History
 
 The suite has grown with the code: the first recorded cut had 185 gate files and
-the current tree has 255. Earlier assertion totals are superseded by the
+the current tree has 256. Earlier assertion totals are superseded by the
 recorded run above. Gate numbers are not renumbered when files retire, which is
-why the file count is lower than the highest gate number (G336).
+why the file count is lower than the highest gate number (G337).

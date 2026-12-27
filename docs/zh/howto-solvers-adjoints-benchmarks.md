@@ -46,7 +46,7 @@ steps=4 newton_iters=[1, 1, 5, 5] Nu_top=4.887661 Vrms=327.185267
 
 ### 在 `1e6` 尖锐黏度跳变上启用重叠 Vanka 块光滑子
 
-当强黏度夹杂（`10^6`）或大变形 ALE 网格导致默认对角 Jacobi 光滑子停滞时，在 `run_semquad_simulation`、`solve_semquad_stokes_var` 或 `make_semquad_mg` 中指定 `mg_smoother = :vanka`（曲边映射几何上 `mg_smoother = :auto` 已会在 `p >= 4` 或反差 `>= 1e3` 时自动切换 `:vanka`）：
+当强黏度夹杂（`10^6`）或大变形 ALE 网格导致默认对角 Jacobi 光滑子停滞时，在 `run_semquad_simulation`、`solve_semquad_stokes_var` 或 `QuaST.make_semquad_mg` 中指定 `mg_smoother = :vanka`（曲边映射几何上 `mg_smoother = :auto` 已会在 `p >= 4` 或反差 `>= 1e3` 时自动切换 `:vanka`）：
 
 ```julia
 using QuaST, Printf

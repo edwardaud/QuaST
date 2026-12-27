@@ -143,6 +143,16 @@ function _restart_guard(qt::Quadtree, p::Int, theta0::Vector{Float64},
                     push!(mism, "stokes_scaling: checkpoint=none (key absent), " *
                                 "current=$cur")
             end
+            # Older checkpoints predate discontinuous pressure (`SemDGP`) and
+            # were written with `pressure = :continuous`; absent therefore means
+            # `continuous` and must refuse a `:discontinuous` resume.
+            if !haskey(restart.config, "pressure")
+                cur = config_value_string(get(run_config, "pressure",
+                                              "continuous"))
+                cur == "continuous" ||
+                    push!(mism, "pressure: checkpoint=continuous (key absent), " *
+                                "current=$cur")
+            end
             # The geometry key postdates the old checkpoints, which were all
             # written by the box (stage 0's only production geometry).  Absent
             # therefore means `CartesianBox`; a mapped geometry must not resume

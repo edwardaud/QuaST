@@ -65,17 +65,20 @@ function _toml_parse_geometry(tbl)
                               "geometry.spline_bc")
         ale_sm = _toml_as_symbol(get(tbl, "ale_smoothing", "linear"), "geometry.ale_smoothing")
         ale_sw = _toml_as_float(get(tbl, "ale_stiff_wall", 0.0), "geometry.ale_stiff_wall")
-        if haskey(tbl, "top_h")
-            th_raw = tbl["top_h"]
-            th_raw isa AbstractVector || throw(ArgumentError("geometry.top_h must be a numeric array"))
-            th = Float64[_toml_as_float(v, "geometry.top_h") for v in th_raw]
-            bh = if haskey(tbl, "bot_h")
-                bh_raw = tbl["bot_h"]
-                bh_raw isa AbstractVector || throw(ArgumentError("geometry.bot_h must be a numeric array"))
-                Float64[_toml_as_float(v, "geometry.bot_h") for v in bh_raw]
-            else
-                zeros(Float64, length(th))
-            end
+        if haskey(tbl, "top_h") || haskey(tbl, "bot_h")
+            th_raw = get(tbl, "top_h", nothing)
+            bh_raw = get(tbl, "bot_h", nothing)
+            th_raw === nothing || th_raw isa AbstractVector ||
+                throw(ArgumentError("geometry.top_h must be a numeric array"))
+            bh_raw === nothing || bh_raw isa AbstractVector ||
+                throw(ArgumentError("geometry.bot_h must be a numeric array"))
+            n_k = th_raw !== nothing ? length(th_raw) : length(bh_raw)
+            th = th_raw !== nothing ?
+                 Float64[_toml_as_float(v, "geometry.top_h") for v in th_raw] :
+                 zeros(Float64, n_k)
+            bh = bh_raw !== nothing ?
+                 Float64[_toml_as_float(v, "geometry.bot_h") for v in bh_raw] :
+                 zeros(Float64, n_k)
             if haskey(tbl, "xs")
                 xs_raw = tbl["xs"]
                 xs_raw isa AbstractVector || throw(ArgumentError("geometry.xs must be a numeric array"))
@@ -104,17 +107,20 @@ function _toml_parse_geometry(tbl)
                               "geometry.spline_bc")
         ale_sm = _toml_as_symbol(get(tbl, "ale_smoothing", "linear"), "geometry.ale_smoothing")
         ale_sw = _toml_as_float(get(tbl, "ale_stiff_wall", 0.0), "geometry.ale_stiff_wall")
-        if haskey(tbl, "top_h")
-            th_raw = tbl["top_h"]
-            th_raw isa AbstractVector || throw(ArgumentError("geometry.top_h must be a numeric array"))
-            th = Float64[_toml_as_float(v, "geometry.top_h") for v in th_raw]
-            bh = if haskey(tbl, "bot_h")
-                bh_raw = tbl["bot_h"]
-                bh_raw isa AbstractVector || throw(ArgumentError("geometry.bot_h must be a numeric array"))
-                Float64[_toml_as_float(v, "geometry.bot_h") for v in bh_raw]
-            else
-                zeros(Float64, length(th))
-            end
+        if haskey(tbl, "top_h") || haskey(tbl, "bot_h")
+            th_raw = get(tbl, "top_h", nothing)
+            bh_raw = get(tbl, "bot_h", nothing)
+            th_raw === nothing || th_raw isa AbstractVector ||
+                throw(ArgumentError("geometry.top_h must be a numeric array"))
+            bh_raw === nothing || bh_raw isa AbstractVector ||
+                throw(ArgumentError("geometry.bot_h must be a numeric array"))
+            n_k = th_raw !== nothing ? length(th_raw) : length(bh_raw)
+            th = th_raw !== nothing ?
+                 Float64[_toml_as_float(v, "geometry.top_h") for v in th_raw] :
+                 zeros(Float64, n_k)
+            bh = bh_raw !== nothing ?
+                 Float64[_toml_as_float(v, "geometry.bot_h") for v in bh_raw] :
+                 zeros(Float64, n_k)
             if haskey(tbl, "phis")
                 ph_raw = tbl["phis"]
                 ph_raw isa AbstractVector || throw(ArgumentError("geometry.phis must be a numeric array"))
@@ -351,6 +357,10 @@ function _toml_parse_value(ks::String, v, section::String)
     elseif v isa Bool
         return v
     elseif v isa Integer
+        if section in ("driver", "amr", "tracers", "dg_fields", "comp_ev", "free_surface") &&
+           !(ks in _TOML_INT_KEYS)
+            return Float64(v)
+        end
         return Int(v)
     elseif v isa Real
         return Float64(v)
@@ -475,6 +485,14 @@ function parse_toml_card(text::AbstractString; base_dir::AbstractString="")
     end
     tosi !== nothing && (pkw[:tosi] = tosi)
     refstate !== nothing && (pkw[:refstate] = refstate)
+    fs_tbl_pre = _toml_get_table(raw, "free_surface")
+    if (geom isa FreeSurfaceBox || geom isa FreeSurfaceAnnulus) && fs_tbl_pre !== nothing
+        fs_top_on = Bool(get(fs_tbl_pre, "fs_top", true))
+        fs_bot_on = Bool(get(fs_tbl_pre, "fs_bot", false))
+        if fs_top_on && fs_bot_on
+            pkw[:allow_open_pair] = true
+        end
+    end
     params = Params(; pkw...)
 
     # [driver] + [amr] + [free_surface] + [comp_ev] + driver-level [tracers]/[dg_fields]
@@ -482,6 +500,13 @@ function parse_toml_card(text::AbstractString; base_dir::AbstractString="")
     drv_tbl = _toml_get_table(raw, "driver")
     if drv_tbl !== nothing
         _toml_check_keys(drv_tbl, _TOML_DRIVER_KEYS, "driver")
+        msh_tbl_chk = _toml_get_table(raw, "mesh")
+        if haskey(drv_tbl, "pressure") && msh_tbl_chk !== nothing && haskey(msh_tbl_chk, "pressure")
+            dp = _toml_as_symbol(drv_tbl["pressure"], "driver.pressure")
+            mp = _toml_as_symbol(msh_tbl_chk["pressure"], "mesh.pressure")
+            dp === mp || throw(ArgumentError(
+                "conflicting pressure settings: mesh.pressure = :$mp vs driver.pressure = :$dp"))
+        end
         for k in sort(collect(keys(drv_tbl)))
             ks = String(k)
             push!(dkw, Symbol(ks) => _toml_parse_value(ks, drv_tbl[k], "driver"))

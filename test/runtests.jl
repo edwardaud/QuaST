@@ -365,4 +365,6 @@ using QuaST
     include("t_g335_u1_regressions_bounds_ale.jl")
     # Campaign U, Stage U2: Core physics silent bugs, geophysical diagnostics, concurrency & L-BFGS guards (G336)
     include("t_g336_u2_physics_diag_concurrency.jl")
+    # Campaign U, Stage U3: Restart/checkpoints, TOML/expr/postprocess, CLI export & eta_ref/docs closure (G337)
+    include("t_g337_u3_io_restart_toml_cli.jl")
 end

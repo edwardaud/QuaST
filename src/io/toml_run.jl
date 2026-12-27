@@ -56,7 +56,7 @@ function run_toml_card(card_or_path::Union{AbstractString,NamedTuple};
         kw[k] = v
     end
     kw[:p] = card.mesh.p
-    kw[:pressure] = card.mesh.pressure
+    haskey(kw, :pressure) || (kw[:pressure] = card.mesh.pressure)
     kw[:geom] = g
     isempty(card.phases) || (kw[:phases] = card.phases)
     if hasproperty(card, :material_model) && card.material_model !== nothing
@@ -82,7 +82,7 @@ function run_toml_card(card_or_path::Union{AbstractString,NamedTuple};
         kw[:volatile0] = _eval_ic_nodal(sq, ic.volatile_expr)
     end
     if hasproperty(ic, :grain_d0_expr)
-        kw[:grain_d0] = _eval_ic_nodal(sq, ic.grain_d0_expr)
+        kw[:grain_d0_field] = _eval_ic_nodal(sq, ic.grain_d0_expr)
     end
 
     # Optional tracers / DG fields / comp_ev from [initial_condition]
@@ -112,7 +112,7 @@ function run_toml_card(card_or_path::Union{AbstractString,NamedTuple};
                                  for k in eachindex(exv)]
     end
     if hasproperty(ic, :comp_ev_exprs) && !isempty(ic.comp_ev_exprs)
-        kw[:comp_ev] = Vector{Float64}[_eval_ic_nodal(sq, ex) for ex in ic.comp_ev_exprs]
+        kw[:comp_ev_fields] = Vector{Float64}[_eval_ic_nodal(sq, ex) for ex in ic.comp_ev_exprs]
     end
 
     # Postprocess pipeline

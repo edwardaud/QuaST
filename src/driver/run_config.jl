@@ -90,8 +90,8 @@ const _RESTART_PHYSICS_KEYS = (
     "phases", "latent_L", "latent_mode",
     "refstate", "ref_Tsurf", "ref_alpha", "ref_cp", "ref_g", "ref_rho0",
     "ref_nz", "ref_K0", "ref_K0prime",
-    # Stage W5 + X3: core cooling, partial melting, and two-phase Darcy-Stokes
-    "core_cooling", "melting_model", "two_phase",
+    # Stage W5 + X3: core cooling, partial melting, two-phase Darcy-Stokes & MaterialModel
+    "core_cooling", "melting_model", "melting_scales", "two_phase", "material_model",
     # numerical terms that are physical-model coefficients of Params
     "supg", "div_penalty",
 )
@@ -165,7 +165,10 @@ function _run_config(pr::Params;
                      fs_ale_stiff_wall::Float64=0.0,
                      core_cooling::Union{Nothing,CoreCoolingModel}=nothing,
                      melting_model::Union{Nothing,KatzMeltingModel}=nothing,
-                     melting_X_H2O::Float64=0.0)
+                     melting_X_H2O::Float64=0.0,
+                     melting_scales::Union{Nothing,MantleScales}=nothing,
+                     material_model::Union{Nothing,MaterialModel}=nothing,
+                     two_phase::Union{Nothing,TwoPhaseModel}=nothing)
     run_config = Dict{String,Any}(
         "amr_every" => amr_every,
         "refine_frac" => refine_frac, "coarsen_frac" => coarsen_frac,
@@ -221,6 +224,8 @@ function _run_config(pr::Params;
         parts_aw = String["$k=$(Float64(getproperty(amr_weights, k)))"
                           for k in sort(collect(keys(amr_weights)); by=String)]
         run_config["amr_weights"] = join(parts_aw, ",")
+    else
+        run_config["amr_weights"] = "none"
     end
     # Physics parameters that were missing from the guard before G290/G291.
     # The checkpoint recorded the numerics and *some* of the physics (viscosity
@@ -400,7 +405,7 @@ function _run_config(pr::Params;
     run_config["latent_scheme"] = latent_scheme
     run_config["phases"] = isempty(phases) ? "none" :
         join([string(pt.z0, ",", pt.width, ",", pt.slope, ",", pt.Tref, ",",
-                    pt.drho, ",", pt.B) for pt in phases], ";")
+                    pt.drho, ",", pt.B, ",", pt.latent) for pt in phases], ";")
     if pr.refstate === nothing
         run_config["refstate"] = "none"
     else
@@ -429,13 +434,9 @@ function _run_config(pr::Params;
     # mapped run's attempt to continue one.
     run_config["geometry"] = geometry_identity(geom)
     run_config["pressure"] = pressure
-    if fs_ale_smoothing !== :linear
-        run_config["fs_ale_smoothing"] = fs_ale_smoothing
-        run_config["fs_ale_stiff_wall"] = fs_ale_stiff_wall
-    end
-    if pic_mode === :anderson
-        run_config["anderson_m"] = anderson_m
-    end
+    run_config["fs_ale_smoothing"] = fs_ale_smoothing
+    run_config["fs_ale_stiff_wall"] = fs_ale_stiff_wall
+    run_config["anderson_m"] = anderson_m
     if core_cooling === nothing
         run_config["core_cooling"] = "none"
     else
@@ -451,5 +452,44 @@ function _run_config(pr::Params;
             (getfield(mm, f) for f in fieldnames(KatzMeltingModel)), ",") *
             "," * string(melting_X_H2O)
     end
+    if melting_scales === nothing
+        run_config["melting_scales"] = "none"
+    else
+        ms = melting_scales
+        run_config["melting_scales"] = join(
+            (getfield(ms, f) for f in fieldnames(MantleScales)), ",")
+    end
+    run_config["material_model"] = material_model === nothing ? "none" :
+        _material_model_config_str(material_model)
+    run_config["two_phase"] = two_phase === nothing ? "none" :
+        _two_phase_config_str(two_phase)
     return run_config
+end
+
+function _material_model_config_str(mm::MaterialModel)
+    hdr = string(mm.eta_averaging, ",", mm.k_averaging, ",", mm.G_averaging, ",",
+                 mm.H_averaging, ",", mm.B_averaging, ",", mm.table_interp, ",",
+                 mm.table_Psurf_Pa, ",", mm.table_Tsurf_K, ",", mm.table_latent, ",",
+                 mm.scale === nothing ? "none" :
+                     join((getfield(mm.scale, f) for f in fieldnames(MantleScales)), ":"))
+    specs = String[]
+    for s in mm.materials
+        vp = s.visc_pr
+        tstr = s.table === nothing ? "none" :
+               string(s.table.name, ":", s.table.format, ":", length(s.table.T), "x", length(s.table.P))
+        push!(specs, string(
+            s.name, "|", vp.eta_law, "|", vp.eta_const, "|", vp.deta_T, "|",
+            vp.eta_b, "|", vp.eta_c, "|", vp.eta_E, "|", vp.eta_T0, "|",
+            vp.comp_Ad, "|", vp.comp_Ed, "|", vp.comp_Vd, "|",
+            vp.comp_As, "|", vp.comp_Es, "|", vp.comp_Vs, "|",
+            vp.comp_n, "|", vp.comp_Tcut, "|", vp.comp_eps_min, "|", vp.comp_rule, "|",
+            vp.peierls_A, "|", vp.peierls_E, "|", vp.peierls_V, "|", vp.peierls_sigma, "|",
+            vp.peierls_p, "|", vp.peierls_q, "|", vp.peierls_n, "|", vp.grain_m, "|",
+            s.eta_min, "|", s.eta_max, "|", s.eta_soft, "|",
+            s.yield_c, "|", s.yield_phi, "|", s.yield_taumax, "|", s.yield_eps_min, "|",
+            s.yield_damper, "|", s.yield_c_grad, "|", s.yield_mu_grad, "|", s.yield_tensile, "|",
+            s.weak_f, "|", s.weak_eps_ref, "|", s.weak_heal_time, "|", s.weak_mode, "|",
+            s.shear_modulus, "|", s.k, "|", s.H, "|", s.B, "|", tstr))
+    end
+    return string(hdr, ";", join(specs, ";"))
 end

@@ -250,7 +250,7 @@ function main()
         "B410" => B410, "B660" => B660, "slope410" => SLOPE410,
         "slope660" => SLOPE660, "width_pt" => WIDTH_PT, "L" => LATENT_L,
         "p" => 2, "max_level" => MAXLEV, "max_leaves" => MAXLEAVES,
-        "amr_policy" => "balanced", "amr_every" => AMR_EVERY,
+        "amr_every" => AMR_EVERY,
         "refine_frac" => REFINE_FRAC, "coarsen_frac" => COARSEN_FRAC,
         "wall_min_level" => WALL_MIN, "wall_strip" => WALL_STRIP,
         "amr_hysteresis" => AMR_HYST, "amr_coarsen_gate" => AMR_GATE,

@@ -583,9 +583,9 @@ end
                      fs_ale_stiff_wall=cfg.fs_ale_sw_eff,
                      core_cooling=cfg.cc_model,
                      melting_model=cfg.melt_model,
-                     melting_X_H2O=cfg.melt_X_H2O)
-    if cfg.tp_active
-        rc["two_phase"] = _two_phase_config_str(cfg.tp_model::TwoPhaseModel)
-    end
+                     melting_X_H2O=cfg.melt_X_H2O,
+                     melting_scales=cfg.melt_scales,
+                     material_model=cfg.material_model,
+                     two_phase=(cfg.tp_active ? cfg.tp_model : nothing))
     return rc
 end

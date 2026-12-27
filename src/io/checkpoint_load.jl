@@ -177,6 +177,12 @@ function load_semquad_state(path::AbstractString)
         volatile_prev = _optional_real_vector(f, "volatile_prev", path)
         volatile_prev === nothing || length(volatile_prev) == ntheta ||
             throw(ArgumentError("checkpoint volatile_prev field has $(length(volatile_prev)) entries, the state has $ntheta"))
+        melt_depletion = _optional_real_vector(f, "melt_depletion", path)
+        melt_depletion === nothing || length(melt_depletion) == ntheta ||
+            throw(ArgumentError("checkpoint melt_depletion field has $(length(melt_depletion)) entries, the state has $ntheta"))
+        melt_depletion_prev = _optional_real_vector(f, "melt_depletion_prev", path)
+        melt_depletion_prev === nothing || length(melt_depletion_prev) == ntheta ||
+            throw(ArgumentError("checkpoint melt_depletion_prev field has $(length(melt_depletion_prev)) entries, the state has $ntheta"))
         tracers = nothing
         if haskey(f, "tracer_x")
             tx = _require_real_vector(f, "tracer_x", path)
@@ -419,6 +425,8 @@ function load_semquad_state(path::AbstractString)
          porosity_prev = porosity_prev,
          volatile = volatile,
          volatile_prev = volatile_prev,
+         melt_depletion = melt_depletion,
+         melt_depletion_prev = melt_depletion_prev,
          cooldown = cool,
          velocity_stale = vstale,
          format_version = fmt_ver)

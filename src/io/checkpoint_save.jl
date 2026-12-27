@@ -77,6 +77,8 @@ function save_semquad_state(path::AbstractString, qt::Quadtree,
                             porosity_prev::Union{Nothing,AbstractVector{<:Real}}=nothing,
                             volatile::Union{Nothing,AbstractVector{<:Real}}=nothing,
                             volatile_prev::Union{Nothing,AbstractVector{<:Real}}=nothing,
+                            melt_depletion::Union{Nothing,AbstractVector{<:Real}}=nothing,
+                            melt_depletion_prev::Union{Nothing,AbstractVector{<:Real}}=nothing,
                             cooldown::Union{Nothing,AmrCooldown}=nothing,
                             velocity_stale::Bool=false)
     leaves = sort(collect(qt.leaves))
@@ -140,7 +142,9 @@ function save_semquad_state(path::AbstractString, qt::Quadtree,
                         ("txx_prev", txx_prev), ("tyy_prev", tyy_prev),
                         ("txy_prev", txy_prev),
                         ("porosity", porosity), ("porosity_prev", porosity_prev),
-                        ("volatile", volatile), ("volatile_prev", volatile_prev))
+                        ("volatile", volatile), ("volatile_prev", volatile_prev),
+                        ("melt_depletion", melt_depletion),
+                        ("melt_depletion_prev", melt_depletion_prev))
         val === nothing && continue
         length(val) == ntheta ||
             throw(ArgumentError("$name field has " *
@@ -178,6 +182,8 @@ function save_semquad_state(path::AbstractString, qt::Quadtree,
         porosity_prev !== nothing && (f["porosity_prev"] = collect(Float64, porosity_prev))
         volatile !== nothing && (f["volatile"] = collect(Float64, volatile))
         volatile_prev !== nothing && (f["volatile_prev"] = collect(Float64, volatile_prev))
+        melt_depletion !== nothing && (f["melt_depletion"] = collect(Float64, melt_depletion))
+        melt_depletion_prev !== nothing && (f["melt_depletion_prev"] = collect(Float64, melt_depletion_prev))
         if tracers !== nothing
             f["tracer_x"] = collect(Float64, tracers.x)
             f["tracer_y"] = collect(Float64, tracers.y)

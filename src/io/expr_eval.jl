@@ -179,6 +179,8 @@ end
     return 1.0 - _math_erf(x)
 end
 
+@inline _expr_truthy(v::Float64)::Bool = !isnan(v) && v != 0.0
+
 # Allocation-free recursive evaluator over the flat `isbits` node array.
 function _eval_node(nodes::Vector{_ExprNode}, idx::Int32,
                     x::Float64, y::Float64, t::Float64)::Float64
@@ -205,7 +207,7 @@ function _eval_node(nodes::Vector{_ExprNode}, idx::Int32,
     elseif op == _OP_NEG
         return -_eval_node(nodes, nd.a, x, y, t)
     elseif op == _OP_NOT
-        return _eval_node(nodes, nd.a, x, y, t) == 0.0 ? 1.0 : 0.0
+        return _expr_truthy(_eval_node(nodes, nd.a, x, y, t)) ? 0.0 : 1.0
     elseif op == _OP_LT
         return _eval_node(nodes, nd.a, x, y, t) < _eval_node(nodes, nd.b, x, y, t) ? 1.0 : 0.0
     elseif op == _OP_LE
@@ -219,13 +221,13 @@ function _eval_node(nodes::Vector{_ExprNode}, idx::Int32,
     elseif op == _OP_NE
         return _eval_node(nodes, nd.a, x, y, t) != _eval_node(nodes, nd.b, x, y, t) ? 1.0 : 0.0
     elseif op == _OP_AND
-        return _eval_node(nodes, nd.a, x, y, t) != 0.0 ?
-               (_eval_node(nodes, nd.b, x, y, t) != 0.0 ? 1.0 : 0.0) : 0.0
+        return _expr_truthy(_eval_node(nodes, nd.a, x, y, t)) ?
+               (_expr_truthy(_eval_node(nodes, nd.b, x, y, t)) ? 1.0 : 0.0) : 0.0
     elseif op == _OP_OR
-        return _eval_node(nodes, nd.a, x, y, t) != 0.0 ?
-               1.0 : (_eval_node(nodes, nd.b, x, y, t) != 0.0 ? 1.0 : 0.0)
+        return _expr_truthy(_eval_node(nodes, nd.a, x, y, t)) ?
+               1.0 : (_expr_truthy(_eval_node(nodes, nd.b, x, y, t)) ? 1.0 : 0.0)
     elseif op == _OP_TERN
-        return _eval_node(nodes, nd.a, x, y, t) != 0.0 ?
+        return _expr_truthy(_eval_node(nodes, nd.a, x, y, t)) ?
                _eval_node(nodes, nd.b, x, y, t) : _eval_node(nodes, nd.c, x, y, t)
     elseif op == _OP_SIN
         return sin(_eval_node(nodes, nd.a, x, y, t))
@@ -252,7 +254,8 @@ function _eval_node(nodes::Vector{_ExprNode}, idx::Int32,
     elseif op == _OP_LOG10
         return log10(_eval_node(nodes, nd.a, x, y, t))
     elseif op == _OP_SQRT
-        return sqrt(_eval_node(nodes, nd.a, x, y, t))
+        v = _eval_node(nodes, nd.a, x, y, t)
+        return v >= 0.0 ? sqrt(v) : (v >= -1.0e-12 ? 0.0 : NaN)
     elseif op == _OP_CBRT
         return cbrt(_eval_node(nodes, nd.a, x, y, t))
     elseif op == _OP_ABS

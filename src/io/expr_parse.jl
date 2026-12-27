@@ -227,15 +227,27 @@ end
 
 function _ep_parse_rel!(p::_ExprParser)::Int32
     lhs = _ep_parse_add!(p)
+    k = _ep_peek(p).kind
+    if !(k == _TK_LT || k == _TK_LE || k == _TK_GT || k == _TK_GE)
+        return lhs
+    end
+    _ep_next!(p)
+    rhs = _ep_parse_add!(p)
+    op = k == _TK_LT ? _OP_LT : (k == _TK_LE ? _OP_LE : (k == _TK_GT ? _OP_GT : _OP_GE))
+    acc = _ep_push!(p, op, lhs, rhs)
+    prev_rhs = rhs
+    # Desugar chained mathematical comparisons (`a < x < b` -> `(a < x) && (x < b)`).
     while true
-        k = _ep_peek(p).kind
-        if k == _TK_LT || k == _TK_LE || k == _TK_GT || k == _TK_GE
+        k2 = _ep_peek(p).kind
+        if k2 == _TK_LT || k2 == _TK_LE || k2 == _TK_GT || k2 == _TK_GE
             _ep_next!(p)
-            rhs = _ep_parse_add!(p)
-            op = k == _TK_LT ? _OP_LT : (k == _TK_LE ? _OP_LE : (k == _TK_GT ? _OP_GT : _OP_GE))
-            lhs = _ep_push!(p, op, lhs, rhs)
+            rhs2 = _ep_parse_add!(p)
+            op2 = k2 == _TK_LT ? _OP_LT : (k2 == _TK_LE ? _OP_LE : (k2 == _TK_GT ? _OP_GT : _OP_GE))
+            cmp2 = _ep_push!(p, op2, prev_rhs, rhs2)
+            acc = _ep_push!(p, _OP_AND, acc, cmp2)
+            prev_rhs = rhs2
         else
-            return lhs
+            return acc
         end
     end
 end
@@ -270,17 +282,13 @@ end
 
 function _ep_parse_unary!(p::_ExprParser)::Int32
     k = _ep_peek(p).kind
-    if k == _TK_PLUS
-        _ep_next!(p)
-        return _ep_parse_unary!(p)
-    elseif k == _TK_MINUS
+    if k == _TK_PLUS || k == _TK_MINUS || k == _TK_NOT
+        _ep_enter!(p)
         _ep_next!(p)
         arg = _ep_parse_unary!(p)
-        return _ep_push!(p, _OP_NEG, arg)
-    elseif k == _TK_NOT
-        _ep_next!(p)
-        arg = _ep_parse_unary!(p)
-        return _ep_push!(p, _OP_NOT, arg)
+        _ep_leave!(p)
+        k == _TK_PLUS && return arg
+        return _ep_push!(p, k == _TK_MINUS ? _OP_NEG : _OP_NOT, arg)
     end
     return _ep_parse_power!(p)
 end
@@ -288,8 +296,10 @@ end
 function _ep_parse_power!(p::_ExprParser)::Int32
     base = _ep_parse_primary!(p)
     if _ep_peek(p).kind == _TK_CARET
+        _ep_enter!(p)
         _ep_next!(p)
         ex = _ep_parse_unary!(p)
+        _ep_leave!(p)
         return _ep_push!(p, _OP_POW, base, ex)
     end
     return base

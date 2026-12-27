@@ -125,6 +125,58 @@ function _cmd_run(args::Vector{String})
     return 0
 end
 
+function _parse_geom_kv(inner::AbstractString)
+    kv = Dict{String,String}()
+    for part in split(inner, ",")
+        s = strip(part)
+        isempty(s) && continue
+        idx = findfirst('=', s)
+        idx === nothing && continue
+        kv[strip(s[1:prevind(s, idx)])] = strip(s[nextind(s, idx):end])
+    end
+    return kv
+end
+
+function _parse_geom_sym(s::AbstractString)
+    t = strip(s)
+    startswith(t, ":") && (t = t[2:end])
+    return Symbol(t)
+end
+
+function _reconstruct_geom_from_config(cfg::AbstractDict, qt::Quadtree)
+    haskey(cfg, "geometry") || return CartesianBox(qt)
+    gstr = strip(String(cfg["geometry"]))
+    m = match(r"^([A-Za-z0-9_]+)\((.*)\)$", gstr)
+    m === nothing && error("cannot parse checkpoint geometry identity \"$gstr\"; pass --card <card.toml>")
+    kind = String(m.captures[1])
+    kv = _parse_geom_kv(m.captures[2])
+    if kind == "CartesianBox"
+        Lx = haskey(kv, "Lx") ? parse(Float64, kv["Lx"]) : qt.Lx
+        seam = haskey(kv, "seam") ? _parse_geom_sym(kv["seam"]) : qt.seam
+        return CartesianBox(Lx; seam=seam)
+    elseif kind == "AffineBox"
+        A = (parse(Float64, kv["A11"]), parse(Float64, kv["A12"]),
+             parse(Float64, kv["A21"]), parse(Float64, kv["A22"]))
+        b = (parse(Float64, kv["b1"]), parse(Float64, kv["b2"]))
+        Lx = parse(Float64, kv["Lx"])
+        return AffineBox(A, b, Lx)
+    elseif kind == "CurvedBox"
+        return CurvedBox(parse(Float64, kv["a"]), parse(Float64, kv["Lx"]))
+    elseif kind == "PolarAnnulus"
+        R0 = parse(Float64, kv["R0"])
+        R1 = parse(Float64, kv["R1"])
+        Phi = parse(Float64, kv["Phi"])
+        seam = haskey(kv, "seam") ? _parse_geom_sym(kv["seam"]) : qt.seam
+        return PolarAnnulus(R0, R1, Phi; seam=seam)
+    elseif kind == "AxisymmetricShell"
+        return AxisymmetricShell(parse(Float64, kv["R0"]), parse(Float64, kv["R1"]);
+                                 phi_min=parse(Float64, kv["phi_min"]),
+                                 phi_max=parse(Float64, kv["phi_max"]))
+    else
+        error("unsupported checkpoint geometry \"$gstr\" without --card; pass --card <card.toml>")
+    end
+end
+
 function _cmd_export(args::Vector{String})
     length(args) >= 2 || error("export expects <checkpoint.h5> <out.vtu | out.xdmf> [options]")
     h5_in = args[1]
@@ -155,20 +207,29 @@ function _cmd_export(args::Vector{String})
     elseif card_path !== nothing
         load_toml_card(card_path).geom
     else
-        CartesianBox(st.qt)
+        _reconstruct_geom_from_config(st.config, st.qt)
     end
-    # Detect continuous vs discontinuous pressure from stored pv length
-    ss_c = make_semstokes(st.qt, st.p; geom=g, pressure=:continuous)
-    ss = length(st.pv) == ss_c.sp.N ? ss_c :
-         make_semstokes(st.qt, st.p; geom=g, pressure=:discontinuous)
+    # Prefer stored checkpoint `config["pressure"]` metadata over heuristic length matching
+    # (avoids `2x1 p=2` DOF collision where continuous and discontinuous spaces both have Np=6).
+    p_space = if haskey(st.config, "pressure")
+        Symbol(strip(String(st.config["pressure"])))
+    else
+        ss_probe = make_semstokes(st.qt, st.p; geom=g, pressure=:continuous)
+        length(st.pv) == ss_probe.sp.N ? :continuous : :discontinuous
+    end
+    ss = make_semstokes(st.qt, st.p; geom=g, pressure=p_space)
     sq, sp = ss.su, ss.sp
     fdict = Dict{String,Vector{Float64}}("theta" => st.theta)
-    st.ev !== nothing && (fdict["ev"] = st.ev)
+    cdict = Dict{String,Vector{Float64}}()
+    st.ev !== nothing && (cdict["ev"] = st.ev)
     st.weak !== nothing && (fdict["chi"] = st.weak)
     st.txx !== nothing && (fdict["txx"] = st.txx; fdict["tyy"] = st.tyy; fdict["txy"] = st.txy)
     st.grain_size !== nothing && (fdict["grain_size"] = st.grain_size)
     st.porosity !== nothing && (fdict["porosity"] = st.porosity)
     st.volatile !== nothing && (fdict["volatile"] = st.volatile)
+    if hasproperty(st, :melt_depletion) && st.melt_depletion !== nothing
+        fdict["melt_depletion"] = st.melt_depletion
+    end
     if st.comp_ev !== nothing
         for (k, cv) in enumerate(st.comp_ev)
             fdict["comp_$k"] = cv
@@ -177,12 +238,17 @@ function _cmd_export(args::Vector{String})
     vdict = Dict("u" => (st.ux, st.uz))
     if endswith(lowercase(out_path), ".vtu")
         export_vtu(out_path, sq; fields=fdict, vectors=vdict,
-                   p_field=st.pv, sp=sp, mode=mode, encoding=encoding)
+                   cell_fields=cdict, p_field=st.pv, sp=sp,
+                   mode=mode, encoding=encoding)
         println("EXPORTED VTU: ", out_path)
     elseif endswith(lowercase(out_path), ".xdmf")
         h5_out = replace(out_path, r"\.xdmf$"i => ".h5")
+        if abspath(h5_out) == abspath(h5_in)
+            error("refusing to overwrite input checkpoint \"$h5_in\": " *
+                  "exporting \"$out_path\" writes companion HDF5 \"$h5_out\"; choose a different output basename")
+        end
         export_xdmf(h5_out, out_path, sq; fields=fdict, vectors=vdict,
-                    p_field=st.pv, sp=sp, mode=mode, t=st.t)
+                    cell_fields=cdict, p_field=st.pv, sp=sp, mode=mode, t=st.t)
         println("EXPORTED XDMF: ", out_path, " (", h5_out, ")")
     else
         error("unsupported export target: $out_path (expected .vtu or .xdmf)")
