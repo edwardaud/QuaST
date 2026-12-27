@@ -80,10 +80,11 @@ function semquad_heat_budget(sq::SemQuad, qt::Quadtree, pr::Params,
     # absence rather than a silent zero) so every pre-existing caller that only
     # wants `latent_int` keeps working unchanged.
     latent_bal = use_lat && ux !== nothing && uz !== nothing
-    need_u = pr.heating_adiabatic || (uz !== nothing && ux !== nothing)
+    need_u = pr.heating_adiabatic || pr.heating_dissipation ||
+             ux !== nothing || uz !== nothing
     need_u && (ux === nothing || uz === nothing) &&
         throw(ArgumentError("semquad_heat_budget needs ux and uz for the " *
-                            "adiabatic heating / base advection"))
+                            "adiabatic / viscous heating / base advection"))
     if pr.heating_dissipation && eta_fun === nothing && dissipation_fun === nothing
         throw(ArgumentError("semquad_heat_budget needs eta_fun (or dissipation_fun) when " *
                             "heating_dissipation is on"))
@@ -259,10 +260,11 @@ function _semquad_heat_budget_mapped(g::AbstractGeometry, sq::SemQuad,
     heating = 0.0
     base_adv = 0.0
     latent_bal = use_lat && ux !== nothing && uz !== nothing
-    need_u = pr.heating_adiabatic || (uz !== nothing && ux !== nothing)
+    need_u = pr.heating_adiabatic || pr.heating_dissipation ||
+             ux !== nothing || uz !== nothing
     need_u && (ux === nothing || uz === nothing) &&
         throw(ArgumentError("semquad_heat_budget needs ux and uz for the " *
-                            "adiabatic heating / base advection"))
+                            "adiabatic / viscous heating / base advection"))
     if pr.heating_dissipation && eta_fun === nothing && dissipation_fun === nothing
         throw(ArgumentError("semquad_heat_budget needs eta_fun (or dissipation_fun) when " *
                             "heating_dissipation is on"))

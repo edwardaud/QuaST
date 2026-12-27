@@ -381,14 +381,18 @@ end
         end
         if st.melt_depletion !== nothing
             dep_old = st.melt_depletion::Vector{Float64}
+            # Residual mantle depletion obeys the solid material derivative
+            # `dF/dt + u_s . grad(F) = Gamma_F` (not a conservative flux, since
+            # compacting solid velocity has `div(u_s) = -p_c / xi != 0`).
             dep_new = solve_semquad_composition_ev(
                 sq, qt, dep_old, st.melt_depletion_prev::Vector{Float64},
                 ux, uz, dt, st.dt_prev, st.step == 0;
                 ev=tp_m.porosity_ev, ev_cmax=tp_m.porosity_ev_cmax,
-                kappa=tp_m.porosity_kappa, advection=tp_m.porosity_advection,
+                kappa=tp_m.porosity_kappa, advection=:galerkin,
                 clamp_bounds=(0.0, 1.0), ux_mesh=ux_mesh_step,
                 uz_mesh=uz_mesh_step, rho_fun=rho_tr,
-                sq_next=sq_next_ale, sq_prev=st.sq_prev_ale)
+                sq_next=sq_next_ale, sq_prev=st.sq_prev_ale,
+                ux_prev=st.ux_prev_ale, uz_prev=st.uz_prev_ale)
             if st.melt_gamma_step !== nothing
                 gam_d = st.melt_gamma_step::Vector{Float64}
                 @inbounds for i in eachindex(dep_new)

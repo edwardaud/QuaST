@@ -151,7 +151,7 @@ function _semquad_apply_K_raw_threaded!(out::Vector{Float64}, op::AbstractSemQua
         ctx.mg_fork_tasks[] += par.nt
         counter = Threads.Atomic{Int}(0)
         Threads.@sync for w in 1:par.nt
-            Threads.@spawn begin
+            Threads.@spawn _with_ctx_if_custom(ctx) do
                 sw = scr[w]
                 while true
                     c = Threads.atomic_add!(counter, 1) + 1

@@ -443,6 +443,8 @@ _semquad_wall_nullspace(g::AbstractGeometry,
                         allow_y_free::Bool=false) =
     _semquad_wall_nullspace(rows, cand;
                             periodic_x=_geom_periodic_x(g),
+                            periodic_ring=_geom_periodic_y(g),
+                            is_annulus=(g isa FreeSurfaceAnnulus || g isa PolarAnnulus),
                             x_pin=x_pin, rot_pin=rot_pin,
                             allow_x_gauge=allow_x_gauge,
                             allow_rot_gauge=allow_rot_gauge,
@@ -462,6 +464,8 @@ and throws an actionable `ArgumentError` for any other nullspace.
 function _semquad_wall_nullspace(rows::Vector{NTuple{3,Float64}},
                                  cand::Vector{Tuple{Int,Float64}};
                                  periodic_x::Bool=false,
+                                 periodic_ring::Bool=false,
+                                 is_annulus::Bool=false,
                                  x_pin::Int=0, rot_pin::Int=0,
                                  allow_x_gauge::Bool=true,
                                  allow_rot_gauge::Bool=true,
@@ -486,6 +490,20 @@ function _semquad_wall_nullspace(rows::Vector{NTuple{3,Float64}},
                 "data admit a rigid x-translation but no free u_x dof was found " *
                 "to pin it; this is a bug in the wall-row pass, please report it."))
             return (:x_translation, x_pin)
+        end
+        if periodic_ring && allow_y_free
+            allow_rot_gauge || return (:none, 0)
+            isempty(cand) && throw(ArgumentError("the periodic dual-FS ring " *
+                "boundary data admit a solid-body rotation but no free wall dof " *
+                "was found to pin it; this is a bug in the wall-row pass."))
+            if rot_pin > 0
+                return (:rotation, rot_pin)
+            end
+            best = cand[1]
+            for c in cand
+                c[2] > best[2] && (best = c)
+            end
+            return (:rotation, best[1])
         end
         throw(ArgumentError("the mapped wall rows contain no " *
             "constraint on the rigid-body modes, so the velocity is determined only " *
@@ -524,7 +542,7 @@ function _semquad_wall_nullspace(rows::Vector{NTuple{3,Float64}},
                 "pin it; this is a bug in the wall-row pass, please report it."))
             return (:x_translation, x_pin)
         end
-        if allow_y_free && abs(v[1]) <= 1.0e-6 && abs(v[3]) <= 1.0e-6
+        if allow_y_free && ((abs(v[1]) <= 1.0e-6) || is_annulus) && abs(v[3]) <= 1.0e-6
             return (:none, 0)
         end
         imax = argmax(abs.(v))

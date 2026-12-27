@@ -122,7 +122,8 @@ function semquad_gravity_geoid(sq::SemQuad, qt::Quadtree,
                                h_top=nothing, h_bot=nothing,
                                drho_top::Real=0.0, drho_bot::Real=0.0,
                                G_grav::Real=_G_GRAV_SI, g::Real=9.81,
-                               D::Real=1.0)
+                               D::Real=1.0,
+                               R_obs::Union{Nothing,Real}=nothing)
     geom = sq.geom
     if drho isa Vector{Float64}
         length(drho) == sq.N ||
@@ -257,6 +258,23 @@ function semquad_gravity_geoid(sq::SemQuad, qt::Quadtree,
         _geom_periodic_y(geom) ||
             throw(ArgumentError("$(geometry_name(geom)) cylindrical harmonic geoid requires a closed periodic ring (seam=:periodic, Phi=2*pi)"))
         R0 = geom.R0; R1 = geom.R1
+        R_eval = R_obs === nothing ? R1 : Float64(R_obs)
+        (isfinite(R_eval) && R_eval > 0.0) ||
+            throw(ArgumentError("semquad_gravity_geoid: R_obs must be finite and > 0 (got $R_eval)"))
+        # Validate exterior harmonic convergence radius `r_q <= R_eval` across the
+        # domain (prevents divergent `(r_q / R1)^m` series on uplifted `FreeSurfaceAnnulus`
+        # unless a bounding observation radius `R_obs >= max(r)` is supplied).
+        r_max_dom = R1
+        if geom isa FreeSurfaceAnnulus
+            r_max_dom = max(R1, maximum(R1 .+ geom.top_h))
+        end
+        if r_max_dom > R_eval + 1.0e-12
+            throw(ArgumentError(
+                "semquad_gravity_geoid: uplifted FreeSurfaceAnnulus reaches r_max = " *
+                "$(r_max_dom) > R_obs = $(R_eval), where the exterior cylindrical harmonic " *
+                "expansion (r/R_obs)^m diverges. Pass R_obs >= $(r_max_dom) to evaluate " *
+                "the convergent exterior field above the maximum topography."))
+        end
         I_acc = zeros(ComplexF64, nm)
         inv_pi = 1.0 / pi
         for lf in sq.leaves
@@ -266,6 +284,8 @@ function semquad_gravity_geoid(sq::SemQuad, qt::Quadtree,
                 w = quad_measure(lm, fd, qx, qy)
                 xq, yq = quad_point(lm, sq, lf, fd, qx, qy)
                 rq = hypot(xq, yq)
+                rq <= R_eval + 1.0e-12 || throw(ArgumentError(
+                    "semquad_gravity_geoid: quadrature radius r_q = $rq exceeds R_obs = $R_eval; pass a larger R_obs."))
                 phiq = atan(yq, xq)
                 drq = if drho isa Vector{Float64}
                     s = 0.0
@@ -277,7 +297,7 @@ function semquad_gravity_geoid(sq::SemQuad, qt::Quadtree,
                     Float64(drho(xq, yq))
                 end
                 wdr = inv_pi * (Df * Df) * w * drq
-                rr = rq / R1
+                rr = rq / R_eval
                 @inbounds for im in 1:nm
                     m = modes[im]
                     att = rr^m
@@ -288,7 +308,7 @@ function semquad_gravity_geoid(sq::SemQuad, qt::Quadtree,
         end
         for im in 1:nm
             m = modes[im]
-            kp = m / (Df * R1)
+            kp = m / (Df * R_eval)
             k_phys[im] = kp
             pref = 2.0 * pi * Gg / m
             ht_m = (ht_src === nothing || drt == 0.0) ? ComplexF64(0.0, 0.0) :
@@ -296,8 +316,8 @@ function semquad_gravity_geoid(sq::SemQuad, qt::Quadtree,
             hb_m = (hb_src === nothing || drb == 0.0) ? ComplexF64(0.0, 0.0) :
                    _wall_spectral_project_annulus(sq, geom, wb_bot, hb_src, m, fd)
             U_int[im] = pref * I_acc[im]
-            U_top[im] = pref * (Df * R1) * drt * ht_m
-            U_bot[im] = pref * (Df * R0) * ((R0 / R1)^m) * drb * hb_m
+            U_top[im] = pref * (Df * R1) * ((R1 / R_eval)^m) * drt * ht_m
+            U_bot[im] = pref * (Df * R0) * ((R0 / R_eval)^m) * drb * hb_m
             U_tot[im] = U_int[im] + U_top[im] + U_bot[im]
             N_m[im] = U_tot[im] / gf
             dg_m[im] = kp * U_tot[im]

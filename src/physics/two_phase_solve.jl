@@ -227,6 +227,13 @@ function solve_semquad_two_phase_stokes(ss::SemStokes, qt::Quadtree,
     (isfinite(eff) && eff > 0.0) || throw(ArgumentError("eta_f must be finite and > 0"))
     (isfinite(esf) && esf > 0.0) || throw(ArgumentError("eta_s must be finite and > 0"))
     (isfinite(pmf) && pmf >= 0.0) || throw(ArgumentError("phi_min must be finite and >= 0"))
+    resolved_wbc = ntuple(i -> wall_bc[i] === :same ? bc : wall_bc[i], 4)
+    if !isempty(pc_dirichlet_walls) && !_has_open_wall(su.geom, resolved_wbc)
+        throw(ArgumentError(
+            "solve_semquad_two_phase_stokes: pc_dirichlet_walls = $(collect(pc_dirichlet_walls)) " *
+            "requires at least one :open boundary wall; on a closed domain (integral(u_s . n) = 0), " *
+            "Dirichlet p_c conflicts with global compaction compatibility (integral(p_c / xi) = 0)."))
+    end
 
     phi_sp = (phi isa AbstractVector{<:Real} && length(phi) == Nu) ? su : nothing
     z2 = (x, y) -> 0.0

@@ -138,6 +138,10 @@ function lbfgs_minimize(f_and_grad::Function, x0::AbstractVector{<:Real};
     gn = gn0
     hist = NamedTuple{(:iter, :f, :gnorm, :alpha),Tuple{Int,Float64,Float64,Float64}}[
         (iter=0, f=f, gnorm=gn, alpha=0.0)]
+    if !isfinite(f) || !all(isfinite, g)
+        return (x=x, f=f, g=g, gnorm=gn, iters=0, fevals=fevals,
+                converged=false, history=hist)
+    end
     if gn <= gtol
         return (x=x, f=f, g=g, gnorm=gn, iters=0, fevals=fevals,
                 converged=true, history=hist)

@@ -23,7 +23,7 @@ function semquad_work_dissipation(sq::SemQuad, qt::Quadtree, pr::Params,
                                   theta::Vector{Float64},
                                   ux::Vector{Float64}, uz::Vector{Float64},
                                   eta_fun::Function;
-                                  rho_multiplier::Union{Nothing,Function}=nothing,
+                                  rho_multiplier::Union{Nothing,Function}=pr.rho_multiplier,
                                   dissipation_fun::Union{Nothing,Function}=nothing)
     g = sq.geom
     g isa CartesianBox ||
@@ -35,6 +35,8 @@ function semquad_work_dissipation(sq::SemQuad, qt::Quadtree, pr::Params,
     n = p + 1
     fd = make_fedata(p, p - 1)
     W = 0.0
+    W_th = 0.0
+    all_one = true
     U = 0.0
     for lf in sq.leaves
         hx = leaf_hx(sq, lf[1]); hy = leaf_hy(sq, lf[1])
@@ -70,10 +72,24 @@ function semquad_work_dissipation(sq::SemQuad, qt::Quadtree, pr::Params,
             rho_w = (pr.refstate === nothing ? 1.0 :
                      semquad_rho(pr.refstate, y) *
                      semquad_alpha(pr.refstate, y))::Float64
-            # Density hook: the buoyancy work must use the density the load used
-            # (a uniform multiplier c then gives W -> c*W, keeping Ra*W = U).
-            rho_multiplier === nothing || (rho_w *= rho_multiplier(x, y))
-            W += w * rho_w * T * uzq
+            # Density hook: the buoyancy load is `Ra rho(y) alpha(y) rho_multiplier(x,y) theta`,
+            # so a spatially varying `rho_multiplier` must weight `theta` (not `Tbar + theta`,
+            # since `int rho_multiplier(x,y) Tbar(y) u_z dV != 0`).  When `rho_multiplier` is
+            # `nothing` or identically `1.0` everywhere, keep the exact historical `T = Tbar + theta`
+            # sequence for G122/G188/G248 bitwise identity.
+            if rho_multiplier === nothing
+                W += w * rho_w * T * uzq
+            else
+                rm = Float64((rho_multiplier::Function)(x, y))::Float64
+                if all_one
+                    if rm == 1.0
+                        W += w * rho_w * T * uzq
+                    else
+                        all_one = false
+                    end
+                end
+                W_th += w * (rho_w * rm) * thq * uzq
+            end
             if dissipation_fun === nothing
                 exx = dux_dx
                 ezz = duz_dy
@@ -94,7 +110,8 @@ function semquad_work_dissipation(sq::SemQuad, qt::Quadtree, pr::Params,
     # volume means: identity on the unit square (area == 1 exactly) and keeps
     # the Tosi table comparison and Ra*W = U meaningful for Lx != 1
     A = total_area(qt)
-    return W / A, U / A
+    W_out = (rho_multiplier === nothing || all_one) ? W : W_th
+    return W_out / A, U / A
 end
 
 function _semquad_work_dissipation_mapped(g::AbstractGeometry, sq::SemQuad,
@@ -103,12 +120,14 @@ function _semquad_work_dissipation_mapped(g::AbstractGeometry, sq::SemQuad,
                                           ux::Vector{Float64},
                                           uz::Vector{Float64},
                                           eta_fun::Function;
-                                          rho_multiplier::Union{Nothing,Function}=nothing,
+                                          rho_multiplier::Union{Nothing,Function}=pr.rho_multiplier,
                                           dissipation_fun::Union{Nothing,Function}=nothing)
     p = sq.p
     n = p + 1
     fd = make_fedata(p, p - 1)
     W = 0.0
+    W_th = 0.0
+    all_one = true
     U = 0.0
     diss_takes_ephi = (g isa AxisymmetricShell) && dissipation_fun !== nothing &&
                       applicable(dissipation_fun, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
@@ -147,9 +166,20 @@ function _semquad_work_dissipation_mapped(g::AbstractGeometry, sq::SemQuad,
             rho_w = (pr.refstate === nothing ? 1.0 :
                      semquad_rho(pr.refstate, h) *
                      semquad_alpha(pr.refstate, h))::Float64
-            rho_multiplier === nothing || (rho_w *= rho_multiplier(x, y))
             ugh = upward_velocity(g, x, y, uxq, uzq)
-            W += w * rho_w * T * ugh
+            if rho_multiplier === nothing
+                W += w * rho_w * T * ugh
+            else
+                rm = Float64((rho_multiplier::Function)(x, y))::Float64
+                if all_one
+                    if rm == 1.0
+                        W += w * rho_w * T * ugh
+                    else
+                        all_one = false
+                    end
+                end
+                W_th += w * (rho_w * rm) * thq * ugh
+            end
             if dissipation_fun === nothing
                 exx = dux_dx
                 ezz = duz_dy
@@ -180,7 +210,8 @@ function _semquad_work_dissipation_mapped(g::AbstractGeometry, sq::SemQuad,
         end
     end
     A = total_measure(g, sq, fd)
-    return W / A, U / A
+    W_out = (rho_multiplier === nothing || all_one) ? W : W_th
+    return W_out / A, U / A
 end
 
 """

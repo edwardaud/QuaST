@@ -41,9 +41,14 @@ using Test, QuaST, LinearAlgebra
     @test F1 == F_inf
     @test maximum(abs, F1) > 0.0          # the source is really there
 
-    # (a) exact linearity in the scale, at the values a driver produces
+    # (a) exact affine linearity in the radiogenic scale:
+    #     Tbar(y; H) absorbs `-H`, so `F(s) = int phi * (H*(s - 1) - Tbar*H*s)`
+    #     satisfies `F(s) == (1 - s)*F(0) + s*F(1)` (with `F(0) = -int phi*H`
+    #     cancelling the base heating when radiogenic decay reaches zero).
+    F0 = source(pr_const, 0.0)
+    @test maximum(abs, F0) > 0.0
     for s in (0.5, 0.25, exp(-log(2.0) * 0.7 / 0.35), 0.0)
-        @test source(pr_const, s) == s * F1
+        @test isapprox(source(pr_const, s), (1.0 - s) * F0 .+ s * F1; rtol=1.0e-14, atol=1.0e-14)
     end
     @test source(pr_const, exp(-log(2.0) * 0.0 / 1.0)) == F1   # t = 0
 

@@ -101,9 +101,19 @@ function semquad_exact_residual(sq::SemQuad, qt::Quadtree, pr::Params,
     sumC = sum(C * theta)
     bud = semquad_heat_budget(sq, qt, pr, theta; phases=phases, ux=ux, uz=uz,
                               eta_fun=eta_fun, dissipation_fun=dissipation_fun)
+    # `assemble_semquad_energy` evaluates `rho_heating` and `heating_adiabatic`
+    # at `theta_n`, so compute the heating volume integral at `theta_n` to close
+    # the discrete identity to machine precision.
+    heating_int = if pr.rho_heating || (pr.Di > 0.0 && (pr.heating_adiabatic || pr.heating_dissipation))
+        semquad_heat_budget(sq, qt, pr, theta_n; phases=PhaseTransition[],
+                            ux=ux, uz=uz, eta_fun=eta_fun,
+                            dissipation_fun=dissipation_fun).heating
+    else
+        0.0
+    end
     Ibase = semquad_base_advection_integral(sq, qt, pr, ux, uz)
     latent_src = bud.latent_src === nothing ? 0.0 : bud.latent_src
-    rhs = dHdt + sumC + Ibase + latent_src
+    rhs = dHdt + sumC + Ibase + latent_src - heating_int
     # A mapped geometry's assembled source carries the physical Laplacian of the
     # base state `lap(Tbar(h))` (`_mapped_base_curvature`), which is identically
     # zero on the box (|grad h| = 1, lap y = 0) but not on a curved map; the

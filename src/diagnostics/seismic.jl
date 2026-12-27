@@ -37,7 +37,7 @@ function semquad_seismic_velocities(sq::SemQuad, pr::Params,
     p_dyn_scale = sc.eta0 * sc.kappa / (sc.D * sc.D)
     rs = pr.refstate
     Ts_off = if Tsurf_K !== nothing
-        Float64(Tsurf_K)
+        Float64(Tsurf_K) - ((rs !== nothing && rs.Tsurf > 0.0) ? rs.Tsurf * sc.dT : 0.0)
     elseif rs !== nothing && rs.Tsurf > 0.0
         0.0
     else

@@ -3,10 +3,17 @@
 function _vep_eta_bounds(pr::Params, mm::Union{Nothing,MaterialModel})
     inv_ref = 1.0 / pr.eta_ref
     if mm !== nothing
-        emin = minimum(s.eta_min for s in mm.materials)
-        emax = maximum(s.eta_max for s in mm.materials)
-        return (isfinite(emin) ? emin * inv_ref : -Inf,
-                isfinite(emax) ? emax * inv_ref : Inf)
+        emin = Inf
+        emax = -Inf
+        for s in mm.materials
+            isfinite(s.eta_min) && (emin = min(emin, s.eta_min))
+            isfinite(s.eta_max) && (emax = max(emax, s.eta_max))
+        end
+        lo = isfinite(emin) ? emin * inv_ref :
+             (isfinite(pr.eta_min) ? pr.eta_min * inv_ref : -Inf)
+        hi = isfinite(emax) ? emax * inv_ref :
+             (isfinite(pr.eta_max) ? pr.eta_max * inv_ref : Inf)
+        return (lo, hi)
     end
     return (isfinite(pr.eta_min) ? pr.eta_min * inv_ref : -Inf,
             isfinite(pr.eta_max) ? pr.eta_max * inv_ref : Inf)

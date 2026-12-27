@@ -176,6 +176,10 @@ function _semquad_assemble_energy_block!(buf::SemQuadEnergyBuf,
                 src += semquad_base_laplacian(pr, y)
                 if var_H
                     src += (H_fun::Function)(x, y)::Float64 - H_base_box
+                elseif pr.refstate !== nothing
+                    pr.H != 0.0 && (src += pr.H * heating_scale)
+                elseif heating_scale != 1.0 && pr.H != 0.0
+                    src += pr.H * (heating_scale - 1.0)
                 end
             end
             if rho_heating

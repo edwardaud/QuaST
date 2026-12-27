@@ -67,7 +67,8 @@ end
             phi_wet = [0.05 * (1.0 + 0.5 * sinpi(x) * sinpi(y)) for (x, y) in sq.coords]
             tps_wet = solve_semquad_two_phase_stokes(ss, qt, eta_fn, fx, fz, phi_wet;
                                                      k0=1.0e-2, eta_f=1.0e-2, eta_s=1.0,
-                                                     bc=:free, deviatoric=true,
+                                                     bc=:free, wall_bc=(:free, :free, :free, :open),
+                                                     deviatoric=true,
                                                      pc_dirichlet_walls=[:top])
             @test hasproperty(tps_wet, :residual)
             @test isfinite(tps_wet.residual) && tps_wet.residual < 1.0e-11
@@ -76,7 +77,8 @@ end
             @test isfinite(ctx.last_resid_split[].div) && ctx.last_resid_split[].div < 1.0e-10
 
             # Driver guards & linear=:auto honesty
-            pr_tp = Params(Ra=1.0e3, H=0.0, eta_law=:const, bc=:free, deviatoric=true)
+            pr_tp = Params(Ra=1.0e3, H=0.0, eta_law=:const, bc=:free,
+                           wall_bc=(:free, :free, :free, :open), deviatoric=true)
             tp_m = TwoPhaseModel(mode=:coupled, k0=1.0e-2, eta_f=1.0e-2, eta_s=1.0,
                                  pc_dirichlet_walls=[:top])
             th0 = [0.05 * sinpi(x) * sinpi(y) for (x, y) in sq.coords]

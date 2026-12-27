@@ -558,7 +558,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                     cfg.weak && (st.chi_iter = chi_target::Vector{Float64})
                     break
                 end
-                if aa_need_u && it == 1 && st.step == 0 &&
+                if aa_need_u && it == 1 &&
                    all(iszero, ux_in_aa::Vector{Float64}) &&
                    all(iszero, uz_in_aa::Vector{Float64})
                     theta_iter = (1.0 - st.pic_relax) * theta_iter + st.pic_relax * theta_new

@@ -41,7 +41,7 @@ function _semquad_td_run!(f::F, nt::Int, nchunks::Int) where {F}
     ctx.mg_fork_tasks[] += nt
     counter = Threads.Atomic{Int}(0)
     Threads.@sync for _ in 1:nt
-        Threads.@spawn begin
+        Threads.@spawn _with_ctx_if_custom(ctx) do
             while true
                 c = Threads.atomic_add!(counter, 1) + 1
                 c > nchunks && break
@@ -111,7 +111,7 @@ mutable struct SemQuadParRegion
     _pad4::NTuple{7,Int}
     chunk::Threads.Atomic{Int}   # dynamic hand-out of the current phase
     _pad5::NTuple{7,Int}
-    err::Base.RefValue{Any}      # first exception a worker caught (re-thrown)
+    @atomic err::Any             # first exception a worker caught (re-thrown)
 end
 
 const _PAR_REGION_PAD = (0, 0, 0, 0, 0, 0, 0)
@@ -124,7 +124,7 @@ function SemQuadParRegion(nt::Int)
                             Ref{Any}(nothing),
                             Threads.Atomic{Int}(0), _PAR_REGION_PAD,
                             Threads.Atomic{Int}(0), _PAR_REGION_PAD,
-                            Ref{Any}(nothing))
+                            nothing)
 end
 
 """Chunk loop of one phase on worker `w` (a function barrier for `f`)."""
@@ -167,7 +167,7 @@ function _semquad_region_worker!(r::SemQuadParRegion, w::Int)
             # coordinator re-throws it after the phase (G223 exercises this by
             # construction: a wrong worker/scratch pairing throws instead of
             # hanging).
-            r.err[] === nothing && (r.err[] = err)
+            @atomicreplace r.err nothing => err
         end
         Threads.atomic_add!(r.arrive, 1)
     end
@@ -177,19 +177,22 @@ end
 function _semquad_region_run!(body::F, r::SemQuadParRegion) where {F}
     if r.nt <= 1
         body()
-        r.err[] === nothing || throw(r.err[])
+        err1 = @atomic r.err
+        err1 === nothing || throw(err1)
         return nothing
     end
     r.pub[] = 0                       # workers start with no phase seen
     r.arrive[] = 0
     r.stop[] = 0
-    r.err[] = nothing
+    @atomic r.err = nothing
     ctx = current_context()
     ctx.mg_forks[] += 1
     ctx.mg_fork_tasks[] += r.nt - 1
     Threads.@sync begin
         for w in 2:r.nt
-            Threads.@spawn _semquad_region_worker!(r, w)
+            Threads.@spawn _with_ctx_if_custom(ctx) do
+                _semquad_region_worker!(r, w)
+            end
         end
         try
             body()
@@ -198,13 +201,15 @@ function _semquad_region_run!(body::F, r::SemQuadParRegion) where {F}
         end
     end
     r.job[] = nothing                 # do not keep the last phase's vectors alive
-    r.err[] === nothing || throw(r.err[])
+    err_end = @atomic r.err
+    err_end === nothing || throw(err_end)
     return nothing
 end
 
 """Publish `f(c, w)` over `nc` chunks as the next phase of `r` and run it."""
 function _semquad_phase!(r::SemQuadParRegion, f::F, nc::Int) where {F}
-    if nc <= 1
+    nc <= 0 && return nothing
+    if nc == 1
         f(1, 1)
         return nothing
     end
@@ -213,7 +218,11 @@ function _semquad_phase!(r::SemQuadParRegion, f::F, nc::Int) where {F}
     r.nc[] = nc
     r.chunk[] = 0
     Threads.atomic_add!(r.pub, 1)
-    _semquad_phase_chunks!(f, r, nc, 1)
+    try
+        _semquad_phase_chunks!(f, r, nc, 1)
+    catch err
+        @atomicreplace r.err nothing => err
+    end
     spin_max = (Threads.nthreads() >= r.nt && Threads.nthreads() > 1) ? 256 : 0
     spins = 0
     while r.arrive[] != r.nt - 1
@@ -225,7 +234,8 @@ function _semquad_phase!(r::SemQuadParRegion, f::F, nc::Int) where {F}
         end
     end
     r.arrive[] = 0
-    r.err[] === nothing || throw(r.err[])
+    err_ph = @atomic r.err
+    err_ph === nothing || throw(err_ph)
     return nothing
 end
 

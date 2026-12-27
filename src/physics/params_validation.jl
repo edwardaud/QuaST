@@ -63,7 +63,8 @@ function Params(; Ra::Real=1.0e4, H::Real=0.0, H_half_life::Real=Inf,
                 grain_m::Real=0.0, grain_p::Real=3.0, grain_k::Real=0.0,
                 grain_E::Real=0.0, grain_V::Real=0.0, grain_recryst::Real=0.0,
                 grain_min::Real=1.0e-3, grain_max::Real=1.0e2,
-                grain_d0::Real=1.0)
+                grain_d0::Real=1.0,
+                allow_open_pair::Bool=false)
     eta_law in (:const, :expT, :expTz, :arrhenius, :tosi, :composite) ||
         throw(ArgumentError("eta_law must be :const, :expT, :expTz, " *
                             ":arrhenius, :tosi or :composite"))
@@ -213,7 +214,7 @@ function Params(; Ra::Real=1.0e4, H::Real=0.0, H_half_life::Real=Inf,
                                 "wall_bc = :free or :rigid on those walls."))
         _xok = any(i -> _resolved_wall(i) !== :open, (1, 2))
         _yok = any(i -> _resolved_wall(i) !== :open, (3, 4))
-        if !(_xok && _yok)
+        if !(_xok && _yok) && !allow_open_pair
             _missing = !_xok ? "x-translation" : "y-translation"
             _pair = !_xok ? "xminus/xplus" : "yminus/yplus"
             throw(ArgumentError("the wall configuration leaves the " *

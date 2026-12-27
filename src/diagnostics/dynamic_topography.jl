@@ -66,6 +66,7 @@ function semquad_cbf_normal_stress(ss::SemStokes, qt::Quadtree,
     end
     fv = _assemble_stokes_volume_load(ss, fx, fz; elastic_stress=elastic_stress)
     r = Ku .- Btp .- fv
+    _restrict_hanging_residual_vel!(r, su, qt)
 
     wb = _wall_boundary_info(su, wall)
     nw = length(wb.nodes)

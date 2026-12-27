@@ -568,6 +568,16 @@ end
     return ey_k_ey > 1.0e-8 * k_scale
 end
 
+@noinline function _semquad_eff_allow_x_free(
+        K_extra::Union{Nothing,SparseMatrixCSC{Float64,Int}},
+        nu::Int, allow_x_free::Bool=false)::Bool
+    allow_x_free && return true
+    K_extra === nothing && return false
+    ex_k_ex = _sparse_xx_ones_quad(K_extra, nu)
+    k_scale = max(1.0, _sparse_abs_diag_sum(K_extra))
+    return ex_k_ex > 1.0e-8 * k_scale
+end
+
 @noinline function _semquad_project_gauge_load_defect!(
         fv::Vector{Float64}, geom::AbstractGeometry, su::SemQuad,
         bmask::Vector{UInt8}, fd::FEData, nu::Int, Nu2::Int,

@@ -121,10 +121,10 @@ function semquad_plate_diagnostics(sq::SemQuad, qt::Quadtree,
                 umag2_int += wq * (uxq * uxq + uzq * uzq)
                 umax = max(umax, vmag)
                 wall_len += wq
-                sq_val = if g isa PolarAnnulus
+                sq_val = if g isa PolarAnnulus || g isa FreeSurfaceAnnulus
                     phi = atan(yq, xq)
-                    phi < 0.0 && (phi += 2.0 * pi)
-                    (wall === :top ? g.R1 : g.R0) * phi
+                    phi < -1.0e-12 && (phi += 2.0 * pi)
+                    (wall === :top ? g.R1 : g.R0) * max(phi, 0.0)
                 elseif g isa AxisymmetricShell
                     phi = atan(yq, max(xq, 0.0))
                     (wall === :top ? g.R1 : g.R0) * (phi - g.phi_min)

@@ -197,6 +197,13 @@ function _material_mix_yield_stress(model::MaterialModel,
     end
     w_y <= 0.0 && return (Inf, 0.0)
     damper = w_tot > 0.0 ? (s_d / w_tot) : 0.0
+    # When active yielding phases collapse to zero strength (e.g. tensile cutoff)
+    # while remaining a strict minority (`w_y < 0.5 * w_tot`), the intact
+    # non-yielding matrix still supports the stress (`tau_y = Inf`), preventing
+    # trace tensile-cutoff fractions from collapsing viscosity to zero.
+    if s_y <= 0.0 && w_y < 0.5 * w_tot
+        return (Inf, damper)
+    end
     # Yield stress uses monotone arithmetic mixing across active yielding
     # phases scaled by `1 / w_y` (hard-limit `tau_y = Inf` for non-yielding
     # phases): continuous and monotone in both `weights` and `p`, preventing
@@ -411,7 +418,8 @@ end
     rs = pr.refstate
     h_c = clamp(h, 0.0, 1.0)
     T_K = if model.table_Tsurf_K !== nothing
-        model.table_Tsurf_K + T_nd * sc.dT
+        Ts_nd_K = (rs !== nothing && rs.Tsurf > 0.0) ? rs.Tsurf * sc.dT : 0.0
+        model.table_Tsurf_K + (T_nd * sc.dT - Ts_nd_K)
     elseif rs !== nothing && rs.Tsurf > 0.0
         T_nd * sc.dT
     else

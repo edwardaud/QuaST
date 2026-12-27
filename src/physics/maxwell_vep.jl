@@ -132,6 +132,9 @@ clamped to `eta_min` so the global Stokes operator stays SPD and well-conditione
     # surface; `[eta_min, eta_max]` bounds only the Stokes operator viscosity
     # `eta_vep` for linear-solver conditioning.
     eta_out = clamp(beta * eta_ve, eta_min, eta_max)
+    if !(eta_out > 0.0) && eta_ve > 0.0
+        eta_out = min(1.0e-12 * eta_ve, eta_max)
+    end
     edot_pl = (tII - ty) / (2.0 * (eta_ve + eta_damper))
     el_fac = beta * a_ve
     return (eta_vep=eta_out, beta=beta,

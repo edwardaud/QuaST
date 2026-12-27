@@ -78,6 +78,12 @@ end
         if cfg.pic_mode !== :picard
             throw(ArgumentError("two_phase currently requires pic_mode=:picard (got :$(cfg.pic_mode))"))
         end
+        if tp_v.mode === :coupled && !isempty(tp_v.pc_dirichlet_walls)
+            rwbc_tp = ntuple(i -> pr.wall_bc[i] === :same ? pr.bc : pr.wall_bc[i], 4)
+            _has_open_wall(geom, rwbc_tp) || throw(ArgumentError(
+                "TwoPhaseModel(mode=:coupled, pc_dirichlet_walls=$(tp_v.pc_dirichlet_walls)) " *
+                "requires at least one :open wall in Params.wall_bc to satisfy global compaction compatibility."))
+        end
     elseif cfg.w5_hooks.porosity0 !== nothing || cfg.w5_hooks.volatile0 !== nothing
         throw(ArgumentError("porosity0 and volatile0 require two_phase::TwoPhaseModel"))
     end
@@ -114,6 +120,11 @@ end
         if cfg.fs_bot && resolved_wbc[bot_widx] !== :open
             throw(ArgumentError("$(geometry_name(geom)) with fs_bot=true requires bottom/inner wall :open " *
                                 "(wall_bc[$bot_widx] = :open in Params; got :$(resolved_wbc[bot_widx]))"))
+        end
+        if cfg.fs_top && cfg.fs_bot && cfg.fs_gamma_top <= 0.0 && cfg.fs_gamma_bot <= 0.0
+            throw(ArgumentError("$(geometry_name(geom)) with dual free surfaces (fs_top=true, fs_bot=true) " *
+                                "requires positive FSSA stabilization (fs_gamma_top > 0 or fs_gamma_bot > 0) " *
+                                "to remove the rigid-translation nullspace."))
         end
     end
     cfg.tracer_scheme in (:rk2, :rk4) ||

@@ -363,4 +363,6 @@ using QuaST
     include("t_g334_t5_mf_mg_adjoints.jl")
     # Campaign U, Stage U1: Historical gate recovery, --check-bounds=yes safety & S/T regression closure (G335)
     include("t_g335_u1_regressions_bounds_ale.jl")
+    # Campaign U, Stage U2: Core physics silent bugs, geophysical diagnostics, concurrency & L-BFGS guards (G336)
+    include("t_g336_u2_physics_diag_concurrency.jl")
 end

@@ -86,6 +86,7 @@ function _semquad_cbf_theta_flux_box!(sq::SemQuad, qt::Quadtree, pr::Params,
     _, K, C, F = assemble_semquad_energy(sq, qt, pr, ux, uz; advection=advection,
                                          theta=theta, ev_field=ev_field, kwargs...)
     r = K * theta .+ C * theta .- F
+    _restrict_hanging_residual!(r, sq, qt)
     n = sq.p + 1
     seen = Set{Int}()
     s = 0.0
@@ -134,6 +135,7 @@ function _semquad_cbf_theta_flux_mapped!(g::AbstractGeometry, sq::SemQuad,
     _, K, C, F = assemble_semquad_energy(sq, qt, pr, ux, uz; advection=advection,
                                          theta=theta, ev_field=ev_field, kwargs...)
     r = K * theta .+ C * theta .- F
+    _restrict_hanging_residual!(r, sq, qt)
     n = sq.p + 1
     sideb, sidet = nu_wall_sides(g)
     side = wall === :top ? sidet : sideb

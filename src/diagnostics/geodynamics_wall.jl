@@ -161,7 +161,7 @@ function _wall_boundary_info(sq::SemQuad, wall::Symbol)
     if g isa CartesianBox
         fill!(nx, 0.0)
         fill!(ny, wall === :top ? 1.0 : -1.0)
-    elseif g isa PolarAnnulus || g isa FreeSurfaceAnnulus || g isa AxisymmetricShell
+    elseif g isa PolarAnnulus || g isa AxisymmetricShell
         sgn = wall === :top ? 1.0 : -1.0
         for (k, gid) in enumerate(nodes)
             x, y = sq.coords[gid]
@@ -170,6 +170,8 @@ function _wall_boundary_info(sq::SemQuad, wall::Symbol)
             ny[k] = sgn * y / r
         end
     else
+        # Includes `FreeSurfaceBox`, `FreeSurfaceAnnulus`, `CurvedBox`, `AffineBox`:
+        # preserve the true deformed surface normal slope from face metrics.
         for k in 1:nw
             mag = hypot(nx_acc[k], ny_acc[k])
             if mag > 0.0
@@ -186,6 +188,45 @@ function _wall_boundary_info(sq::SemQuad, wall::Symbol)
     return (nodes=nodes, loc=loc, wleaves=wleaves, side=side,
             s=s_coord, x=x_w, y=y_w, nx=nx, ny=ny,
             Mw=Mw, w_node=w_acc, wall_length=wall_len)
+end
+
+# Apply the transpose hanging-node prolongation operator `C_hang' * r` in-place
+# to a scalar weak-form residual vector `r` on a 2:1 AMR mesh (zero-op when
+# `cons` is empty, preserving uniform-mesh bitwise behaviour).
+function _restrict_hanging_residual!(r::Vector{Float64}, sq::SemQuad, qt::Quadtree)
+    cons = semquad_constraints(sq, qt)
+    isempty(cons) && return r
+    for slave in sort!(collect(keys(cons)))
+        rs = r[slave]
+        rs == 0.0 && continue
+        r[slave] = 0.0
+        ms, ws = cons[slave]
+        @inbounds for k in eachindex(ms)
+            r[ms[k]] += ws[k] * rs
+        end
+    end
+    return r
+end
+
+# Apply `C_hang'` component-wise to a 2-component velocity residual `[rx; ry]`.
+function _restrict_hanging_residual_vel!(r::Vector{Float64}, su::SemQuad, qt::Quadtree)
+    cons = semquad_constraints(su, qt)
+    isempty(cons) && return r
+    nu = su.N
+    for slave in sort!(collect(keys(cons)))
+        rx = r[slave]
+        ry = r[nu + slave]
+        (rx == 0.0 && ry == 0.0) && continue
+        r[slave] = 0.0
+        r[nu + slave] = 0.0
+        ms, ws = cons[slave]
+        @inbounds for k in eachindex(ms)
+            m = ms[k]; w = ws[k]
+            r[m] += w * rx
+            r[nu + m] += w * ry
+        end
+    end
+    return r
 end
 
 # Assemble the unreduced Stokes volume load vector `fv` (length `2 * su.N`)

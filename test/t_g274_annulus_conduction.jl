@@ -676,12 +676,17 @@ end
         @test all(isfinite, vcat(M.colptr, M.nzval, K.nzval, C.nzval, F))
         @test maximum(abs, F) > 0.0
         # (e4) the H_half_life / rho_heating plumbing: the assembled source is
-        # exactly linear in the driver's `heating_scale`, because the mapped
-        # energy body multiplies the radiogenic term by it
+        # exactly affine in `heating_scale` (`F(s) = (1-s) F(0) + s F(1)`),
+        # because `Tbar(r; H)` absorbs `-H` and decay restores `H*(s - 1)`
+        # alongside `-T * H * s`.
         prh = Params(Ra=100.0, H=2.0, eta_law=:expT, eta_b=0.0, bc=:rigid,
                      rho_heating=true)
         zux = zeros(Float64, sq.N)
         zuz = zeros(Float64, sq.N)
+        _, _, _, F0 = assemble_semquad_energy(sq, qt, prh, zux, zuz;
+                                             advection=:skew, theta=th0,
+                                             rho_heating=true,
+                                             heating_scale=0.0)
         _, _, _, F1 = assemble_semquad_energy(sq, qt, prh, zux, zuz;
                                              advection=:skew, theta=th0,
                                              rho_heating=true,
@@ -691,7 +696,7 @@ end
                                              rho_heating=true,
                                              heating_scale=0.5)
         @test maximum(abs, F1) > 0.0
-        @test maximum(abs.(F2 .- 0.5 .* F1)) <= 1e-14 * maximum(abs, F1)
+        @test maximum(abs.(F2 .- 0.5 .* (F0 .+ F1))) <= 1e-14 * maximum(abs, F1)
         # (e5) the weak zone (a physical-position multiplier) is accepted and
         # changes the flow; it was a box-only path by assumption, not by
         # geometry.  `side_thermal=:fixed` is refused in (d).

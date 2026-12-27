@@ -248,9 +248,10 @@ function _semquad_nu_walls_mapped(g::AbstractGeometry, sq::SemQuad,
                                   qt::Quadtree, theta::Vector{Float64},
                                   pr::Params)
     sideb, sidet = nu_wall_sides(g)
-    if pr.k_fun !== nothing
-        st, wt = _semquad_wall_flux_k(g, sq, theta, sidet, pr, pr.k_fun)
-        sb, wb = _semquad_wall_flux_k(g, sq, theta, sideb, pr, pr.k_fun)
+    if pr.k_fun !== nothing || _geom_weak_base(g)
+        kf = pr.k_fun === nothing ? ((x, y) -> 1.0) : pr.k_fun
+        st, wt = _semquad_wall_flux_k(g, sq, theta, sidet, pr, kf)
+        sb, wb = _semquad_wall_flux_k(g, sq, theta, sideb, pr, kf)
         return -st / wt, sb / wb
     end
     # outward normal derivative, as the box body's `st`/`sb` are the upward
