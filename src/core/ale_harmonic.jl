@@ -381,8 +381,11 @@ function _solve_harmonic_annulus_field(R0::Float64, R1::Float64, Phi::Float64,
                                 mode=mode, stiff_wall=stiff_wall)
 end
 
-# Safeguarded 1-D Newton inversion of monotone `f(z) = base0 + span * z + D(z) = target`
-# on `z in [0, 1]` (zero allocation, converges to `< 1e-14` in 3-4 steps).
+# Safeguarded 1-D Newton–bisection (`rtsafe`) inversion of monotone
+# `f(z) = base0 + span * z + D(z) = target` on `z in [0, 1]` (zero allocation,
+# quadratic Newton convergence in 3–4 steps when smooth and guaranteed
+# `< 1e-13` bracketed convergence even across steep weighted-Laplace S-curves,
+# `V3-P2-08(a)`).
 @noinline function _harmonic_invert_box_T(hf::_HarmonicALEField, S::Float64,
                                         y::Float64, T_guess::Float64)
     d0, _, dT0, _, _, _ = _harmonic_eval(hf, S, 0.0)
@@ -392,24 +395,43 @@ end
     y >= f1 && return 1.0 + (y - f1) / max(1.0 + dT1, 1.0e-12)
     lo = 0.0
     hi = 1.0
-    T = clamp(T_guess, 0.0, 1.0)
-    @inbounds for _ in 1:12
+    T = (0.0 < T_guess < 1.0) ? T_guess : 0.5
+    dT_old = 1.0
+    dT_cur = 1.0
+    tol_f = 1.0e-14 * max(abs(y), abs(f1 - d0), 1.0)
+    tol_z = 4.0 * eps(Float64)
+    @inbounds for _ in 1:64
         d, _, dT, _, _, _ = _harmonic_eval(hf, S, T)
         res = (T + d) - y
-        abs(res) <= 1.0e-14 && return T
+        abs(res) <= tol_f && return T
         if res < 0.0
             lo = T
         else
             hi = T
         end
+        (hi - lo) <= tol_z && return 0.5 * (lo + hi)
         deriv = 1.0 + dT
-        T_new = deriv > 1.0e-12 ? (T - res / deriv) : 0.5 * (lo + hi)
-        if T_new <= lo || T_new >= hi
-            T_new = 0.5 * (lo + hi)
+        if deriv > 1.0e-12
+            step = res / deriv
+            cand = T - step
+            if cand > lo && cand < hi && abs(2.0 * res) <= abs(dT_old * deriv)
+                dT_old = dT_cur
+                dT_cur = abs(step)
+                T_new = cand
+            else
+                dT_old = dT_cur
+                dT_cur = 0.5 * (hi - lo)
+                T_new = lo + dT_cur
+            end
+        else
+            dT_old = dT_cur
+            dT_cur = 0.5 * (hi - lo)
+            T_new = lo + dT_cur
         end
+        T_new == T && return T_new
         T = T_new
     end
-    return T
+    return 0.5 * (lo + hi)
 end
 
 @noinline function _harmonic_invert_annulus_S(hf::_HarmonicALEField, T::Float64,
@@ -423,22 +445,41 @@ end
     r >= r1 && return 1.0 + (r - r1) / max(dR + dS1, 1.0e-12)
     lo = 0.0
     hi = 1.0
-    S = clamp(S_guess, 0.0, 1.0)
-    @inbounds for _ in 1:12
+    S = (0.0 < S_guess < 1.0) ? S_guess : 0.5
+    dS_old = 1.0
+    dS_cur = 1.0
+    tol_f = 1.0e-14 * max(abs(r), abs(r1 - r0), 1.0)
+    tol_z = 4.0 * eps(Float64)
+    @inbounds for _ in 1:64
         d, dS, _, _, _, _ = _harmonic_eval(hf, S, T)
         res = (R0 + dR * S + d) - r
-        abs(res) <= 1.0e-14 * max(r, 1.0) && return S
+        abs(res) <= tol_f && return S
         if res < 0.0
             lo = S
         else
             hi = S
         end
+        (hi - lo) <= tol_z && return 0.5 * (lo + hi)
         deriv = dR + dS
-        S_new = deriv > 1.0e-12 ? (S - res / deriv) : 0.5 * (lo + hi)
-        if S_new <= lo || S_new >= hi
-            S_new = 0.5 * (lo + hi)
+        if deriv > 1.0e-12
+            step = res / deriv
+            cand = S - step
+            if cand > lo && cand < hi && abs(2.0 * res) <= abs(dS_old * deriv)
+                dS_old = dS_cur
+                dS_cur = abs(step)
+                S_new = cand
+            else
+                dS_old = dS_cur
+                dS_cur = 0.5 * (hi - lo)
+                S_new = lo + dS_cur
+            end
+        else
+            dS_old = dS_cur
+            dS_cur = 0.5 * (hi - lo)
+            S_new = lo + dS_cur
         end
+        S_new == S && return S_new
         S = S_new
     end
-    return S
+    return 0.5 * (lo + hi)
 end

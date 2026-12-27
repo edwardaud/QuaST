@@ -497,11 +497,19 @@ function amr_cycle_balanced!(qt::Quadtree, eta::Dict{NTuple{3,Int},Float64};
         if symmetry === :x
             ml = _mirror_leaf(qt, lf)
             ml != lf && (cum += eof(ml))
+        else
+            ml = lf
         end
         if cool !== nothing
             for dy in 0:1, dx in 0:1
                 cool.no_coarsen[(lf[1] + 1, 2 * lf[2] + dx, 2 * lf[3] + dy)] =
                     hysteresis_cycles
+            end
+            if symmetry === :x && ml != lf
+                for dy in 0:1, dx in 0:1
+                    cool.no_coarsen[(ml[1] + 1, 2 * ml[2] + dx, 2 * ml[3] + dy)] =
+                        hysteresis_cycles
+                end
             end
         end
     end

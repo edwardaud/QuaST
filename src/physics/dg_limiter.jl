@@ -434,10 +434,11 @@ function dg_limit_bounds!(dg::DGField, sq::SemQuad;
                           masses::Union{Nothing,Matrix{Float64}}=nothing,
                           conserve_mass::Bool=true,
                           qt::Union{Nothing,Quadtree}=nothing,
-                          adj::Union{Nothing,Vector{Vector{Int}}}=nothing)
+                          adj::Union{Nothing,Vector{Vector{Int}}}=nothing,
+                          rho_fun::Union{Nothing,Function}=nothing)
     blo = Float64(bounds[1]); bhi = Float64(bounds[2])
     (!isfinite(blo) && !isfinite(bhi)) && return dg
-    M = masses === nothing ? _dg_leaf_masses(sq, dg.leaves) : masses
+    M = masses === nothing ? _dg_leaf_masses(sq, dg.leaves; rho_fun=rho_fun) : masses
     n = dg.n
     nv = n * n
     nl = length(dg.leaves)

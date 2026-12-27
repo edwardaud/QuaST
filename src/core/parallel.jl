@@ -105,10 +105,18 @@ function _par_for_chunks!(f, n::Int, nthreads::Int)
     end
     chunks = _par_chunks(n, nt)
     ctx = current_context()
-    Threads.@threads :static for b in 1:nt
-        _with_ctx_if_custom(ctx) do
-            f(b, chunks[b])
+    # Composable dynamic task fan-out (`V3-P2-08(b)`): avoids `Threads.@threads :static`
+    # nesting/threadpool restrictions while running identical deterministic chunk
+    # partitions `(b, chunks[b])` with chunk 1 inline on the caller task.
+    Threads.@sync begin
+        for b in 2:nt
+            let b = b, rng = chunks[b]
+                Threads.@spawn _with_ctx_if_custom(ctx) do
+                    f(b, rng)
+                end
+            end
         end
+        f(1, chunks[1])
     end
     return nothing
 end

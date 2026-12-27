@@ -6,18 +6,7 @@
 # and Katz equilibrium melting rate coupling when `melting_model` is also active).
 # `@noinline` keeps the 15-kwarg `solve_semquad_porosity_step` call out of
 # `_run_semquad_simulation`'s LLVM compile unit (`V4-BUG-011`).
-@inline function _driver_ala_rho_fun(pr_step::Params, cur_geom::AbstractGeometry,
-                                     mass_form::Symbol)
-    (pr_step.refstate === nothing || mass_form !== :anelastic) && return nothing
-    rs_t = pr_step.refstate
-    is_box_t = cur_geom isa CartesianBox
-    rmul_t = pr_step.rho_multiplier
-    return (x::Float64, y::Float64) -> begin
-        h = is_box_t ? y : height(cur_geom, x, y)
-        r = semquad_rho(rs_t, h)
-        rmul_t === nothing ? r : r * Float64(rmul_t(x, y))
-    end
-end
+# Note: `_driver_ala_rho_fun` is defined earlier in `run_fs_ale.jl`.
 
 @noinline function _driver_step_porosity(cfg::_SimConfig, st::_SimLoopState,
                                          ux_mesh_step, uz_mesh_step, t_mid::Float64,
@@ -653,9 +642,11 @@ end
                                            seed=42 + st.step)
             end
         elseif st.dg_vec !== nothing
+            rho_amr = _driver_ala_rho_fun(st.pr_step, cur_geom, cfg.mass_form)
             for m in eachindex(st.dg_vec)
                 st.dg_vec[m] = transfer_dg_field(st.dg_vec[m], sq_pre_amr, st.sq,
-                                                 st.qt; limit=cfg.dg_limit)
+                                                 st.qt; limit=cfg.dg_limit,
+                                                 rho_fun=rho_amr)
             end
         elseif st.comp_ev_active
             cons_ev = cfg.comp_ev_clamp !== nothing ? semquad_constraints(st.sq, st.qt) : nothing

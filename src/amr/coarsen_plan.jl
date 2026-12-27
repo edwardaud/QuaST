@@ -83,16 +83,34 @@ function _fund_live!(qt::Quadtree, asc::Vector{NTuple{3,Int}},
     for lf2 in asc
         lf2 in qt.leaves || continue
         lf2[1] > lmin(lf2) || continue
-        (cooldown !== nothing && haskey(cooldown.no_coarsen, lf2)) && continue
         kids2 = _kids4(lf2)
         all(k -> k in qt.leaves, kids2) || continue
         any(k -> k in protect, kids2) && continue
         all(k -> k[1] > lmin(k), kids2) || continue
-        maximum(k -> max(get(eta, k, 0.0), 0.0), kids2) < tau_r || continue
+        if cooldown !== nothing
+            any(k -> haskey(cooldown.no_coarsen, k), kids2) && continue
+        end
+        m_fund = maximum(k -> max(get(eta, k, 0.0), 0.0), kids2)
+        m_fund < tau_r || continue
+        m_both = m_fund
+        if symmetry === :x
+            ml = _mirror_leaf(qt, lf2)
+            if ml != lf2
+                mk = _kids4(ml)
+                all(k -> k in qt.leaves && !(k in protect) &&
+                         k[1] > lmin(k), mk) || continue
+                if cooldown !== nothing
+                    any(k -> haskey(cooldown.no_coarsen, k), mk) && continue
+                end
+                m_mir = maximum(k -> max(get(eta, k, 0.0), 0.0), mk)
+                m_mir < tau_r || continue
+                m_mir > m_both && (m_both = m_mir)
+            end
+        end
         _merge_allowed(qt, lf2, will_refine, granted, symmetry) || continue
         m2 = _coarsen_pair!(qt, lf2, symmetry, protect)
         m2 == 0 && continue
-        return m2, maximum(k -> max(get(eta, k, 0.0), 0.0), kids2) > tau_h, lf2
+        return m2, m_both > tau_h, lf2
     end
     return 0, false, nothing
 end
@@ -182,6 +200,9 @@ function _coarsen_plan(qt::Quadtree, eta::Dict{NTuple{3,Int},Float64},
                 mk = _kids4(ml)
                 all(k -> k in qt.leaves && !(k in protect) &&
                          k[1] > lmin(k), mk) || continue
+                if cooldown !== nothing
+                    any(k -> haskey(cooldown.no_coarsen, k), mk) && continue
+                end
                 maximum(k -> max(get(eta, k, 0.0), 0.0), mk) < tau_r || continue
             end
         end

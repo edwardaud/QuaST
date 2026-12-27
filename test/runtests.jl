@@ -367,4 +367,6 @@ using QuaST
     include("t_g336_u2_physics_diag_concurrency.jl")
     # Campaign U, Stage U3: Restart/checkpoints, TOML/expr/postprocess, CLI export & eta_ref/docs closure (G337)
     include("t_g337_u3_io_restart_toml_cli.jl")
+    # Campaign V, Stage V1: ALA rho-weighted DG AMR, constrained L2 conservation, symmetry=:x joint admission, wall_strip & harmonic rtsafe (G338)
+    include("t_g338_v1_amr_transfer_harmonic_parallel.jl")
 end

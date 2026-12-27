@@ -40,15 +40,16 @@ function _dg_coarsen_subtree_box(lf::NTuple{3,Int}, dg_old::DGField,
     return true, out
 end
 
-# Recursive exact child-sum Gram accumulation on mapped geometries across
-# arbitrary coarsening depth (`P_path` maps coarse ancestor GLL nodes to leaf `lf`).
+# Recursive exact child-sum Gram accumulation on mapped or ALA-weighted leaves
+# across arbitrary coarsening depth (`P_path` maps coarse ancestor GLL nodes to leaf `lf`).
 function _dg_coarsen_subtree_mapped!(G::Matrix{Float64}, b_vec::Vector{Float64},
                                      lf::NTuple{3,Int}, Px_acc::Matrix{Float64},
                                      Py_acc::Matrix{Float64},
                                      dg_old::DGField, sq_old::SemQuad,
                                      old_map::Dict{NTuple{3,Int},Int},
                                      max_old_l::Int, P_lo::Matrix{Float64},
-                                     P_hi::Matrix{Float64}, fd::FEData, n::Int)::Bool
+                                     P_hi::Matrix{Float64}, fd::FEData, n::Int;
+                                     rho_fun::Union{Nothing,Function}=nothing)::Bool
     oi = get(old_map, lf, 0)
     if oi != 0
         nv = n * n
@@ -59,7 +60,7 @@ function _dg_coarsen_subtree_mapped!(G::Matrix{Float64}, b_vec::Vector{Float64},
                 P2[(jp - 1) * n + ip, kc] = Px_acc[ip, ic] * Py_acc[jp, jc]
             end
         end
-        Mc = _dg_mapped_mass_matrix(sq_old.geom, sq_old, lf, fd)
+        Mc = _dg_mapped_mass_matrix(sq_old.geom, sq_old, lf, fd; rho_fun=rho_fun)
         PM = P2 * Mc
         G .+= PM * P2'
         b_vec .+= PM * view(dg_old.vals, :, oi)
@@ -73,7 +74,7 @@ function _dg_coarsen_subtree_mapped!(G::Matrix{Float64}, b_vec::Vector{Float64},
         Py_next = Py_acc * (hy_bit == 0 ? P_lo : P_hi)
         _dg_coarsen_subtree_mapped!(G, b_vec, ch, Px_next, Py_next,
                                     dg_old, sq_old, old_map, max_old_l,
-                                    P_lo, P_hi, fd, n) || return false
+                                    P_lo, P_hi, fd, n; rho_fun=rho_fun) || return false
     end
     return true
 end
@@ -97,7 +98,7 @@ end
 
 """
     transfer_dg_field(dg_old::DGField, sq_old::SemQuad, sq_new::SemQuad,
-                      qt_new::Quadtree; limit=true) -> DGField
+                      qt_new::Quadtree; limit=true, rho_fun=nothing) -> DGField
 
 Transfer a [`DGField`](@ref) from `(sq_old)` to an adapted mesh `(sq_new, qt_new)`
 with **exact local and global mass conservation** and exact `Q_p` polynomial
@@ -107,13 +108,18 @@ reproduction:
 - 4->1 coarsened parents receive exact `L^2` mass-conserving projection from
   their four children (`M_coarse^{-1} sum_c P_c^T M_c C_c`), satisfying both
   exact mass conservation (`< 1e-14`) and exact polynomial round-trip (`R P = I`);
+- when an anelastic reference density `rho_fun(x, y)` is supplied (`V3-P1-08(b)`),
+  coarsening uses the `rho_fun`-weighted child-sum Gram system with per-parent
+  constant-mode mass closure and `rho_fun`-weighted Zhang–Shu limiting, so
+  `dg_mass(dg_new, sq_new; rho_fun=rho_fun)` matches `dg_old` to `< 1e-13`;
 - multi-level differences fall back to quadrature evaluation from `dg_old`.
 Optional Zhang–Shu bound limiting (`limit = true`) preserves cell means while
 enforcing `dg_old.bounds`.
 """
 function transfer_dg_field(dg_old::DGField, sq_old::SemQuad,
                            sq_new::SemQuad, qt_new::Quadtree;
-                           limit::Bool=true)
+                           limit::Bool=true,
+                           rho_fun::Union{Nothing,Function}=nothing)
     p = dg_old.p
     sq_new.p == p ||
         throw(ArgumentError("transfer_dg_field: degree mismatch ($(dg_old.p) vs $(sq_new.p))"))
@@ -129,8 +135,10 @@ function transfer_dg_field(dg_old::DGField, sq_old::SemQuad,
     vals_new = Matrix{Float64}(undef, nv, nl_new)
     old_map = dg_old.leaf_index
     old_set = Set(dg_old.leaves)
-    M_new = _dg_leaf_masses(sq_new, leaves_new)
+    M_new = _dg_leaf_masses(sq_new, leaves_new; rho_fun=rho_fun)
     is_box = sq_new.geom isa CartesianBox && sq_old.geom isa CartesianBox
+    use_box_fast = is_box && rho_fun === nothing
+    refined_groups = rho_fun === nothing ? nothing : Dict{Int,Vector{Int}}()
     max_old_l = isempty(dg_old.leaves) ? 0 : maximum(lf -> lf[1], dg_old.leaves)
 
     # Precompute 1-D child-to-parent GLL interpolation tables P_lo, P_hi:
@@ -181,6 +189,9 @@ function transfer_dg_field(dg_old::DGField, sq_old::SemQuad,
                     end
                     vals_new[(jc - 1) * n + ic, li] = s
                 end
+                if refined_groups !== nothing
+                    push!(get!(refined_groups, oi, Int[]), li)
+                end
                 continue
             end
         end
@@ -191,7 +202,7 @@ function transfer_dg_field(dg_old::DGField, sq_old::SemQuad,
         c11 = (l + 1, 2 * ix + 1, 2 * iy + 1)
         if haskey(old_map, c00) && haskey(old_map, c10) &&
            haskey(old_map, c01) && haskey(old_map, c11)
-            if is_box
+            if use_box_fast
                 for k in 1:nv
                     vals_new[k, li] = 0.0
                 end
@@ -216,8 +227,9 @@ function transfer_dg_field(dg_old::DGField, sq_old::SemQuad,
                     end
                 end
             else
-                # Mapped geometry: exact child-sum Gram system G = sum_c P_c M_c P_c^T,
-                # preserving BOTH exact mass and exact polynomial reproduction!
+                # Mapped or ALA-weighted geometry: exact child-sum Gram system
+                # G = sum_c P_c M_{c,rho} P_c^T, preserving BOTH exact mass and
+                # exact polynomial reproduction!
                 G = zeros(Float64, nv, nv)
                 b_vec = zeros(Float64, nv)
                 P2 = Matrix{Float64}(undef, nv, nv)
@@ -233,12 +245,31 @@ function transfer_dg_field(dg_old::DGField, sq_old::SemQuad,
                             P2[kp, kc] = Px[ip, ic] * Py[jp, jc]
                         end
                     end
-                    Mc = _dg_mapped_mass_matrix(sq_old.geom, sq_old, ch, fd)
+                    Mc = _dg_mapped_mass_matrix(sq_old.geom, sq_old, ch, fd; rho_fun=rho_fun)
                     PM = P2 * Mc
                     G .+= PM * P2'
                     b_vec .+= PM * view(dg_old.vals, :, oi)
                 end
                 sol = Symmetric(G) \ b_vec
+                if rho_fun !== nothing
+                    # Close O((beta*h)^6) single-vs-composite GL quadrature aliasing
+                    # on non-polynomial ALA `rho_fun` via a constant-mode shift so
+                    # `dg_mass(new; rho_fun)` matches `sum(b_vec)` to `< 1e-15`.
+                    m_target = sum(b_vec)
+                    m_cur = 0.0
+                    m_tot = 0.0
+                    for k in 1:nv
+                        mk = M_new[k, li]
+                        m_cur += mk * sol[k]
+                        m_tot += mk
+                    end
+                    if m_tot > 0.0
+                        dshift = (m_target - m_cur) / m_tot
+                        for k in 1:nv
+                            sol[k] += dshift
+                        end
+                    end
+                end
                 for k in 1:nv
                     vals_new[k, li] = sol[k]
                 end
@@ -246,9 +277,9 @@ function transfer_dg_field(dg_old::DGField, sq_old::SemQuad,
             continue
         end
         # Case 3b: multi-level coarsening (`16 -> 1`, `64 -> 1`, or mixed subtree)
-        # via recursive exact L^2 restriction (CartesianBox) or subtree Gram solve (mapped).
+        # via recursive exact L^2 restriction (CartesianBox) or subtree Gram solve (mapped/ALA).
         if l < max_old_l
-            if is_box
+            if use_box_fast
                 ok_sub, cvals_sub = _dg_coarsen_subtree_box(
                     lf, dg_old, old_map, max_old_l, R_lo, R_hi, n)
                 if ok_sub
@@ -263,8 +294,24 @@ function transfer_dg_field(dg_old::DGField, sq_old::SemQuad,
                 I1 = Matrix{Float64}(I, n, n)
                 if _dg_coarsen_subtree_mapped!(G, b_vec, lf, I1, I1, dg_old,
                                                sq_old, old_map, max_old_l,
-                                               P_lo, P_hi, fd, n)
+                                               P_lo, P_hi, fd, n; rho_fun=rho_fun)
                     sol = Symmetric(G) \ b_vec
+                    if rho_fun !== nothing
+                        m_target = sum(b_vec)
+                        m_cur = 0.0
+                        m_tot = 0.0
+                        for k in 1:nv
+                            mk = M_new[k, li]
+                            m_cur += mk * sol[k]
+                            m_tot += mk
+                        end
+                        if m_tot > 0.0
+                            dshift = (m_target - m_cur) / m_tot
+                            for k in 1:nv
+                                sol[k] += dshift
+                            end
+                        end
+                    end
                     for k in 1:nv
                         vals_new[k, li] = sol[k]
                     end
@@ -303,6 +350,41 @@ function transfer_dg_field(dg_old::DGField, sq_old::SemQuad,
                 xi_o, eta_o = leaf_ref(sq_old, lf_o, S, T)
                 vals_new[(j - 1) * n + i, li] = _dg_eval_leaf(
                     dg_old.vals, oi, rule, n, xi_o, eta_o)
+            end
+        end
+        if refined_groups !== nothing
+            push!(get!(refined_groups, oi, Int[]), li)
+        end
+    end
+
+    if refined_groups !== nothing && !isempty(refined_groups)
+        # Close O((beta*h)^6) coarse-vs-composite GL quadrature discrepancy on
+        # non-polynomial ALA `rho_fun` across refined parent groups.
+        old_lvs = NTuple{3,Int}[dg_old.leaves[oi] for oi in keys(refined_groups)]
+        M_old_ref = _dg_leaf_masses(sq_old, old_lvs; rho_fun=rho_fun)
+        @inbounds for (idx, (oi, kids)) in enumerate(refined_groups)
+            m_old_par = 0.0
+            for k in 1:nv
+                m_old_par += M_old_ref[k, idx] * dg_old.vals[k, oi]
+            end
+            m_kids = 0.0
+            w_kids = 0.0
+            for li in kids
+                for k in 1:nv
+                    mk = M_new[k, li]
+                    m_kids += mk * vals_new[k, li]
+                    w_kids += mk
+                end
+            end
+            if w_kids > 0.0
+                dshift = (m_old_par - m_kids) / w_kids
+                if dshift != 0.0
+                    for li in kids
+                        for k in 1:nv
+                            vals_new[k, li] += dshift
+                        end
+                    end
+                end
             end
         end
     end

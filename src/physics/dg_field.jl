@@ -66,9 +66,11 @@ function _dg_mass_1d(fd::FEData)
     return M1d, Matrix{Float64}(inv(Symmetric(M1d)))
 end
 
-# Exact (p+1)^2 x (p+1)^2 leaf mass matrix for a mapped geometry using `fd`.
+# Exact (p+1)^2 x (p+1)^2 leaf mass matrix for a mapped geometry using `fd`,
+# optionally weighted by an ALA reference density `rho_fun(x, y)`.
 function _dg_mapped_mass_matrix(g::AbstractGeometry, sq::SemQuad,
-                                lf::NTuple{3,Int}, fd::FEData)
+                                lf::NTuple{3,Int}, fd::FEData;
+                                rho_fun::Union{Nothing,Function}=nothing)
     n = sq.p + 1
     nv = n * n
     nq = fd.nq
@@ -77,6 +79,10 @@ function _dg_mapped_mass_matrix(g::AbstractGeometry, sq::SemQuad,
     phi = Vector{Float64}(undef, nv)
     @inbounds for qy in 1:nq, qx in 1:nq
         w = quad_measure(lm, fd, qx, qy)
+        if rho_fun !== nothing
+            xq, yq = quad_point(lm, sq, lf, fd, qx, qy)
+            w *= Float64(rho_fun(xq, yq))
+        end
         for j in 1:n
             py = fd.phi_v[j, qy]
             off = (j - 1) * n

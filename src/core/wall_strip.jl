@@ -76,8 +76,71 @@ end
     return hc <= strip || hc >= 1.0 - strip
 end
 
+function _wall_graded_init_tree(wall_level::Int, geom,
+                                cells_x::Union{Nothing,Int},
+                                cells_y::Union{Nothing,Int})
+    if geom === nothing
+        if cells_x === nothing && cells_y === nothing
+            return Quadtree(wall_level + 2)
+        end
+        cx = something(cells_x, 1)
+        cy = something(cells_y, 1)
+        return Quadtree(wall_level + 2; Lx=Float64(cx) / Float64(cy),
+                        cells_x=cx, cells_y=cy)
+    end
+    seam = _geom_tree_seam(geom)
+    has_Lx = geom isa Union{CartesianBox,AffineBox,CurvedBox,FreeSurfaceBox}
+    if seam === :periodic
+        cx = something(cells_x, 1)
+        cy = something(cells_y, 2)
+        qt = Quadtree(wall_level + 2; Lx=Float64(cx) / Float64(cy),
+                      cells_x=cx, cells_y=cy, seam=:periodic)
+    elseif seam === :periodic_x
+        Lxg = Float64(geom.Lx)
+        if cells_x === nothing && cells_y === nothing
+            r = rationalize(Int, Lxg; tol=1.0e-12)
+            rn = numerator(r); rd = denominator(r)
+            if 1 <= rn <= 64 && 1 <= rd <= 16 && abs(rn / rd - Lxg) <= 1.0e-12 * max(Lxg, 1.0)
+                k = rn < 2 ? cld(2, rn) : 1
+                cx = k * rn; cy = k * rd
+                qt = Quadtree(wall_level + 2; Lx=Lxg, cells_x=cx, cells_y=cy,
+                              seam=:periodic_x)
+            else
+                qt = Quadtree(wall_level + 2, Lxg, 2, 1,
+                              Set{NTuple{3,Int}}([(0, 0, 0), (0, 1, 0)]),
+                              :periodic_x)
+            end
+        else
+            cx = something(cells_x, 2)
+            cy = something(cells_y, 1)
+            qt = Quadtree(wall_level + 2; Lx=Lxg, cells_x=cx, cells_y=cy,
+                          seam=:periodic_x)
+        end
+    else
+        cx = something(cells_x, 1)
+        cy = something(cells_y, 1)
+        if has_Lx
+            Lxg = Float64(geom.Lx)
+            if cx == 1 && cy == 1 && Lxg == 1.0
+                qt = Quadtree(wall_level + 2)
+            elseif cx == 1 && cy == 1
+                qt = Quadtree(wall_level + 2; Lx=Lxg)
+            else
+                qt = Quadtree(wall_level + 2; Lx=Lxg, cells_x=cx, cells_y=cy)
+            end
+        else
+            qt = (cx == 1 && cy == 1) ? Quadtree(wall_level + 2) :
+                 Quadtree(wall_level + 2; Lx=Float64(cx) / Float64(cy),
+                          cells_x=cx, cells_y=cy)
+        end
+    end
+    check_seam_compat(qt, geom)
+    return qt
+end
+
 """
-    wall_graded_tree(base, wall_level; strip=0.1, geom=nothing)
+    wall_graded_tree(base, wall_level; strip=0.1, geom=nothing,
+                     cells_x=nothing, cells_y=nothing)
 
 Uniform tree at `base`, then geometric wall refinement: a leaf at distance `d`
 from the nearest wall is refined while its level is below
@@ -87,27 +150,29 @@ the level increases, so the number of wall leaves grows linearly with
 tanh-graded static mesh used by the high-Ra runs.
 
 `geom` (stage 0 cut 6, GEOM_DESIGN §3 cut 6) makes the wall strip a **physical
-distance from the walls in the height coordinate**: with `geom=nothing` or a
-`CartesianBox` the body is the historical Cartesian-`y` one, bit for bit; with a
-mapped geometry the distance is measured in `height(g,x,y)` (the layer
-coordinate the physics uses), so the annulus strips are radial strips instead of
-logical y rows.  Every stage-0 geometry has `height = logical T` by
-construction, so the tree is the same for the box and the validation geometries;
-the difference becomes physical for the annulus (`height = r - R0`).
+distance from the walls in the height coordinate** and inherits `geom`'s seam
+(`:none`, `:periodic`, `:periodic_x`) and aspect ratio `Lx` (`V3-P2-02`): with
+`geom=nothing` or a unit `CartesianBox(1.0)` the body is the historical
+Cartesian-`y` one, bit for bit; with a mapped geometry the distance is measured
+in `height(g,x,y)` (the layer coordinate the physics uses), so the annulus
+strips are radial strips instead of logical y rows.
 """
 function wall_graded_tree(base::Int, wall_level::Int; strip::Float64=0.1,
-                          geom=nothing)
+                          geom=nothing,
+                          cells_x::Union{Nothing,Int}=nothing,
+                          cells_y::Union{Nothing,Int}=nothing)
     base >= 0 || throw(ArgumentError("base must be >= 0"))
     wall_level >= base || throw(ArgumentError("wall_level must be >= base"))
     0.0 < strip <= 0.5 || throw(ArgumentError("strip must be in (0, 0.5]"))
+    qt = _wall_graded_init_tree(wall_level, geom, cells_x, cells_y)
     (geom === nothing || geom isa CartesianBox) &&
-        return _wall_graded_tree_box(base, wall_level; strip=strip)
-    return _wall_graded_tree_height(geom, base, wall_level; strip=strip)
+        return _wall_graded_tree_box!(qt, base, wall_level; strip=strip)
+    return _wall_graded_tree_height!(qt, geom, base, wall_level; strip=strip)
 end
 
-# Historical box body, verbatim: do not rewrite it.
-function _wall_graded_tree_box(base::Int, wall_level::Int; strip::Float64=0.1)
-    qt = Quadtree(wall_level + 2)
+# Historical box body, verbatim on `Quadtree(wall_level + 2)`.
+function _wall_graded_tree_box!(qt::Quadtree, base::Int, wall_level::Int;
+                                strip::Float64=0.1)
     for _ in 1:base
         for lf in collect(qt.leaves)
             refine!(qt, lf)
@@ -121,7 +186,7 @@ function _wall_graded_tree_box(base::Int, wall_level::Int; strip::Float64=0.1)
         changed = false
         for lf in collect(qt.leaves)
             l, ix, iy = lf
-            h = leaf_h(qt, l)
+            h = leaf_hy(qt, l)
             y0 = iy * h
             d = min(y0, 1.0 - (y0 + h))
             target = d <= 0.0 ? wall_level :
@@ -139,9 +204,9 @@ end
 
 # Mapped body (cut 6): the same geometric grading with the distance measured in
 # the physical height (`_height_at` maps the leaf corners through the geometry).
-function _wall_graded_tree_height(g, base::Int, wall_level::Int;
-                                  strip::Float64=0.1)
-    qt = Quadtree(wall_level + 2)
+function _wall_graded_tree_height!(qt::Quadtree, g, base::Int, wall_level::Int;
+                                   strip::Float64=0.1)
+    H_span = (g isa PolarAnnulus || g isa AxisymmetricShell) ? (g.R1 - g.R0) : 1.0
     for _ in 1:base
         for lf in collect(qt.leaves)
             refine!(qt, lf)
@@ -155,8 +220,8 @@ function _wall_graded_tree_height(g, base::Int, wall_level::Int;
             h21 = _height_at(g, qt, lf, 1.0, -1.0)
             h22 = _height_at(g, qt, lf, 1.0, 1.0)
             h12 = _height_at(g, qt, lf, -1.0, 1.0)
-            lo = min(h11, h21, h22, h12)
-            hi = max(h11, h21, h22, h12)
+            lo = min(h11, h21, h22, h12) / H_span
+            hi = max(h11, h21, h22, h12) / H_span
             d = min(lo, 1.0 - hi)
             target = d <= 0.0 ? wall_level :
                      d < strip ? min(wall_level, base + ceil(Int, log2(strip / d))) : l

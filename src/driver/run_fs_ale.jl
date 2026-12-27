@@ -188,8 +188,23 @@ end
     return _NewtonALEHooks(make_vel, make_vel_lin, make_next_sq, sq_prev, ux_prev, uz_prev)
 end
 
+@inline function _driver_ala_rho_fun(pr_step::Params, cur_geom::AbstractGeometry,
+                                     mass_form::Symbol)
+    (pr_step.refstate === nothing || mass_form !== :anelastic) && return nothing
+    rs_t = pr_step.refstate
+    is_box_t = cur_geom isa CartesianBox
+    rmul_t = pr_step.rho_multiplier
+    return (x::Float64, y::Float64) -> begin
+        h = is_box_t ? y : height(cur_geom, x, y)
+        r = semquad_rho(rs_t, h)
+        rmul_t === nothing ? r : r * Float64(rmul_t(x, y))
+    end
+end
+
 @noinline function _dg_ale_rescale!(dg_vec::Vector{DGField},
-                                    sq_old::SemQuad, sq_new::SemQuad)
+                                    sq_old::SemQuad, sq_new::SemQuad;
+                                    rho_fun::Union{Nothing,Function}=nothing,
+                                    rho_fun_new::Union{Nothing,Function}=rho_fun)
     p = sq_old.p
     fd = make_fedata(p, max(p - 1, 1))
     g_old = sq_old.geom
@@ -198,8 +213,8 @@ end
     nv = (p + 1) * (p + 1)
     tmp = Vector{Float64}(undef, nv)
     @inbounds for (li, lf) in enumerate(leaves)
-        Mold = _dg_mapped_mass_matrix(g_old, sq_old, lf, fd)
-        Mnew = _dg_mapped_mass_matrix(g_new, sq_new, lf, fd)
+        Mold = _dg_mapped_mass_matrix(g_old, sq_old, lf, fd; rho_fun=rho_fun)
+        Mnew = _dg_mapped_mass_matrix(g_new, sq_new, lf, fd; rho_fun=rho_fun_new)
         Fnew = cholesky(Symmetric(Mnew))
         for dg in dg_vec
             vcol = view(dg.vals, :, li)
@@ -280,10 +295,16 @@ end
             make_semstokes(st.qt, st.p; geom=g_next_fs, pressure=cfg.pressure)
     st.sq = st.ss.su
     if st.dg_vec !== nothing && !dg_ale_done
-        _dg_ale_rescale!(st.dg_vec, sq_prev_fs, st.sq)
+        rho_old_dg = _driver_ala_rho_fun(st.pr_step, g_prev_fs, cfg.mass_form)
+        rho_new_dg = rho_old_dg === nothing ? nothing :
+                     _driver_ala_rho_fun(st.pr_step, g_next_fs, cfg.mass_form)
+        _dg_ale_rescale!(st.dg_vec, sq_prev_fs, st.sq;
+                         rho_fun=rho_old_dg, rho_fun_new=rho_new_dg)
         if cfg.dg_limit
+            M_lim = rho_new_dg === nothing ? nothing :
+                    _dg_leaf_masses(st.sq, st.sq.leaves; rho_fun=rho_new_dg)
             for f in st.dg_vec
-                dg_limit_bounds!(f, st.sq; bounds=f.bounds, qt=st.qt)
+                dg_limit_bounds!(f, st.sq; bounds=f.bounds, masses=M_lim, qt=st.qt)
             end
         end
     end

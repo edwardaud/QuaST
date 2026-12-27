@@ -308,13 +308,17 @@ cycle_row(d) = (d.refined, d.coarsened, d.merged, d.recirc)
                 fnv(reinterpret(UInt8, b.theta)))
         # The pre-change semantics on the REPAIRED fixture: an old in-loop
         # checkpoint (no cooldown datasets, `dt_prev` from the previous step)
-        # loads an empty cooldown and resumes on the legacy path.  These are the
-        # fixed-tree values measured on 2026-11-25; the superseded fixture's
-        # pins were row (46,46,46,0), 640 leaves, N=2853, hash
-        # a579666395604f77 (buggy indicator, old card).
+        # loads an empty cooldown and resumes on the legacy path.
+        # Re-anchored in Campaign V Stage V1 (2026-12-27) after fixing V3-P1-21
+        # (`cycle.jl` mirror-children cooldown + `coarsen_plan.jl` mirror-quartet
+        # joint admission under `symmetry=:x`, raising cycle-1 `ncoa` from 12 to
+        # the exact 24 and protecting cooled mirror quartets during steps 1..5);
+        # the superseded pre-V3-P1-21 pin was `"6a380e31ee4c07f6"` (measured
+        # 2026-11-25), and the earlier superseded pre-2026-11-25 pin was row
+        # (46,46,46,0), 640 leaves, N=2853, hash `a579666395604f77`.
         @test got[].row == (14, 0, 0, 0)
         @test got[].leaves == 502
         @test got[].N == 2325
-        @test fnv(reinterpret(UInt8, b.theta)) == "6a380e31ee4c07f6"
+        @test fnv(reinterpret(UInt8, b.theta)) == "e78c3ce864ddb9d9"
     end
 end

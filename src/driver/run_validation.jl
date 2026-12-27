@@ -488,9 +488,11 @@ end
                 throw(ArgumentError("theta_ic returned a non-finite value"))
         end
         if dg_init !== nothing
+            rho_init_dg = _driver_ala_rho_fun(pr, geom, cfg.mass_form)
             for m in eachindex(dg_init)
                 dg_init[m] = transfer_dg_field(dg_init[m], sq, ss2.su, qt;
-                                               limit=cfg.dg_limit)
+                                               limit=cfg.dg_limit,
+                                               rho_fun=rho_init_dg)
             end
         end
         cons2 = (comp_ev_init !== nothing && cfg.comp_ev_clamp !== nothing) ||
