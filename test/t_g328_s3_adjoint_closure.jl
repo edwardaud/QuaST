@@ -467,10 +467,11 @@ end
         uf = zeros(Float64, 2 * N); pf = zeros(Float64, ss.sp.N)
         Mv = buoyancy_mass_matrix(sq, pr_ok)
 
-        # 1. `semquad_adjoint_jtvp` refuses ctx built with unsupported EV / ALE / VEP
-        #    (advection=:skew/:conservative was lifted and verified in Stage T4, G333)
+        # 1. `semquad_adjoint_jtvp` refuses ctx built with moving-mesh ALE or a
+        #    bare `make_elastic` lacking `make_elastic_adj` (EV, implicit latent
+        #    heat, 4-block weakening, and Maxwell/VEP factories were lifted and
+        #    verified in Stage V4, G341).
         for (lbl, kw) in (
-            ("ev=0.5", (ev=0.5,)),
             ("ale_hooks", (ale_hooks=QuaST._NewtonALEHooks((ux, uz) -> (zeros(N), zeros(N)),
                                                            (ux, uz, dux, duz) -> (zeros(N), zeros(N))),)),
             ("make_elastic", (make_elastic=(t, u, p, c) -> (zeros(N), zeros(N), zeros(N)),)),

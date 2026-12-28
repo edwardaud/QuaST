@@ -96,6 +96,45 @@ end
     return h.next_sq(ux, uz)
 end
 
+struct _StepCtxOpts
+    dt::Float64
+    dt_prev::Float64
+    firststep::Bool
+    advection::Symbol
+    ev::Float64
+    ev_cmax::Float64
+    ev_alpha::Int
+    ev_timestep::Int
+    geo_spd_safety::Float64
+    phases::Vector{PhaseTransition}
+    latent_scheme::Symbol
+    chi::Any
+    chi_n::Any
+    chi_nm1::Any
+    weak_ev::Float64
+    weak_ev_cmax::Float64
+    material_model::Any
+    comp_fields::Any
+    grain_d::Any
+    elastic_stress::Any
+    make_elastic::Any
+    make_elastic_adj::Any
+    make_dissipation::Any
+    make_dissipation_adj::Any
+    comp_buoy::Any
+    make_buoy::Any
+    rho_cp_fun::Any
+    alpha_rho_fun::Any
+    mass_form::Symbol
+    compress_block::Any
+    K_extra::Any
+    ale_hooks::Any
+    heating_scale::Float64
+    use_mg::Bool
+    mg_threads::Int
+    assemble_threads::Int
+end
+
 function _semquad_step_residual_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
                                     theta_nm1::Vector{Float64},
                                     theta_n::Vector{Float64},
@@ -122,7 +161,9 @@ function _semquad_step_residual_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
                                     grain_d::Union{Nothing,Vector{Float64}}=nothing,
                                     elastic_stress::Union{Nothing,NTuple{3,Vector{Float64}}}=nothing,
                                     make_elastic::Union{Nothing,Function}=nothing,
+                                    make_elastic_adj::Union{Nothing,Function}=nothing,
                                     make_dissipation::Union{Nothing,Function}=nothing,
+                                    make_dissipation_adj::Union{Nothing,Function}=nothing,
                                     comp_buoy::Union{Nothing,Function}=nothing,
                                     make_buoy::Union{Nothing,Function}=nothing,
                                     rho_cp_fun::Union{Nothing,Function}=nothing,
@@ -135,6 +176,48 @@ function _semquad_step_residual_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
                                     use_mg::Bool=false,
                                     mg_threads::Int=1,
                                     assemble_threads::Int=1)
+    opt = _StepCtxOpts(dt, dt_prev, firststep, advection,
+                       ev, ev_cmax, ev_alpha, ev_timestep,
+                       geo_spd_safety, phases, latent_scheme,
+                       chi, chi_n, chi_nm1, weak_ev, weak_ev_cmax,
+                       material_model, comp_fields, grain_d,
+                       elastic_stress, make_elastic, make_elastic_adj,
+                       make_dissipation, make_dissipation_adj,
+                       comp_buoy, make_buoy, rho_cp_fun, alpha_rho_fun,
+                       mass_form, compress_block, K_extra, ale_hooks,
+                       heating_scale, use_mg, mg_threads, assemble_threads)
+    return _semquad_step_residual_ctx_impl(
+        ss, qt, pr, theta_nm1, theta_n, theta, ufull, pfull,
+        Base.inferencebarrier(make_eta), leaves, opt)
+end
+
+@noinline function _semquad_step_residual_ctx_impl(
+        ss::SemStokes, qt::Quadtree, pr::Params,
+        theta_nm1::Vector{Float64},
+        theta_n::Vector{Float64},
+        theta::Vector{Float64},
+        ufull::Vector{Float64},
+        pfull::Vector{Float64},
+        @nospecialize(make_eta),
+        leaves::Set{NTuple{3,Int}},
+        opt::_StepCtxOpts)
+    dt = opt.dt; dt_prev = opt.dt_prev; firststep = opt.firststep
+    advection = opt.advection
+    ev = opt.ev; ev_cmax = opt.ev_cmax; ev_alpha = opt.ev_alpha; ev_timestep = opt.ev_timestep
+    geo_spd_safety = opt.geo_spd_safety
+    phases = opt.phases; latent_scheme = opt.latent_scheme
+    chi = opt.chi; chi_n = opt.chi_n; chi_nm1 = opt.chi_nm1
+    weak_ev = opt.weak_ev; weak_ev_cmax = opt.weak_ev_cmax
+    material_model = opt.material_model; comp_fields = opt.comp_fields; grain_d = opt.grain_d
+    elastic_stress = opt.elastic_stress
+    make_elastic = opt.make_elastic; make_elastic_adj = opt.make_elastic_adj
+    make_dissipation = opt.make_dissipation; make_dissipation_adj = opt.make_dissipation_adj
+    comp_buoy = opt.comp_buoy; make_buoy = opt.make_buoy
+    rho_cp_fun = opt.rho_cp_fun; alpha_rho_fun = opt.alpha_rho_fun
+    mass_form = opt.mass_form; compress_block = opt.compress_block
+    K_extra = opt.K_extra; ale_hooks = opt.ale_hooks
+    heating_scale = opt.heating_scale; use_mg = opt.use_mg
+    mg_threads = opt.mg_threads; assemble_threads = opt.assemble_threads
     latent_scheme in (:implicit, :lagged) ||
         throw(ArgumentError("latent_scheme must be :implicit or :lagged"))
     sq = ss.su
@@ -191,14 +274,22 @@ function _semquad_step_residual_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
         fx_load, fz_load = _semquad_buoyancy_load(pr, g, th_at, phases;
                                                   comp_buoy=comp_buoy)
     end
-    mrho = mass_rho_fun(pr)
-    mdrho = mass_drho_fun(pr)
-    Pcm = (compress_block === nothing && pr.compress_p) ?
-          compress_block_fun(ss, qt, pr) : compress_block
+    local mrho::Any = mass_rho_fun(pr)
+    local mdrho::Any = mass_drho_fun(pr)
+    local Pcm::Any = (compress_block === nothing && pr.compress_p) ?
+                     compress_block_fun(ss, qt, pr) : compress_block
+    local el_arg::Any = el_stress_use
+    local kex_arg::Any = K_extra
+    local fx_arg::Any = fx_load
+    local fz_arg::Any = fz_load
+    local eta_arg::Any = eta_fun
+    local geo_u_arg::Any = deta_eps_fun === nothing ? nothing : ufull
+    local geo_c_arg::Any = deta_eps_fun
+    local dp_c_arg::Any = dp_fun
     geo_data = nothing
     kp_data = nothing
     if use_mg
-        sys = solve_semquad_stokes_var(ss, qt, eta_fun, fx_load, fz_load,
+        sys = solve_semquad_stokes_var(ss, qt, eta_arg, fx_arg, fz_arg,
                                        z2, z2;
                                        bc=pr.bc, wall_bc=pr.wall_bc,
                                        wall_u=pr.wall_u, wall_un=pr.wall_un,
@@ -212,8 +303,8 @@ function _semquad_step_residual_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
                                        mass_rho_mult=pr.rho_multiplier,
                                        compress_block=Pcm,
                                        deviatoric=pr.deviatoric,
-                                       elastic_stress=el_stress_use,
-                                       K_extra=K_extra,
+                                       elastic_stress=el_arg,
+                                       K_extra=kex_arg,
                                        assemble_only=:mg)
         if deta_eps_fun !== nothing
             geo_data = semquad_kgeo_data(sys.mfop, ufull, deta_eps_fun;
@@ -226,7 +317,7 @@ function _semquad_step_residual_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
         end
     else
         sys = dp_fun === nothing ?
-              solve_semquad_stokes_var(ss, qt, eta_fun, fx_load, fz_load,
+              solve_semquad_stokes_var(ss, qt, eta_arg, fx_arg, fz_arg,
                                        z2, z2;
                                        bc=pr.bc, wall_bc=pr.wall_bc,
                                        wall_u=pr.wall_u, wall_un=pr.wall_un,
@@ -238,13 +329,13 @@ function _semquad_step_residual_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
                                        mass_rho_mult=pr.rho_multiplier,
                                        compress_block=Pcm,
                                        deviatoric=pr.deviatoric,
-                                       elastic_stress=el_stress_use,
-                                       K_extra=K_extra,
+                                       elastic_stress=el_arg,
+                                       K_extra=kex_arg,
                                        assemble_only=true,
-                                       geo_u=deta_eps_fun === nothing ? nothing : ufull,
-                                       geo_coef=deta_eps_fun,
+                                       geo_u=geo_u_arg,
+                                       geo_coef=geo_c_arg,
                                        geo_spd_safety=geo_spd_safety) :
-              solve_semquad_stokes_var(ss, qt, eta_fun, fx_load, fz_load,
+              solve_semquad_stokes_var(ss, qt, eta_arg, fx_arg, fz_arg,
                                        z2, z2;
                                        bc=pr.bc, wall_bc=pr.wall_bc,
                                        wall_u=pr.wall_u, wall_un=pr.wall_un,
@@ -256,62 +347,68 @@ function _semquad_step_residual_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
                                        mass_rho_mult=pr.rho_multiplier,
                                        compress_block=Pcm,
                                        deviatoric=pr.deviatoric,
-                                       elastic_stress=el_stress_use,
-                                       K_extra=K_extra,
+                                       elastic_stress=el_arg,
+                                       K_extra=kex_arg,
                                        assemble_only=true,
-                                       geo_u=deta_eps_fun === nothing ? nothing : ufull,
-                                       geo_coef=deta_eps_fun,
+                                       geo_u=geo_u_arg,
+                                       geo_coef=geo_c_arg,
                                        geo_spd_safety=geo_spd_safety,
-                                       dp_u=ufull, dp_pfield=pfull, dp_coef=dp_fun)
+                                       dp_u=ufull, dp_pfield=pfull, dp_coef=dp_c_arg)
     end
     latent_implicit = semquad_latent_active(pr, phases) &&
                       latent_scheme === :implicit
     gauge_proj = _semquad_gauge_proj_data(g, sq, sys.gauge)
     u_energy = gauge_proj === nothing ? ufull : _semquad_apply_gauge_proj(gauge_proj, ufull)
-    ux_m_use = nothing
-    uz_m_use = nothing
+    local ux_m_use::Any = nothing
+    local uz_m_use::Any = nothing
     if ale_hooks !== nothing
         ux_m_use, uz_m_use = _eval_ale_vel(ale_hooks, u_energy[1:N], u_energy[(N + 1):(2N)])
     end
+    local diss_arg::Any = diss_fun
+    local lat_th_arg::Any = latent_implicit ? theta : nothing
+    local rcp_arg::Any = rho_cp_fun
+    local ar_arg::Any = alpha_rho_fun
     parts = if ale_hooks === nothing
         solve_semquad_energy(sq, qt, pr, theta_n, theta_nm1,
                              u_energy[1:N], u_energy[(N + 1):(2N)], dt, dt_prev,
                              firststep; advection=advection,
                              heating_scale=heating_scale, ev=ev,
                              ev_cmax=ev_cmax, ev_alpha=ev_alpha,
-                             ev_timestep=ev_timestep, eta_fun=eta_fun,
-                             dissipation_fun=diss_fun,
+                             ev_timestep=ev_timestep, eta_fun=eta_arg,
+                             dissipation_fun=diss_arg,
                              phases=phases,
-                             latent_theta=latent_implicit ? theta : nothing,
-                             rho_cp_fun=rho_cp_fun,
-                             alpha_rho_fun=alpha_rho_fun,
+                             latent_theta=lat_th_arg,
+                             rho_cp_fun=rcp_arg,
+                             alpha_rho_fun=ar_arg,
                              mass_form=mass_form,
                              assemble_threads=assemble_threads,
                              return_parts=true)
     else
-        sq_n_ale = (advection === :conservative && ale_hooks.next_sq !== nothing) ?
+        local sq_n_ale::Any = (advection === :conservative && ale_hooks.next_sq !== nothing) ?
                    _eval_ale_next_sq(ale_hooks, u_energy[1:N], u_energy[(N + 1):(2N)]) :
                    nothing
-        sq_p_ale = (advection === :conservative && sq_n_ale !== nothing) ?
+        local sq_p_ale::Any = (advection === :conservative && sq_n_ale !== nothing) ?
                    ale_hooks.sq_prev : nothing
+        local uxp_ale::Any = sq_p_ale === nothing ? nothing : ale_hooks.ux_prev
+        local uzp_ale::Any = sq_p_ale === nothing ? nothing : ale_hooks.uz_prev
         parts_ale = solve_semquad_energy(sq, qt, pr, theta_n, theta_nm1,
                                          u_energy[1:N], u_energy[(N + 1):(2N)], dt, dt_prev,
                                          firststep; advection=advection,
                                          heating_scale=heating_scale, ev=ev,
                                          ev_cmax=ev_cmax, ev_alpha=ev_alpha,
-                                         ev_timestep=ev_timestep, eta_fun=eta_fun,
-                                         dissipation_fun=diss_fun,
+                                         ev_timestep=ev_timestep, eta_fun=eta_arg,
+                                         dissipation_fun=diss_arg,
                                          phases=phases,
-                                         latent_theta=latent_implicit ? theta : nothing,
+                                         latent_theta=lat_th_arg,
                                          ux_mesh=ux_m_use, uz_mesh=uz_m_use,
-                                         rho_cp_fun=rho_cp_fun,
-                                         alpha_rho_fun=alpha_rho_fun,
+                                         rho_cp_fun=rcp_arg,
+                                         alpha_rho_fun=ar_arg,
                                          mass_form=mass_form,
                                          assemble_threads=assemble_threads,
                                          sq_next=sq_n_ale,
                                          sq_prev=sq_p_ale,
-                                         ux_prev=(sq_p_ale === nothing ? nothing : ale_hooks.ux_prev),
-                                         uz_prev=(sq_p_ale === nothing ? nothing : ale_hooks.uz_prev),
+                                         ux_prev=uxp_ale,
+                                         uz_prev=uzp_ale,
                                          return_parts=true)
         if sq_n_ale !== nothing && sq_n_ale.geom.stamp != sq.geom.stamp
             evict_geometry_cache!(sq_n_ale.geom.stamp)
@@ -409,11 +506,14 @@ function _semquad_step_residual_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
     return (sys=sys, parts=parts, eta_fun=eta_fun, deta_T_fun=deta_T_fun,
             deta_eps_fun=deta_eps_fun, dp_fun=dp_fun, dchi_fun=dchi_fun,
             deta_u_corr_fun=deta_u_corr_fun, make_elastic=make_elastic,
+            make_elastic_adj=make_elastic_adj,
             dissipation_fun=diss_fun, make_dissipation=make_dissipation,
+            make_dissipation_adj=make_dissipation_adj,
             dbuoy_dth_fn=dbuoy_dth_fn,
             gauge_proj=gauge_proj, u_energy=u_energy,
             ux_mesh=ux_m_use, uz_mesh=uz_m_use, mass_form=mass_form,
-            heating_scale=heating_scale, advection=advection, ev=ev,
+            heating_scale=heating_scale, advection=advection,
+            ev=ev, ev_cmax=ev_cmax, ev_alpha=ev_alpha, ev_timestep=ev_timestep,
             ale_hooks=ale_hooks, dt=dt, dt_prev=dt_prev,
             geo_data=geo_data, kp_data=kp_data, use_mg=use_mg,
             nf=nf, nfp=nfp, nt=nt, FAr=FAr,
@@ -422,6 +522,7 @@ function _semquad_step_residual_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
             latent_implicit=latent_implicit,
             weak=weak, chi=chi, partsW=partsW, rW=rW, FArW=FArW,
             Kchi_red=Kchi_red, wW=wW,
+            weak_ev=weak_ev, weak_ev_cmax=weak_ev_cmax, grain_d=grain_d,
             nw=weak ? size(partsW.Cfree, 2) : 0)
 end
 
@@ -462,4 +563,5 @@ end
 The full per-step residual `[rS; rC; rE]` of the state that produced `ctx`
 (pure function of the state, exposed for the finite-difference check).
 """
-semquad_step_residual(ctx, theta::Vector{Float64}) = vcat(ctx.rS, ctx.rC, ctx.rE)
+semquad_step_residual(ctx, theta::Vector{Float64}) =
+    ctx.weak ? vcat(ctx.rS, ctx.rC, ctx.rE, ctx.rW) : vcat(ctx.rS, ctx.rC, ctx.rE)

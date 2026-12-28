@@ -236,6 +236,8 @@ function _semquad_adj_energy_u_T(sq::SemQuad, pr::Params,
                                  deta_T_fun::Union{Nothing,Function}=nothing,
                                  deta_eps_fun::Union{Nothing,Function}=nothing,
                                  dp_fun::Union{Nothing,Function}=nothing,
+                                 dchi_fun::Union{Nothing,Function}=nothing,
+                                 dissipation_fun::Union{Nothing,Function}=nothing,
                                  pfull::Union{Nothing,Vector{Float64}}=nothing,
                                  sp::Union{Nothing,SemQuad,SemDGP}=nothing,
                                  phases::Vector{PhaseTransition}=PhaseTransition[],
@@ -263,7 +265,8 @@ function _semquad_adj_energy_u_T(sq::SemQuad, pr::Params,
     has_ar_fun = alpha_rho_fun !== nothing
     lat_active = semquad_latent_active(pr, phases)
     lcoef = lat_active ? semquad_latent_coefficients(pr, phases) : Float64[]
-    do_diss = (pr.Di > 0.0 && pr.heating_dissipation && eta_fun !== nothing)
+    do_diss = (pr.Di > 0.0 && pr.heating_dissipation &&
+               eta_fun !== nothing && dissipation_fun === nothing)
     u_s = u_stokes === nothing ? ufull : u_stokes
     same_u = (u_s === ufull)
     split_eps = (do_diss && deta_eps_fun !== nothing && gauge_proj !== nothing)
@@ -271,6 +274,7 @@ function _semquad_adj_energy_u_T(sq::SemQuad, pr::Params,
                        pr.eta_law !== :const && pr.eta_law !== :tosi &&
                        pr.eta_law !== :composite)
     need_p = (do_diss && dp_fun !== nothing && pfull !== nothing && sp !== nothing)
+    need_chi = (do_diss && dchi_fun !== nothing)
     is_dgp = need_p && (sp isa SemDGP)
     pvals = is_dgp ? Vector{Float64}(undef, (sp::SemDGP).nloc) : Float64[]
     do_adiab = (pr.Di > 0.0 && pr.heating_adiabatic)
@@ -284,6 +288,7 @@ function _semquad_adj_energy_u_T(sq::SemQuad, pr::Params,
     gu_s = split_eps ? zeros(Float64, 2 * N) : nothing
     gth_diss = zeros(Float64, N)
     gp_diss = need_p ? zeros(Float64, sp.N) : nothing
+    gchi_diss = need_chi ? zeros(Float64, N) : nothing
 
     for lf in sq.leaves
         ids = sq.elem[lf]
@@ -554,6 +559,14 @@ function _semquad_adj_energy_u_T(sq::SemQuad, pr::Params,
                         end
                     end
                 end
+                if need_chi
+                    cchi = fac * (2.0 * Float64(dchi_fun(x, y, edot_s)) * eed)
+                    if cchi != 0.0
+                        @inbounds for k in 1:nv
+                            gchi_diss[ids[k]] += cchi * phi[k]
+                        end
+                    end
+                end
             end
         end
     end
@@ -561,14 +574,15 @@ function _semquad_adj_energy_u_T(sq::SemQuad, pr::Params,
     if gu_s !== nothing
         gu_out .+= gu_s
     end
-    return gu_out, gth_diss, gp_diss
+    return gu_out, gth_diss, gp_diss, gchi_diss
 end
 
-# Shared Stage R4/T4 explicit validator refusing physics modes whose discrete
+# Shared Stage R4/T4/V4 explicit validator refusing physics modes whose discrete
 # adjoint tangent is not implemented, preventing silent wrong gradients.
-# Stage T4 (V2-P1-19) lifted advection=:skew/:conservative, time-dependent
-# (x,y,t) closures / H_half_life, and frozen-field composition/grain-size
-# coupling (when `make_eta` returns an explicit `deta_T_fun`).
+# Stage V4 lifted `latent_scheme = :implicit`, entropy viscosity (`ev > 0`),
+# 4-block strain weakening (`weak_active(pr)`), and Maxwell viscoelasticity /
+# VEP return mapping (`shear_modulus > 0`, `G_fun`, `make_elastic`, `vep_dissipation`).
+# Moving-mesh ALE remains explicitly refused.
 function _validate_adjoint_physics(pr::Params;
                                    mass_form::Symbol=:anelastic,
                                    advection::Symbol=:galerkin,
@@ -581,18 +595,11 @@ function _validate_adjoint_physics(pr::Params;
         throw(ArgumentError("discrete adjoint mass_form must be :anelastic or :boussinesq (got :$mass_form)"))
     advection in (:galerkin, :skew, :conservative) ||
         throw(ArgumentError("discrete adjoint advection must be :galerkin, :skew, or :conservative (got :$advection)"))
-    if pr.shear_modulus > 0.0 || pr.G_fun !== nothing
-        throw(ArgumentError("discrete adjoint does not support Maxwell viscoelasticity / VEP (shear_modulus > 0 or G_fun)"))
-    end
-    if weak_active(pr)
-        throw(ArgumentError("discrete adjoint does not support 4-block strain weakening (weak_active(pr))"))
-    end
-    if semquad_latent_active(pr, phases) && latent_scheme === :implicit
-        throw(ArgumentError("discrete adjoint does not support latent_scheme=:implicit; use latent_scheme=:lagged"))
-    end
-    if Float64(ev) > 0.0
-        throw(ArgumentError("discrete adjoint does not support entropy viscosity (ev > 0)"))
-    end
+    latent_scheme in (:lagged, :implicit) ||
+        throw(ArgumentError("discrete adjoint latent_scheme must be :lagged or :implicit (got :$latent_scheme)"))
+    ev_f = Float64(ev)
+    (isfinite(ev_f) && ev_f >= 0.0) ||
+        throw(ArgumentError("discrete adjoint ev must be finite and >= 0 (got $ev)"))
     if ale_hooks !== nothing || moving_ale
         throw(ArgumentError("discrete adjoint does not support moving-mesh ALE free-surface evolution"))
     end
@@ -642,24 +649,28 @@ function semquad_adjoint_jtvp(ctx, theta::Vector{Float64},
                               rho_cp_fun::Union{Nothing,Function}=nothing,
                               alpha_rho_fun::Union{Nothing,Function}=nothing,
                               steady_thn::Bool=false)
-    ctx.latent_implicit && throw(ArgumentError(
-        "semquad_adjoint_jtvp does not support latent_scheme=:implicit; " *
-        "build ctx with latent_scheme=:lagged"))
-    if (hasproperty(ctx, :weak) && ctx.weak) || (hasproperty(ctx, :nw) && ctx.nw > 0)
-        throw(ArgumentError(
-            "semquad_adjoint_jtvp does not support 4-block strain weakening (ctx.weak=true)"))
+    is_weak = (hasproperty(ctx, :weak) && ctx.weak)
+    nw = is_weak ? ctx.nw : 0
+    if is_weak && hasproperty(ctx, :weak_ev) && Float64(ctx.weak_ev) > 0.0
+        throw(ArgumentError("semquad_adjoint_jtvp does not support weak_ev > 0"))
     end
-    if hasproperty(ctx, :make_elastic) && ctx.make_elastic !== nothing
+    has_el = hasproperty(ctx, :make_elastic) && ctx.make_elastic !== nothing
+    has_el_adj = hasproperty(ctx, :make_elastic_adj) && ctx.make_elastic_adj !== nothing
+    if has_el && !has_el_adj
         throw(ArgumentError(
-            "semquad_adjoint_jtvp does not support Maxwell viscoelasticity / VEP (ctx.make_elastic !== nothing)"))
+            "semquad_adjoint_jtvp with ctx.make_elastic !== nothing requires " *
+            "ctx.make_elastic_adj (pass factories from semquad_maxwell_vep_step_factories)"))
     end
-    if hasproperty(ctx, :deta_u_corr_fun) && ctx.deta_u_corr_fun !== nothing
+    has_diss = hasproperty(ctx, :dissipation_fun) && ctx.dissipation_fun !== nothing
+    has_diss_adj = hasproperty(ctx, :make_dissipation_adj) && ctx.make_dissipation_adj !== nothing
+    if has_diss && !has_diss_adj
         throw(ArgumentError(
-            "semquad_adjoint_jtvp does not support VEP return-mapping tangent (ctx.deta_u_corr_fun !== nothing)"))
+            "semquad_adjoint_jtvp with ctx.dissipation_fun !== nothing requires " *
+            "ctx.make_dissipation_adj (pass factories from semquad_maxwell_vep_step_factories)"))
     end
     mf_ctx = hasproperty(ctx, :mass_form) ? ctx.mass_form : :anelastic
     adv_ctx = hasproperty(ctx, :advection) ? ctx.advection : :galerkin
-    ev_ctx = hasproperty(ctx, :ev) ? ctx.ev : 0.0
+    ev_ctx = hasproperty(ctx, :ev) ? Float64(ctx.ev) : 0.0
     ale_ctx = hasproperty(ctx, :ale_hooks) ? ctx.ale_hooks : nothing
     mov_ale = (hasproperty(ctx, :ux_mesh) && ctx.ux_mesh !== nothing) ||
               (hasproperty(ctx, :uz_mesh) && ctx.uz_mesh !== nothing)
@@ -668,32 +679,37 @@ function semquad_adjoint_jtvp(ctx, theta::Vector{Float64},
                               advection=adv_ctx,
                               ev=ev_ctx,
                               phases=hasproperty(ctx, :phases) ? ctx.phases : PhaseTransition[],
-                              latent_scheme=:lagged,
+                              latent_scheme=(ctx.latent_implicit ? :implicit : :lagged),
                               ale_hooks=ale_ctx,
                               moving_ale=mov_ale)
     _validate_adjoint_deta_T(pr, ctx.deta_T_fun)
-    if hasproperty(ctx, :dissipation_fun) && ctx.dissipation_fun !== nothing &&
-       pr.Di > 0.0 && pr.heating_dissipation
-        throw(ArgumentError(
-            "semquad_adjoint_jtvp does not support custom VEP dissipation_fun " *
-            "with heating_dissipation=true"))
-    end
     nf, nfp, nt = ctx.nf, ctx.nfp, ctx.nt
+    expected_len = nf + nfp + nt + nw
+    length(lambda) == expected_len || throw(ArgumentError(
+        "semquad_adjoint_jtvp: lambda length ($(length(lambda))) != $expected_len"))
     Cu, Cp, Cfree = ctx.sys.Cu, ctx.sys.Cp, ctx.parts.Cfree
     Kred_jac = Kred === nothing ? ctx.sys.Kred : Kred
     Bt_jac = ctx.sys.Kp_red === nothing ? ctx.sys.Bt : (ctx.sys.Bt + ctx.sys.Kp_red)
     lu = lambda[1:nf]
     lp = lambda[(nf + 1):(nf + nfp)]
     lth = lambda[(nf + nfp + 1):(nf + nfp + nt)]
+    lchi = is_weak ? lambda[(nf + nfp + nt + 1):expected_len] : nothing
 
     v_u = Cu * lu
     w_th = Cfree * lth
+    w_chi = is_weak ? (ctx.partsW.Cfree * (lchi::Vector{Float64})) : nothing
     g = sq.geom
     gp_ctx = hasproperty(ctx, :gauge_proj) ? ctx.gauge_proj : nothing
     u_e = hasproperty(ctx, :u_energy) ? ctx.u_energy : ufull
+    pfull_ctx = hasproperty(ctx, :pfull) ? ctx.pfull : nothing
+    sp_ctx = hasproperty(ctx, :sp) ? ctx.sp : nothing
+    chi_ctx = is_weak ? ctx.chi : nothing
+    diss_ctx = hasproperty(ctx, :dissipation_fun) ? ctx.dissipation_fun : nothing
+    mk_diss_adj = hasproperty(ctx, :make_dissipation_adj) ? ctx.make_dissipation_adj : nothing
+    gchi_extra = is_weak ? zeros(Float64, N) : nothing
 
     # 1. Row u of J' * lambda:
-    #    -Ktan' * lu - Bs' * lp + (d r_E / d u)' * lth
+    #    -Ktan' * lu - Kvep_corr' * lu - Bs' * lp + (d r_E / d u)' * lth + (d r_W / d u)' * lchi + (d f_el / d u)' * lu
     Ktlu = if applyKtan_T !== nothing
         tmp = Vector{Float64}(undef, nf)
         applyKtan_T(tmp, lu)
@@ -717,21 +733,23 @@ function semquad_adjoint_jtvp(ctx, theta::Vector{Float64},
     else
         throw(ArgumentError("semquad_adjoint_jtvp requires Kred, applyKtan_T, or matrix-free (mfop, mfetav)"))
     end
-    gu_E, gth_diss, gp_diss = _semquad_adj_energy_u_T(
+    gu_E, gth_diss, gp_diss, gchi_diss = _semquad_adj_energy_u_T(
         sq, pr, theta, ctx.theta_n, u_e, w_th;
         advection=adv_ctx,
         eta_fun=ctx.eta_fun, deta_T_fun=ctx.deta_T_fun,
         deta_eps_fun=ctx.deta_eps_fun,
         dp_fun=ctx.dp_fun,
-        pfull=hasproperty(ctx, :pfull) ? ctx.pfull : nothing,
-        sp=hasproperty(ctx, :sp) ? ctx.sp : nothing,
+        dchi_fun=(hasproperty(ctx, :dchi_fun) ? ctx.dchi_fun : nothing),
+        dissipation_fun=diss_ctx,
+        pfull=pfull_ctx,
+        sp=sp_ctx,
         phases=ctx.phases, latent_implicit=ctx.latent_implicit,
         rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
         u_stokes=ufull, gauge_proj=gp_ctx)
     yu = -Ktlu - (transpose(ctx.sys.Bs) * lp) + (Cu' * gu_E)
 
     # 2. Row p of J' * lambda:
-    #    -(Bt + Kp)' * lu + (d r_E / d p)' * lth
+    #    -(Bt + Kp)' * lu + (d r_E / d p)' * lth + (d f_el / d p)' * lu
     yp = -(transpose(Bt_jac) * lu)
     if ctx.sys.Kp_red === nothing && hasproperty(ctx, :kp_data) &&
        ctx.kp_data !== nothing && ctx.kp_data.has_kp
@@ -745,7 +763,7 @@ function semquad_adjoint_jtvp(ctx, theta::Vector{Float64},
     end
 
     # 3. Row theta of J' * lambda:
-    #    (d r_S / d theta)' * lu + Ar' * lth + gth_diss_red
+    #    (d r_S / d theta)' * lu + Ar' * lth + gth_diss_red + g_lat_red + ...
     if hasproperty(ctx, :dbuoy_dth_fn) && ctx.dbuoy_dth_fn !== nothing
         wb = Mv_buoy === nothing ?
              _semquad_step_buoy_tangent_mass(sq, ctx.dbuoy_dth_fn) : Mv_buoy
@@ -771,19 +789,108 @@ function semquad_adjoint_jtvp(ctx, theta::Vector{Float64},
     g_ku = _semquad_adj_ku_T(sq, q, pr, theta, ufull, v_u;
                              deta_T_fun=ctx.deta_T_fun)
     yth = Cfree' * (g_buoy .- g_ku .+ gth_diss) + (transpose(ctx.parts.Ar) * lth)
+
+    # 3a. Stage V4: implicit latent heat `(d r_E / d theta_lat)' * lth`
+    if ctx.latent_implicit
+        g_lat = _semquad_adj_latent_implicit_T(
+            sq, pr, ctx.phases, theta, ctx.theta_n, ctx.theta_nm1,
+            u_e, w_th, ctx.parts.ca, ctx.parts.cb, ctx.parts.cc;
+            advection=adv_ctx, rho_cp_fun=rho_cp_fun)
+        yth .+= Cfree' * g_lat
+    end
+
+    # 3b. Stage V4: entropy viscosity `nu_ev(u_e, theta_n, theta_nm1)` exact AD
+    if ev_ctx > 0.0
+        ev_cmax_ctx = hasproperty(ctx, :ev_cmax) ? Float64(ctx.ev_cmax) : 0.052
+        ev_alpha_ctx = hasproperty(ctx, :ev_alpha) ? Int(ctx.ev_alpha) : 2
+        ev_ts_ctx = hasproperty(ctx, :ev_timestep) ? Int(ctx.ev_timestep) : 0
+        gu_ev, gthn_ev, gthnm1_ev = _semquad_adj_ev_T(
+            sq, pr, theta, ctx.theta_n, ctx.theta_nm1,
+            u_e, w_th, Float64(ctx.dt), Float64(ctx.dt_prev);
+            ev=ev_ctx, ev_cmax=ev_cmax_ctx, ev_alpha=ev_alpha_ctx,
+            ev_timestep=ev_ts_ctx, gauge_proj=gp_ctx)
+        yu .+= Cu' * gu_ev
+        if steady_thn
+            yth .+= Cfree' * (gthn_ev .+ gthnm1_ev)
+        end
+    end
+
+    # 3c. Stage V4: VEP non-collinear + spin tangent `-K_vep_corr' * lu`
+    if hasproperty(ctx, :deta_u_corr_fun) && ctx.deta_u_corr_fun !== nothing
+        gu_corr = _semquad_adj_ku_vep_corr_T(sq, pr, ufull, v_u, ctx.deta_u_corr_fun::Function)
+        yu .-= Cu' * gu_corr
+    end
+
+    # 3d. Stage V4: Maxwell/VEP elastic load `(d f_el / d(u, p, theta, chi))' * lu`
+    if has_el
+        gauge_s = hasproperty(ctx.sys, :gauge) ? ctx.sys.gauge : :none
+        g_exx, g_eyy, g_exy = _semquad_adj_elastic_load_T(g, sq, v_u; gauge=gauge_s)
+        el_adj = (ctx.make_elastic_adj::Function)(theta, ufull, pfull_ctx, chi_ctx,
+                                                  g_exx, g_eyy, g_exy)
+        yu .+= Cu' * el_adj.gu
+        yp .+= Cp' * el_adj.gp
+        yth .+= Cfree' * el_adj.gth
+        if is_weak && el_adj.gchi !== nothing
+            (gchi_extra::Vector{Float64}) .+= el_adj.gchi
+        end
+    end
+
+    # 3e. Stage V4: VEP irreversible dissipation `(d(-F_diss) / d(u, p, theta, chi))' * lth`
+    if diss_ctx !== nothing && pr.Di > 0.0 && pr.heating_dissipation
+        gu_d, gp_d, gth_d, gchi_d = _semquad_adj_dissipation_fun_T(
+            sq, pr, theta, ufull, pfull_ctx, chi_ctx, u_e, w_th, diss_ctx::Function;
+            make_dissipation_adj=mk_diss_adj, gauge_proj=gp_ctx)
+        yu .+= Cu' * gu_d
+        gp_d === nothing || (yp .+= Cp' * gp_d)
+        gth_d === nothing || (yth .+= Cfree' * gth_d)
+        if is_weak && gchi_d !== nothing
+            (gchi_extra::Vector{Float64}) .+= gchi_d
+        end
+    end
+
+    # 3f. Steady-state lagged theta_n coupling
     if steady_thn
         hs_ctx = hasproperty(ctx, :heating_scale) ? Float64(ctx.heating_scale) : 1.0
         g_lag = _semquad_adj_energy_thn_T(
             sq, pr, theta, ctx.theta_n, ctx.theta_nm1, u_e, w_th,
             ctx.parts.ca, ctx.parts.cb, ctx.parts.cc;
             advection=adv_ctx,
-            phases=ctx.phases, rho_cp_fun=rho_cp_fun,
+            phases=ctx.phases, latent_implicit=ctx.latent_implicit,
+            rho_cp_fun=rho_cp_fun,
             alpha_rho_fun=alpha_rho_fun, heating_scale=hs_ctx)
         g_lag === nothing || (yth .-= Cfree' * g_lag)
         c_m = ctx.parts.cb - ctx.parts.cc
         if c_m != 0.0
             yth .-= c_m .* (Cfree' * (transpose(ctx.parts.M) * w_th))
         end
+    end
+
+    # 4. Stage V4: 4-block strain weakening (`chi`) adjoint row & velocity coupling
+    if is_weak
+        Cfree_W = ctx.partsW.Cfree
+        gu_W = _semquad_adj_weak_u_T(
+            sq, sp_ctx, pr, theta, u_e, pfull_ctx, chi_ctx, w_chi::Vector{Float64};
+            advection=adv_ctx,
+            grain_d=(hasproperty(ctx, :grain_d) ? ctx.grain_d : nothing),
+            gauge_proj=gp_ctx)
+        yu .+= Cu' * gu_W
+        ychi = transpose(ctx.partsW.Ar) * (lchi::Vector{Float64})
+        if ctx.Kchi_red !== nothing
+            ychi .-= transpose(ctx.Kchi_red) * lu
+        end
+        if gchi_diss !== nothing
+            ychi .+= Cfree_W' * gchi_diss
+        end
+        if gchi_extra !== nothing
+            ychi .+= Cfree_W' * gchi_extra
+        end
+        if steady_thn
+            c_m_w = ctx.partsW.cb - ctx.partsW.cc
+            if c_m_w != 0.0
+                ychi .-= c_m_w .* (Cfree_W' * (transpose(ctx.partsW.M) * (w_chi::Vector{Float64})))
+            end
+        end
+        return vcat(yu, yp, yth, ychi)
     end
     return vcat(yu, yp, yth)
 end

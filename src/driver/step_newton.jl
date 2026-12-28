@@ -200,24 +200,19 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
     chi_v = chi === nothing ? nothing : copy(chi)
     chi_n === nothing && (chi_n = chi_v)
     chi_nm1 === nothing && (chi_nm1 = chi_v)
-    ctx(th, uf, pf, cv) = _semquad_step_residual_ctx(
-        ss, qt, pr, theta_nm1, theta_n, th, uf, pf, make_eta, leaves; dt=dt,
-        dt_prev=dt_prev, firststep=firststep, advection=advection, ev=ev,
-        ev_cmax=ev_cmax, ev_alpha=ev_alpha, ev_timestep=ev_timestep,
-        geo_spd_safety=geo_spd_safety, phases=phases,
-        latent_scheme=latent_scheme, chi=cv, chi_n=chi_n, chi_nm1=chi_nm1,
-        weak_ev=weak_ev, weak_ev_cmax=weak_ev_cmax,
-        material_model=material_model, comp_fields=comp_fields, grain_d=grain_d,
-        elastic_stress=elastic_stress, make_elastic=make_elastic,
-        make_dissipation=make_dissipation,
-        comp_buoy=comp_buoy,
-        make_buoy=make_buoy, rho_cp_fun=rho_cp_fun,
-        alpha_rho_fun=alpha_rho_fun,
-        mass_form=mass_form, compress_block=Pcm,
-        K_extra=K_extra, ale_hooks=ale_hooks,
-        heating_scale=heating_scale,
-        use_mg=use_mg, mg_threads=mg_nt,
-        assemble_threads=assemble_threads)
+    ctx(th, uf, pf, cv) = _semquad_step_residual_ctx_impl(
+        ss, qt, pr, theta_nm1, theta_n, th, uf, pf,
+        Base.inferencebarrier(make_eta), leaves,
+        _StepCtxOpts(dt, dt_prev, firststep, advection,
+                     ev, ev_cmax, ev_alpha, ev_timestep,
+                     geo_spd_safety, phases, latent_scheme,
+                     cv, chi_n, chi_nm1, weak_ev, weak_ev_cmax,
+                     material_model, comp_fields, grain_d,
+                     elastic_stress, make_elastic, nothing,
+                     make_dissipation, nothing,
+                     comp_buoy, make_buoy, rho_cp_fun, alpha_rho_fun,
+                     mass_form, Pcm, K_extra, ale_hooks,
+                     heating_scale, use_mg, mg_nt, assemble_threads))
     c = ctx(theta, ufull, pfull, chi_v)
     # Project the initial iterate(s) onto the conforming affine subspaces
     # (`u0 + range(Cfree)` for theta/chi, `u0 + range(Cu)` for velocity,

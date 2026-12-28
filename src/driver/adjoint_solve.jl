@@ -50,6 +50,55 @@ end
 # automatically recovering the exact pinned Stokes velocity `u_stokes` when a
 # `:rotation` or `:x_translation` gauge is active so `ctx.rS/rC` match the
 # forward Newton fixed point and `ctx.u_energy == vcat(ux, uz)`.
+@noinline function _semquad_adjoint_step_ctx_impl(
+        ss::SemStokes, qt::Quadtree, pr::Params,
+        th_nm1::Vector{Float64},
+        th_n::Vector{Float64},
+        theta::Vector{Float64},
+        ux::Vector{Float64}, uz::Vector{Float64},
+        pv::Vector{Float64},
+        @nospecialize(make_eta),
+        leaves::Set{NTuple{3,Int}},
+        opt::_StepCtxOpts,
+        txx_n::Any, tyy_n::Any, txy_n::Any)
+    uf = vcat(ux, uz)
+    N = ss.su.N
+    is_ve = (pr.shear_modulus > 0.0 || pr.G_fun !== nothing)
+    mv = if is_ve
+        tx0 = txx_n === nothing ? zeros(Float64, N) : txx_n::Vector{Float64}
+        ty0 = tyy_n === nothing ? zeros(Float64, N) : tyy_n::Vector{Float64}
+        tz0 = txy_n === nothing ? zeros(Float64, N) : txy_n::Vector{Float64}
+        semquad_maxwell_vep_step_factories(ss, qt, pr, tx0, ty0, tz0, opt.dt, make_eta;
+                                           leaves=leaves)
+    else
+        nothing
+    end
+    local mk_eff::Any = mv === nothing ? make_eta : mv.make_eta_eff
+    opt_eff = mv === nothing ? opt :
+        _StepCtxOpts(opt.dt, opt.dt_prev, opt.firststep, opt.advection,
+                     opt.ev, opt.ev_cmax, opt.ev_alpha, opt.ev_timestep,
+                     opt.geo_spd_safety, opt.phases, opt.latent_scheme,
+                     opt.chi, opt.chi_n, opt.chi_nm1, opt.weak_ev, opt.weak_ev_cmax,
+                     opt.material_model, opt.comp_fields, opt.grain_d,
+                     opt.elastic_stress, mv.make_elastic, mv.make_elastic_adj,
+                     mv.make_dissipation, mv.make_dissipation_adj,
+                     opt.comp_buoy, opt.make_buoy, opt.rho_cp_fun, opt.alpha_rho_fun,
+                     opt.mass_form, opt.compress_block, opt.K_extra, opt.ale_hooks,
+                     opt.heating_scale, opt.use_mg, opt.mg_threads, opt.assemble_threads)
+    ctx = _semquad_step_residual_ctx_impl(
+        ss, qt, pr, th_nm1, th_n, theta, uf, pv, mk_eff, leaves, opt_eff)
+    _validate_adjoint_deta_T(pr, ctx.deta_T_fun)
+    if ctx.sys.gauge !== :none && ctx.sys.gauge_dof > 0
+        u_s = _semquad_unproject_gauge(uf, ss.su, ctx.sys.gauge, ctx.sys.gauge_dof)
+        if u_s !== uf
+            ctx = _semquad_step_residual_ctx_impl(
+                ss, qt, pr, th_nm1, th_n, theta, u_s, pv, mk_eff, leaves, opt_eff)
+            return (mv === nothing ? ctx : merge(ctx, (maxwell_vep=mv,))), u_s
+        end
+    end
+    return (mv === nothing ? ctx : merge(ctx, (maxwell_vep=mv,))), uf
+end
+
 function _semquad_adjoint_step_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
                                    th_nm1::Vector{Float64},
                                    th_n::Vector{Float64},
@@ -61,8 +110,20 @@ function _semquad_adjoint_step_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
                                    dt::Float64, dt_prev::Float64,
                                    firststep::Bool,
                                    advection::Symbol=:galerkin,
+                                   ev::Float64=0.0,
+                                   ev_cmax::Float64=0.052,
+                                   ev_alpha::Int=2,
+                                   ev_timestep::Int=0,
                                    mass_form::Symbol=:anelastic,
                                    phases::Vector{PhaseTransition}=PhaseTransition[],
+                                   latent_scheme::Symbol=:lagged,
+                                   chi::Union{Nothing,Vector{Float64}}=nothing,
+                                   chi_n::Union{Nothing,Vector{Float64}}=nothing,
+                                   chi_nm1::Union{Nothing,Vector{Float64}}=nothing,
+                                   txx_n::Union{Nothing,Vector{Float64}}=nothing,
+                                   tyy_n::Union{Nothing,Vector{Float64}}=nothing,
+                                   txy_n::Union{Nothing,Vector{Float64}}=nothing,
+                                   grain_d::Union{Nothing,Vector{Float64}}=nothing,
                                    comp_buoy::Union{Nothing,Function}=nothing,
                                    make_buoy::Union{Nothing,Function}=nothing,
                                    rho_cp_fun::Union{Nothing,Function}=nothing,
@@ -72,35 +133,18 @@ function _semquad_adjoint_step_ctx(ss::SemStokes, qt::Quadtree, pr::Params,
                                    use_mg::Bool=false,
                                    mg_threads::Int=1,
                                    assemble_threads::Int=1)
-    uf = vcat(ux, uz)
-    ctx = _semquad_step_residual_ctx(
-        ss, qt, pr, th_nm1, th_n, theta, uf, pv, make_eta, leaves;
-        dt=dt, dt_prev=dt_prev, firststep=firststep,
-        advection=advection,
-        mass_form=mass_form, phases=phases, latent_scheme=:lagged,
-        comp_buoy=comp_buoy, make_buoy=make_buoy,
-        rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
-        K_extra=K_extra, heating_scale=heating_scale,
-        use_mg=use_mg, mg_threads=mg_threads,
-        assemble_threads=assemble_threads)
-    _validate_adjoint_deta_T(pr, ctx.deta_T_fun)
-    if ctx.sys.gauge !== :none && ctx.sys.gauge_dof > 0
-        u_s = _semquad_unproject_gauge(uf, ss.su, ctx.sys.gauge, ctx.sys.gauge_dof)
-        if u_s !== uf
-            ctx = _semquad_step_residual_ctx(
-                ss, qt, pr, th_nm1, th_n, theta, u_s, pv, make_eta, leaves;
-                dt=dt, dt_prev=dt_prev, firststep=firststep,
-                advection=advection,
-                mass_form=mass_form, phases=phases, latent_scheme=:lagged,
-                comp_buoy=comp_buoy, make_buoy=make_buoy,
-                rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
-                K_extra=K_extra, heating_scale=heating_scale,
-                use_mg=use_mg, mg_threads=mg_threads,
-                assemble_threads=assemble_threads)
-            return ctx, u_s
-        end
-    end
-    return ctx, uf
+    opt = _StepCtxOpts(dt, dt_prev, firststep, advection,
+                       ev, ev_cmax, ev_alpha, ev_timestep,
+                       0.0, phases, latent_scheme,
+                       chi, chi_n, chi_nm1, 0.0, 0.052,
+                       nothing, nothing, grain_d,
+                       nothing, nothing, nothing, nothing, nothing,
+                       comp_buoy, make_buoy, rho_cp_fun, alpha_rho_fun,
+                       mass_form, nothing, K_extra, nothing,
+                       heating_scale, use_mg, mg_threads, assemble_threads)
+    return _semquad_adjoint_step_ctx_impl(
+        ss, qt, pr, th_nm1, th_n, theta, ux, uz, pv,
+        Base.inferencebarrier(make_eta), leaves, opt, txx_n, tyy_n, txy_n)
 end
 
 # Exact transpose of lagged-`theta_n` dependencies inside step n+1's energy
@@ -118,6 +162,7 @@ function _semquad_adj_energy_thn_T(sq::SemQuad, pr::Params,
                                    ca::Float64, cb::Float64, cc::Float64;
                                    advection::Symbol=:galerkin,
                                    phases::Vector{PhaseTransition}=PhaseTransition[],
+                                   latent_implicit::Bool=false,
                                    rho_cp_fun::Union{Nothing,Function}=nothing,
                                    alpha_rho_fun::Union{Nothing,Function}=nothing,
                                    heating_scale::Float64=1.0)
@@ -127,7 +172,7 @@ function _semquad_adj_energy_thn_T(sq::SemQuad, pr::Params,
     rho_cp_eff = pr.rho_cp || pr.rho_heating
     lat_active = semquad_latent_active(pr, phases)
     k_takes_T = pr.k_fun !== nothing && applicable(pr.k_fun, 0.0, 0.0, 0.0)
-    (!do_adiab && !has_rcp_fun && !rho_cp_eff && !lat_active && !k_takes_T) && return nothing
+    (!do_adiab && !has_rcp_fun && !rho_cp_eff && (!lat_active || latent_implicit) && !k_takes_T) && return nothing
 
     N = sq.N
     p = sq.p
@@ -229,13 +274,16 @@ function _semquad_adj_energy_thn_T(sq::SemQuad, pr::Params,
             dlat_cp_dT = 0.0
             dlat_z_dT = 0.0
             if lat_active
+                Tl = Tbase + (latent_implicit ? th_q : thn_q)
                 for i in eachindex(phases)
                     Li = lcoef[i]; pt = phases[i]
-                    lat_cp += Li * phase_dgamma_dT(pt, h, Tq)
-                    dlat_cp_dT += Li * (phase_dgamma_dT(pt, h, Tq + hT) -
-                                        phase_dgamma_dT(pt, h, Tq - hT)) * inv_2hT
-                    dlat_z_dT += Li * (phase_dgamma_dz(pt, h, Tq + hT) -
-                                       phase_dgamma_dz(pt, h, Tq - hT)) * inv_2hT
+                    lat_cp += Li * phase_dgamma_dT(pt, h, Tl)
+                    if !latent_implicit
+                        dlat_cp_dT += Li * (phase_dgamma_dT(pt, h, Tq + hT) -
+                                            phase_dgamma_dT(pt, h, Tq - hT)) * inv_2hT
+                        dlat_z_dT += Li * (phase_dgamma_dz(pt, h, Tq + hT) -
+                                           phase_dgamma_dz(pt, h, Tq - hT)) * inv_2hT
+                    end
                 end
             end
 
@@ -425,6 +473,10 @@ function solve_semquad_adjoint_steady(ss::SemStokes, qt::Quadtree, pr::Params,
                                       firststep::Bool=true,
                                       t_eval::Float64=0.0,
                                       advection::Symbol=:galerkin,
+                                      ev::Float64=0.0,
+                                      ev_cmax::Float64=0.052,
+                                      ev_alpha::Int=2,
+                                      ev_timestep::Int=0,
                                       tol::Float64=1.0e-10,
                                       krylov::Int=80, restart::Int=30,
                                       linear::Symbol=:direct,
@@ -439,6 +491,16 @@ function solve_semquad_adjoint_steady(ss::SemStokes, qt::Quadtree, pr::Params,
                                       mass_form::Symbol=:anelastic,
                                       make_eta_for_pr::Union{Nothing,Function}=nothing,
                                       phases::Vector{PhaseTransition}=PhaseTransition[],
+                                      latent_scheme::Symbol=:lagged,
+                                      chi::Union{Nothing,Vector{Float64}}=nothing,
+                                      chi_n::Union{Nothing,Vector{Float64}}=nothing,
+                                      chi_nm1::Union{Nothing,Vector{Float64}}=nothing,
+                                      dPhi_dchi::Union{Nothing,Vector{Float64}}=nothing,
+                                      txx_n::Union{Nothing,Vector{Float64}}=nothing,
+                                      tyy_n::Union{Nothing,Vector{Float64}}=nothing,
+                                      txy_n::Union{Nothing,Vector{Float64}}=nothing,
+                                      dPhi_dtau::Union{Nothing,NTuple{3,Vector{Float64}}}=nothing,
+                                      grain_d::Union{Nothing,Vector{Float64}}=nothing,
                                       comp_buoy::Union{Nothing,Function}=nothing,
                                       make_buoy::Union{Nothing,Function}=nothing,
                                       rho_cp_fun::Union{Nothing,Function}=nothing,
@@ -446,7 +508,8 @@ function solve_semquad_adjoint_steady(ss::SemStokes, qt::Quadtree, pr::Params,
                                       K_extra::Union{Nothing,SparseMatrixCSC{Float64,Int}}=nothing,
                                       heating_scale::Union{Nothing,Float64}=nothing,
                                       check_residual::Bool=false)
-    _validate_adjoint_physics(pr; mass_form=mass_form, advection=advection, phases=phases)
+    _validate_adjoint_physics(pr; mass_form=mass_form, advection=advection,
+                              ev=ev, phases=phases, latent_scheme=latent_scheme)
     sq = ss.su
     N = sq.N
     length(dPhi_du) == 2 * N || throw(ArgumentError("dPhi_du must have length 2*N = $(2*N)"))
@@ -456,63 +519,98 @@ function solve_semquad_adjoint_steady(ss::SemStokes, qt::Quadtree, pr::Params,
     steady_mode = (theta_n === nothing) && (theta_nm1 === nothing) && (dt >= 1.0e20)
     th_n_use = theta_n === nothing ? theta : theta_n
     th_nm1_use = theta_nm1 === nothing ? th_n_use : theta_nm1
+    is_weak = weak_active(pr)
+    chi_use = is_weak ? (chi === nothing ? zeros(Float64, N) : chi) : nothing
+    chi_n_use = is_weak ? (chi_n === nothing ? chi_use : chi_n) : nothing
+    chi_nm1_use = is_weak ? (chi_nm1 === nothing ? chi_n_use : chi_nm1) : nothing
+    dPhi_dchi_use = is_weak ? (dPhi_dchi === nothing ? zeros(Float64, N) : copy(dPhi_dchi)) : nothing
     pr_t, hs_t = _adjoint_step_params(pr, t_eval, heating_scale)
     mk_t = make_eta_for_pr === nothing ? make_eta : make_eta_for_pr(pr_t)
     use_mg, mg_nt = _adjoint_resolve_linear(
         linear, ss, theta, vcat(ux, uz), pv, mk_t,
         mg_smoother, mg_vel_solver, mg_tol, mg_threads)
     leaves = Set(qt.leaves)
-    ctx, ufull = _semquad_adjoint_step_ctx(
-        ss, qt, pr_t, th_nm1_use, th_n_use, theta, ux, uz, pv, mk_t, leaves;
-        dt=dt, dt_prev=dt_prev, firststep=firststep,
-        advection=advection,
-        mass_form=mass_form, phases=phases,
-        comp_buoy=comp_buoy, make_buoy=make_buoy,
-        rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
-        K_extra=K_extra, heating_scale=hs_t,
-        use_mg=use_mg, mg_threads=mg_nt,
-        assemble_threads=assemble_threads)
+    opt_s = _StepCtxOpts(dt, dt_prev, firststep, advection,
+                         ev, ev_cmax, ev_alpha, ev_timestep,
+                         0.0, phases, latent_scheme,
+                         chi_use, chi_n_use, chi_nm1_use, 0.0, 0.052,
+                         nothing, nothing, grain_d,
+                         nothing, nothing, nothing, nothing, nothing,
+                         comp_buoy, make_buoy, rho_cp_fun, alpha_rho_fun,
+                         mass_form, nothing, K_extra, nothing,
+                         hs_t, use_mg, mg_nt, assemble_threads)
+    ctx, ufull = _semquad_adjoint_step_ctx_impl(
+        ss, qt, pr_t, th_nm1_use, th_n_use, theta, ux, uz, pv,
+        Base.inferencebarrier(mk_t), leaves, opt_s, txx_n, tyy_n, txy_n)
     check_residual && _check_adjoint_forward_residual(ctx, theta, tol, "steady")
-    return _solve_adjoint_from_ctx(ctx, ss, qt, pr_t, theta, ufull,
-                                   dPhi_du, dPhi_dp, dPhi_dtheta;
-                                   dPhi_dtheta_raw=dPhi_dtheta,
-                                   tol=tol, krylov=krylov, restart=restart,
-                                   rho_cp_fun=rho_cp_fun,
-                                   alpha_rho_fun=alpha_rho_fun,
-                                   steady_thn=steady_mode,
-                                   mg_smoother=mg_smoother,
-                                   mg_smoothing=mg_smoothing,
-                                   mg_omega=mg_omega,
-                                   mg_vel_solver=mg_vel_solver,
-                                   mg_tol=mg_tol,
-                                   mg_pressure_eta_tol=mg_pressure_eta_tol,
-                                   mg_threads=mg_nt,
-                                   t_eval=t_eval)
+    dPhi_du_use = copy(dPhi_du)
+    dPhi_dp_use = copy(dPhi_dp)
+    dPhi_dth_use = copy(dPhi_dtheta)
+    sv_tau = nothing
+    if dPhi_dtau !== nothing && hasproperty(ctx, :maxwell_vep) && ctx.maxwell_vep !== nothing
+        mv = ctx.maxwell_vep
+        sv_tau = mv.stress_vjp(theta, ctx.u_energy, pv, chi_use,
+                               dPhi_dtau[1], dPhi_dtau[2], dPhi_dtau[3])
+        dPhi_du_use .+= sv_tau.gu
+        dPhi_dp_use .+= sv_tau.gp
+        dPhi_dth_use .+= sv_tau.gth
+        is_weak && ((dPhi_dchi_use::Vector{Float64}) .+= sv_tau.gchi)
+    end
+    adj = _solve_adjoint_from_ctx(ctx, ss, qt, pr_t, theta, ufull,
+                                  dPhi_du_use, dPhi_dp_use, dPhi_dth_use;
+                                  dPhi_dtheta_raw=dPhi_dtheta,
+                                  dPhi_dchi=dPhi_dchi_use,
+                                  tol=tol, krylov=krylov, restart=restart,
+                                  rho_cp_fun=rho_cp_fun,
+                                  alpha_rho_fun=alpha_rho_fun,
+                                  steady_thn=steady_mode,
+                                  mg_smoother=mg_smoother,
+                                  mg_smoothing=mg_smoothing,
+                                  mg_omega=mg_omega,
+                                  mg_vel_solver=mg_vel_solver,
+                                  mg_tol=mg_tol,
+                                  mg_pressure_eta_tol=mg_pressure_eta_tol,
+                                  mg_threads=mg_nt,
+                                  t_eval=t_eval)
+    if hasproperty(ctx, :maxwell_vep) && ctx.maxwell_vep !== nothing
+        mv = ctx.maxwell_vep
+        rt = mv.res_tau_vjp(theta, ufull, ctx.u_energy, pv, chi_use,
+                            adj.lambda_u, adj.lambda_theta; gauge=ctx.sys.gauge)
+        g_txx = sv_tau === nothing ? rt[1] : (rt[1] .+ sv_tau.g_txx_n)
+        g_tyy = sv_tau === nothing ? rt[2] : (rt[2] .+ sv_tau.g_tyy_n)
+        g_txy = sv_tau === nothing ? rt[3] : (rt[3] .+ sv_tau.g_txy_n)
+        return merge(adj, (grad_tau_n=(txx=g_txx, tyy=g_tyy, txy=g_txy),))
+    end
+    return adj
 end
 
-function _solve_adjoint_from_ctx(ctx, ss::SemStokes, qt::Quadtree, pr::Params,
+@noinline function _solve_adjoint_from_ctx(@nospecialize(ctx), ss::SemStokes, qt::Quadtree, pr::Params,
                                  theta::Vector{Float64}, ufull::Vector{Float64},
                                  dPhi_du::Vector{Float64},
                                  dPhi_dp::Vector{Float64},
                                  dPhi_dtheta::Vector{Float64};
                                  dPhi_dtheta_raw::Vector{Float64}=dPhi_dtheta,
+                                 dPhi_dchi::Any=nothing,
                                  tol::Float64=1.0e-10,
                                  krylov::Int=80, restart::Int=30,
-                                 rho_cp_fun::Union{Nothing,Function}=nothing,
-                                 alpha_rho_fun::Union{Nothing,Function}=nothing,
+                                 rho_cp_fun::Any=nothing,
+                                 alpha_rho_fun::Any=nothing,
                                  steady_thn::Bool=false,
                                  mg_smoother::Symbol=:auto,
                                  mg_smoothing::Symbol=:auto,
-                                 mg_omega::Union{Nothing,Float64}=nothing,
+                                 mg_omega::Any=nothing,
                                  mg_vel_solver::Symbol=:auto,
                                  mg_tol::Float64=1.0e-4,
                                  mg_pressure_eta_tol::Float64=SEMQUAD_PRESSURE_DEFAULT_ETA_TOL,
                                  mg_threads::Int=1,
-                                 t_eval::Union{Nothing,Float64}=nothing)
+                                 t_eval::Any=nothing)
     sq = ss.su
     N = sq.N
     g = sq.geom
     nf, nfp, nt = ctx.nf, ctx.nfp, ctx.nt
+    is_weak = hasproperty(ctx, :weak) && ctx.weak
+    nw = is_weak ? ctx.nw : 0
+    ntot = nf + nfp + nt + nw
     Cu, Cp, Cfree = ctx.sys.Cu, ctx.sys.Cp, ctx.parts.Cfree
     gp_ctx = hasproperty(ctx, :gauge_proj) ? ctx.gauge_proj : nothing
     u_e = hasproperty(ctx, :u_energy) ? ctx.u_energy : ufull
@@ -540,16 +638,23 @@ function _solve_adjoint_from_ctx(ctx, ss::SemStokes, qt::Quadtree, pr::Params,
     rhs_u = Cu' * dPhi_du_eff
     rhs_p = Cp' * dPhi_dp
     rhs_th = Cfree' * dPhi_dtheta
-    rhs = vcat(rhs_u, rhs_p, rhs_th)
+    rhs = if is_weak
+        dchi_v = dPhi_dchi === nothing ? zeros(Float64, N) : dPhi_dchi
+        vcat(rhs_u, rhs_p, rhs_th, ctx.partsW.Cfree' * dchi_v)
+    else
+        vcat(rhs_u, rhs_p, rhs_th)
+    end
 
     if norm(rhs) == 0.0
-        lam = zeros(Float64, nf + nfp + nt)
+        lam = zeros(Float64, ntot)
         return (lambda=lam, lu=zeros(Float64, nf), lp=zeros(Float64, nfp),
                 lth=zeros(Float64, nt),
                 lambda_u=zeros(Float64, 2 * N),
                 lambda_p=zeros(Float64, ss.sp.N),
                 lambda_theta=zeros(Float64, N),
                 dPhi_dtheta_raw=dth_raw_copy,
+                lchi=(is_weak ? zeros(Float64, nw) : nothing),
+                lambda_chi=(is_weak ? zeros(Float64, N) : nothing),
                 rel=0.0, iters=0, ctx=ctx, t_eval=t_eval)
     end
 
@@ -564,7 +669,11 @@ function _solve_adjoint_from_ctx(ctx, ss::SemStokes, qt::Quadtree, pr::Params,
               _semquad_step_buoy_tangent_mass(sq, ctx.dbuoy_dth_fn)
 
     FArT = lu(SparseMatrixCSC{Float64,Int}(transpose(ctx.parts.Ar)))
+    FArWT = is_weak ? lu(SparseMatrixCSC{Float64,Int}(transpose(ctx.partsW.Ar))) : nothing
     adv_ctx = hasproperty(ctx, :advection) ? ctx.advection : :galerkin
+    diss_ctx = hasproperty(ctx, :dissipation_fun) ? ctx.dissipation_fun : nothing
+    dchi_ctx = hasproperty(ctx, :dchi_fun) ? ctx.dchi_fun : nothing
+    gd_ctx = hasproperty(ctx, :grain_d) ? ctx.grain_d : nothing
 
     if use_mg
         op_mf = ctx.sys.mfop
@@ -583,10 +692,6 @@ function _solve_adjoint_from_ctx(ctx, ss::SemStokes, qt::Quadtree, pr::Params,
         vel_s = mg_vel_solver === :auto ? ((has_geo || is_nonsym_K) ? :gmres : :vcycle) :
                 mg_vel_solver
 
-        # `ctx.sys.mfapplyK` already bakes in `K_extra_red * v` (solve_var_core.jl:463-480),
-        # so when `ke_red_T !== nothing` we must apply the bare matrix-free viscous
-        # operator `K_pic` first and add `ke_red_T * vu` ONCE (never double-counting
-        # or cancelling skew-symmetric `K_extra`, `V3-P1-03`).
         applyK_pic_T = if ke_red_T === nothing
             ctx.sys.mfapplyK
         elseif par_mf !== nothing
@@ -661,7 +766,7 @@ function _solve_adjoint_from_ctx(ctx, ss::SemStokes, qt::Quadtree, pr::Params,
             deviatoric=pr.deviatoric)
 
         inner_sad_work = FGMRESWork(nf + nfp, min(60, 200))
-        outer_fgmres_work = FGMRESWork(nf + nfp + nt, min(restart, krylov))
+        outer_fgmres_work = FGMRESWork(ntot, min(restart, krylov))
         inner_tol = clamp(mg_tol, 1.0e-12, 1.0e-1)
         prec_applyK_T = vel_s === :gmres ? applyK_tan_T : applyK_pic_T
 
@@ -673,20 +778,30 @@ function _solve_adjoint_from_ctx(ctx, ss::SemStokes, qt::Quadtree, pr::Params,
                                          alpha_rho_fun=alpha_rho_fun,
                                          steady_thn=steady_thn)
         precond = b -> begin
-            z = zeros(Float64, nf + nfp + nt)
-            zth = FArT \ b[(nf + nfp + 1):end]
-            z[(nf + nfp + 1):end] = zth
-            gu_E, _, gp_diss = _semquad_adj_energy_u_T(
+            z = zeros(Float64, ntot)
+            zth = FArT \ b[(nf + nfp + 1):(nf + nfp + nt)]
+            z[(nf + nfp + 1):(nf + nfp + nt)] = zth
+            gu_E, _, gp_diss, _ = _semquad_adj_energy_u_T(
                 sq, pr, theta, ctx.theta_n, u_e, Cfree * zth;
                 advection=adv_ctx,
                 eta_fun=ctx.eta_fun, deta_T_fun=ctx.deta_T_fun,
                 deta_eps_fun=ctx.deta_eps_fun,
-                dp_fun=ctx.dp_fun,
+                dp_fun=ctx.dp_fun, dchi_fun=dchi_ctx,
+                dissipation_fun=diss_ctx,
                 pfull=hasproperty(ctx, :pfull) ? ctx.pfull : nothing,
                 sp=hasproperty(ctx, :sp) ? ctx.sp : nothing,
                 phases=ctx.phases, latent_implicit=ctx.latent_implicit,
                 rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
                 u_stokes=ufull, gauge_proj=gp_ctx)
+            if is_weak
+                zchi = FArWT \ b[(nf + nfp + nt + 1):ntot]
+                z[(nf + nfp + nt + 1):ntot] = zchi
+                gu_W = _semquad_adj_weak_u_T(
+                    sq, ctx.sp, pr, theta, u_e, ctx.pfull, ctx.chi,
+                    ctx.partsW.Cfree * zchi;
+                    advection=adv_ctx, grain_d=gd_ctx, gauge_proj=gp_ctx)
+                gu_E = gu_E .+ gu_W
+            end
             rhs_p_adj = gp_diss === nothing ? -b[(nf + 1):(nf + nfp)] :
                         -(b[(nf + 1):(nf + nfp)] .- Cp' * gp_diss)
             rhs_sad = vcat(-(b[1:nf] .- Cu' * gu_E), rhs_p_adj)
@@ -719,23 +834,33 @@ function _solve_adjoint_from_ctx(ctx, ss::SemStokes, qt::Quadtree, pr::Params,
                                          alpha_rho_fun=alpha_rho_fun,
                                          steady_thn=steady_thn)
         # Upper block-triangular preconditioner:
-        #   1) solve Ar' * z_th = b_th
-        #   2) solve -S' * [z_u; z_p] = [b_u - (d r_E / du)' z_th; b_p]
+        #   1) solve Ar' * z_th = b_th (and Ar_W' * z_chi = b_chi if weak)
+        #   2) solve -S' * [z_u; z_p] = [b_u - (d r_E / du)' z_th - (d r_W / du)' z_chi; b_p]
         precond = b -> begin
-            z = zeros(Float64, nf + nfp + nt)
-            zth = FArT \ b[(nf + nfp + 1):end]
-            z[(nf + nfp + 1):end] = zth
-            gu_E, _, gp_diss = _semquad_adj_energy_u_T(
+            z = zeros(Float64, ntot)
+            zth = FArT \ b[(nf + nfp + 1):(nf + nfp + nt)]
+            z[(nf + nfp + 1):(nf + nfp + nt)] = zth
+            gu_E, _, gp_diss, _ = _semquad_adj_energy_u_T(
                 sq, pr, theta, ctx.theta_n, u_e, Cfree * zth;
                 advection=adv_ctx,
                 eta_fun=ctx.eta_fun, deta_T_fun=ctx.deta_T_fun,
                 deta_eps_fun=ctx.deta_eps_fun,
-                dp_fun=ctx.dp_fun,
+                dp_fun=ctx.dp_fun, dchi_fun=dchi_ctx,
+                dissipation_fun=diss_ctx,
                 pfull=hasproperty(ctx, :pfull) ? ctx.pfull : nothing,
                 sp=hasproperty(ctx, :sp) ? ctx.sp : nothing,
                 phases=ctx.phases, latent_implicit=ctx.latent_implicit,
                 rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
                 u_stokes=ufull, gauge_proj=gp_ctx)
+            if is_weak
+                zchi = FArWT \ b[(nf + nfp + nt + 1):ntot]
+                z[(nf + nfp + nt + 1):ntot] = zchi
+                gu_W = _semquad_adj_weak_u_T(
+                    sq, ctx.sp, pr, theta, u_e, ctx.pfull, ctx.chi,
+                    ctx.partsW.Cfree * zchi;
+                    advection=adv_ctx, grain_d=gd_ctx, gauge_proj=gp_ctx)
+                gu_E = gu_E .+ gu_W
+            end
             rhs_p_adj = gp_diss === nothing ? -b[(nf + 1):(nf + nfp)] :
                         -(b[(nf + 1):(nf + nfp)] .- Cp' * gp_diss)
             rhs_sad = vcat(-(b[1:nf] .- Cu' * gu_E), rhs_p_adj)
@@ -752,10 +877,13 @@ function _solve_adjoint_from_ctx(ctx, ss::SemStokes, qt::Quadtree, pr::Params,
     end
     lu_v = lam[1:nf]
     lp_v = lam[(nf + 1):(nf + nfp)]
-    lth_v = lam[(nf + nfp + 1):end]
+    lth_v = lam[(nf + nfp + 1):(nf + nfp + nt)]
+    lchi_v = is_weak ? lam[(nf + nfp + nt + 1):ntot] : nothing
     return (lambda=lam, lu=lu_v, lp=lp_v, lth=lth_v,
             lambda_u=Cu * lu_v, lambda_p=Cp * lp_v, lambda_theta=Cfree * lth_v,
             dPhi_dtheta_raw=dth_raw_copy,
+            lchi=lchi_v,
+            lambda_chi=(is_weak ? (ctx.partsW.Cfree * (lchi_v::Vector{Float64})) : nothing),
             rel=rel, iters=nit, ctx=ctx, t_eval=t_eval)
 end
 
@@ -804,6 +932,10 @@ function solve_semquad_adjoint_transient(ss::SemStokes, qt::Quadtree, pr::Params
                                          dPhi_dtheta_list::AbstractVector;
                                          t0::Float64=0.0,
                                          advection::Symbol=:galerkin,
+                                         ev::Float64=0.0,
+                                         ev_cmax::Float64=0.052,
+                                         ev_alpha::Int=2,
+                                         ev_timestep::Union{Int,AbstractVector{Int}}=0,
                                          tol::Float64=1.0e-10,
                                          krylov::Int=80, restart::Int=30,
                                          linear::Symbol=:direct,
@@ -818,13 +950,22 @@ function solve_semquad_adjoint_transient(ss::SemStokes, qt::Quadtree, pr::Params
                                          mass_form::Symbol=:anelastic,
                                          make_eta_for_pr::Union{Nothing,Function}=nothing,
                                          phases::Vector{PhaseTransition}=PhaseTransition[],
+                                         latent_scheme::Symbol=:lagged,
+                                         chi0::Union{Nothing,Vector{Float64}}=nothing,
+                                         dPhi_dchi_list::Union{Nothing,AbstractVector}=nothing,
+                                         txx0::Union{Nothing,Vector{Float64}}=nothing,
+                                         tyy0::Union{Nothing,Vector{Float64}}=nothing,
+                                         txy0::Union{Nothing,Vector{Float64}}=nothing,
+                                         dPhi_dtau_list::Union{Nothing,AbstractVector}=nothing,
+                                         grain_d::Union{Nothing,Vector{Float64}}=nothing,
                                          comp_buoy::Union{Nothing,Function}=nothing,
                                          make_buoy::Union{Nothing,Function}=nothing,
                                          rho_cp_fun::Union{Nothing,Function}=nothing,
                                          alpha_rho_fun::Union{Nothing,Function}=nothing,
                                          K_extra::Union{Nothing,SparseMatrixCSC{Float64,Int}}=nothing,
                                          check_residual::Bool=false)
-    _validate_adjoint_physics(pr; mass_form=mass_form, advection=advection, phases=phases)
+    _validate_adjoint_physics(pr; mass_form=mass_form, advection=advection,
+                              ev=ev, phases=phases, latent_scheme=latent_scheme)
     Nsteps = length(trajectory)
     Nsteps >= 1 || throw(ArgumentError("trajectory must be non-empty"))
     length(dPhi_du_list) == Nsteps && length(dPhi_dp_list) == Nsteps &&
@@ -841,49 +982,113 @@ function solve_semquad_adjoint_transient(ss::SemStokes, qt::Quadtree, pr::Params
         t_acc += Float64(trajectory[k].dt)
         t_steps[k] = t_acc
     end
+    is_weak = weak_active(pr)
+    chi0_use = is_weak ? (chi0 === nothing ? zeros(Float64, N) : chi0) : nothing
+    is_ve = (pr.shear_modulus > 0.0 || pr.G_fun !== nothing)
+    txx0_use = is_ve ? (txx0 === nothing ? zeros(Float64, N) : txx0) : nothing
+    tyy0_use = is_ve ? (tyy0 === nothing ? zeros(Float64, N) : tyy0) : nothing
+    txy0_use = is_ve ? (txy0 === nothing ? zeros(Float64, N) : txy0) : nothing
+    if is_weak
+        for k in 1:Nsteps
+            hasproperty(trajectory[k], :chi) || throw(ArgumentError(
+                "solve_semquad_adjoint_transient with weak_active(pr) requires trajectory[$k].chi"))
+        end
+    end
+    if is_ve
+        for k in 1:Nsteps
+            (hasproperty(trajectory[k], :txx) && hasproperty(trajectory[k], :tyy) &&
+             hasproperty(trajectory[k], :txy)) || throw(ArgumentError(
+                "solve_semquad_adjoint_transient with Maxwell/VEP requires trajectory[$k].(txx, tyy, txy)"))
+        end
+    end
 
     # Reverse sweep n = Nsteps, ..., 1
-    next1_M_lth = zeros(Float64, N)   # c_b^{n+1} * (M^{n+1})' * lth + lagged th_n deriv
-    next2_M_lth = zeros(Float64, N)   # c_c^{n+2} * (M^{n+2})' * lambda_theta^{n+2}
+    next1_M_lth = zeros(Float64, N)   # -(d r_E^{n+1}/d theta_n)' lth_{n+1}
+    next2_M_lth = zeros(Float64, N)   # +(d r_E^{n+2}/d theta_n)' lth_{n+2}
+    prev_cc_M_lth = zeros(Float64, N) # +(d r_E^{n+1}/d theta_{n-1})' lth_{n+1}
     cb_1 = 0.0; M_1 = nothing; lth_1 = zeros(Float64, N)
     cc_2 = 0.0; M_2 = nothing; lth_2 = zeros(Float64, N)
     g_lag_1 = nothing
+    g_ev_1 = zeros(Float64, N)
+    g_ev_2 = zeros(Float64, N)
+
+    next1_MW_lchi = is_weak ? zeros(Float64, N) : Float64[]
+    next2_MW_lchi = is_weak ? zeros(Float64, N) : Float64[]
+    prev_cc_MW_lchi = is_weak ? zeros(Float64, N) : Float64[]
+    cbW_1 = 0.0; MW_1 = nothing; lchi_1 = is_weak ? zeros(Float64, N) : Float64[]
+    ccW_2 = 0.0; MW_2 = nothing; lchi_2 = is_weak ? zeros(Float64, N) : Float64[]
+
+    l_txx_carry = is_ve ? zeros(Float64, N) : Float64[]
+    l_tyy_carry = is_ve ? zeros(Float64, N) : Float64[]
+    l_txy_carry = is_ve ? zeros(Float64, N) : Float64[]
 
     for n in Nsteps:-1:1
         st = trajectory[n]
         th_n = n == 1 ? theta0 : trajectory[n - 1].theta
         th_nm1 = n <= 2 ? theta0 : trajectory[n - 2].theta
+        ch_cur = is_weak ? st.chi : nothing
+        ch_n = is_weak ? (n == 1 ? chi0_use : trajectory[n - 1].chi) : nothing
+        ch_nm1 = is_weak ? (n <= 2 ? chi0_use : trajectory[n - 2].chi) : nothing
+        tx_n = is_ve ? (n == 1 ? txx0_use : trajectory[n - 1].txx) : nothing
+        ty_n = is_ve ? (n == 1 ? tyy0_use : trajectory[n - 1].tyy) : nothing
+        tz_n = is_ve ? (n == 1 ? txy0_use : trajectory[n - 1].txy) : nothing
         dt_n = Float64(st.dt)
         dt_prev = n == 1 ? dt_n : Float64(trajectory[n - 1].dt)
         firststep = (n == 1)
+        ev_ts_n = ev_timestep isa Int ? ev_timestep : Int(ev_timestep[n])
         pr_n, hs_n = _adjoint_step_params(pr, t_steps[n])
         mk_n = make_eta_for_pr === nothing ? make_eta : make_eta_for_pr(pr_n)
         use_mg_n, mg_nt_n = _adjoint_resolve_linear(
             linear, ss, st.theta, vcat(st.ux, st.uz), st.pv, mk_n,
             mg_smoother, mg_vel_solver, mg_tol, mg_threads)
-        ctx, ufull = _semquad_adjoint_step_ctx(
-            ss, qt, pr_n, th_nm1, th_n, st.theta, st.ux, st.uz, st.pv, mk_n, leaves;
-            dt=dt_n, dt_prev=dt_prev, firststep=firststep,
-            advection=advection,
-            mass_form=mass_form, phases=phases,
-            comp_buoy=comp_buoy, make_buoy=make_buoy,
-            rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
-            K_extra=K_extra, heating_scale=hs_n,
-            use_mg=use_mg_n, mg_threads=mg_nt_n,
-            assemble_threads=assemble_threads)
+        opt_n = _StepCtxOpts(dt_n, dt_prev, firststep, advection,
+                             ev, ev_cmax, ev_alpha, ev_ts_n,
+                             0.0, phases, latent_scheme,
+                             ch_cur, ch_n, ch_nm1, 0.0, 0.052,
+                             nothing, nothing, grain_d,
+                             nothing, nothing, nothing, nothing, nothing,
+                             comp_buoy, make_buoy, rho_cp_fun, alpha_rho_fun,
+                             mass_form, nothing, K_extra, nothing,
+                             hs_n, use_mg_n, mg_nt_n, assemble_threads)
+        ctx, ufull = _semquad_adjoint_step_ctx_impl(
+            ss, qt, pr_n, th_nm1, th_n, st.theta, st.ux, st.uz, st.pv,
+            Base.inferencebarrier(mk_n), leaves, opt_n, tx_n, ty_n, tz_n)
         check_residual && _check_adjoint_forward_residual(ctx, st.theta, tol, "step $n")
-        # Augmented energy RHS from future BDF2 levels (n+1 and n+2):
-        #   dPhi/dtheta^n + c_b^{n+1} M_{n+1}' lth_{n+1} + g_lag_{n+1} - c_c^{n+2} M_{n+2}' lth_{n+2}
+
+        du_rhs = copy(dPhi_du_list[n])
+        dp_rhs = copy(dPhi_dp_list[n])
         dth_rhs = copy(dPhi_dtheta_list[n])
+        dchi_rhs = is_weak ?
+                   (dPhi_dchi_list === nothing || dPhi_dchi_list[n] === nothing ?
+                    zeros(Float64, N) : copy(dPhi_dchi_list[n])) : nothing
         if n <= Nsteps - 1
             dth_rhs .+= next1_M_lth
+            is_weak && ((dchi_rhs::Vector{Float64}) .+= next1_MW_lchi)
         end
         if n <= Nsteps - 2
             dth_rhs .-= next2_M_lth
+            is_weak && ((dchi_rhs::Vector{Float64}) .-= next2_MW_lchi)
         end
+
+        sv_n = nothing
+        if is_ve
+            mv = ctx.maxwell_vep
+            mu_xx = copy(l_txx_carry); mu_yy = copy(l_tyy_carry); mu_xy = copy(l_txy_carry)
+            if dPhi_dtau_list !== nothing && dPhi_dtau_list[n] !== nothing
+                dtau_n = dPhi_dtau_list[n]
+                mu_xx .+= dtau_n[1]; mu_yy .+= dtau_n[2]; mu_xy .+= dtau_n[3]
+            end
+            sv_n = mv.stress_vjp(st.theta, ctx.u_energy, st.pv, ch_cur, mu_xx, mu_yy, mu_xy)
+            du_rhs .+= sv_n.gu
+            dp_rhs .+= sv_n.gp
+            dth_rhs .+= sv_n.gth
+            is_weak && ((dchi_rhs::Vector{Float64}) .+= sv_n.gchi)
+        end
+
         adj = _solve_adjoint_from_ctx(ctx, ss, qt, pr_n, st.theta, ufull,
-                                      dPhi_du_list[n], dPhi_dp_list[n], dth_rhs;
+                                      du_rhs, dp_rhs, dth_rhs;
                                       dPhi_dtheta_raw=dPhi_dtheta_list[n],
+                                      dPhi_dchi=dchi_rhs,
                                       tol=tol, krylov=krylov, restart=restart,
                                       rho_cp_fun=rho_cp_fun,
                                       alpha_rho_fun=alpha_rho_fun,
@@ -895,6 +1100,15 @@ function solve_semquad_adjoint_transient(ss::SemStokes, qt::Quadtree, pr::Params
                                       mg_pressure_eta_tol=mg_pressure_eta_tol,
                                       mg_threads=mg_nt_n,
                                       t_eval=t_steps[n])
+        if is_ve
+            mv = ctx.maxwell_vep
+            rt = mv.res_tau_vjp(st.theta, ufull, ctx.u_energy, st.pv, ch_cur,
+                                adj.lambda_u, adj.lambda_theta; gauge=ctx.sys.gauge)
+            l_txx_carry = rt[1] .+ sv_n.g_txx_n
+            l_tyy_carry = rt[2] .+ sv_n.g_tyy_n
+            l_txy_carry = rt[3] .+ sv_n.g_txy_n
+            adj = merge(adj, (mu_tau=(mu_xx, mu_yy, mu_xy),))
+        end
         adjoints[n] = adj
         max_rel = max(max_rel, adj.rel)
 
@@ -902,40 +1116,74 @@ function solve_semquad_adjoint_transient(ss::SemStokes, qt::Quadtree, pr::Params
             sq, pr_n, st.theta, th_n, th_nm1, ctx.u_energy, adj.lambda_theta,
             ctx.parts.ca, ctx.parts.cb, ctx.parts.cc;
             advection=advection,
-            phases=phases, rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
+            phases=phases, latent_implicit=ctx.latent_implicit,
+            rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
             heating_scale=hs_n)
+
+        gthn_ev_n = nothing
+        gthnm1_ev_n = nothing
+        if ev > 0.0
+            _, gthn_ev_n, gthnm1_ev_n = _semquad_adj_ev_T(
+                sq, pr_n, st.theta, th_n, th_nm1, ctx.u_energy, adj.lambda_theta,
+                dt_n, dt_prev;
+                ev=ev, ev_cmax=ev_cmax, ev_alpha=ev_alpha, ev_timestep=ev_ts_n)
+        end
 
         # Shift reverse BDF2 mass-coupling terms for step n - 1
         if n == 2
-            cc_2 = ctx.parts.cc
-            M_2 = ctx.parts.M
-            lth_2 = adj.lambda_theta
+            cc_2 = ctx.parts.cc; M_2 = ctx.parts.M; lth_2 = adj.lambda_theta
+            gthnm1_ev_n !== nothing && (g_ev_2 .= gthnm1_ev_n)
+            if is_weak
+                ccW_2 = ctx.partsW.cc; MW_2 = ctx.partsW.M; lchi_2 = adj.lambda_chi
+            end
         elseif n == 1
-            cb_1 = ctx.parts.cb
-            M_1 = ctx.parts.M
-            lth_1 = adj.lambda_theta
+            cb_1 = ctx.parts.cb; M_1 = ctx.parts.M; lth_1 = adj.lambda_theta
             g_lag_1 = g_lag_n
+            if gthn_ev_n !== nothing
+                @. g_ev_1 = gthn_ev_n + gthnm1_ev_n
+            end
+            if is_weak
+                cbW_1 = ctx.partsW.cb; MW_1 = ctx.partsW.M; lchi_1 = adj.lambda_chi
+            end
         end
         if n >= 2
-            if n <= Nsteps - 1
-                adj_np1 = adjoints[n + 1]
-                next2_M_lth = adj_np1.ctx.parts.cc * (transpose(adj_np1.ctx.parts.M) * adj_np1.lambda_theta)
-            else
-                fill!(next2_M_lth, 0.0)
-            end
+            next2_M_lth = n <= Nsteps - 1 ? copy(prev_cc_M_lth) : zeros(Float64, N)
+            prev_cc_M_lth = ctx.parts.cc * (transpose(ctx.parts.M) * adj.lambda_theta)
+            gthnm1_ev_n === nothing || (prev_cc_M_lth .+= gthnm1_ev_n)
             next1_M_lth = ctx.parts.cb * (transpose(ctx.parts.M) * adj.lambda_theta)
             g_lag_n === nothing || (next1_M_lth .+= g_lag_n)
+            gthn_ev_n === nothing || (next1_M_lth .-= gthn_ev_n)
+            if is_weak
+                next2_MW_lchi = n <= Nsteps - 1 ? copy(prev_cc_MW_lchi) : zeros(Float64, N)
+                prev_cc_MW_lchi = ctx.partsW.cc * (transpose(ctx.partsW.M) * adj.lambda_chi)
+                next1_MW_lchi = ctx.partsW.cb * (transpose(ctx.partsW.M) * adj.lambda_chi)
+            end
         end
     end
 
-    # Gradient w.r.t. initial condition theta0 (enters step 1 via -cb_1 M_1 theta0
-    # and lagged theta_n terms, and step 2 via +cc_2 M_2 theta0)
+    # Gradient w.r.t. initial condition theta0 (enters step 1 via -cb_1 M_1 theta0,
+    # lagged theta_n, EV theta_n/theta_nm1; step 2 via +cc_2 M_2 theta0 and EV theta_nm1)
     grad_theta0 = cb_1 * (transpose(M_1) * lth_1)
     if g_lag_1 !== nothing
         grad_theta0 .+= g_lag_1
     end
+    if ev > 0.0
+        grad_theta0 .-= g_ev_1
+        grad_theta0 .-= g_ev_2
+    end
     if M_2 !== nothing && cc_2 != 0.0
         grad_theta0 .-= cc_2 * (transpose(M_2) * lth_2)
     end
-    return (adjoints=adjoints, grad_theta0=grad_theta0, max_rel=max_rel)
+    grad_chi0 = if is_weak
+        gc = cbW_1 * (transpose(MW_1) * lchi_1)
+        if MW_2 !== nothing && ccW_2 != 0.0
+            gc .-= ccW_2 * (transpose(MW_2) * lchi_2)
+        end
+        gc
+    else
+        nothing
+    end
+    grad_tau0 = is_ve ? (txx=l_txx_carry, tyy=l_tyy_carry, txy=l_txy_carry) : nothing
+    return (adjoints=adjoints, grad_theta0=grad_theta0,
+            grad_chi0=grad_chi0, grad_tau0=grad_tau0, max_rel=max_rel)
 end

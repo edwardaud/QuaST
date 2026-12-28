@@ -929,6 +929,18 @@ function semquad_step_jvp(ctx, theta::Vector{Float64}, ufull::Vector{Float64},
             end
         end
         yE = Cfree' * (Cd * theta - Fdu) + Cfree' * (ctx.parts.A * dth)
+        ev_use = ev > 0.0 ? ev : (hasproperty(ctx, :ev) ? Float64(ctx.ev) : 0.0)
+        if ev_use > 0.0 && ale_hooks === nothing
+            ev_cmax_use = (ev > 0.0 || !hasproperty(ctx, :ev_cmax)) ? ev_cmax : Float64(ctx.ev_cmax)
+            ev_alpha_use = (ev > 0.0 || !hasproperty(ctx, :ev_alpha)) ? ev_alpha : Int(ctx.ev_alpha)
+            ev_ts_use = (ev > 0.0 || !hasproperty(ctx, :ev_timestep)) ? ev_timestep : Int(ctx.ev_timestep)
+            dE_ev = _semquad_ev_nu_forward_jvp(
+                sq, pr, theta, ctx.theta_n, ctx.theta_nm1,
+                u_e, du_e, Float64(ctx.dt), Float64(ctx.dt_prev);
+                ev=ev_use, ev_cmax=ev_cmax_use, ev_alpha=ev_alpha_use,
+                ev_timestep=ev_ts_use)
+            yE = yE .+ (Cfree' * dE_ev)
+        end
     end
     if ctx.latent_implicit && latent_tangent
         ux_m_lat = hasproperty(ctx, :ux_mesh) ? ctx.ux_mesh : nothing
@@ -956,10 +968,17 @@ function semquad_step_jvp(ctx, theta::Vector{Float64}, ufull::Vector{Float64},
         dchi = dchi_jvp
         ctx.Kchi_red === nothing || (yS = yS .- ctx.Kchi_red * xw)
         yW = if ale_hooks === nothing
-            ctx.partsW.Cfree' * (ctx.partsW.A * dchi) +
-            semquad_weakening_jvp(ctx.partsW, sq, ctx.qt, pr, du_e[1:N],
-                                  du_e[(N + 1):(2N)], ctx.chi;
-                                  advection=advection)
+            yW0 = ctx.partsW.Cfree' * (ctx.partsW.A * dchi) +
+                  semquad_weakening_jvp(ctx.partsW, sq, ctx.qt, pr, du_e[1:N],
+                                        du_e[(N + 1):(2N)], ctx.chi;
+                                        advection=advection)
+            if weak_active(pr) && hasproperty(ctx, :pfull) && ctx.pfull !== nothing
+                dMg = _semquad_weakening_mg_jvp(
+                    sq, ctx.sp, pr, theta, u_e, du_e, ctx.pfull, ctx.chi;
+                    grain_d=(hasproperty(ctx, :grain_d) ? ctx.grain_d : nothing))
+                yW0 = yW0 .+ (ctx.partsW.Cfree' * dMg)
+            end
+            yW0
         else
             dux_mw, duz_mw = _eval_ale_vel_lin(ale_hooks, u_e[1:N],
                                                u_e[(N + 1):(2N)],

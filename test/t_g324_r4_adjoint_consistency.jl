@@ -319,31 +319,40 @@ end
         pr_gf = Params(; Ra=1.0e3, eta_law=:const, G_fun=(x, y) -> 10.0)
         pr_wk = Params(; Ra=1.0e3, eta_law=:const, yield_c=1.0, eta_min=1.0e-3,
                        weak_f=0.5, weak_eps_ref=1.0)
-        # Note: H_half_life and time-dependent (x,y,t) closures were lifted and
-        # verified to O(eps^2) in Stage T4 (G333); Maxwell/VEP and 4-block
-        # weakening remain explicitly refused.
-        for pr_bad in (pr_ve, pr_gf, pr_wk)
-            @test_throws ArgumentError solve_semquad_adjoint_steady(
-                ss, qt, pr_bad, zN, zN, zN, zP, mk0, z2N, zP, zN)
-            @test_throws ArgumentError solve_semquad_adjoint_transient(
-                ss, qt, pr_bad, zN, [st0], mk0, [z2N], [zP], [zN])
-            @test_throws ArgumentError solve_semquad_adjoint_revolve(
-                ss, qt, pr_bad, zN, [0.01], mk0, (n, st) -> (z2N, zP, zN))
-            @test_throws ArgumentError invert_semquad_initial_condition(
-                ss, qt, pr_bad, zN, [0.01], mk0)
-            @test_throws ArgumentError invert_semquad_parameters(
-                ss, qt, pr_bad, zN, [0.01], mk0, (n, st) -> (0.0, z2N, zP, zN), [:Ra])
-        end
-        # Also refuse invalid mass_form and 4-block weak ctx in semquad_adjoint_jtvp
+        # Note: Stage T4 (G333) lifted H_half_life and (x,y,t) closures; Stage V4
+        # (G341) lifted Maxwell/VEP, 4-block weakening, EV, and implicit latent heat.
+        # Validate that moving-mesh ALE, invalid mass_form/latent_scheme/ev, weak_ev>0,
+        # and bare make_elastic without make_elastic_adj remain explicitly refused.
         pr_ok = Params(; Ra=1.0e3, eta_law=:const)
+        @test QuaST._validate_adjoint_physics(pr_ve) === nothing
+        @test QuaST._validate_adjoint_physics(pr_gf) === nothing
+        @test QuaST._validate_adjoint_physics(pr_wk) === nothing
+        @test_throws ArgumentError QuaST._validate_adjoint_physics(pr_ok; moving_ale=true)
         @test_throws ArgumentError solve_semquad_adjoint_steady(
             ss, qt, pr_ok, zN, zN, zN, zP, mk0, z2N, zP, zN; mass_form=:invalid)
+        @test_throws ArgumentError solve_semquad_adjoint_steady(
+            ss, qt, pr_ok, zN, zN, zN, zP, mk0, z2N, zP, zN; latent_scheme=:invalid)
+        @test_throws ArgumentError solve_semquad_adjoint_steady(
+            ss, qt, pr_ok, zN, zN, zN, zP, mk0, z2N, zP, zN; ev=-0.1)
         lvs = Set(qt.leaves)
+        # Missing trajectory.chi / trajectory.(txx,tyy,txy) must still throw ArgumentError
+        @test_throws ArgumentError solve_semquad_adjoint_transient(
+            ss, qt, pr_wk, zN, [st0], mk0, [z2N], [zP], [zN])
+        @test_throws ArgumentError solve_semquad_adjoint_transient(
+            ss, qt, pr_ve, zN, [st0], mk0, [z2N], [zP], [zN])
+        # Wrong lambda length (missing 4th weakening block) and weak_ev > 0 must throw
         ctx_wk = QuaST._semquad_step_residual_ctx(
             ss, qt, pr_wk, zN, zN, zN, z2N, zP, mk0, lvs;
             dt=0.01, dt_prev=0.01, firststep=true, chi=zN, chi_n=zN, chi_nm1=zN, use_mg=false)
         @test_throws ArgumentError semquad_adjoint_jtvp(
             ctx_wk, zN, z2N, zeros(ctx_wk.nf + ctx_wk.nfp + ctx_wk.nt),
+            QuaST.buoyancy_mass_matrix(sq, pr_wk); N=N, sq=sq, q=ss.q, pr=pr_wk)
+        ctx_wev = QuaST._semquad_step_residual_ctx(
+            ss, qt, pr_wk, zN, zN, zN, z2N, zP, mk0, lvs;
+            dt=0.01, dt_prev=0.01, firststep=true, chi=zN, chi_n=zN, chi_nm1=zN,
+            weak_ev=0.5, use_mg=false)
+        @test_throws ArgumentError semquad_adjoint_jtvp(
+            ctx_wev, zN, z2N, zeros(ctx_wev.nf + ctx_wev.nfp + ctx_wev.nt + ctx_wev.nw),
             QuaST.buoyancy_mass_matrix(sq, pr_wk); N=N, sq=sq, q=ss.q, pr=pr_wk)
     end
 

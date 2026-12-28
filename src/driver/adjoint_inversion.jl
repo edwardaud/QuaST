@@ -314,6 +314,10 @@ function invert_semquad_initial_condition(ss::SemStokes, qt::Quadtree, pr::Param
                                           snaps::Union{Nothing,Int}=nothing,
                                           t0::Float64=0.0,
                                           advection::Symbol=:galerkin,
+                                          ev::Float64=0.0,
+                                          ev_cmax::Float64=0.052,
+                                          ev_alpha::Int=2,
+                                          ev_timestep::Union{Int,AbstractVector{Int}}=0,
                                           m::Int=7, maxiter::Int=20,
                                           gtol::Float64=1.0e-6,
                                           ftol::Float64=1.0e-12,
@@ -331,6 +335,12 @@ function invert_semquad_initial_condition(ss::SemStokes, qt::Quadtree, pr::Param
                                           mass_form::Symbol=:anelastic,
                                           make_eta_for_pr::Union{Nothing,Function}=nothing,
                                           phases::Vector{PhaseTransition}=PhaseTransition[],
+                                          latent_scheme::Symbol=:lagged,
+                                          chi0::Union{Nothing,Vector{Float64}}=nothing,
+                                          txx0::Union{Nothing,Vector{Float64}}=nothing,
+                                          tyy0::Union{Nothing,Vector{Float64}}=nothing,
+                                          txy0::Union{Nothing,Vector{Float64}}=nothing,
+                                          grain_d::Union{Nothing,Vector{Float64}}=nothing,
                                           comp_buoy::Union{Nothing,Function}=nothing,
                                           make_buoy::Union{Nothing,Function}=nothing,
                                           make_buoy_for_pr::Union{Nothing,Function}=nothing,
@@ -338,7 +348,8 @@ function invert_semquad_initial_condition(ss::SemStokes, qt::Quadtree, pr::Param
                                           alpha_rho_fun::Union{Nothing,Function}=nothing,
                                           K_extra::Union{Nothing,SparseMatrixCSC{Float64,Int}}=nothing,
                                           verbose::Bool=false)
-    _validate_adjoint_physics(pr; mass_form=mass_form, advection=advection, phases=phases)
+    _validate_adjoint_physics(pr; mass_form=mass_form, advection=advection,
+                              ev=ev, phases=phases, latent_scheme=latent_scheme)
     sq = ss.su
     N = sq.N
     Np = ss.sp.N
@@ -384,19 +395,27 @@ function invert_semquad_initial_condition(ss::SemStokes, qt::Quadtree, pr::Param
             end
             return (z_u, z_p, z_th)
         end
-        rev = solve_semquad_adjoint_revolve(
-            ss, qt, pr, th0, dts, make_eta, dPhi_step;
-            snaps=sn_eff, t0=t0, advection=advection,
-            tol=adj_tol, newton_tol=newton_tol,
-            linear=linear, mg_smoother=mg_smoother, mg_smoothing=mg_smoothing,
-            mg_omega=mg_omega, mg_vel_solver=mg_vel_solver, mg_tol=mg_tol,
-            mg_pressure_eta_tol=mg_pressure_eta_tol, mg_threads=mg_threads,
-            assemble_threads=assemble_threads,
-            mass_form=mass_form, make_eta_for_pr=make_eta_for_pr,
-            phases=phases, comp_buoy=comp_buoy,
-            make_buoy=make_buoy, make_buoy_for_pr=make_buoy_for_pr,
-            rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
-            K_extra=K_extra)
+        rev = try
+            solve_semquad_adjoint_revolve(
+                ss, qt, pr, th0, dts, make_eta, dPhi_step;
+                snaps=sn_eff, t0=t0, advection=advection,
+                ev=ev, ev_cmax=ev_cmax, ev_alpha=ev_alpha, ev_timestep=ev_timestep,
+                tol=adj_tol, newton_tol=newton_tol,
+                linear=linear, mg_smoother=mg_smoother, mg_smoothing=mg_smoothing,
+                mg_omega=mg_omega, mg_vel_solver=mg_vel_solver, mg_tol=mg_tol,
+                mg_pressure_eta_tol=mg_pressure_eta_tol, mg_threads=mg_threads,
+                assemble_threads=assemble_threads,
+                mass_form=mass_form, make_eta_for_pr=make_eta_for_pr,
+                phases=phases, latent_scheme=latent_scheme,
+                chi0=chi0, txx0=txx0, tyy0=tyy0, txy0=txy0, grain_d=grain_d,
+                comp_buoy=comp_buoy,
+                make_buoy=make_buoy, make_buoy_for_pr=make_buoy_for_pr,
+                rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
+                K_extra=K_extra)
+        catch err
+            err isa InterruptException && rethrow()
+            return (Inf, zeros(Float64, length(x)))
+        end
         fs = rev.final_state
         diff = fs.theta .- theta_obs
         mis = 0.5 * dot(diff, M * diff)
@@ -445,6 +464,12 @@ function invert_semquad_initial_condition(ss::SemStokes, qt::Quadtree, pr::Param
         # Re-evaluate forward trajectory at accepted opt.x if line search backtracked
         th_nm1_r = copy(th0_opt); th_n_r = copy(th0_opt)
         ux_r = zeros(Float64, N); uz_r = zeros(Float64, N); pv_r = zeros(Float64, Np)
+        ch_nm1_r = weak_active(pr) ? (chi0 === nothing ? zeros(Float64, N) : copy(chi0)) : nothing
+        ch_n_r = ch_nm1_r === nothing ? nothing : copy(ch_nm1_r)
+        is_ve_r = (pr.shear_modulus > 0.0 || pr.G_fun !== nothing)
+        tx_r = is_ve_r ? (txx0 === nothing ? zeros(Float64, N) : copy(txx0)) : nothing
+        ty_r = is_ve_r ? (tyy0 === nothing ? zeros(Float64, N) : copy(tyy0)) : nothing
+        tz_r = is_ve_r ? (txy0 === nothing ? zeros(Float64, N) : copy(txy0)) : nothing
         dt_vec_r = Float64[Float64(d) for d in dts]
         t_acc_r = t0
         for k in 1:Nsteps
@@ -454,11 +479,16 @@ function invert_semquad_initial_condition(ss::SemStokes, qt::Quadtree, pr::Param
             pr_kr, hs_kr = _adjoint_step_params(pr, t_acc_r)
             mk_kr = make_eta_for_pr === nothing ? make_eta : make_eta_for_pr(pr_kr)
             mb_kr = make_buoy_for_pr === nothing ? make_buoy : make_buoy_for_pr(pr_kr)
+            ev_ts_k = ev_timestep isa Int ? ev_timestep : Int(ev_timestep[k])
             rk = _revolve_default_forward_step(
                 ss, qt, pr_kr, mk_kr, k, th_nm1_r, th_n_r, dt_k, dt_p,
                 ux_r, uz_r, pv_r; t_step=t_acc_r, heating_scale=hs_kr,
-                advection=advection, newton_tol=newton_tol, mass_form=mass_form,
-                phases=phases, comp_buoy=comp_buoy, make_buoy=mb_kr,
+                advection=advection, ev=ev, ev_cmax=ev_cmax, ev_alpha=ev_alpha,
+                ev_timestep=ev_ts_k, newton_tol=newton_tol, mass_form=mass_form,
+                phases=phases, latent_scheme=latent_scheme,
+                chi_nm1=ch_nm1_r, chi_n=ch_n_r,
+                txx_n=tx_r, tyy_n=ty_r, txy_n=tz_r, grain_d=grain_d,
+                comp_buoy=comp_buoy, make_buoy=mb_kr,
                 rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
                 K_extra=K_extra, linear=linear, mg_smoother=mg_smoother,
                 mg_smoothing=mg_smoothing, mg_omega=mg_omega,
@@ -467,6 +497,8 @@ function invert_semquad_initial_condition(ss::SemStokes, qt::Quadtree, pr::Param
                 mg_threads=mg_threads, assemble_threads=assemble_threads)
             th_nm1_r = th_n_r; th_n_r = rk.theta
             ux_r = rk.ux; uz_r = rk.uz; pv_r = rk.pv
+            ch_nm1_r = ch_n_r; ch_n_r = rk.chi
+            tx_r = rk.txx; ty_r = rk.tyy; tz_r = rk.txy
         end
         (theta=th_n_r, ux=ux_r, uz=uz_r, pv=pv_r, dt=dt_vec_r[end])
     end
@@ -507,6 +539,10 @@ function invert_semquad_parameters(ss::SemStokes, qt::Quadtree, pr::Params,
                                    prior::Union{Nothing,AbstractVector{<:Real}}=nothing,
                                    t0::Float64=0.0,
                                    advection::Symbol=:galerkin,
+                                   ev::Float64=0.0,
+                                   ev_cmax::Float64=0.052,
+                                   ev_alpha::Int=2,
+                                   ev_timestep::Union{Int,AbstractVector{Int}}=0,
                                    m::Int=7, maxiter::Int=20,
                                    gtol::Float64=1.0e-6, ftol::Float64=1.0e-12,
                                    adj_tol::Float64=1.0e-10,
@@ -523,6 +559,12 @@ function invert_semquad_parameters(ss::SemStokes, qt::Quadtree, pr::Params,
                                    mass_form::Symbol=:anelastic,
                                    make_eta_for_pr::Union{Nothing,Function}=nothing,
                                    phases::Vector{PhaseTransition}=PhaseTransition[],
+                                   latent_scheme::Symbol=:lagged,
+                                   chi0::Union{Nothing,Vector{Float64}}=nothing,
+                                   txx0::Union{Nothing,Vector{Float64}}=nothing,
+                                   tyy0::Union{Nothing,Vector{Float64}}=nothing,
+                                   txy0::Union{Nothing,Vector{Float64}}=nothing,
+                                   grain_d::Union{Nothing,Vector{Float64}}=nothing,
                                    comp_buoy::Union{Nothing,Function}=nothing,
                                    make_buoy::Union{Nothing,Function}=nothing,
                                    make_buoy_for_pr::Union{Nothing,Function}=nothing,
@@ -530,7 +572,8 @@ function invert_semquad_parameters(ss::SemStokes, qt::Quadtree, pr::Params,
                                    alpha_rho_fun::Union{Nothing,Function}=nothing,
                                    K_extra::Union{Nothing,SparseMatrixCSC{Float64,Int}}=nothing,
                                    verbose::Bool=false)
-    _validate_adjoint_physics(pr; mass_form=mass_form, advection=advection, phases=phases)
+    _validate_adjoint_physics(pr; mass_form=mass_form, advection=advection,
+                              ev=ev, phases=phases, latent_scheme=latent_scheme)
     isempty(params_list) && throw(ArgumentError("params_list must be non-empty"))
     for p_sym in params_list
         p_sym in (:Ra, :H, :Twall_bot) || throw(ArgumentError(
@@ -577,20 +620,28 @@ function invert_semquad_parameters(ss::SemStokes, qt::Quadtree, pr::Params,
             phi_acc[] += Float64(pn)
             return (gu, gp, gth)
         end
-        rev = solve_semquad_adjoint_revolve(
-            ss, qt, pr_x, theta0, dts, mk_x, dPhi_step;
-            snaps=sn_eff, sens_params=params_list,
-            t0=t0, advection=advection,
-            tol=adj_tol, newton_tol=newton_tol,
-            linear=linear, mg_smoother=mg_smoother, mg_smoothing=mg_smoothing,
-            mg_omega=mg_omega, mg_vel_solver=mg_vel_solver, mg_tol=mg_tol,
-            mg_pressure_eta_tol=mg_pressure_eta_tol, mg_threads=mg_threads,
-            assemble_threads=assemble_threads,
-            mass_form=mass_form, make_eta_for_pr=make_eta_for_pr,
-            phases=phases, comp_buoy=comp_buoy,
-            make_buoy=mb_x, make_buoy_for_pr=make_buoy_for_pr,
-            rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
-            K_extra=K_extra)
+        rev = try
+            solve_semquad_adjoint_revolve(
+                ss, qt, pr_x, theta0, dts, mk_x, dPhi_step;
+                snaps=sn_eff, sens_params=params_list,
+                t0=t0, advection=advection,
+                ev=ev, ev_cmax=ev_cmax, ev_alpha=ev_alpha, ev_timestep=ev_timestep,
+                tol=adj_tol, newton_tol=newton_tol,
+                linear=linear, mg_smoother=mg_smoother, mg_smoothing=mg_smoothing,
+                mg_omega=mg_omega, mg_vel_solver=mg_vel_solver, mg_tol=mg_tol,
+                mg_pressure_eta_tol=mg_pressure_eta_tol, mg_threads=mg_threads,
+                assemble_threads=assemble_threads,
+                mass_form=mass_form, make_eta_for_pr=make_eta_for_pr,
+                phases=phases, latent_scheme=latent_scheme,
+                chi0=chi0, txx0=txx0, tyy0=tyy0, txy0=txy0, grain_d=grain_d,
+                comp_buoy=comp_buoy,
+                make_buoy=mb_x, make_buoy_for_pr=make_buoy_for_pr,
+                rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
+                K_extra=K_extra)
+        catch err
+            err isa InterruptException && rethrow()
+            return (Inf, zeros(Float64, length(xv)))
+        end
         g = Float64[Float64(rev.sens[p_sym]) for p_sym in params_list]
         fval = phi_acc[]
         if rp > 0.0

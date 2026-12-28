@@ -152,9 +152,19 @@ function semquad_sensitivity_gradient(ss::SemStokes, qt::Quadtree, pr::Params,
                                       t0::Float64=0.0,
                                       t_eval::Union{Nothing,Float64}=nothing,
                                       advection::Symbol=:galerkin,
+                                      ev::Float64=0.0,
+                                      ev_cmax::Float64=0.052,
+                                      ev_alpha::Int=2,
+                                      ev_timestep::Union{Int,AbstractVector{Int}}=0,
                                       mass_form::Symbol=:anelastic,
                                       make_eta_for_pr::Union{Nothing,Function}=nothing,
                                       phases::Vector{PhaseTransition}=PhaseTransition[],
+                                      latent_scheme::Symbol=:lagged,
+                                      chi0::Union{Nothing,Vector{Float64}}=nothing,
+                                      txx0::Union{Nothing,Vector{Float64}}=nothing,
+                                      tyy0::Union{Nothing,Vector{Float64}}=nothing,
+                                      txy0::Union{Nothing,Vector{Float64}}=nothing,
+                                      grain_d::Union{Nothing,Vector{Float64}}=nothing,
                                       comp_buoy::Union{Nothing,Function}=nothing,
                                       make_buoy::Union{Nothing,Function}=nothing,
                                       make_buoy_for_pr::Union{Nothing,Function}=nothing,
@@ -163,7 +173,8 @@ function semquad_sensitivity_gradient(ss::SemStokes, qt::Quadtree, pr::Params,
                                       K_extra::Union{Nothing,SparseMatrixCSC{Float64,Int}}=nothing,
                                       mg_threads::Int=1,
                                       assemble_threads::Int=1)
-    _validate_adjoint_physics(pr; mass_form=mass_form, advection=advection, phases=phases)
+    _validate_adjoint_physics(pr; mass_form=mass_form, advection=advection,
+                              ev=ev, phases=phases, latent_scheme=latent_scheme)
     param in (:Ra, :H, :Twall_bot, :eta_field) ||
         throw(ArgumentError("semquad_sensitivity_gradient: param must be :Ra, :H, :Twall_bot, or :eta_field (got :$param)"))
     if make_buoy !== nothing && make_buoy_for_pr === nothing && param in (:Ra, :H)
@@ -272,38 +283,73 @@ function semquad_sensitivity_gradient(ss::SemStokes, qt::Quadtree, pr::Params,
             st_list[n - 2].theta
         end
         use_mg_n = hasproperty(adj.ctx, :use_mg) && adj.ctx.use_mg
-        cp = _semquad_step_residual_ctx(
-            ss, qt, pr_p, th_nm1, th_n, st.theta, uf, st.pv, mk_p, leaves;
-            dt=dt_n, dt_prev=dt_prev, firststep=firststep,
-            advection=adv_n,
-            mass_form=mass_form, phases=phases, latent_scheme=:lagged,
-            comp_buoy=comp_buoy, make_buoy=mb_p,
-            rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
-            K_extra=K_extra, heating_scale=hs_n,
-            use_mg=use_mg_n, mg_threads=mg_threads,
-            assemble_threads=assemble_threads)
-        cm = _semquad_step_residual_ctx(
-            ss, qt, pr_m, th_nm1, th_n, st.theta, uf, st.pv, mk_m, leaves;
-            dt=dt_n, dt_prev=dt_prev, firststep=firststep,
-            advection=adv_n,
-            mass_form=mass_form, phases=phases, latent_scheme=:lagged,
-            comp_buoy=comp_buoy, make_buoy=mb_m,
-            rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
-            K_extra=K_extra, heating_scale=hs_n,
-            use_mg=use_mg_n, mg_threads=mg_threads,
-            assemble_threads=assemble_threads)
+        lat_sch_n = (hasproperty(adj.ctx, :latent_implicit) && adj.ctx.latent_implicit) ? :implicit : latent_scheme
+        ev_n = hasproperty(adj.ctx, :ev) ? Float64(adj.ctx.ev) : ev
+        ev_cm_n = hasproperty(adj.ctx, :ev_cmax) ? Float64(adj.ctx.ev_cmax) : ev_cmax
+        ev_al_n = hasproperty(adj.ctx, :ev_alpha) ? Int(adj.ctx.ev_alpha) : ev_alpha
+        ev_ts_n = hasproperty(adj.ctx, :ev_timestep) ? Int(adj.ctx.ev_timestep) :
+                  (ev_timestep isa Int ? ev_timestep : Int(ev_timestep[n]))
+        is_wk_n = hasproperty(adj.ctx, :weak) && adj.ctx.weak
+        ch_cur = is_wk_n ? adj.ctx.chi : nothing
+        ch_n = if !is_wk_n
+            nothing
+        elseif !is_trans
+            ch_cur
+        elseif n == 1
+            chi0 === nothing ? ch_cur : chi0
+        else
+            st_list[n - 1].chi
+        end
+        ch_nm1 = if !is_wk_n
+            nothing
+        elseif !is_trans
+            ch_cur
+        elseif n <= 2
+            chi0 === nothing ? ch_cur : chi0
+        else
+            st_list[n - 2].chi
+        end
+        is_ve_n = (pr_n.shear_modulus > 0.0 || pr_n.G_fun !== nothing)
+        tx_n = is_ve_n ? (n == 1 ? (txx0 === nothing ? zeros(Float64, N) : txx0) : st_list[n - 1].txx) : nothing
+        ty_n = is_ve_n ? (n == 1 ? (tyy0 === nothing ? zeros(Float64, N) : tyy0) : st_list[n - 1].tyy) : nothing
+        tz_n = is_ve_n ? (n == 1 ? (txy0 === nothing ? zeros(Float64, N) : txy0) : st_list[n - 1].txy) : nothing
+        mv_p = is_ve_n ? semquad_maxwell_vep_step_factories(ss, qt, pr_p, tx_n, ty_n, tz_n, dt_n, mk_p; leaves=leaves) : nothing
+        mv_m = is_ve_n ? semquad_maxwell_vep_step_factories(ss, qt, pr_m, tx_n, ty_n, tz_n, dt_n, mk_m; leaves=leaves) : nothing
+        mk_p_eff = mv_p === nothing ? mk_p : mv_p.make_eta_eff
+        mk_m_eff = mv_m === nothing ? mk_m : mv_m.make_eta_eff
+        opt_p = _StepCtxOpts(dt_n, dt_prev, firststep, adv_n,
+                             ev_n, ev_cm_n, ev_al_n, ev_ts_n,
+                             0.0, phases, lat_sch_n,
+                             ch_cur, ch_n, ch_nm1, 0.0, 0.052,
+                             nothing, nothing, grain_d,
+                             nothing, (mv_p === nothing ? nothing : mv_p.make_elastic), nothing,
+                             (mv_p === nothing ? nothing : mv_p.make_dissipation), nothing,
+                             comp_buoy, mb_p, rho_cp_fun, alpha_rho_fun,
+                             mass_form, nothing, K_extra, nothing,
+                             hs_n, use_mg_n, mg_threads, assemble_threads)
+        opt_m = _StepCtxOpts(dt_n, dt_prev, firststep, adv_n,
+                             ev_n, ev_cm_n, ev_al_n, ev_ts_n,
+                             0.0, phases, lat_sch_n,
+                             ch_cur, ch_n, ch_nm1, 0.0, 0.052,
+                             nothing, nothing, grain_d,
+                             nothing, (mv_m === nothing ? nothing : mv_m.make_elastic), nothing,
+                             (mv_m === nothing ? nothing : mv_m.make_dissipation), nothing,
+                             comp_buoy, mb_m, rho_cp_fun, alpha_rho_fun,
+                             mass_form, nothing, K_extra, nothing,
+                             hs_n, use_mg_n, mg_threads, assemble_threads)
+        cp = _semquad_step_residual_ctx_impl(
+            ss, qt, pr_p, th_nm1, th_n, st.theta, uf, st.pv, Base.inferencebarrier(mk_p_eff), leaves, opt_p)
+        cm = _semquad_step_residual_ctx_impl(
+            ss, qt, pr_m, th_nm1, th_n, st.theta, uf, st.pv, Base.inferencebarrier(mk_m_eff), leaves, opt_m)
+        th_p_eff = st.theta; th_m_eff = st.theta
         if param === :Twall_bot || (param === :H && pr.side_thermal === :fixed)
-            # For inhomogeneous Dirichlet BC `theta = u0(m) + Cfree * x_th`,
-            # holding the reduced unknowns `x_th` fixed means shifting the
-            # current state AND any solved previous BDF2 levels (`n >= 2` for
-            # `th_n`, `n >= 3` for `th_nm1`, leaving fixed `theta0` untouched),
-            # AND adding the objective wall-lifting derivative `dPhi/dth . du0/dm`.
             if hasproperty(adj, :dPhi_dtheta_raw) && adj.dPhi_dtheta_raw !== nothing
                 du0_dm = (cp.parts.u0 .- cm.parts.u0) ./ (2.0 * dm)
                 total += dot(adj.dPhi_dtheta_raw, du0_dm)
             end
             th_p = cp.parts.u0 + cp.parts.Cfree * st.theta[cp.parts.free]
             th_m = cm.parts.u0 + cm.parts.Cfree * st.theta[cm.parts.free]
+            th_p_eff = th_p; th_m_eff = th_m
             thn_p = (!is_trans || n >= 2) ?
                     (cp.parts.u0 + cp.parts.Cfree * th_n[cp.parts.free]) : th_n
             thn_m = (!is_trans || n >= 2) ?
@@ -312,31 +358,24 @@ function semquad_sensitivity_gradient(ss::SemStokes, qt::Quadtree, pr::Params,
                       (cp.parts.u0 + cp.parts.Cfree * th_nm1[cp.parts.free]) : th_nm1
             thnm1_m = (!is_trans || n >= 3) ?
                       (cm.parts.u0 + cm.parts.Cfree * th_nm1[cm.parts.free]) : th_nm1
-            cp = _semquad_step_residual_ctx(
-                ss, qt, pr_p, thnm1_p, thn_p, th_p, uf, st.pv, mk_p, leaves;
-                dt=dt_n, dt_prev=dt_prev, firststep=firststep,
-                advection=adv_n,
-                mass_form=mass_form, phases=phases, latent_scheme=:lagged,
-                comp_buoy=comp_buoy, make_buoy=mb_p,
-                rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
-                K_extra=K_extra, heating_scale=hs_n,
-                use_mg=use_mg_n, mg_threads=mg_threads,
-                assemble_threads=assemble_threads)
-            cm = _semquad_step_residual_ctx(
-                ss, qt, pr_m, thnm1_m, thn_m, th_m, uf, st.pv, mk_m, leaves;
-                dt=dt_n, dt_prev=dt_prev, firststep=firststep,
-                advection=adv_n,
-                mass_form=mass_form, phases=phases, latent_scheme=:lagged,
-                comp_buoy=comp_buoy, make_buoy=mb_m,
-                rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
-                K_extra=K_extra, heating_scale=hs_n,
-                use_mg=use_mg_n, mg_threads=mg_threads,
-                assemble_threads=assemble_threads)
+            cp = _semquad_step_residual_ctx_impl(
+                ss, qt, pr_p, thnm1_p, thn_p, th_p, uf, st.pv, Base.inferencebarrier(mk_p_eff), leaves, opt_p)
+            cm = _semquad_step_residual_ctx_impl(
+                ss, qt, pr_m, thnm1_m, thn_m, th_m, uf, st.pv, Base.inferencebarrier(mk_m_eff), leaves, opt_m)
         end
         rp = semquad_step_residual(cp, st.theta)
         rm = semquad_step_residual(cm, st.theta)
         dR_dm = (rp .- rm) ./ (2.0 * dm)
         total -= dot(adj.lambda, dR_dm)
+        if is_ve_n && hasproperty(adj, :mu_tau) && adj.mu_tau !== nothing
+            sp_t = mv_p.advance_stress(th_p_eff, st.ux, st.uz, st.pv, ch_cur)
+            sm_t = mv_m.advance_stress(th_m_eff, st.ux, st.uz, st.pv, ch_cur)
+            inv2 = 0.5 / dm
+            mt = adj.mu_tau
+            total += inv2 * (dot(mt[1], sp_t[1] .- sm_t[1]) +
+                             dot(mt[2], sp_t[2] .- sm_t[2]) +
+                             dot(mt[3], sp_t[3] .- sm_t[3]))
+        end
         if param === :H && make_eta_for_pr === nothing &&
            (adj.ctx.deta_T_fun !== nothing ||
             !(pr.eta_law in (:const, :tosi, :composite)))

@@ -373,4 +373,5 @@ using QuaST
     include("t_g339_v2_geodynamics_diagnostics_io.jl")
     # Campaign V, Stage V3: :composite + DP/tensile yielding, analytical MaterialModel derivs, symmetric (u_s, p_f, p_c) two-phase MG, SemDGP & Anderson (G340)
     include("t_g340_v3_composite_yield_twophase.jl")
+    include("t_g341_v4_adjoint_physics_lift.jl")
 end
