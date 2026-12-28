@@ -27,17 +27,17 @@
                     porosity_clamp=(0.0, 0.5), porosity_advection=:conservative,
                     melt_heat_advection=true,
                     volatile_D=0.01, volatile_ev=0.5, volatile_kappa=0.0,
-                    pc_dirichlet_walls=Symbol[], gamma_fun=nothing,
-                    substeps=1)
+                    pc_dirichlet_walls=Symbol[], pf_dirichlet_walls=Symbol[],
+                    gamma_fun=nothing, substeps=1)
 
 Configuration for transient coupled two-phase Darcy-Stokes magma migration
 inside [`run_semquad_simulation`](@ref) (McKenzie 1984; Dannberg & Heister 2016).
 
 Fields:
-- `mode`: `:coupled` (full 3x3 `(u_s, p_t, p_c)` Taylor-Hood Darcy-Stokes solve
-  via [`solve_semquad_two_phase_stokes`](@ref)) or `:split` (standard Stokes
-  followed by [`solve_semquad_darcy_compaction`](@ref), compatible with
-  `linear=:mg` / `:auto`).
+- `mode`: `:coupled` (full 3x3 symmetric `(u_s, p_f, p_c)` Darcy-Stokes solve
+  via [`solve_semquad_two_phase_stokes`](@ref), supporting both continuous and
+  discontinuous `SemDGP` compaction pressure and `linear = :direct | :mg | :auto`)
+  or `:split` (standard Stokes followed by [`solve_semquad_darcy_compaction`](@ref)).
 - `k0`, `n_perm`, `eta_f`, `eta_s`, `xi_fun`, `phi_min`: permeability
   `K_D(phi) = k0 * phi^n_perm / eta_f` and compaction viscosity `xi(phi)`
   (defaults to `eta_s / max(phi, phi_min)` when `xi_fun === nothing`).
@@ -55,7 +55,10 @@ Fields:
 - `volatile_D`, `volatile_ev`, `volatile_kappa`: equilibrium melt/solid
   partition coefficient `D = X_s / X_f > 0` and stabilization for optional
   bulk volatile transport (`volatile0`).
-- `pc_dirichlet_walls`: optional boundary walls where `p_c = 0`.
+- `pc_dirichlet_walls`: optional boundary walls where `p_c = 0` (requires at
+  least one `:open` solid wall and `pressure = :continuous`).
+- `pf_dirichlet_walls`: optional permeable melt-extraction walls where `p_f = 0`
+  (well-posed even on closed solid domains; disjoint from `pc_dirichlet_walls`).
 - `gamma_fun`: optional melt generation rate closure `(x, y) -> Float64` or
   `(x, y, t) -> Float64` (added to porosity conservation RHS).
 - `substeps`: number of porosity/volatile substeps per outer driver step (`>= 1`).
@@ -84,7 +87,27 @@ struct TwoPhaseModel
     pc_dirichlet_walls::Vector{Symbol}
     gamma_fun::Union{Nothing,Function}
     substeps::Int
+    pf_dirichlet_walls::Vector{Symbol}
 end
+
+# Legacy 23-argument positional constructor (pf_dirichlet_walls = Symbol[])
+TwoPhaseModel(mode::Symbol, k0::Float64, n_perm::Float64, eta_f::Float64,
+              eta_s::Float64, xi_fun::Union{Nothing,Function},
+              phi_min::Float64, phi_max::Float64, drho_melt::Float64,
+              alpha_melt::Float64, porosity_scheme::Symbol,
+              porosity_ev::Float64, porosity_ev_cmax::Float64,
+              porosity_kappa::Float64,
+              porosity_clamp::Union{Nothing,Tuple{Float64,Float64}},
+              porosity_advection::Symbol, melt_heat_advection::Bool,
+              volatile_D::Float64, volatile_ev::Float64,
+              volatile_kappa::Float64, pc_dirichlet_walls::Vector{Symbol},
+              gamma_fun::Union{Nothing,Function}, substeps::Int) =
+    TwoPhaseModel(mode, k0, n_perm, eta_f, eta_s, xi_fun, phi_min, phi_max,
+                  drho_melt, alpha_melt, porosity_scheme, porosity_ev,
+                  porosity_ev_cmax, porosity_kappa, porosity_clamp,
+                  porosity_advection, melt_heat_advection, volatile_D,
+                  volatile_ev, volatile_kappa, pc_dirichlet_walls,
+                  gamma_fun, substeps, Symbol[])
 
 function TwoPhaseModel(; mode::Symbol=:coupled,
                        k0::Real=1.0,
@@ -107,6 +130,7 @@ function TwoPhaseModel(; mode::Symbol=:coupled,
                        volatile_ev::Real=0.5,
                        volatile_kappa::Real=0.0,
                        pc_dirichlet_walls::AbstractVector{Symbol}=Symbol[],
+                       pf_dirichlet_walls::AbstractVector{Symbol}=Symbol[],
                        gamma_fun::Union{Nothing,Function}=nothing,
                        substeps::Int=1)
     mode in (:coupled, :split) ||
@@ -135,6 +159,11 @@ function TwoPhaseModel(; mode::Symbol=:coupled,
     (isfinite(vev) && vev >= 0.0 && isfinite(vkp) && vkp >= 0.0) ||
         throw(ArgumentError("TwoPhaseModel: volatile_ev and volatile_kappa must be finite and >= 0"))
     substeps >= 1 || throw(ArgumentError("TwoPhaseModel: substeps must be >= 1"))
+    pcw = Symbol[w for w in pc_dirichlet_walls]
+    pfw = Symbol[w for w in pf_dirichlet_walls]
+    if !isempty(pcw) && !isempty(pfw) && !isempty(intersect(pcw, pfw))
+        throw(ArgumentError("TwoPhaseModel: pc_dirichlet_walls and pf_dirichlet_walls cannot overlap ($(intersect(pcw, pfw)))"))
+    end
     pcl = porosity_clamp === nothing ? nothing :
           (Float64(porosity_clamp[1]), Float64(porosity_clamp[2]))
     if pcl !== nothing
@@ -144,18 +173,19 @@ function TwoPhaseModel(; mode::Symbol=:coupled,
     return TwoPhaseModel(mode, k0f, npf, eff, esf, xi_fun, pmi, pma,
                          drf, amf, porosity_scheme, pev, pcm, pkp, pcl,
                          porosity_advection, melt_heat_advection,
-                         vD, vev, vkp, Symbol[w for w in pc_dirichlet_walls],
-                         gamma_fun, substeps)
+                         vD, vev, vkp, pcw, gamma_fun, substeps, pfw)
 end
 
 function _two_phase_config_str(tp::TwoPhaseModel)
-    return string("mode=", tp.mode, ",k0=", tp.k0, ",n=", tp.n_perm,
-                  ",ef=", tp.eta_f, ",es=", tp.eta_s,
-                  ",xi=", tp.xi_fun === nothing ? "default" : "custom",
-                  ",drho=", tp.drho_melt, ",am=", tp.alpha_melt,
-                  ",sch=", tp.porosity_scheme, ",adv=", tp.porosity_advection,
-                  ",mha=", tp.melt_heat_advection, ",vD=", tp.volatile_D,
-                  ",sub=", tp.substeps)
+    s = string("mode=", tp.mode, ",k0=", tp.k0, ",n=", tp.n_perm,
+               ",ef=", tp.eta_f, ",es=", tp.eta_s,
+               ",xi=", tp.xi_fun === nothing ? "default" : "custom",
+               ",drho=", tp.drho_melt, ",am=", tp.alpha_melt,
+               ",sch=", tp.porosity_scheme, ",adv=", tp.porosity_advection,
+               ",mha=", tp.melt_heat_advection, ",vD=", tp.volatile_D,
+               ",sub=", tp.substeps)
+    isempty(tp.pf_dirichlet_walls) || (s *= ",pfw=" * join(tp.pf_dirichlet_walls, ";"))
+    return s
 end
 
 # Helper: assemble scalar M, K(kappa+nu_ev), C(u_rel) and optional source RHS on `sq`.
@@ -354,7 +384,7 @@ function solve_semquad_porosity_step(sq::SemQuad, qt::Quadtree,
                                      p_c::Vector{Float64},
                                      dt::Float64, dt_prev::Float64,
                                      firststep::Bool;
-                                     sp_pc::Union{Nothing,SemQuad}=nothing,
+                                     sp_pc::Union{Nothing,SemQuad,SemDGP}=nothing,
                                      eta_s::Real=1.0,
                                      xi_fun::Union{Nothing,Function}=nothing,
                                      phi_min::Real=0.0,
@@ -390,16 +420,25 @@ function solve_semquad_porosity_step(sq::SemQuad, qt::Quadtree,
     evf = Float64(ev); cmaxf = Float64(ev_cmax); kapf = Float64(kappa)
 
     pc_on_sp = sp_pc !== nothing && sp_pc !== sq
+    pc_is_dgp = sp_pc isa SemDGP
     if pc_on_sp
         length(p_c) == sp_pc.N ||
             throw(ArgumentError("p_c length ($(length(p_c))) != sp_pc.N ($(sp_pc.N))"))
-        fd_pc = make_fedata(sq.p, sp_pc.p)
-        np_loc = sp_pc.p + 1
+        if pc_is_dgp
+            fd_pc = nothing
+            np_loc = 0
+            dgp_pc_vals = Vector{Float64}(undef, (sp_pc::SemDGP).nloc)
+        else
+            fd_pc = make_fedata(sq.p, (sp_pc::SemQuad).p)
+            np_loc = (sp_pc::SemQuad).p + 1
+            dgp_pc_vals = Float64[]
+        end
     else
         length(p_c) == N ||
             throw(ArgumentError("p_c length ($(length(p_c))) != sq.N ($N)"))
         fd_pc = nothing
         np_loc = 0
+        dgp_pc_vals = Float64[]
     end
     gam_is_vec = gamma_src isa Vector{Float64}
     gam_is_vec && length(gamma_src) != N &&
@@ -421,10 +460,15 @@ function solve_semquad_porosity_step(sq::SemQuad, qt::Quadtree,
         phiq_pos = max(phiq, 0.0)
         pcq = 0.0
         if pc_on_sp
-            pids = (sp_pc::SemQuad).elem[lf]
-            fdp = fd_pc::FEData
-            @inbounds for b in 1:np_loc, a in 1:np_loc
-                pcq += p_c[pids[(b - 1) * np_loc + a]] * fdp.phi_p[a, qx] * fdp.phi_p[b, qy]
+            if pc_is_dgp
+                sp_dg = sp_pc::SemDGP
+                pcq = _dgp_eval_leaf(sp_dg, p_c, sp_dg.leaf_index[lf], xq, yq, dgp_pc_vals)
+            else
+                pids = (sp_pc::SemQuad).elem[lf]
+                fdp = fd_pc::FEData
+                @inbounds for b in 1:np_loc, a in 1:np_loc
+                    pcq += p_c[pids[(b - 1) * np_loc + a]] * fdp.phi_p[a, qx] * fdp.phi_p[b, qy]
+                end
             end
         else
             @inbounds for k in eachindex(ids)

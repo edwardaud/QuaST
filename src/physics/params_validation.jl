@@ -270,12 +270,6 @@ function Params(; Ra::Real=1.0e4, H::Real=0.0, H_half_life::Real=Inf,
                                 "total strain rate)"))
         eta_T0 > 0 || throw(ArgumentError("eta_T0 must be > 0 for :composite " *
                                           "(T + eta_T0 must stay positive)"))
-        if isfinite(yield_c) || isfinite(yield_taumax) || yield_phi > 0.0 ||
-           isfinite(yield_tensile)
-            throw(ArgumentError(":composite does not support the Drucker-Prager " *
-                                "plastic branch; use eta_law=:tosi or apply the " *
-                                "yield separately"))
-        end
     end
     Di >= 0 || throw(ArgumentError("Di must be >= 0"))
     latent_L >= 0 ||

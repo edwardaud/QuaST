@@ -199,9 +199,12 @@ using Test, QuaST
                                       comp_Tcut=-1.0)
     @test_throws ArgumentError Params(eta_law=:composite, comp_Ad=1.0, comp_As=0.0,
                                       eta_T0=0.0)
-    # the plastic branch is not part of this law
+    # composite + Drucker-Prager yielding is supported (Stage V3) when eta_min is finite
+    pr_cy = Params(eta_law=:composite, comp_Ad=1.0, comp_As=1.0, eta_T0=T0,
+                   yield_c=0.1, eta_min=1.0e-6)
+    @test pr_cy.eta_law === :composite && yield_active(pr_cy)
     @test_throws ArgumentError Params(eta_law=:composite, comp_Ad=1.0, comp_As=1.0,
-                                      yield_c=0.1, eta_min=1.0e-6)
+                                      eta_T0=T0, yield_c=0.1)
     # the strain-rate-independent entry points reject :composite
     @test_throws ArgumentError eta_at(0.5, 0.5, pr)
     @test_throws ArgumentError deta_dT_at(0.5, 0.5, pr)

@@ -151,7 +151,7 @@ Stable in 0.2.x; breaking changes require a minor release and `CHANGELOG.md` ent
 | `solve_semquad_porosity_step` | function | Advance the continuous `Q_p` porosity field `phi` over one time step `dt` using the solid-frame two-phase conservation equation (Dannberg & Heister 2016): |
 | `solve_semquad_stokes_anderson` | function | Solve a steady nonlinear variable-viscosity Stokes problem where the viscosity closure depends on `(u, p)` (`make_eta(u, p) -> eta_fun(x, y)`) using Walker & Ni (2011)… |
 | `solve_semquad_stokes_var` | function | Variable-viscosity quadtree Taylor-Hood Stokes solve. The weak form is |
-| `solve_semquad_two_phase_stokes` | function | Coupled 2-D three-field `(u_s, p_t, p_c)` Taylor–Hood Darcy–Stokes compaction solver (McKenzie 1984; Dannberg & Heister 2016) on a continuous-pressure `SemStokes` space (`ss.sp`… |
+| `solve_semquad_two_phase_stokes` | function | Coupled 2-D symmetric three-field `(u_s, p_f, p_c)` Darcy–Stokes compaction solver (McKenzie 1984; Dannberg & Heister 2016 §3.1–3.3) with `p_t = p_f + p_c`, supporting both… |
 | `solve_semquad_volatile_step` | function | Advance a bulk equilibrium volatile concentration `X` (e.g. `X_H2O`) in two-phase flow with solid/melt partition coefficient `D_part = X_s / X_f > 0`: |
 | `transfer_semquad` | function | Move a continuous quadtree SEM field from mesh `old` onto mesh `new`. |
 | `wall_graded_tree` | function | Uniform tree at `base`, then geometric wall refinement: a leaf at distance `d` from the nearest wall is refined while its level is below `min(wall_level, base +`… |
@@ -337,7 +337,7 @@ Stable in 0.2.x; geometry dispatch interface and physical constitutive closures.
 | `semquad_deta_dp` | function | Pressure derivative of the visco-plastic viscosity, `deta/dp`. |
 | `semquad_deta_dp_eps` | function | Strain-rate derivative of the visco-plastic viscosity, `d eta / d edot`. |
 | `semquad_deta_tosi` | function | Analytic derivatives of the Tosi viscosity with respect to the strain-rate invariant `eps_II = sqrt(0.5 edot:edot)` and temperature, in the same nondimensional units as… |
-| `semquad_dp_deta_T` | function | Temperature derivative of the visco-plastic viscosity, `d eta / d T`: the viscous branch's `deta_dT_at` when the viscous branch wins, zero in the plastic branch (the yield stress… |
+| `semquad_dp_deta_T` | function | Temperature derivative of the visco-plastic viscosity, `d eta / d T`: the viscous branch's temperature derivative when the viscous branch wins (or via the Perzyna damper chain… |
 | `semquad_drho_dz` | function | `drho/dz` of the reference state (EOS: from the integrated equation of state). |
 | `semquad_entrainment` | function | Entrainment diagnostic of a compositional field `C_field` (van Keken et al. 1997; Tackley & King 2003): |
 | `semquad_eta_at` | function | Viscosity at `(x,y)` used by the quadtree convection loop: |

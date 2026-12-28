@@ -23,11 +23,11 @@ Each `MaterialSpec` carries its own:
 - **Plastic yielding & strain weakening**: `yield_c`, `yield_phi`,
   `yield_taumax`, `yield_eps_min`, `yield_damper`, `yield_c_grad`,
   `yield_mu_grad`, `weak_f`, `weak_eps_ref`, `weak_heal_time`, `weak_mode`.
-  Unlike legacy single-`Params` cards, `MaterialSpec` permits combining
-  `eta_law = :composite` with Drucker-Prager yielding directly, and clamps
-  `max(p, 0)` in the friction term when `yield_tensile = Inf` (so negative
-  dynamic pressures never reduce cohesion below `f_w * c(d) * cos(phi)`; set a
-  finite `yield_tensile >= 0` for the Rankine/Griffith tensile cutoff).
+  Like standalone `Params`, `MaterialSpec` supports combining
+  `eta_law = :composite` with Drucker-Prager yielding and tensile cutoff, and
+  clamps `max(p, 0)` in the friction term when `yield_tensile = Inf` (so
+  negative dynamic pressures never reduce cohesion below `f_w * c(d) * cos(phi)`;
+  set a finite `yield_tensile >= 0` for the Rankine/Griffith tensile cutoff).
 - **Elasticity**: `shear_modulus >= 0` (`0.0` = purely viscous lithology).
 - **Thermal & compositional properties**: thermal conductivity `k > 0`,
   radiogenic heating rate `H`, compositional buoyancy ratio `B`
@@ -146,8 +146,8 @@ function MaterialSpec(; name::AbstractString="mantle",
         isfinite(eta_min) ||
             throw(ArgumentError("MaterialSpec with yielding requires a finite eta_min"))
     end
-    # Store unclipped viscous law parameters in `visc_pr` (without yield so
-    # `:composite` + Drucker-Prager yielding works seamlessly).
+    # Store unclipped viscous law parameters in `visc_pr`; plasticity and bounds
+    # are applied on top in `material_eta` / `_material_eta_and_derivs`.
     vpr = Params(Ra=1.0, H=0.0, eta_law=eta_law,
                  eta_const=eta_const, deta_T=deta_T,
                  eta_b=eta_b, eta_c=eta_c, eta_E=eta_E, eta_T0=eta_T0,
@@ -259,16 +259,33 @@ struct MaterialModel
     end
 end
 
-@inline function _clip_spec_eta(eta::Float64, spec::MaterialSpec)
+@inline function _clip_spec_eta_with_deriv(eta::Float64, spec::MaterialSpec)
     lo = spec.eta_min
     hi = spec.eta_max
     if spec.eta_soft > 0.0 && isfinite(lo)
         s = spec.eta_soft
         z = (eta - lo) / s
-        e = z >= 0.0 ? (eta + s * log1p(exp(-z))) : (lo + s * log1p(exp(z)))
-        return min(e, hi)
+        if z >= 0.0
+            em = exp(-z)
+            e = eta + s * log1p(em)
+            dclip = 1.0 / (1.0 + em)
+        else
+            ep = exp(z)
+            e = lo + s * log1p(ep)
+            dclip = ep / (1.0 + ep)
+        end
+        if isfinite(hi) && (e > hi || lo == hi)
+            return hi, 0.0
+        end
+        return e, dclip
     end
-    return clamp(eta, lo, hi)
+    eta < lo && return lo, 0.0
+    eta > hi && return hi, 0.0
+    return eta, 1.0
+end
+
+@inline function _clip_spec_eta(eta::Float64, spec::MaterialSpec)
+    return _clip_spec_eta_with_deriv(eta, spec)[1]
 end
 
 @inline _spec_yield_active(spec::MaterialSpec) =
@@ -304,6 +321,100 @@ end
         return eta_composite_at(T, edot, h, vpr; d_ratio=d_ratio)[1]
     end
     return eta_at(T, h, vpr)[1]
+end
+
+@inline function _spec_yield_stress_and_derivs(p::Float64, h::Float64,
+                                               chi::Float64, spec::MaterialSpec)
+    d = 1.0 - h
+    c_d = spec.yield_c + spec.yield_c_grad * d
+    mu_d = sin(spec.yield_phi) + spec.yield_mu_grad * d
+    has_wk = _spec_weak_active(spec)
+    f_w = has_wk ? (1.0 - (1.0 - spec.weak_f) * clamp(chi, 0.0, 1.0)) : 1.0
+    df_dchi = (has_wk && 0.0 < chi && chi < 1.0) ? -(1.0 - spec.weak_f) : 0.0
+    if isfinite(spec.yield_tensile)
+        tau_dp_raw = c_d * cos(spec.yield_phi) + p * mu_d
+        tau_dp = f_w * tau_dp_raw
+        tau_tens = p + f_w * spec.yield_tensile
+        if tau_dp <= 0.0 || tau_tens <= 0.0
+            return 0.0, 0.0, 0.0
+        end
+        if spec.yield_taumax <= tau_dp && spec.yield_taumax <= tau_tens
+            return spec.yield_taumax, 0.0, 0.0
+        elseif tau_tens <= tau_dp
+            return tau_tens, 1.0, df_dchi * spec.yield_tensile
+        else
+            return tau_dp, f_w * mu_d, df_dchi * tau_dp_raw
+        end
+    end
+    p_pos = p > 0.0 ? p : 0.0
+    tau_raw = c_d * cos(spec.yield_phi) + p_pos * mu_d
+    tau = f_w * tau_raw
+    tau <= 0.0 && return 0.0, 0.0, 0.0
+    tau >= spec.yield_taumax && return spec.yield_taumax, 0.0, 0.0
+    dtau_dp = p > 0.0 ? (f_w * mu_d) : 0.0
+    return tau, dtau_dp, df_dchi * tau_raw
+end
+
+@inline function _spec_viscous_eta_and_derivs(T::Float64, h::Float64,
+                                              edot::Float64, spec::MaterialSpec;
+                                              d_ratio::Float64=1.0)
+    vpr = spec.visc_pr
+    if vpr.eta_law === :composite
+        return _composite_raw_eta_and_derivs(T, edot, h, vpr; d_ratio=d_ratio)
+    end
+    return eta_at(T, h, vpr)[1], deta_dT_at(T, h, vpr), 0.0
+end
+
+# Exact analytical `(eta, dT, de, dp, dchi)` for a single `MaterialSpec`
+# (replaces finite-difference closures in `run_newton_bridge.jl`, Stage V3).
+@inline function _material_eta_and_derivs(spec::MaterialSpec, T::Float64,
+                                          h::Float64, edot::Float64,
+                                          p::Float64, chi::Float64=0.0;
+                                          d_ratio::Float64=1.0)
+    eta_v, dTv, dev = _spec_viscous_eta_and_derivs(T, h, edot, spec; d_ratio=d_ratio)
+    if _spec_yield_active(spec)
+        tau_y, dtau_dp, dtau_dchi = _spec_yield_stress_and_derivs(p, h, chi, spec)
+        ed = max(edot, spec.yield_eps_min)
+        eta_pl = tau_y / (2.0 * ed)
+        if eta_pl < eta_v
+            eta_d = spec.yield_damper
+            local eta_b::Float64, dF_dpl::Float64, dF_dv::Float64
+            if eta_d > 0.0
+                if isfinite(eta_v) && eta_v > 0.0
+                    s_vd = eta_v + eta_d
+                    inv_D = eta_v / s_vd
+                    eta_b = (eta_d + eta_pl) / (1.0 + eta_d / eta_v)
+                    dF_dpl = inv_D
+                    dF_dv = (eta_d + eta_pl) * (eta_d / s_vd) / s_vd
+                elseif !isfinite(eta_v)
+                    eta_b = eta_d + eta_pl
+                    dF_dpl = 1.0
+                    dF_dv = 0.0
+                else
+                    eta_b = eta_v
+                    dF_dpl = 0.0
+                    dF_dv = 0.0
+                end
+            else
+                eta_b = eta_pl
+                dF_dpl = 1.0
+                dF_dv = 0.0
+            end
+            eta, dclip = _clip_spec_eta_with_deriv(eta_b, spec)
+            dclip == 0.0 && return eta, 0.0, 0.0, 0.0, 0.0
+            dT = dF_dv != 0.0 ? (dF_dv * dTv) : 0.0
+            de_pl = edot > spec.yield_eps_min ? (-eta_pl / edot) : 0.0
+            de = dF_dpl * de_pl + (dF_dv != 0.0 ? (dF_dv * dev) : 0.0)
+            dp = dF_dpl * (dtau_dp / (2.0 * ed))
+            dchi = dF_dpl * (dtau_dchi / (2.0 * ed))
+            return dclip == 1.0 ? (eta, dT, de, dp, dchi) :
+                   (eta, dT * dclip, de * dclip, dp * dclip, dchi * dclip)
+        end
+    end
+    eta, dclip = _clip_spec_eta_with_deriv(eta_v, spec)
+    dclip == 0.0 && return eta, 0.0, 0.0, 0.0, 0.0
+    return dclip == 1.0 ? (eta, dTv, dev, 0.0, 0.0) :
+           (eta, dTv * dclip, dev * dclip, 0.0, 0.0)
 end
 
 """

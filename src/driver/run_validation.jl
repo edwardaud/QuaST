@@ -67,22 +67,26 @@ end
     end
     if cfg.tp_active
         tp_v = cfg.tp_model::TwoPhaseModel
-        if tp_v.mode === :coupled && cfg.pressure !== :continuous
-            throw(ArgumentError("TwoPhaseModel(mode=:coupled) requires pressure=:continuous (got :$(cfg.pressure))"))
+        if tp_v.mode === :coupled && cfg.pressure === :discontinuous &&
+           !isempty(tp_v.pc_dirichlet_walls)
+            throw(ArgumentError(
+                "TwoPhaseModel(mode=:coupled) with pressure=:discontinuous (SemDGP) " *
+                "does not support pc_dirichlet_walls = $(tp_v.pc_dirichlet_walls) " *
+                "(use pf_dirichlet_walls for permeable melt extraction or pressure=:continuous)."))
         end
-        if tp_v.mode === :coupled && cfg.linear in (:mg, :schur_cg, :lagged)
-            throw(ArgumentError("TwoPhaseModel(mode=:coupled) supports linear=:direct or :auto " *
-                                "(got linear=:$(cfg.linear)): the 3-block Darcy-Stokes system " *
-                                "uses a coupled direct LU solve."))
+        if tp_v.mode === :coupled && cfg.linear in (:schur_cg, :lagged)
+            throw(ArgumentError("TwoPhaseModel(mode=:coupled) supports linear=:direct, :mg, or :auto " *
+                                "(got linear=:$(cfg.linear))."))
         end
-        if cfg.pic_mode !== :picard
-            throw(ArgumentError("two_phase currently requires pic_mode=:picard (got :$(cfg.pic_mode))"))
+        if !(cfg.pic_mode in (:picard, :anderson))
+            throw(ArgumentError("two_phase supports pic_mode=:picard or :anderson (got :$(cfg.pic_mode))"))
         end
         if tp_v.mode === :coupled && !isempty(tp_v.pc_dirichlet_walls)
             rwbc_tp = ntuple(i -> pr.wall_bc[i] === :same ? pr.bc : pr.wall_bc[i], 4)
             _has_open_wall(geom, rwbc_tp) || throw(ArgumentError(
                 "TwoPhaseModel(mode=:coupled, pc_dirichlet_walls=$(tp_v.pc_dirichlet_walls)) " *
-                "requires at least one :open wall in Params.wall_bc to satisfy global compaction compatibility."))
+                "requires at least one :open wall in Params.wall_bc to satisfy global compaction compatibility " *
+                "(use pf_dirichlet_walls for a permeable melt-extraction boundary on a closed domain)."))
         end
     elseif cfg.w5_hooks.porosity0 !== nothing || cfg.w5_hooks.volatile0 !== nothing
         throw(ArgumentError("porosity0 and volatile0 require two_phase::TwoPhaseModel"))

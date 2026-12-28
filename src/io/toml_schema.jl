@@ -204,7 +204,7 @@ const _TOML_TWO_PHASE_KEYS = Set([
     "porosity_ev_cmax", "porosity_kappa", "porosity_clamp",
     "porosity_advection", "melt_heat_advection",
     "volatile_D", "volatile_ev", "volatile_kappa",
-    "pc_dirichlet_walls", "gamma_fun", "substeps",
+    "pc_dirichlet_walls", "pf_dirichlet_walls", "gamma_fun", "substeps",
 ])
 
 const _TOML_POSTPROCESS_KEYS = Set([

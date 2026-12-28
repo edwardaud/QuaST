@@ -157,7 +157,7 @@ steps=4 T_cmb=0.968868 melt_extracted=6.874395e-01
 
 ## 求解两相 Darcy–Stokes 压实流动
 
-在连续压力空间（`pressure = :continuous`）上调用 `solve_semquad_two_phase_stokes`，求解无闭锁三场 $(\mathbf u\_s, p\_t, p\_c)$ McKenzie (1984) / Dannberg–Heister (2016) 压实系统，直接获得固相基质速度、压实压力及岩浆迁移速度 $(\mathbf u\_f)$ ：
+在连续压力空间（`pressure = :continuous`， $Q\_p / Q\_{p-1} / Q\_{p-1}$ ）或局部守恒不连续压实压力空间（`pressure = :discontinuous`， $Q\_p / Q\_{p-1}(p\_f) / P\_{-(p-1)}(p\_c)$ ）上调用 `solve_semquad_two_phase_stokes`，以 `linear = :direct`、无矩阵 GMG + 2×2 Schur FGMRES `:mg` 或 `:auto` 求解对称无闭锁三场 $(\mathbf u\_s, p\_f, p\_c)$ McKenzie (1984) / Dannberg–Heister (2016) 压实系统，直接获得固相基质速度、压实压力及岩浆迁移速度 $(\mathbf u\_f)$ ：
 
 ```julia
 using QuaST, Printf
@@ -215,4 +215,4 @@ m0 = sum(M * phi0); m1 = sum(M * res.porosity)
 steps=4 max_phi=0.049491 max_uf=5.134764e-01 mass_rel=0.00e+00
 ```
 
-大网格需要搭配无矩阵 `linear = :mg` / `:auto` 时，可将 `TwoPhaseModel` 切换为 `mode = :split`；亦可与 `melting_model = KatzMeltingModel(...)` 及 `melting_scales` 联用，无需示踪粒子即闭合欧拉部分熔融反馈。
+`mode = :coupled` 与 `mode = :split` 现已均完整支持 `linear = :direct`、零稀疏 `K` 无矩阵 `:mg` 与 `:auto`，支持 `pic_mode = :picard` / `:anderson`、连续或局部守恒不连续压力空间，以及在封闭固相域上直接启用渗透熔体排泄边界 `pf_dirichlet_walls = [:top]`；亦可与 `melting_model = KatzMeltingModel(...)` 及 `melting_scales` 联用，无需示踪粒子即闭合欧拉部分熔融反馈。

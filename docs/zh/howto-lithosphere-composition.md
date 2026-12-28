@@ -168,7 +168,7 @@ VEP_max_tau=2.235578e+00 PG_Vrms=76.811988 grain_min=0.999437 grain_max=1.000009
 
 **说明：**
 - 开启 `maxwell_corot_load = true` 可确保上一步弹性记忆载荷与 `maxwell_corotation = :exact` 同步客观旋转。
-- 如需叠加塑性应变弱化（`weak_f < 1.0`、`weak_eps_ref > 0.0`），请将其配置在启用 Drucker–Prager 屈服的 `:expT`/`:arrhenius` 参数卡（如上方 `pr_vep`）上，或通过 `MaterialSpec`/`MaterialModel` 组合 `:composite` + 屈服 + 弱化（独立 `Params` 拒绝直接将 `:composite` 与 Drucker–Prager 屈服混用；公式见[控制方程参考](reference-equations.md#流变学塑性屈服黏弹塑性与晶粒损伤)）。开启 `weak_ev > 0` 可用熵黏度稳定尖锐弱化带。
+- 如需叠加塑性应变弱化（`weak_f < 1.0`、`weak_eps_ref > 0.0`），可直接将其配置在启用 Drucker–Prager 或拉伸截断屈服的 `:expT`、`:arrhenius` 或 `:composite`（含 Peierls 蠕变与晶粒尺寸演化）独立 `Params` 参数卡上，或按岩性配置于 `MaterialSpec`/`MaterialModel` 中（公式见[控制方程参考](reference-equations.md#流变学塑性屈服黏弹塑性与晶粒损伤)）。开启 `weak_ev > 0` 可用熵黏度稳定尖锐弱化带。
 
 ---
 

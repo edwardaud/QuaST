@@ -12,7 +12,7 @@ line in one process.
 Recorded full-suite totals: **153 111 total / 153 109 passed / 0 failed / 2 broken**, 184 m 31.6 s on 8 threads, on 2026-12-27.
 
 This is the canonical (non-superseded) record of a full-suite run; the public pages link here
-for the full record. The tree has 258 gate files
+for the full record. The tree has 259 gate files
 and `runtests.jl` includes each of them exactly once.
 The run's log is untracked
 on the machine that produced it: `out_julia/full_suite_campaign_u_freeze.log`

@@ -371,4 +371,6 @@ using QuaST
     include("t_g338_v1_amr_transfer_harmonic_parallel.jl")
     # Campaign V, Stage V2: Cylindrical multipole gravity/geoid, AxisymmetricShell spherical plate divergence, ALE diagnostics alignment & XDMF/VTP/fs_prev IO hygiene (G339)
     include("t_g339_v2_geodynamics_diagnostics_io.jl")
+    # Campaign V, Stage V3: :composite + DP/tensile yielding, analytical MaterialModel derivs, symmetric (u_s, p_f, p_c) two-phase MG, SemDGP & Anderson (G340)
+    include("t_g340_v3_composite_yield_twophase.jl")
 end

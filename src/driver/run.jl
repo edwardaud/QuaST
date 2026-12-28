@@ -3,7 +3,188 @@
 # initialization, Stokes flow solves, Newton bridging, ALE commits, and
 # post-step / AMR / finalization stages live in `driver/run_*.jl`.
 
-function _run_semquad_simulation(qt::Quadtree, pr::Params,
+@noinline function _driver_solve_energy_step(
+        cfg::_SimConfig, st::_SimLoopState, theta_old::Vector{Float64},
+        cur_g::AbstractGeometry, heat_scale::Float64,
+        ux_mesh_step::Any, uz_mesh_step::Any,
+        sq_next_en::Any, sq_prev_en::Any)::Vector{Float64}
+    local rcp_e::Any = nothing
+    local ar_e::Any = nothing
+    if cfg.has_mm_table
+        rcp_e, ar_e = _make_mm_thermo_energy(
+            cfg.material_model::MaterialModel, st.sq, st.comp_fields,
+            cfg.mm_nmat, st.pr_step, cur_g, Set(st.sq.leaves))
+    end
+    ux_en, uz_en = _driver_tp_energy_vel(cfg, st)
+    local ev_arg::Any = st.ev_field
+    local eta_arg::Any = st.eta_for_energy
+    local diss_arg::Any = st.diss_for_energy
+    local lat_arg::Any = st.lat_theta_used
+    local uxp_arg::Any = sq_prev_en === nothing ? nothing : st.ux_prev_ale
+    local uzp_arg::Any = sq_prev_en === nothing ? nothing : st.uz_prev_ale
+    return solve_semquad_energy(st.sq, st.qt, st.pr_step,
+                                theta_old, st.theta_prev,
+                                ux_en, uz_en, st.dt, st.dt_prev,
+                                st.step == 0;
+                                advection=cfg.advection,
+                                ev=cfg.ev, ev_cmax=cfg.ev_cmax,
+                                ev_alpha=cfg.ev_alpha,
+                                ev_timestep=st.step,
+                                ev_out=ev_arg,
+                                eta_fun=eta_arg,
+                                dissipation_fun=diss_arg,
+                                phases=cfg.phases,
+                                latent_theta=lat_arg,
+                                heating_scale=heat_scale,
+                                ux_mesh=ux_mesh_step,
+                                uz_mesh=uz_mesh_step,
+                                rho_cp_fun=rcp_e,
+                                alpha_rho_fun=ar_e,
+                                mass_form=cfg.mass_form,
+                                assemble_threads=cfg.assemble_threads,
+                                sq_next=sq_next_en,
+                                sq_prev=sq_prev_en,
+                                ux_prev=uxp_arg,
+                                uz_prev=uzp_arg)
+end
+
+@noinline function _driver_solve_weak_step(
+        cfg::_SimConfig, st::_SimLoopState, theta_new::Vector{Float64},
+        ux_mesh_step::Any, uz_mesh_step::Any)::Vector{Float64}
+    local mm_arg::Any = cfg.has_mm ? cfg.material_model : nothing
+    local cf_arg::Any = cfg.has_mm ? st.comp_fields : nothing
+    local gd_arg::Any = st.grain_d
+    local chi_src_arg::Any = st.chi_iter
+    return _ss_solve_weakening(
+        st.sq, st.ss, st.qt, st.pr_step, st.chi, st.chi_prev, theta_new,
+        st.ux, st.uz, st.pv, st.dt, st.dt_prev, st.step == 0;
+        advection=cfg.advection, chi_src=chi_src_arg,
+        ux_mesh=ux_mesh_step, uz_mesh=uz_mesh_step,
+        weak_ev=cfg.w5_hooks.weak_ev,
+        weak_ev_cmax=cfg.w5_hooks.weak_ev_cmax,
+        material_model=mm_arg,
+        comp_fields=cf_arg,
+        grain_d=gd_arg)
+end
+
+@noinline function _driver_anderson_update!(
+        cfg::_SimConfig, st::_SimLoopState, aa_st::AndersonState,
+        theta_iter::Vector{Float64}, theta_new::Vector{Float64},
+        ux_in_aa::Any, uz_in_aa::Any, pv_in_aa::Any,
+        chi_target::Any, phi_target::Any,
+        aa_need_u::Bool, aa_tp::Bool, it::Int,
+        aa_su::Float64, aa_sp::Float64, aa_schi::Float64, aa_sphi::Float64)
+    if aa_need_u && it == 1 &&
+       all(iszero, ux_in_aa::Vector{Float64}) &&
+       all(iszero, uz_in_aa::Vector{Float64})
+        theta_next = (1.0 - st.pic_relax) * theta_iter + st.pic_relax * theta_new
+        if cfg.weak
+            st.chi_iter = (1.0 - st.pic_relax) .* (st.chi_iter::Vector{Float64}) .+
+                          st.pic_relax .* (chi_target::Vector{Float64})
+        end
+        if aa_tp
+            st.porosity_iter = (1.0 - st.pic_relax) .* (st.porosity_iter::Vector{Float64}) .+
+                               st.pic_relax .* (phi_target::Vector{Float64})
+        end
+        return theta_next, aa_su, aa_sp, aa_schi, aa_sphi
+    end
+    aa_st.beta = st.pic_relax
+    s_th = max(norm(theta_new), 1.0)
+    if aa_need_u && !isfinite(aa_su)
+        aa_su = s_th / max(hypot(norm(st.ux), norm(st.uz)), 1.0)
+        aa_sp = s_th / max(norm(st.pv), 1.0)
+    end
+    if cfg.weak && !isfinite(aa_schi)
+        aa_schi = s_th / max(norm(chi_target::Vector{Float64}), 1.0)
+    end
+    if aa_tp && !isfinite(aa_sphi)
+        aa_sphi = s_th / max(norm(phi_target::Vector{Float64}), 1.0e-3)
+    end
+    N_aa = length(theta_iter)
+    Np_aa = length(st.pv)
+    len_aa = N_aa + (aa_need_u ? (2 * N_aa + Np_aa) : 0) +
+             (cfg.weak ? N_aa : 0) + (aa_tp ? N_aa : 0)
+    xk_aa = Vector{Float64}(undef, len_aa)
+    gk_aa = Vector{Float64}(undef, len_aa)
+    off = 0
+    @inbounds for i in 1:N_aa
+        xk_aa[i] = theta_iter[i]
+        gk_aa[i] = theta_new[i]
+    end
+    off += N_aa
+    if aa_need_u
+        ux_i = ux_in_aa::Vector{Float64}
+        uz_i = uz_in_aa::Vector{Float64}
+        pv_i = pv_in_aa::Vector{Float64}
+        @inbounds for i in 1:N_aa
+            xk_aa[off + i] = aa_su * ux_i[i]
+            gk_aa[off + i] = aa_su * st.ux[i]
+            xk_aa[off + N_aa + i] = aa_su * uz_i[i]
+            gk_aa[off + N_aa + i] = aa_su * st.uz[i]
+        end
+        off += 2 * N_aa
+        @inbounds for i in 1:Np_aa
+            xk_aa[off + i] = aa_sp * pv_i[i]
+            gk_aa[off + i] = aa_sp * st.pv[i]
+        end
+        off += Np_aa
+    end
+    if cfg.weak
+        ci_aa = st.chi_iter::Vector{Float64}
+        ct_aa = chi_target::Vector{Float64}
+        @inbounds for i in 1:N_aa
+            xk_aa[off + i] = aa_schi * ci_aa[i]
+            gk_aa[off + i] = aa_schi * ct_aa[i]
+        end
+        off += N_aa
+    end
+    if aa_tp
+        pi_aa = st.porosity_iter::Vector{Float64}
+        pt_aa = phi_target::Vector{Float64}
+        @inbounds for i in 1:N_aa
+            xk_aa[off + i] = aa_sphi * pi_aa[i]
+            gk_aa[off + i] = aa_sphi * pt_aa[i]
+        end
+        off += N_aa
+    end
+    xn_aa = anderson_update!(aa_st, xk_aa, gk_aa)
+    off = 0
+    theta_next = xn_aa[1:N_aa]
+    off += N_aa
+    if aa_need_u
+        inv_su = 1.0 / aa_su
+        inv_sp = 1.0 / aa_sp
+        @inbounds for i in 1:N_aa
+            st.ux[i] = xn_aa[off + i] * inv_su
+            st.uz[i] = xn_aa[off + N_aa + i] * inv_su
+        end
+        off += 2 * N_aa
+        @inbounds for i in 1:Np_aa
+            st.pv[i] = xn_aa[off + i] * inv_sp
+        end
+        off += Np_aa
+    end
+    if cfg.weak
+        inv_sc = 1.0 / aa_schi
+        st.chi_iter = [xn_aa[off + i] * inv_sc for i in 1:N_aa]
+        off += N_aa
+    end
+    if aa_tp
+        inv_sphi = 1.0 / aa_sphi
+        phi_next_aa = [xn_aa[off + i] * inv_sphi for i in 1:N_aa]
+        tp_cl = (cfg.tp_model::TwoPhaseModel).porosity_clamp
+        plo = tp_cl === nothing ? 0.0 : Float64(tp_cl[1])
+        phi_hi = tp_cl === nothing ? 1.0 : Float64(tp_cl[2])
+        _enforce_hanging_c0_bounded!(
+            phi_next_aa, st.sq, semquad_constraints(st.sq, st.qt),
+            plo, phi_hi)
+        st.porosity_iter = phi_next_aa
+        off += N_aa
+    end
+    return theta_next, aa_su, aa_sp, aa_schi, aa_sphi
+end
+
+@noinline function _run_semquad_simulation(qt::Quadtree, pr::Params,
                                  theta0::Vector{Float64}, geom::G;
                                  p::Int=2, pressure::Symbol=:continuous,
                                  tstop::Float64=1.0e-3,
@@ -192,6 +373,21 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         _has_time_dep_closures(pr), zero_walls_theta, pic_reject && maxpic > 1,
         verbose, current_context())
 
+    local ti_arg::Any = theta_ic
+    local tr_arg::Any = tracers
+    local dg_arg::Any = dg_fields
+    local ce_arg::Any = comp_ev_fields
+    local gd_arg::Any = grain_d0_field
+    return _run_semquad_loop(cfg, qt, p, theta0, geom,
+                             ti_arg, tr_arg, dg_arg, ce_arg, gd_arg)
+end
+
+@noinline function _run_semquad_loop(cfg::_SimConfig, qt::Quadtree, p::Int,
+                                     theta0::Vector{Float64}, geom::G,
+                                     theta_ic::Any, tracers::Any,
+                                     dg_fields::Any, comp_ev_fields::Any,
+                                     grain_d0_field::Any) where {G<:AbstractGeometry}
+    pr = cfg.pr
     _validate_run_inputs(cfg, qt, geom)
 
     run_config = _run_config_from_cfg(cfg, geom)
@@ -220,19 +416,21 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         newton_fallback = false
         newton_res = NaN
         newton_done = false
-        fs_geom_step = cfg.fs_active ? cur_g : nothing
-        ss_next_ale = nothing
-        ux_mesh_step = nothing
-        uz_mesh_step = nothing
-        melt_F_eq_step = nothing
+        local fs_geom_step::Any = cfg.fs_active ? cur_g : nothing
+        local ss_next_ale::Any = nothing
+        local ux_mesh_step::Any = nothing
+        local uz_mesh_step::Any = nothing
+        local melt_F_eq_step::Any = nothing
         st.melt_gamma_step = nothing
-        H_melt_step_nodal = nothing
+        local H_melt_step_nodal::Any = nothing
         use_aa = (cfg.pic_mode === :anderson && cfg.maxpic > 1)
         aa_state = use_aa ? AndersonState(; m=cfg.anderson_m, beta=st.pic_relax) : nothing
         aa_need_u = use_aa && (cfg.yielding || cfg.composite || cfg.has_mm || cfg.vep_rm_active)
         aa_su = NaN
         aa_sp = NaN
         aa_schi = NaN
+        aa_sphi = NaN
+        aa_tp = use_aa && cfg.tp_active
         it = 0
         while it < cfg.maxpic
             it += 1
@@ -443,44 +641,15 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                               make_semstokes(st.qt, st.p; geom=fs_geom_step,
                                              pressure=cfg.pressure) : nothing
             end
-            sq_next_step = ss_next_ale === nothing ? nothing : ss_next_ale.su
+            local sq_next_step::Any = ss_next_ale === nothing ? nothing : (ss_next_ale::SemStokes).su
             # Two-mesh conservative ALE mass matrix `M(t^{n+1}) - M(t^n)` on
             # energy is active under `advection = :conservative` (matching
             # `step_newton_residual.jl` 1:1 for Newton-FSSA vs Picard parity).
-            sq_next_en = cfg.advection === :conservative ? sq_next_step : nothing
-            sq_prev_en = cfg.advection === :conservative ? st.sq_prev_ale : nothing
-            rcp_e = nothing
-            ar_e = nothing
-            if cfg.has_mm_table
-                rcp_e, ar_e = _make_mm_thermo_energy(
-                    cfg.material_model::MaterialModel, st.sq, st.comp_fields,
-                    cfg.mm_nmat, st.pr_step, cur_g, Set(st.sq.leaves))
-            end
-            ux_en, uz_en = _driver_tp_energy_vel(cfg, st)
-            theta_new = solve_semquad_energy(st.sq, st.qt, st.pr_step,
-                                             theta_old, st.theta_prev,
-                                             ux_en, uz_en, st.dt, st.dt_prev,
-                                             st.step == 0;
-                                             advection=cfg.advection,
-                                             ev=cfg.ev, ev_cmax=cfg.ev_cmax,
-                                             ev_alpha=cfg.ev_alpha,
-                                             ev_timestep=st.step,
-                                             ev_out=st.ev_field,
-                                             eta_fun=st.eta_for_energy,
-                                             dissipation_fun=st.diss_for_energy,
-                                             phases=cfg.phases,
-                                             latent_theta=st.lat_theta_used,
-                                             heating_scale=heat_scale,
-                                             ux_mesh=ux_mesh_step,
-                                             uz_mesh=uz_mesh_step,
-                                             rho_cp_fun=rcp_e,
-                                             alpha_rho_fun=ar_e,
-                                             mass_form=cfg.mass_form,
-                                             assemble_threads=cfg.assemble_threads,
-                                             sq_next=sq_next_en,
-                                             sq_prev=sq_prev_en,
-                                             ux_prev=(sq_prev_en === nothing ? nothing : st.ux_prev_ale),
-                                             uz_prev=(sq_prev_en === nothing ? nothing : st.uz_prev_ale))
+            local sq_next_en::Any = cfg.advection === :conservative ? sq_next_step : nothing
+            local sq_prev_en::Any = cfg.advection === :conservative ? st.sq_prev_ale : nothing
+            theta_new = _driver_solve_energy_step(
+                cfg, st, theta_old, cur_g, heat_scale,
+                ux_mesh_step, uz_mesh_step, sq_next_en, sq_prev_en)
             tprof !== nothing && (tprof[3] += (time_ns() - tp) / 1.0e9)
             change = norm(theta_new - theta_iter) / max(norm(theta_new), 1.0e-30)
             if aa_need_u
@@ -489,30 +658,26 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                 nu_aa = max(hypot(norm(st.ux), norm(st.uz)), 1.0e-30)
                 change = max(change, du_aa / nu_aa)
             end
-            chi_iter_saved = cfg.weak ? copy(st.chi_iter) : nothing
-            chi_target = nothing
+            local chi_iter_saved::Any = cfg.weak ? copy(st.chi_iter) : nothing
+            local chi_target::Any = nothing
             if cfg.weak
-                chi_target = _ss_solve_weakening(
-                    st.sq, st.ss, st.qt, st.pr_step, st.chi, st.chi_prev, theta_new,
-                    st.ux, st.uz, st.pv, st.dt, st.dt_prev, st.step == 0;
-                    advection=cfg.advection, chi_src=st.chi_iter,
-                    ux_mesh=ux_mesh_step, uz_mesh=uz_mesh_step,
-                    weak_ev=cfg.w5_hooks.weak_ev,
-                    weak_ev_cmax=cfg.w5_hooks.weak_ev_cmax,
-                    material_model=(cfg.has_mm ? cfg.material_model : nothing),
-                    comp_fields=(cfg.has_mm ? st.comp_fields : nothing),
-                    grain_d=st.grain_d)
-                chi_change = norm(chi_target - st.chi_iter) /
-                             max(norm(chi_target), 1.0e-30)
+                chi_target = _driver_solve_weak_step(
+                    cfg, st, theta_new, ux_mesh_step, uz_mesh_step)
+                chi_change = norm((chi_target::Vector{Float64}) - (st.chi_iter::Vector{Float64})) /
+                             max(norm(chi_target::Vector{Float64}), 1.0e-30)
                 if !use_aa
-                    st.chi_iter = (1.0 - st.pic_relax) .* st.chi_iter .+
-                                  st.pic_relax .* chi_target
+                    st.chi_iter = (1.0 - st.pic_relax) .* (st.chi_iter::Vector{Float64}) .+
+                                  st.pic_relax .* (chi_target::Vector{Float64})
                 end
                 change = max(change, chi_change)
             end
+            local phi_iter_saved::Any = (cfg.tp_active && cfg.maxpic > 1) ? copy(st.porosity_iter) : nothing
+            local phi_target::Any = nothing
             if cfg.tp_active && cfg.maxpic > 1
-                change = max(change, _driver_tp_picard_step!(cfg, st, ux_mesh_step, uz_mesh_step;
-                                                             sq_next=sq_next_step))
+                phi_change, phi_target = _driver_tp_picard_step!(
+                    cfg, st, ux_mesh_step, uz_mesh_step;
+                    sq_next=sq_next_step, relax=!use_aa)
+                change = max(change, phi_change)
             end
             cfg.verbose && @printf("    Picard it=%d change=%.3e\n", it, change)
             push!(pic_changes, change)
@@ -538,6 +703,7 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                     copyto!(st.uz, st.uz_saved)
                     copyto!(st.pv, st.pv_saved)
                     cfg.weak && (st.chi_iter = chi_iter_saved)
+                    cfg.tp_active && cfg.maxpic > 1 && (st.porosity_iter = phi_iter_saved)
                     pop!(pic_changes)
                     st.pic_relax = max(cfg.pic_relax_min, 0.5 * st.pic_relax)
                     if use_aa
@@ -556,85 +722,13 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
                 if change < cfg.pic_tol || it == cfg.maxpic
                     theta_iter = theta_new
                     cfg.weak && (st.chi_iter = chi_target::Vector{Float64})
+                    aa_tp && (st.porosity_iter = phi_target::Vector{Float64})
                     break
                 end
-                if aa_need_u && it == 1 &&
-                   all(iszero, ux_in_aa::Vector{Float64}) &&
-                   all(iszero, uz_in_aa::Vector{Float64})
-                    theta_iter = (1.0 - st.pic_relax) * theta_iter + st.pic_relax * theta_new
-                    if cfg.weak
-                        st.chi_iter = (1.0 - st.pic_relax) .* st.chi_iter .+
-                                      st.pic_relax .* (chi_target::Vector{Float64})
-                    end
-                else
-                    aa_st = aa_state::AndersonState
-                    aa_st.beta = st.pic_relax
-                    s_th = max(norm(theta_new), 1.0)
-                    if aa_need_u && !isfinite(aa_su)
-                        aa_su = s_th / max(hypot(norm(st.ux), norm(st.uz)), 1.0)
-                        aa_sp = s_th / max(norm(st.pv), 1.0)
-                    end
-                    if cfg.weak && !isfinite(aa_schi)
-                        aa_schi = s_th / max(norm(chi_target::Vector{Float64}), 1.0)
-                    end
-                    N_aa = length(theta_iter)
-                    Np_aa = length(st.pv)
-                    len_aa = N_aa + (aa_need_u ? (2 * N_aa + Np_aa) : 0) + (cfg.weak ? N_aa : 0)
-                    xk_aa = Vector{Float64}(undef, len_aa)
-                    gk_aa = Vector{Float64}(undef, len_aa)
-                    off = 0
-                    @inbounds for i in 1:N_aa
-                        xk_aa[i] = theta_iter[i]
-                        gk_aa[i] = theta_new[i]
-                    end
-                    off += N_aa
-                    if aa_need_u
-                        ux_i = ux_in_aa::Vector{Float64}
-                        uz_i = uz_in_aa::Vector{Float64}
-                        pv_i = pv_in_aa::Vector{Float64}
-                        @inbounds for i in 1:N_aa
-                            xk_aa[off + i] = aa_su * ux_i[i]
-                            gk_aa[off + i] = aa_su * st.ux[i]
-                            xk_aa[off + N_aa + i] = aa_su * uz_i[i]
-                            gk_aa[off + N_aa + i] = aa_su * st.uz[i]
-                        end
-                        off += 2 * N_aa
-                        @inbounds for i in 1:Np_aa
-                            xk_aa[off + i] = aa_sp * pv_i[i]
-                            gk_aa[off + i] = aa_sp * st.pv[i]
-                        end
-                        off += Np_aa
-                    end
-                    if cfg.weak
-                        ci_aa = st.chi_iter::Vector{Float64}
-                        ct_aa = chi_target::Vector{Float64}
-                        @inbounds for i in 1:N_aa
-                            xk_aa[off + i] = aa_schi * ci_aa[i]
-                            gk_aa[off + i] = aa_schi * ct_aa[i]
-                        end
-                    end
-                    xn_aa = anderson_update!(aa_st, xk_aa, gk_aa)
-                    off = 0
-                    theta_iter = xn_aa[1:N_aa]
-                    off += N_aa
-                    if aa_need_u
-                        inv_su = 1.0 / aa_su
-                        inv_sp = 1.0 / aa_sp
-                        @inbounds for i in 1:N_aa
-                            st.ux[i] = xn_aa[off + i] * inv_su
-                            st.uz[i] = xn_aa[off + N_aa + i] * inv_su
-                        end
-                        off += 2 * N_aa
-                        @inbounds for i in 1:Np_aa
-                            st.pv[i] = xn_aa[off + i] * inv_sp
-                        end
-                        off += Np_aa
-                    end
-                    if cfg.weak
-                        inv_sc = 1.0 / aa_schi
-                        st.chi_iter = [xn_aa[off + i] * inv_sc for i in 1:N_aa]
-                    end
-                end
+                theta_iter, aa_su, aa_sp, aa_schi, aa_sphi = _driver_anderson_update!(
+                    cfg, st, aa_state::AndersonState, theta_iter, theta_new,
+                    ux_in_aa, uz_in_aa, pv_in_aa, chi_target, phi_target,
+                    aa_need_u, aa_tp, it, aa_su, aa_sp, aa_schi, aa_sphi)
                 if cfg.pic_adapt && length(pic_changes) >= 2
                     st.pic_relax = picard_adapt_relax(st.pic_relax,
                                                       pic_changes[end - 1],
@@ -701,16 +795,20 @@ function _run_semquad_simulation(qt::Quadtree, pr::Params,
         end
 
         tp = cfg.profile_steps ? time_ns() : 0
+        local ev_diag::Any = st.ev_field
+        local eta_diag::Any = st.eta_for_energy
+        local lat_diag::Any = st.lat_theta_used
+        local diss_diag::Any = st.diss_for_energy
         stepdiag = _step_diagnostics(st.sq, st.qt, st.pr_step, st.theta,
                                      st.theta_prev, theta_nm1_used,
                                      st.ux, st.uz, st.dt, st.dt_prev,
-                                     st.step, st.t, st.ev_field, cfg.phases,
-                                     cfg.advection, st.eta_for_energy,
+                                     st.step, st.t, ev_diag, cfg.phases,
+                                     cfg.advection, eta_diag,
                                      st.W_last, st.U_last, st.bal_last;
                                      extdiag=cfg.extdiag, nu_cbf=cfg.nu_cbf,
-                                     lat_theta_used=st.lat_theta_used,
+                                     lat_theta_used=lat_diag,
                                      nu_undefined=cfg.nu_undefined,
-                                     diss_for_energy=st.diss_for_energy)
+                                     diss_for_energy=diss_diag)
         Nut = stepdiag.Nut; Nub = stepdiag.Nub; Vr = stepdiag.Vr
         Ta = stepdiag.Ta; closure = stepdiag.closure
         push!(st.hist, stepdiag.row)

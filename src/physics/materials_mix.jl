@@ -139,6 +139,66 @@ function material_mix_eta(model::MaterialModel,
     end
 end
 
+# Exact analytical `(eta, dT, de, dp, dchi)` of `material_mix_eta` across
+# `:arithmetic`, `:harmonic`, and `:geometric` averaging rules (`Stage V3`).
+function _material_mix_eta_and_derivs(model::MaterialModel,
+                                      weights::AbstractVector{Float64},
+                                      T::Float64, h::Float64, edot::Float64,
+                                      p::Float64, chi::Float64=0.0;
+                                      d_ratio::Float64=1.0)
+    mats = model.materials
+    rule = model.eta_averaging
+    if rule === :arithmetic
+        s = 0.0; dT = 0.0; de = 0.0; dp = 0.0; dc = 0.0
+        @inbounds for i in eachindex(mats)
+            wi = weights[i]
+            wi == 0.0 && continue
+            ei, dTi, dei, dpi, dci = _material_eta_and_derivs(
+                mats[i], T, h, edot, p, chi; d_ratio=d_ratio)
+            s += wi * ei
+            dT += wi * dTi
+            de += wi * dei
+            dp += wi * dpi
+            dc += wi * dci
+        end
+        return s, dT, de, dp, dc
+    elseif rule === :harmonic
+        s = 0.0; dT = 0.0; de = 0.0; dp = 0.0; dc = 0.0
+        @inbounds for i in eachindex(mats)
+            wi = weights[i]
+            wi == 0.0 && continue
+            ei, dTi, dei, dpi, dci = _material_eta_and_derivs(
+                mats[i], T, h, edot, p, chi; d_ratio=d_ratio)
+            inv_e = 1.0 / ei
+            c = wi * inv_e * inv_e
+            s += wi * inv_e
+            dT += c * dTi
+            de += c * dei
+            dp += c * dpi
+            dc += c * dci
+        end
+        eta = 1.0 / s
+        e2 = eta * eta
+        return eta, e2 * dT, e2 * de, e2 * dp, e2 * dc
+    else
+        s = 0.0; dT = 0.0; de = 0.0; dp = 0.0; dc = 0.0
+        @inbounds for i in eachindex(mats)
+            wi = weights[i]
+            wi == 0.0 && continue
+            ei, dTi, dei, dpi, dci = _material_eta_and_derivs(
+                mats[i], T, h, edot, p, chi; d_ratio=d_ratio)
+            c = wi / ei
+            s += wi * log(ei)
+            dT += c * dTi
+            de += c * dei
+            dp += c * dpi
+            dc += c * dci
+        end
+        eta = exp(s)
+        return eta, eta * dT, eta * de, eta * dp, eta * dc
+    end
+end
+
 # Purely viscous averaged viscosity (without Drucker-Prager plasticity), used by
 # true VEP trial-stress return mapping (Stage W2).
 function _material_mix_viscous_eta(model::MaterialModel,

@@ -211,10 +211,13 @@ function grain_dislocation_work(sq::SemQuad, pr::Params,
         ed > 0.0 || continue
         dr = clamp(grain_d[gid], pr.grain_min, pr.grain_max) * inv_d0
         if pr.eta_law === :composite
+            cap_yield = yield_active(pr) && eta_fun !== nothing
             if pr.comp_rule === :isostress
                 st = composite_isostress_state(T, ed, h, pr; d_ratio=dr)
                 eta_c, _ = _clip_eta(st.eta, pr)
-                tau_II = 2.0 * (eta_c * inv_eref) * ed
+                eta_nd = cap_yield ? min(eta_c * inv_eref, Float64(eta_fun(x, y))) :
+                         (eta_c * inv_eref)
+                tau_II = 2.0 * eta_nd * ed
                 # Scale partial dislocation fraction to actual ed
                 frac_s = st.ed > 0.0 ? (st.ed_s / st.ed) : 0.0
                 psi[gid] = 2.0 * tau_II * (frac_s * ed)
@@ -227,7 +230,9 @@ function grain_dislocation_work(sq::SemQuad, pr::Params,
                 end
                 if inv_tot > 0.0 && isfinite(inv_tot) && inv_s > 0.0
                     eta_c, _ = _clip_eta(1.0 / inv_tot, pr)
-                    tau_II = 2.0 * (eta_c * inv_eref) * ed
+                    eta_nd = cap_yield ? min(eta_c * inv_eref, Float64(eta_fun(x, y))) :
+                             (eta_c * inv_eref)
+                    tau_II = 2.0 * eta_nd * ed
                     frac_s = inv_s / inv_tot
                     psi[gid] = 2.0 * tau_II * (frac_s * ed)
                 end

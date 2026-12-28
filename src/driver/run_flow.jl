@@ -36,7 +36,9 @@ end
                                           cur_geom::AbstractGeometry,
                                           pr_loc::Params, eta_in::Function,
                                           fx_in::Function, fz_in::Function,
-                                          elastic_stress, K_fs, eff_wall_tn,
+                                          elastic_stress::Union{Nothing,NTuple{3,Vector{Float64}}},
+                                          K_fs::Union{Nothing,SparseMatrixCSC{Float64,Int}},
+                                          eff_wall_tn::NTuple{4,Any},
                                           stokes_scaling::Symbol, t_eval::Float64,
                                           leaves::Set{NTuple{3,Int}})
     tp_m = cfg.tp_model::TwoPhaseModel
@@ -47,34 +49,32 @@ end
     fx_tp, fz_tp, rf_gx, rf_gy = _tp_buoyancy_closures(
         cur_geom, sq, phi_flow, tp_m.drho_melt, fx_in, fz_in, leaves)
     if tp_m.mode === :coupled
-        if cfg.linear === :auto
-            sdofs = 2 * sq.N + _ss_pN(st.ss)
-            cfg.run_ctx.last_auto_choice[] = (
-                choice=:direct, effective=:direct,
-                reason="two_phase coupled 3-block Darcy-Stokes (direct LU only)",
-                saddle_dofs=sdofs, contrast=1.0,
-                samples=0, sample_ms=0.0, mg_threads=0)
-            sdofs >= SEMQUAD_AUTO_DOFS_CONTRAST_100 &&
-                @warn("TwoPhaseModel(mode=:coupled) with linear=:auto uses direct sparse LU (saddle_dofs=$sdofs); coupled 3-block MG is not implemented.",
-                      maxlog=1)
-        end
-        tps = solve_semquad_two_phase_stokes(
-            st.ss, st.qt, eta_use, fx_tp, fz_tp, phi_flow;
-            k0=tp_m.k0, n_perm=tp_m.n_perm,
-            eta_f=tp_m.eta_f, eta_s=tp_m.eta_s,
-            xi_fun=tp_m.xi_fun, phi_min=tp_m.phi_min,
-            rho_f_gx=rf_gx, rho_f_gy=rf_gy, gamma_src=0.0,
-            t=t_eval, elastic_stress=elastic_stress, K_extra=K_fs,
-            bc=pr_loc.bc, wall_bc=pr_loc.wall_bc,
-            wall_u=pr_loc.wall_u, wall_un=pr_loc.wall_un,
-            wall_t=pr_loc.wall_t, wall_tn=eff_wall_tn,
-            deviatoric=pr_loc.deviatoric,
-            mass_rho=mass_rho_fun(pr_loc),
-            mass_form=cfg.mass_form,
-            mass_drho=mass_drho_fun(pr_loc),
-            mass_rho_mult=pr_loc.rho_multiplier,
-            compress_block=compress_block_fun(st.ss, st.qt, pr_loc),
-            pc_dirichlet_walls=tp_m.pc_dirichlet_walls)
+        cb_c = compress_block_fun(st.ss, st.qt, pr_loc)
+        cb_f = (cb_c !== nothing && st.ss.sp isa SemDGP) ?
+               compress_block_fun(SemStokes(st.ss.p, st.ss.q, sq,
+                                            _make_semquad_space(st.qt, st.ss.q; geom=sq.geom)),
+                                  st.qt, pr_loc) : nothing
+        mg_thr_opt = cfg.mg_threads_explicit ? cfg.mg_threads : nothing
+        so = _TwoPhaseStokesOpts(
+            t_eval, elastic_stress, K_fs,
+            pr_loc.bc, pr_loc.wall_bc, pr_loc.wall_u, pr_loc.wall_un,
+            pr_loc.wall_t, eff_wall_tn, pr_loc.deviatoric,
+            mass_rho_fun(pr_loc), cfg.mass_form, mass_drho_fun(pr_loc),
+            pr_loc.rho_multiplier, cb_c, cb_f,
+            stokes_scaling, cfg.stokes_tol, cfg.stokes_tol,
+            cfg.assemble_threads)
+        mo = _TwoPhaseMGOpts(
+            1, cfg.mg_tol, cfg.mg_smoother, :auto, 1, nothing, 0,
+            cfg.mg_smoothing, 2, 2, cfg.mg_omega,
+            cfg.mg_operator === nothing ? :matrixfree : cfg.mg_operator,
+            cfg.mg_vel_solver, 1.0e-1, 10, 100, 500,
+            mg_thr_opt === nothing ? 1 : mg_thr_opt, :constrained)
+        tps = _solve_semquad_two_phase_stokes_core(
+            st.ss, st.qt, eta_use, fx_tp, fz_tp, phi_flow,
+            tp_m.k0, tp_m.n_perm, tp_m.eta_f, tp_m.eta_s,
+            tp_m.xi_fun, tp_m.phi_min, rf_gx, rf_gy, 0.0,
+            tp_m.pc_dirichlet_walls, tp_m.pf_dirichlet_walls,
+            cfg.linear, mg_thr_opt, so, mo)
         st.ux_f = tps.ux_f
         st.uz_f = tps.uz_f
         st.p_c = tps.p_c
@@ -118,6 +118,7 @@ end
         xi_fun=tp_m.xi_fun, phi_min=tp_m.phi_min,
         rho_f_gx=rf_gx, rho_f_gy=rf_gy, gamma_src=0.0,
         pc_dirichlet_walls=tp_m.pc_dirichlet_walls,
+        pf_dirichlet_walls=tp_m.pf_dirichlet_walls,
         mass_rho=mass_rho_fun(pr_loc),
         mass_form=cfg.mass_form,
         mass_rho_mult=pr_loc.rho_multiplier)
@@ -156,6 +157,33 @@ function _comp_buoy_bounds(cfg::_SimConfig, st::_SimLoopState,
         end
     end
     return lo, hi
+end
+
+@noinline function _make_composite_yield_eta(
+        sq::SemQuad, ss::SemStokes, cur_geom::AbstractGeometry,
+        pr_loc::Params, th::Vector{Float64}, ux::Vector{Float64}, uz::Vector{Float64},
+        pv::Vector{Float64}, ed_fld::Union{Nothing,Vector{Float64}},
+        chi_cy::Union{Nothing,Vector{Float64}}, gd_cy::Union{Nothing,Vector{Float64}},
+        leaves::Set{NTuple{3,Int}}, pic_diag_cy::Bool, rctx_cy)
+    inv_d0_cy = 1.0 / pr_loc.grain_d0
+    is_box = cur_geom isa CartesianBox
+    return (x, y) -> begin
+        h = is_box ? y : height(cur_geom, x, y)
+        T = (is_box ? semquad_base_T(pr_loc, y) : semquad_base_T(pr_loc, cur_geom, x, y)) +
+            _semquad_eval_at(sq, th, x, y, leaves)
+        ed = ed_fld === nothing ?
+             semquad_strain_rate_at(sq, ux, uz, x, y, leaves) :
+             _semquad_eval_at(sq, ed_fld, x, y, leaves)
+        pq = _ss_eval_p(ss, pv, x, y, leaves) * pr_loc.eta_ref
+        chiv = chi_cy === nothing ? 0.0 :
+               _semquad_eval_at(sq, chi_cy, x, y, leaves)
+        dr = gd_cy === nothing ? 1.0 :
+             clamp(_semquad_eval_at(sq, gd_cy, x, y, leaves),
+                   pr_loc.grain_min, pr_loc.grain_max) * inv_d0_cy
+        e, cl = _visco_plastic_eta_clipped(T, h, ed, pq, chiv, pr_loc; d_ratio=dr)
+        pic_diag_cy && _count_eta_clamp(cl, rctx_cy)
+        e
+    end
 end
 
 @noinline function _driver_solve_flow!(cfg::_SimConfig, st::_SimLoopState,
@@ -272,6 +300,17 @@ end
                     semquad_eta_tosi(T, ed, h, pr_loc.tosi)[1]
                 end
             end
+        elseif cfg.composite && cfg.yielding
+            gd_cy = (st.grain_d !== nothing && pr_loc.grain_m > 0.0) ? st.grain_d : nothing
+            if cfg.pic_eta_relax < 1.0
+                ed_new = semquad_strain_rate_field(sq, ux, uz)
+                st.edot_field = st.edot_field === nothing ? ed_new :
+                                blend_field(st.edot_field, ed_new, cfg.pic_eta_relax)
+            end
+            ed_fld_cy = cfg.pic_eta_relax < 1.0 ? st.edot_field : nothing
+            eta_fun = _make_composite_yield_eta(
+                sq, ss, cur_geom, pr_loc, th, ux, uz, pv,
+                ed_fld_cy, st.chi_iter, gd_cy, leaves, cfg.pic_diag, cfg.run_ctx)
         elseif cfg.yielding
             chi_loc = st.chi_iter
             if cfg.pic_eta_relax >= 1.0
@@ -339,6 +378,11 @@ end
         else
             eta_fun = (x, y) -> semquad_eta_at(sq, th, x, y, pr_loc, leaves)
         end
+        # Stop Julia SSA union-splitting across the 8 sequential wrapper `if`
+        # blocks below (prevents 2^8 closure-type combinatorial explosion in
+        # `ssa_inlining_pass!` while keeping full runtime specialization inside
+        # `solve_semquad_stokes_var`).
+        eta_fun = Base.inferencebarrier(eta_fun)
         if pr_loc.eta_multiplier !== nothing
             base_eta = eta_fun
             mulf = pr_loc.eta_multiplier
@@ -421,7 +465,9 @@ end
                     st.txx, st.tyy, st.txy, _nodal_eta(base_ve, sq), dt_loc, Gv)
             end
         end
+        eta_fun = Base.inferencebarrier(eta_fun)
     end
+    eta_fun = Base.inferencebarrier(eta_fun)
     st.eta_for_energy = eta_fun
     comp_buoy_fn = nothing
     mm_B_active = cfg.has_mm && _model_has_B(cfg.material_model)
@@ -477,17 +523,25 @@ end
             cfg, st, cur_geom, pr_loc, eta_fun, fx, fz,
             elastic_stress, K_fs, eff_wall_tn, stokes_scaling, t_eval, leaves)
     else
+        local mrho_arg::Any = mass_rho_fun(pr_loc)
+        local mdrho_arg::Any = mass_drho_fun(pr_loc)
+        local mrm_arg::Any = pr_loc.rho_multiplier
+        local cb_arg::Any = compress_block_fun(ss, qt, pr_loc)
+        local el_arg::Any = elastic_stress
+        local kfs_arg::Any = K_fs
+        local mg_om_f::Any = cfg.mg_omega
+        local mg_thr_f::Any = cfg.mg_threads_explicit ? cfg.mg_threads : nothing
         u, pp, _, _, _ = solve_semquad_stokes_var(ss, qt, eta_fun,
                                                   fx, fz,
                                                   (x, y) -> 0.0, (x, y) -> 0.0;
-                                                  mass_rho=mass_rho_fun(pr_loc),
+                                                  mass_rho=mrho_arg,
                                                   mass_form=cfg.mass_form,
-                                                  mass_drho=mass_drho_fun(pr_loc),
-                                                  mass_rho_mult=pr_loc.rho_multiplier,
-                                                  compress_block=compress_block_fun(ss, qt, pr_loc),
+                                                  mass_drho=mdrho_arg,
+                                                  mass_rho_mult=mrm_arg,
+                                                  compress_block=cb_arg,
                                                   deviatoric=pr_loc.deviatoric,
-                                                  elastic_stress=elastic_stress,
-                                                  K_extra=K_fs,
+                                                  elastic_stress=el_arg,
+                                                  K_extra=kfs_arg,
                                                   bc=pr_loc.bc, linear=cfg.linear,
                                                   wall_bc=pr_loc.wall_bc,
                                                   wall_u=pr_loc.wall_u,
@@ -503,9 +557,9 @@ end
                                                   mg_vel_solver=cfg.mg_vel_solver,
                                                   mg_smoother=cfg.mg_smoother,
                                                   mg_smoothing=cfg.mg_smoothing,
-                                                  mg_omega=cfg.mg_omega,
+                                                  mg_omega=mg_om_f,
                                                   mg_pressure_eta_tol=cfg.mg_pressure_eta_tol,
-                                                  mg_threads=(cfg.mg_threads_explicit ? cfg.mg_threads : nothing),
+                                                  mg_threads=mg_thr_f,
                                                   assemble_threads=cfg.assemble_threads,
                                                   mg_tol=cfg.mg_tol)
         eta_work = eta_fun

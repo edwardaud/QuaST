@@ -168,7 +168,7 @@ VEP_max_tau=2.235578e+00 PG_Vrms=76.811988 grain_min=0.999437 grain_max=1.000009
 
 **Notes:**
 - `maxwell_corot_load = true` rotates the previous-step elastic load consistently with `maxwell_corotation = :exact`.
-- To add plastic strain weakening (`weak_f < 1.0`, `weak_eps_ref > 0.0`), pair it with an active Drucker–Prager yield surface on `:expT`/`:arrhenius` (like `pr_vep` above), or configure `:composite` + yielding + weakening inside a `MaterialSpec`/`MaterialModel` (standalone `Params` refuses `:composite` combined with Drucker–Prager yielding; formulas in [Governing equations reference](reference-equations.md#rheology-plasticity-viscoelasticity-and-damage)). Pass `weak_ev > 0` to stabilize sharp weakening bands with entropy viscosity.
+- To add plastic strain weakening (`weak_f < 1.0`, `weak_eps_ref > 0.0`), pair it with an active Drucker–Prager or tensile-cutoff yield surface on `:expT`, `:arrhenius`, or `:composite` (including Peierls creep and grain-size damage), or per lithology inside `MaterialSpec`/`MaterialModel` (formulas in [Governing equations reference](reference-equations.md#rheology-plasticity-viscoelasticity-and-damage)). Pass `weak_ev > 0` to stabilize sharp weakening bands with entropy viscosity.
 
 ---
 

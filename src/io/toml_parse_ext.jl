@@ -112,6 +112,10 @@ function _toml_parse_two_phase(tbl)
             v isa AbstractVector || throw(ArgumentError(
                 "TOML two_phase.pc_dirichlet_walls must be an array of wall name strings"))
             kw[:pc_dirichlet_walls] = Symbol[_toml_as_symbol(el, "two_phase.pc_dirichlet_walls") for el in v]
+        elseif ks == "pf_dirichlet_walls"
+            v isa AbstractVector || throw(ArgumentError(
+                "TOML two_phase.pf_dirichlet_walls must be an array of wall name strings"))
+            kw[:pf_dirichlet_walls] = Symbol[_toml_as_symbol(el, "two_phase.pf_dirichlet_walls") for el in v]
         elseif ks == "gamma_fun"
             kw[:gamma_fun] = _toml_parse_expr_scalar(v, "two_phase.gamma_fun"; vars=:auto)
         else
@@ -247,6 +251,9 @@ function _toml_encode_x4_sections!(root::Dict{String,Any};
             "pc_dirichlet_walls" => String[String(w) for w in tp.pc_dirichlet_walls],
             "substeps" => tp.substeps,
         )
+        if !isempty(tp.pf_dirichlet_walls)
+            tpd["pf_dirichlet_walls"] = String[String(w) for w in tp.pf_dirichlet_walls]
+        end
         if tp.gamma_fun isa AbstractMathExpr
             tpd["gamma_fun"] = tp.gamma_fun.source
         end

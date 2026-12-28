@@ -316,8 +316,121 @@ combination rules coincide).
     return _composite_isostress_2mech(ed, n, inv_diff, inv_disl)
 end
 
+# Internal unclipped `:composite` viscous law (ASPECT `diffusion_dislocation`
+# plus optional Peierls creep), shared by `eta_composite_at` and the single-clip
+# `:composite` + Drucker-Prager visco-plastic path (`Stage V3`).
+@inline function _composite_raw_eta(T::Float64, edot::Float64, z::Float64,
+                                    pr::Params; d_ratio::Float64=1.0)::Float64
+    if pr.comp_rule === :isostrain
+        inv_diff, inv_disl, _, ed = composite_inv_eta(T, edot, z, pr; d_ratio=d_ratio)
+        inv = inv_diff + inv_disl
+        if pr.peierls_A > 0.0
+            _, eta_p, _, _ = _peierls_solve_tau(T, ed, z, pr)
+            inv += (eta_p > 0.0 ? 1.0 / eta_p : 0.0)
+        end
+        return inv > 0.0 ? 1.0 / inv : Inf
+    end
+    return composite_isostress_state(T, edot, z, pr; d_ratio=d_ratio).eta
+end
+
+# Internal unclipped `(raw_eta, d_raw_dT, d_raw_deps)` for `:composite`.
+# Cold-underflow (`!isfinite(raw)`) or zero viscosity returns zero derivatives
+# so downstream chain rules never form `0.0 * Inf = NaN`.
+@inline function _composite_raw_eta_and_derivs(T::Float64, edot::Float64,
+                                               z::Float64, pr::Params;
+                                               d_ratio::Float64=1.0)
+    if pr.comp_rule === :isostrain
+        inv_diff, inv_disl, Tnd, ed = composite_inv_eta(T, edot, z, pr; d_ratio=d_ratio)
+        inv = inv_diff + inv_disl
+        inv_p = 0.0
+        alpha_p = 1.0
+        qeff_p = 0.0
+        if pr.peierls_A > 0.0
+            _, eta_p, alpha_p, qeff_p = _peierls_solve_tau(T, ed, z, pr)
+            inv_p = eta_p > 0.0 ? 1.0 / eta_p : 0.0
+            inv += inv_p
+        end
+        if !(inv > 0.0 && isfinite(inv))
+            return (inv > 0.0 ? 0.0 : Inf), 0.0, 0.0
+        end
+        raw = 1.0 / inv
+        depth = 1.0 - z
+        deta_dT = 0.0
+        if !(pr.comp_Tcut > 0.0 && T + pr.eta_T0 <= pr.comp_Tcut)
+            num_T = (pr.comp_Ed + pr.comp_Vd * depth) * inv_diff +
+                    (pr.comp_Es + pr.comp_Vs * depth) / pr.comp_n * inv_disl
+            if inv_p > 0.0 && isfinite(alpha_p) && alpha_p > 0.0
+                num_T += (qeff_p / alpha_p) * inv_p
+            end
+            deta_dT = -(raw * raw) * num_T / (Tnd * Tnd)
+        end
+        deta_deps = 0.0
+        if edot > pr.comp_eps_min
+            q = (pr.comp_n - 1.0) / pr.comp_n
+            num_e = inv_disl > 0.0 ? q * inv_disl : 0.0
+            if inv_p > 0.0
+                qp_inv = isfinite(alpha_p) ? (alpha_p > 0.0 ? (1.0 - 1.0 / alpha_p) : 0.0) : 1.0
+                num_e += qp_inv * inv_p
+            end
+            deta_deps = -(raw * raw) * num_e / ed
+        end
+        return raw, deta_dT, deta_deps
+    end
+    st = composite_isostress_state(T, edot, z, pr; d_ratio=d_ratio)
+    raw = st.eta
+    (isfinite(raw) && raw > 0.0) || return raw, 0.0, 0.0
+    _, _, Tnd, depth = composite_branch_inv(T, z, pr; d_ratio=d_ratio)
+    if pr.peierls_A == 0.0 || st.ed_p == 0.0
+        den = st.ed_d + pr.comp_n * st.ed_s
+        den > 0.0 || return raw, 0.0, 0.0
+        deta_dT = 0.0
+        if !(pr.comp_Tcut > 0.0 && T + pr.eta_T0 <= pr.comp_Tcut)
+            deta_dT = -raw * (st.ed_d * (pr.comp_Ed + pr.comp_Vd * depth) +
+                              st.ed_s * (pr.comp_Es + pr.comp_Vs * depth)) /
+                      (Tnd * Tnd * den)
+        end
+        deta_deps = 0.0
+        if edot > pr.comp_eps_min
+            deta_deps = -(pr.comp_n - 1.0) * st.ed_s * raw / (edot * den)
+        end
+        return raw, deta_dT, deta_deps
+    end
+    tau = 2.0 * raw * st.ed
+    r = tau / pr.peierls_sigma
+    QP = pr.peierls_E + pr.peierls_V * depth
+    if r < 1.0
+        rp = r^pr.peierls_p
+        om = max(1.0 - rp, 0.0)
+        bar = pr.peierls_q == 1.0 ? om : om^pr.peierls_q
+        alpha_p = pr.peierls_n + (QP / Tnd) * pr.peierls_p * pr.peierls_q * rp *
+                  (pr.peierls_q == 1.0 ? 1.0 : om^(pr.peierls_q - 1.0))
+        qeff_p = QP * bar
+    else
+        alpha_p = pr.peierls_n
+        qeff_p = 0.0
+    end
+    if pr.peierls_n == 0.0 && r >= 1.0 && st.ed_d == 0.0 && st.ed_s == 0.0 && st.ed_p > 0.0
+        # Pure Peierls n = 0 stress-cap limit: tau = sigma_P -> eta = sigma_P / (2 edot)
+        de_raw = edot > pr.comp_eps_min ? (-raw / edot) : 0.0
+        return raw, 0.0, de_raw
+    end
+    den = st.ed_d + pr.comp_n * st.ed_s + alpha_p * st.ed_p
+    deta_dT = 0.0
+    if !(pr.comp_Tcut > 0.0 && T + pr.eta_T0 <= pr.comp_Tcut) && den > 0.0
+        deta_dT = -raw * (st.ed_d * (pr.comp_Ed + pr.comp_Vd * depth) +
+                          st.ed_s * (pr.comp_Es + pr.comp_Vs * depth) +
+                          st.ed_p * qeff_p) / (Tnd * Tnd * den)
+    end
+    deta_deps = 0.0
+    if edot > pr.comp_eps_min && den > 0.0
+        deta_deps = -((pr.comp_n - 1.0) * st.ed_s + (alpha_p - 1.0) * st.ed_p) *
+                    raw / (edot * den)
+    end
+    return raw, deta_dT, deta_deps
+end
+
 """
-    eta_composite_at(T, edot, z, pr) -> (eta, clipped)
+    eta_composite_at(T, edot, z, pr; d_ratio=1.0) -> (eta, clipped)
 
 Effective viscosity of the `:composite` law at temperature `T`, strain-rate
 invariant `edot = sqrt(0.5 edot:edot)` and height `z` (0 bottom, 1 top).  The
@@ -345,19 +458,7 @@ the prefactors here).
                                   pr::Params; d_ratio::Float64=1.0)
     pr.eta_law === :composite ||
         throw(ArgumentError("eta_composite_at requires eta_law=:composite"))
-    if pr.comp_rule === :isostrain
-        inv_diff, inv_disl, _, ed = composite_inv_eta(T, edot, z, pr; d_ratio=d_ratio)
-        inv = inv_diff + inv_disl
-        if pr.peierls_A > 0.0
-            _, eta_p, _, _ = _peierls_solve_tau(T, ed, z, pr)
-            inv += (eta_p > 0.0 ? 1.0 / eta_p : 0.0)
-        end
-        # inv == 0 can only happen for A_d = A_s = A_P = 0 (rejected by Params) or
-        # when all exponents underflow; eta = Inf then hits a finite eta_max.
-        eta = inv > 0.0 ? 1.0 / inv : Inf
-        return _clip_eta(eta, pr)
-    end
-    return _clip_eta(composite_isostress_state(T, edot, z, pr; d_ratio=d_ratio).eta, pr)
+    return _clip_eta(_composite_raw_eta(T, edot, z, pr; d_ratio=d_ratio), pr)
 end
 
 """
@@ -398,92 +499,9 @@ energy-coupling term of the analytic Newton.
                                    pr::Params; d_ratio::Float64=1.0)
     pr.eta_law === :composite ||
         throw(ArgumentError("deta_composite_at requires eta_law=:composite"))
-    if pr.comp_rule === :isostrain
-        inv_diff, inv_disl, Tnd, ed = composite_inv_eta(T, edot, z, pr; d_ratio=d_ratio)
-        inv = inv_diff + inv_disl
-        inv_p = 0.0
-        alpha_p = 1.0
-        qeff_p = 0.0
-        if pr.peierls_A > 0.0
-            _, eta_p, alpha_p, qeff_p = _peierls_solve_tau(T, ed, z, pr)
-            inv_p = eta_p > 0.0 ? 1.0 / eta_p : 0.0
-            inv += inv_p
-        end
-        inv > 0.0 && isfinite(inv) || return 0.0, 0.0
-        raw = 1.0 / inv
-        _, _, dclip = _clip_eta_with_deriv(raw, pr)
-        dclip == 0.0 && return 0.0, 0.0
-        depth = 1.0 - z
-        deta_dT = 0.0
-        if !(pr.comp_Tcut > 0.0 && T + pr.eta_T0 <= pr.comp_Tcut)
-            num_T = (pr.comp_Ed + pr.comp_Vd * depth) * inv_diff +
-                    (pr.comp_Es + pr.comp_Vs * depth) / pr.comp_n * inv_disl
-            if inv_p > 0.0 && isfinite(alpha_p) && alpha_p > 0.0
-                num_T += (qeff_p / alpha_p) * inv_p
-            end
-            deta_dT = -(raw * raw) * num_T / (Tnd * Tnd)
-        end
-        deta_deps = 0.0
-        if edot > pr.comp_eps_min
-            q = (pr.comp_n - 1.0) / pr.comp_n
-            num_e = inv_disl > 0.0 ? q * inv_disl : 0.0
-            if inv_p > 0.0
-                qp_inv = isfinite(alpha_p) ? (alpha_p > 0.0 ? (1.0 - 1.0 / alpha_p) : 0.0) : 1.0
-                num_e += qp_inv * inv_p
-            end
-            deta_deps = -(raw * raw) * num_e / ed
-        end
-        return dclip == 1.0 ? (deta_dT, deta_deps) : (deta_dT * dclip, deta_deps * dclip)
-    end
-    st = composite_isostress_state(T, edot, z, pr; d_ratio=d_ratio)
-    raw = st.eta
+    raw, deta_dT, deta_deps = _composite_raw_eta_and_derivs(T, edot, z, pr; d_ratio=d_ratio)
+    (isfinite(raw) && raw > 0.0) || return 0.0, 0.0
     _, _, dclip = _clip_eta_with_deriv(raw, pr)
     dclip == 0.0 && return 0.0, 0.0
-    _, _, Tnd, depth = composite_branch_inv(T, z, pr; d_ratio=d_ratio)
-    if pr.peierls_A == 0.0 || st.ed_p == 0.0
-        den = st.ed_d + pr.comp_n * st.ed_s
-        deta_dT = 0.0
-        if !(pr.comp_Tcut > 0.0 && T + pr.eta_T0 <= pr.comp_Tcut)
-            deta_dT = -raw * (st.ed_d * (pr.comp_Ed + pr.comp_Vd * depth) +
-                              st.ed_s * (pr.comp_Es + pr.comp_Vs * depth)) /
-                      (Tnd * Tnd * den)
-        end
-        deta_deps = 0.0
-        if edot > pr.comp_eps_min
-            deta_deps = -(pr.comp_n - 1.0) * st.ed_s * raw / (edot * den)
-        end
-        return dclip == 1.0 ? (deta_dT, deta_deps) : (deta_dT * dclip, deta_deps * dclip)
-    end
-    tau = 2.0 * raw * st.ed
-    r = tau / pr.peierls_sigma
-    QP = pr.peierls_E + pr.peierls_V * depth
-    if r < 1.0
-        rp = r^pr.peierls_p
-        om = max(1.0 - rp, 0.0)
-        bar = pr.peierls_q == 1.0 ? om : om^pr.peierls_q
-        alpha_p = pr.peierls_n + (QP / Tnd) * pr.peierls_p * pr.peierls_q * rp *
-                  (pr.peierls_q == 1.0 ? 1.0 : om^(pr.peierls_q - 1.0))
-        qeff_p = QP * bar
-    else
-        alpha_p = pr.peierls_n
-        qeff_p = 0.0
-    end
-    if pr.peierls_n == 0.0 && r >= 1.0 && st.ed_d == 0.0 && st.ed_s == 0.0 && st.ed_p > 0.0
-        # Pure Peierls n = 0 stress-cap limit: tau = sigma_P -> eta = sigma_P / (2 edot)
-        de_raw = edot > pr.comp_eps_min ? (-raw / edot) : 0.0
-        return 0.0, (dclip == 1.0 ? de_raw : de_raw * dclip)
-    end
-    den = st.ed_d + pr.comp_n * st.ed_s + alpha_p * st.ed_p
-    deta_dT = 0.0
-    if !(pr.comp_Tcut > 0.0 && T + pr.eta_T0 <= pr.comp_Tcut) && den > 0.0
-        deta_dT = -raw * (st.ed_d * (pr.comp_Ed + pr.comp_Vd * depth) +
-                          st.ed_s * (pr.comp_Es + pr.comp_Vs * depth) +
-                          st.ed_p * qeff_p) / (Tnd * Tnd * den)
-    end
-    deta_deps = 0.0
-    if edot > pr.comp_eps_min && den > 0.0
-        deta_deps = -((pr.comp_n - 1.0) * st.ed_s + (alpha_p - 1.0) * st.ed_p) *
-                    raw / (edot * den)
-    end
     return dclip == 1.0 ? (deta_dT, deta_deps) : (deta_dT * dclip, deta_deps * dclip)
 end

@@ -157,7 +157,7 @@ steps=4 T_cmb=0.968868 melt_extracted=6.874395e-01
 
 ## Solve coupled two-phase Darcy–Stokes compaction flow
 
-Use `solve_semquad_two_phase_stokes` on a continuous-pressure `SemStokes` space (`pressure = :continuous`) to solve the lock-free three-field $(\mathbf u\_s, p\_t, p\_c)$ McKenzie (1984) / Dannberg–Heister (2016) system and recover melt migration velocity $(\mathbf u\_f)$:
+Use `solve_semquad_two_phase_stokes` on either a continuous-pressure (`pressure = :continuous`, $Q\_p / Q\_{p-1} / Q\_{p-1}$) or locally conservative discontinuous-pressure (`pressure = :discontinuous`, $Q\_p / Q\_{p-1}(p\_f) / P\_{-(p-1)}(p\_c)$) `SemStokes` space to solve the symmetric lock-free three-field $(\mathbf u\_s, p\_f, p\_c)$ McKenzie (1984) / Dannberg–Heister (2016) system with `linear = :direct`, `:mg` (zero-sparse-`K` matrix-free GMG + coupled 2×2 Schur FGMRES), or `:auto`, and recover melt migration velocity $(\mathbf u\_f)$:
 
 ```julia
 using QuaST, Printf
@@ -215,4 +215,4 @@ m0 = sum(M * phi0); m1 = sum(M * res.porosity)
 steps=4 max_phi=0.049491 max_uf=5.134764e-01 mass_rel=0.00e+00
 ```
 
-Set `mode = :split` on `TwoPhaseModel` when running large meshes with matrix-free `linear = :mg` / `:auto`, or combine `two_phase` with `melting_model = KatzMeltingModel(...)` and `melting_scales` for closed Eulerian partial melting without tracers.
+Both `mode = :coupled` and `mode = :split` support `linear = :direct`, matrix-free `:mg`, and `:auto`, as well as `pic_mode = :picard` or `:anderson`, `pressure = :continuous` or `:discontinuous`, and permeable melt-extraction boundaries via `pf_dirichlet_walls = [:top]` even on closed solid domains. You can also combine `two_phase` with `melting_model = KatzMeltingModel(...)` and `melting_scales` for closed Eulerian partial melting without tracers.

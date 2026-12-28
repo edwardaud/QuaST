@@ -16,7 +16,7 @@
                                          sq_next::Union{Nothing,SemQuad}=nothing,
                                          sq_prev::Union{Nothing,SemQuad}=nothing)
     tp_m = cfg.tp_model::TwoPhaseModel
-    sp_pc = (tp_m.mode === :coupled && st.ss.sp isa SemQuad) ? (st.ss.sp::SemQuad) : nothing
+    local sp_pc::Any = tp_m.mode === :coupled ? st.ss.sp : nothing
     gam_fn::Function = if tp_m.gamma_fun !== nothing && melt_gamma !== nothing
         gf = tp_m.gamma_fun
         sq_g = st.sq
@@ -55,22 +55,32 @@
             push!(temp_stamps, g_k.stamp)
             make_semquad(st.qt, st.p; geom=g_k)
         end
+        local xi_arg::Any = tp_m.xi_fun
+        local cl_arg::Any = tp_m.porosity_clamp
+        local uxm_arg::Any = (use_sub_ale && nsub > 1) ? nothing : ux_mesh_step
+        local uzm_arg::Any = (use_sub_ale && nsub > 1) ? nothing : uz_mesh_step
+        local pxi_arg::Any = phi_xi
+        local rho_arg::Any = rho_fun
+        local sqn_arg::Any = sq_sub_next
+        local sqp_arg::Any = sq_sub_prev
+        local uxp_arg::Any = k == 1 ? st.ux_prev_ale : st.ux
+        local uzp_arg::Any = k == 1 ? st.uz_prev_ale : st.uz
         phi_next = solve_semquad_porosity_step(
             sq_sub_cur, st.qt, phi_cur, phi_prev, st.ux, st.uz, st.p_c::Vector{Float64},
             dt_sub, dt_p_k, first_sub && k == 1;
-            sp_pc=sp_pc, eta_s=tp_m.eta_s, xi_fun=tp_m.xi_fun,
+            sp_pc=sp_pc, eta_s=tp_m.eta_s, xi_fun=xi_arg,
             phi_min=tp_m.phi_min, gamma_src=gam_fn,
             scheme=tp_m.porosity_scheme, ev=tp_m.porosity_ev,
             ev_cmax=tp_m.porosity_ev_cmax, kappa=tp_m.porosity_kappa,
             advection=tp_m.porosity_advection,
-            clamp_bounds=tp_m.porosity_clamp,
-            ux_mesh=(use_sub_ale && nsub > 1 ? nothing : ux_mesh_step),
-            uz_mesh=(use_sub_ale && nsub > 1 ? nothing : uz_mesh_step),
-            phi_xi=phi_xi, rho_fun=rho_fun,
-            sq_next=sq_sub_next, sq_prev=sq_sub_prev,
+            clamp_bounds=cl_arg,
+            ux_mesh=uxm_arg,
+            uz_mesh=uzm_arg,
+            phi_xi=pxi_arg, rho_fun=rho_arg,
+            sq_next=sqn_arg, sq_prev=sqp_arg,
             sq_u=st.sq,
-            ux_prev=(k == 1 ? st.ux_prev_ale : st.ux),
-            uz_prev=(k == 1 ? st.uz_prev_ale : st.uz))
+            ux_prev=uxp_arg,
+            uz_prev=uzp_arg)
         phi_prev = phi_cur
         phi_cur = phi_next
         if use_sub_ale && sq_sub_next !== nothing
@@ -96,7 +106,8 @@ end
 
 @noinline function _driver_tp_picard_step!(cfg::_SimConfig, st::_SimLoopState,
                                            ux_mesh_step, uz_mesh_step;
-                                           sq_next::Union{Nothing,SemQuad}=nothing)::Float64
+                                           sq_next::Union{Nothing,SemQuad}=nothing,
+                                           relax::Bool=true)::Tuple{Float64,Vector{Float64}}
     phi_flow = 0.5 .* (st.porosity .+ st.porosity_iter)
     rho_tp = _driver_ala_rho_fun(st.pr_step, st.sq.geom, cfg.mass_form)
     phi_target = _driver_step_porosity(cfg, st, ux_mesh_step, uz_mesh_step,
@@ -105,9 +116,11 @@ end
                                        sq_next=sq_next, sq_prev=st.sq_prev_ale)
     phi_change = norm(phi_target .- st.porosity_iter) /
                  max(norm(phi_target), 1.0e-30)
-    st.porosity_iter = (1.0 - st.pic_relax) .* st.porosity_iter .+
-                       st.pic_relax .* phi_target
-    return phi_change
+    if relax
+        st.porosity_iter = (1.0 - st.pic_relax) .* st.porosity_iter .+
+                           st.pic_relax .* phi_target
+    end
+    return phi_change, phi_target
 end
 
 @noinline function _driver_advance_post_step!(
@@ -125,15 +138,15 @@ end
     uz = st.uz
     pv = st.pv
     dt = st.dt
-    ss_next_ale = ss_next_in
+    local ss_next_ale::Any = ss_next_in
     if ss_next_ale === nothing && cfg.fs_active &&
        fs_geom_step !== nothing && fs_geom_step !== cur_geom
         ss_next_ale = make_semstokes(qt, st.p; geom=fs_geom_step, pressure=cfg.pressure)
     end
-    sq_next_ale = ss_next_ale === nothing ? nothing : ss_next_ale.su
+    local sq_next_ale::Any = ss_next_ale === nothing ? nothing : (ss_next_ale::SemStokes).su
     # Density weight for compressible anelastic (`div(rho_bar u) = 0`) Eulerian
     # scalar/stress/grain/two-phase transport (`V2-P0-08`, `V2-P1-13`).
-    rho_tr = _driver_ala_rho_fun(pr_step, cur_geom, cfg.mass_form)
+    local rho_tr::Any = _driver_ala_rho_fun(pr_step, cur_geom, cfg.mass_form)
     if cfg.weak
         st.chi_prev = st.chi
         st.chi = copy(st.chi_iter)
@@ -186,17 +199,23 @@ end
                 txx_old_adv = copy(st.txx)
                 tyy_old_adv = copy(st.tyy)
                 txy_old_adv = copy(st.txy)
+                local txx_p_arg::Any = st.txx_prev
+                local tyy_p_arg::Any = st.tyy_prev
+                local txy_p_arg::Any = st.txy_prev
+                local sq_p_arg::Any = st.sq_prev_ale
+                local uxp_m_arg::Any = st.ux_prev_ale
+                local uzp_m_arg::Any = st.uz_prev_ale
                 txx_a, tyy_a, txy_a = solve_semquad_maxwell_advect(
                     sq, qt, st.txx, st.tyy, st.txy, ux, uz, dt;
-                    txx_nm1=st.txx_prev, tyy_nm1=st.tyy_prev, txy_nm1=st.txy_prev,
+                    txx_nm1=txx_p_arg, tyy_nm1=tyy_p_arg, txy_nm1=txy_p_arg,
                     dt_prev=st.dt_prev, firststep=(st.step == 0),
                     scheme=cfg.w5_hooks.maxwell_advection, ev=cfg.w5_hooks.maxwell_ev,
                     ev_cmax=cfg.w5_hooks.maxwell_ev_cmax, kappa=cfg.w5_hooks.maxwell_kappa,
                     advection=cfg.advection,
                     ux_mesh=ux_mesh_step, uz_mesh=uz_mesh_step,
                     rho_fun=rho_tr,
-                    sq_next=sq_next_ale, sq_prev=st.sq_prev_ale,
-                    ux_prev=st.ux_prev_ale, uz_prev=st.uz_prev_ale)
+                    sq_next=sq_next_ale, sq_prev=sq_p_arg,
+                    ux_prev=uxp_m_arg, uz_prev=uzp_m_arg)
                 copyto!(st.txx, txx_a)
                 copyto!(st.tyy, tyy_a)
                 copyto!(st.txy, txy_a)
@@ -264,15 +283,18 @@ end
     end
     if cfg.grain_on
         gd_old = st.grain_d
+        local eta_g_arg::Any = st.eta_for_energy
+        local sqp_g_arg::Any = st.sq_prev_ale
+        local thn_g_arg::Any = sq_next_ale === nothing ? nothing : theta_old
         st.grain_d = solve_semquad_grain_size(
             sq, qt, pr_step, gd_old, st.grain_d_prev, st.theta, ux, uz,
             dt, st.dt_prev, st.step == 0;
             ev=cfg.grain_ev, ev_cmax=cfg.ev_cmax, kappa=cfg.grain_kappa,
             advection=cfg.advection, adv_scheme=cfg.grain_adv_scheme,
             ux_mesh=ux_mesh_step, uz_mesh=uz_mesh_step,
-            eta_fun=st.eta_for_energy, rho_fun=rho_tr,
-            sq_next=sq_next_ale, sq_prev=st.sq_prev_ale,
-            theta_n=(sq_next_ale === nothing ? nothing : theta_old))
+            eta_fun=eta_g_arg, rho_fun=rho_tr,
+            sq_next=sq_next_ale, sq_prev=sqp_g_arg,
+            theta_n=thn_g_arg)
         st.grain_d_prev = gd_old
     end
     if cfg.tracer_history_weak && st.swarm !== nothing
@@ -340,6 +362,10 @@ end
             end
         end
     elseif st.comp_ev_active
+        local cl_ce_arg::Any = cfg.comp_ev_clamp
+        local sqp_ce_arg::Any = st.sq_prev_ale
+        local uxp_ce_arg::Any = st.ux_prev_ale
+        local uzp_ce_arg::Any = st.uz_prev_ale
         for m in eachindex(st.comp_fields)
             c_old = st.comp_fields[m]
             c_new = solve_semquad_composition_ev(
@@ -347,11 +373,11 @@ end
                 dt, st.dt_prev, st.step == 0;
                 ev=cfg.comp_ev_c, ev_cmax=cfg.comp_ev_cmax,
                 kappa=cfg.comp_kappa,
-                advection=cfg.advection, clamp_bounds=cfg.comp_ev_clamp,
+                advection=cfg.advection, clamp_bounds=cl_ce_arg,
                 ux_mesh=ux_mesh_step, uz_mesh=uz_mesh_step,
                 rho_fun=rho_tr,
-                sq_next=sq_next_ale, sq_prev=st.sq_prev_ale,
-                ux_prev=st.ux_prev_ale, uz_prev=st.uz_prev_ale)
+                sq_next=sq_next_ale, sq_prev=sqp_ce_arg,
+                ux_prev=uxp_ce_arg, uz_prev=uzp_ce_arg)
             st.comp_ev_prev[m] = c_old
             st.comp_fields[m] = c_new
         end
@@ -376,6 +402,9 @@ end
             # Residual mantle depletion obeys the solid material derivative
             # `dF/dt + u_s . grad(F) = Gamma_F` (not a conservative flux, since
             # compacting solid velocity has `div(u_s) = -p_c / xi != 0`).
+            local sqp_dep_arg::Any = st.sq_prev_ale
+            local uxp_dep_arg::Any = st.ux_prev_ale
+            local uzp_dep_arg::Any = st.uz_prev_ale
             dep_new = solve_semquad_composition_ev(
                 sq, qt, dep_old, st.melt_depletion_prev::Vector{Float64},
                 ux, uz, dt, st.dt_prev, st.step == 0;
@@ -383,8 +412,8 @@ end
                 kappa=tp_m.porosity_kappa, advection=:galerkin,
                 clamp_bounds=(0.0, 1.0), ux_mesh=ux_mesh_step,
                 uz_mesh=uz_mesh_step, rho_fun=rho_tr,
-                sq_next=sq_next_ale, sq_prev=st.sq_prev_ale,
-                ux_prev=st.ux_prev_ale, uz_prev=st.uz_prev_ale)
+                sq_next=sq_next_ale, sq_prev=sqp_dep_arg,
+                ux_prev=uxp_dep_arg, uz_prev=uzp_dep_arg)
             if st.melt_gamma_step !== nothing
                 gam_d = st.melt_gamma_step::Vector{Float64}
                 @inbounds for i in eachindex(dep_new)
@@ -418,6 +447,10 @@ end
                     push!(tmp_vstamps, gk.stamp)
                     make_semquad(qt, st.p; geom=gk)
                 end
+                local uxm_v_arg::Any = (use_sub_v && nsub > 1) ? nothing : ux_mesh_step
+                local uzm_v_arg::Any = (use_sub_v && nsub > 1) ? nothing : uz_mesh_step
+                local sq_vn_arg::Any = sq_vn
+                local sq_vp_arg::Any = sq_vp
                 X_next = solve_semquad_volatile_step(
                     sq_vc, qt, X_cur, X_prev, st.porosity::Vector{Float64},
                     ux, uz, st.ux_f::Vector{Float64}, st.uz_f::Vector{Float64},
@@ -426,10 +459,10 @@ end
                     ev=tp_m.volatile_ev, ev_cmax=tp_m.porosity_ev_cmax,
                     kappa=tp_m.volatile_kappa,
                     advection=tp_m.porosity_advection,
-                    ux_mesh=(use_sub_v && nsub > 1 ? nothing : ux_mesh_step),
-                    uz_mesh=(use_sub_v && nsub > 1 ? nothing : uz_mesh_step),
+                    ux_mesh=uxm_v_arg,
+                    uz_mesh=uzm_v_arg,
                     rho_fun=rho_tr,
-                    sq_next=sq_vn, sq_prev=sq_vp,
+                    sq_next=sq_vn_arg, sq_prev=sq_vp_arg,
                     sq_u=st.sq)
                 X_prev = X_cur
                 X_cur = X_next

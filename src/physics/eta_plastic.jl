@@ -184,31 +184,53 @@ dependence (which is what regularises the Newton tangent).
     return (pr.yield_damper + eta_pl) / (1.0 + pr.yield_damper / eta_v)
 end
 
+# Internal helper returning `(eta, clipped)` for the visco-plastic branch.
+# For `eta_law === :composite`, uses the single-clip ASPECT `visco_plastic`
+# convention (evaluate unclipped viscous creep `eta_v`, compare `eta_pl < eta_v`,
+# apply Perzyna damper if `yield_damper > 0`, clip ONCE to `[eta_min, eta_max]`).
+# Non-composite laws keep the historical `eta_at` arithmetic bit for bit.
+@inline function _visco_plastic_eta_clipped(T::Float64, y::Float64,
+                                            edot::Float64, p::Float64,
+                                            chi::Float64, pr::Params;
+                                            d_ratio::Float64=1.0)
+    if pr.eta_law === :composite
+        eta_v = _composite_raw_eta(T, edot, y, pr; d_ratio=d_ratio)
+        tau_y = semquad_yield_stress(p, y, chi, pr)
+        eta_pl = tau_y / (2.0 * max(edot, pr.yield_eps_min))
+        eta_raw = eta_pl < eta_v ? min(eta_v, _damper_blend(eta_v, eta_pl, pr)) : eta_v
+        return _clip_eta(eta_raw, pr)
+    end
+    eta_v, _ = eta_at(T, y, pr)
+    tau_y = semquad_yield_stress(p, y, chi, pr)
+    eta_pl = tau_y / (2.0 * max(edot, pr.yield_eps_min))
+    return _clip_eta(min(eta_v, _damper_blend(eta_v, eta_pl, pr)), pr)
+end
+
 """
-    semquad_visco_plastic_eta(T, y, edot, p, chi, pr)
-    semquad_visco_plastic_eta(T, y, edot, p, pr)     # chi = 0
+    semquad_visco_plastic_eta(T, y, edot, p, chi, pr; d_ratio=1.0)
+    semquad_visco_plastic_eta(T, y, edot, p, pr; d_ratio=1.0)     # chi = 0
 
 Viscosity at absolute temperature `T` (height `y`, depth `d = 1-y`) with the
 plastic branch: `min(eta_visc, tau_y/(2 edot))`, then the `eta_min/eta_max`
 clip.  With `pr.yield_damper > 0` the plastic branch is first blended by
-`_damper_blend`. `chi` is the weakening field; the
-4-argument method is the first weakening level and is bit-identical to the
+`_damper_blend`.  Supports all viscous laws including `eta_law = :composite`
+(with optional grain-size ratio `d_ratio = d / grain_d0`, evaluated under the
+single-clip ASPECT `visco_plastic` convention). `chi` is the weakening field;
+the 5-argument method is the first weakening level and is bit-identical to the
 historical constant-coefficient law when the depth gradients are zero.
 """
 function semquad_visco_plastic_eta(T::Float64, y::Float64, edot::Float64,
-                                   p::Float64, chi::Float64, pr::Params)
-    eta_v, _ = eta_at(T, y, pr)
-    tau_y = semquad_yield_stress(p, y, chi, pr)
-    eta_pl = tau_y / (2.0 * max(edot, pr.yield_eps_min))
-    return _clip_eta(min(eta_v, _damper_blend(eta_v, eta_pl, pr)), pr)[1]
+                                   p::Float64, chi::Float64, pr::Params;
+                                   d_ratio::Float64=1.0)
+    return _visco_plastic_eta_clipped(T, y, edot, p, chi, pr; d_ratio=d_ratio)[1]
 end
 
 semquad_visco_plastic_eta(T::Float64, y::Float64, edot::Float64, p::Float64,
-                          pr::Params) =
-    semquad_visco_plastic_eta(T, y, edot, p, 0.0, pr)
+                          pr::Params; d_ratio::Float64=1.0) =
+    semquad_visco_plastic_eta(T, y, edot, p, 0.0, pr; d_ratio=d_ratio)
 
 """
-    semquad_plastic_strain_rate(T, y, edot, p, chi, pr)
+    semquad_plastic_strain_rate(T, y, edot, p, chi, pr; d_ratio=1.0)
 
 The plastic strain rate that drives the weakening field: the second invariant of
 the total strain rate `edot` when the plastic branch is active (`eta_pl <
@@ -220,17 +242,20 @@ The alternative "excess" definition `edot - tau_y/(2 eta_v)` is not used: it
 vanishes in the fully yielded limit, where ASPECT still accumulates.
 """
 function semquad_plastic_strain_rate(T::Float64, y::Float64, edot::Float64,
-                                     p::Float64, chi::Float64, pr::Params)
+                                     p::Float64, chi::Float64, pr::Params;
+                                     d_ratio::Float64=1.0)
     yield_active(pr) || return 0.0
-    eta_v, _ = eta_at(T, y, pr)
+    eta_v = pr.eta_law === :composite ?
+            _composite_raw_eta(T, edot, y, pr; d_ratio=d_ratio) :
+            eta_at(T, y, pr)[1]
     tau_y = semquad_yield_stress(p, y, chi, pr)
     eta_pl = tau_y / (2.0 * max(edot, pr.yield_eps_min))
     return eta_pl < eta_v ? edot : 0.0
 end
 
 semquad_plastic_strain_rate(T::Float64, y::Float64, edot::Float64, p::Float64,
-                            pr::Params) =
-    semquad_plastic_strain_rate(T, y, edot, p, 0.0, pr)
+                            pr::Params; d_ratio::Float64=1.0) =
+    semquad_plastic_strain_rate(T, y, edot, p, 0.0, pr; d_ratio=d_ratio)
 
 """
     semquad_plastic_strain_rate_field(sq, sp, qt, pr, theta, ux, uz, pv, chi)

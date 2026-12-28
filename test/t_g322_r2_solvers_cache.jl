@@ -82,7 +82,7 @@ end
             tp_m = TwoPhaseModel(mode=:coupled, k0=1.0e-2, eta_f=1.0e-2, eta_s=1.0,
                                  pc_dirichlet_walls=[:top])
             th0 = [0.05 * sinpi(x) * sinpi(y) for (x, y) in sq.coords]
-            for bad_lin in (:mg, :schur_cg, :lagged)
+            for bad_lin in (:schur_cg, :lagged)
                 @test_throws ArgumentError run_semquad_simulation(
                     deepcopy(qt), pr_tp, copy(th0); p=2, tstop=1.0e-3, dt0=1.0e-3,
                     maxsteps=1, linear=bad_lin, two_phase=tp_m, porosity0=copy(phi_wet))

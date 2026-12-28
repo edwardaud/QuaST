@@ -56,7 +56,8 @@ using Test, QuaST, LinearAlgebra
         @test_throws ArgumentError run_semquad_simulation(deepcopy(qt_g), pr_g, zeros(sq_g.N);
                                                           tstop=1e-3, dt0=1e-3, maxsteps=1,
                                                           pressure=:discontinuous,
-                                                          two_phase=TwoPhaseModel(mode=:coupled))
+                                                          two_phase=TwoPhaseModel(mode=:coupled,
+                                                                                  pc_dirichlet_walls=[:top]))
         @test_throws ArgumentError run_semquad_simulation(deepcopy(qt_g), pr_g, zeros(sq_g.N);
                                                           tstop=1e-3, dt0=1e-3, maxsteps=1,
                                                           pic_mode=:newton,

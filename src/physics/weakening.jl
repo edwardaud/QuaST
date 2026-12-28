@@ -42,11 +42,14 @@ Return the closure `g(x,y) = eps_pl(x,y)/weak_eps_ref` of the state
 function semquad_weakening_source_g(sq::SemQuad, sp::Union{SemQuad,SemDGP}, qt::Quadtree,
                                     pr::Params, theta::Vector{Float64},
                                     ux::Vector{Float64}, uz::Vector{Float64},
-                                    pv::Vector{Float64}, chi::Vector{Float64})
+                                    pv::Vector{Float64}, chi::Vector{Float64};
+                                    grain_d::Union{Nothing,Vector{Float64}}=nothing)
     leaves = Set(qt.leaves)
     pleaves = Set(sp.leaves)
     inv_ref = 1.0 / pr.weak_eps_ref
     g = sq.geom
+    use_gd = (grain_d !== nothing && pr.eta_law === :composite && pr.grain_m > 0.0)
+    inv_d0 = pr.grain_d0 > 0.0 ? (1.0 / pr.grain_d0) : 1.0
     return (x, y) -> begin
         # Box: the historical viscosity row (`Tbar(y,H)`, depth `y`), even with
         # a reference state (frozen box behaviour).
@@ -63,7 +66,10 @@ function semquad_weakening_source_g(sq::SemQuad, sp::Union{SemQuad,SemDGP}, qt::
         ed = semquad_strain_rate_at(sq, ux, uz, x, y, leaves)
         p = _semquad_eval_at(sp, pv, x, y, pleaves) * pr.eta_ref
         c = _semquad_eval_at(sq, chi, x, y, leaves)
-        semquad_plastic_strain_rate(T, h, ed, p, c, pr) * inv_ref
+        dr = use_gd ?
+             clamp(_semquad_eval_at(sq, grain_d::Vector{Float64}, x, y, leaves),
+                   pr.grain_min, pr.grain_max) * inv_d0 : 1.0
+        semquad_plastic_strain_rate(T, h, ed, p, c, pr; d_ratio=dr) * inv_ref
     end
 end
 
@@ -189,7 +195,8 @@ function semquad_weakening_parts(sq::SemQuad, sp::Union{SemQuad,SemDGP}, qt::Qua
         Mg_lhs = assemble_semquad_pressure_mass(sq; weight=g_lhs, nq=sq.p + 2)
         A = ca * M + C + Mg_lhs
     else
-        g = semquad_weakening_source_g(sq, sp, qt, pr, theta, ux, uz, pv, chi_src)
+        g = semquad_weakening_source_g(sq, sp, qt, pr, theta, ux, uz, pv, chi_src;
+                                       grain_d=grain_d)
         # Same quadrature as `M`: p+2 Gauss points (the pressure-mass default).
         Mg = assemble_semquad_pressure_mass(sq; weight=g, nq=sq.p + 2)
         heal = isfinite(pr.weak_heal_time) ? 1.0 / pr.weak_heal_time : 0.0

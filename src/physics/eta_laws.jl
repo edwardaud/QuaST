@@ -90,7 +90,11 @@ function semquad_eta_at(sq::SemQuad, theta::Vector{Float64},
         T = semquad_base_T(pr, g, x, y) +
             _semquad_eval_at(sq, theta, x, y, leaves)
     end
-    yield_active(pr) || return eta_at(T, h, pr)[1]
+    if !yield_active(pr)
+        return pr.eta_law === :composite ?
+               eta_composite_at(T, semquad_strain_rate_at(sq, ux, uz, x, y, leaves), h, pr)[1] :
+               eta_at(T, h, pr)[1]
+    end
     edot = semquad_strain_rate_at(sq, ux, uz, x, y, leaves)
     p = _semquad_eval_at(sp, pv, x, y, leaves) * pr.eta_ref
     return semquad_visco_plastic_eta(T, h, edot, p, pr)
@@ -123,7 +127,11 @@ function semquad_eta_at(sq::SemQuad, theta::Vector{Float64},
         T = semquad_base_T(pr, g, x, y) +
             _semquad_eval_at(sq, theta, x, y, leaves)
     end
-    yield_active(pr) || return eta_at(T, h, pr)[1]
+    if !yield_active(pr)
+        return pr.eta_law === :composite ?
+               eta_composite_at(T, semquad_strain_rate_at(sq, ux, uz, x, y, leaves), h, pr)[1] :
+               eta_at(T, h, pr)[1]
+    end
     edot = semquad_strain_rate_at(sq, ux, uz, x, y, leaves)
     p = _semquad_eval_at(sp, pv, x, y, leaves) * pr.eta_ref
     c = _semquad_eval_at(sq, chi, x, y, leaves)
@@ -155,8 +163,79 @@ function semquad_eta_at(sq::SemQuad, theta::Vector{Float64},
 end
 
 
+# Exact single-clip value and analytical derivatives `(eta, dT, de, dp, dchi)`
+# for `eta_law === :composite` combined with Drucker-Prager / tensile-cutoff
+# yielding and optional Perzyna plastic damper (`Stage V3`).
+@inline function _composite_vp_eta_and_derivs(T::Float64, y::Float64,
+                                              edot::Float64, p::Float64,
+                                              chi::Float64, pr::Params;
+                                              d_ratio::Float64=1.0)
+    eta_v, dTv, dev = _composite_raw_eta_and_derivs(T, edot, y, pr; d_ratio=d_ratio)
+    tau, branch = _semquad_yield_stress_and_branch(p, y, chi, pr)
+    ed = max(edot, pr.yield_eps_min)
+    eta_pl = tau / (2.0 * ed)
+    if eta_pl < eta_v
+        eta_d = pr.yield_damper
+        local eta_b::Float64, dF_dpl::Float64, dF_dv::Float64
+        if eta_d > 0.0
+            if isfinite(eta_v) && eta_v > 0.0
+                s_vd = eta_v + eta_d
+                inv_D = eta_v / s_vd
+                eta_b = _damper_blend(eta_v, eta_pl, pr)
+                dF_dpl = inv_D
+                dF_dv = (eta_d + eta_pl) * (eta_d / s_vd) / s_vd
+            elseif !isfinite(eta_v)
+                eta_b = eta_d + eta_pl
+                dF_dpl = 1.0
+                dF_dv = 0.0
+            else
+                eta_b = eta_v
+                dF_dpl = 0.0
+                dF_dv = 0.0
+            end
+        else
+            eta_b = eta_pl
+            dF_dpl = 1.0
+            dF_dv = 0.0
+        end
+        eta, _, dclip = _clip_eta_with_deriv(eta_b, pr)
+        dclip == 0.0 && return eta, 0.0, 0.0, 0.0, 0.0
+        dT = dF_dv != 0.0 ? (dF_dv * dTv) : 0.0
+        de_pl = edot > pr.yield_eps_min ? (-eta_pl / edot) : 0.0
+        de = dF_dpl * de_pl + (dF_dv != 0.0 ? (dF_dv * dev) : 0.0)
+        dp = 0.0
+        if branch === :tensile
+            dp = dF_dpl / (2.0 * ed)
+        elseif branch === :dp
+            mu = semquad_yield_friction(y, pr)
+            if mu != 0.0
+                f_w = weak_active(pr) ? semquad_weak_factor(chi, pr) : 1.0
+                dp = dF_dpl * (f_w * mu / (2.0 * ed))
+            end
+        end
+        dchi = 0.0
+        if weak_active(pr) && (0.0 < chi && chi < 1.0) &&
+           (branch === :dp || branch === :tensile)
+            dtau_dchi = if branch === :tensile
+                -(1.0 - pr.weak_f) * pr.yield_tensile
+            else
+                tau_raw = semquad_yield_cohesion(y, pr) * cos(pr.yield_phi) +
+                          p * semquad_yield_friction(y, pr)
+                -(1.0 - pr.weak_f) * tau_raw
+            end
+            dchi = dF_dpl * (dtau_dchi / (2.0 * ed))
+        end
+        return dclip == 1.0 ? (eta, dT, de, dp, dchi) :
+               (eta, dT * dclip, de * dclip, dp * dclip, dchi * dclip)
+    end
+    eta, _, dclip = _clip_eta_with_deriv(eta_v, pr)
+    dclip == 0.0 && return eta, 0.0, 0.0, 0.0, 0.0
+    return dclip == 1.0 ? (eta, dTv, dev, 0.0, 0.0) :
+           (eta, dTv * dclip, dev * dclip, 0.0, 0.0)
+end
+
 """
-    semquad_deta_dp(T, y, edot, p, chi, pr)   /   (T, y, edot, p, pr)
+    semquad_deta_dp(T, y, edot, p, chi, pr; d_ratio=1.0)   /   (T, y, edot, p, pr; d_ratio=1.0)
 
 Pressure derivative of the visco-plastic viscosity, `deta/dp`.
 
@@ -168,7 +247,9 @@ is zero.  This is the term that couples the velocity rows to the pressure
 column in the Newton Jacobian (a non-symmetric saddle block).
 """
 function semquad_deta_dp(T::Float64, y::Float64, edot::Float64, p::Float64,
-                         chi::Float64, pr::Params)
+                         chi::Float64, pr::Params; d_ratio::Float64=1.0)
+    pr.eta_law === :composite &&
+        return _composite_vp_eta_and_derivs(T, y, edot, p, chi, pr; d_ratio=d_ratio)[4]
     mu = semquad_yield_friction(y, pr)
     (mu != 0.0 || isfinite(pr.yield_tensile)) || return 0.0
     tau, branch = _semquad_yield_stress_and_branch(p, y, chi, pr)
@@ -193,10 +274,11 @@ function semquad_deta_dp(T::Float64, y::Float64, edot::Float64, p::Float64,
 end
 
 semquad_deta_dp(T::Float64, y::Float64, edot::Float64, p::Float64,
-                pr::Params) = semquad_deta_dp(T, y, edot, p, 0.0, pr)
+                pr::Params; d_ratio::Float64=1.0) =
+    semquad_deta_dp(T, y, edot, p, 0.0, pr; d_ratio=d_ratio)
 
 """
-    semquad_deta_chi(T, y, edot, p, chi, pr)
+    semquad_deta_chi(T, y, edot, p, chi, pr; d_ratio=1.0)
 
 Derivative of the visco-plastic viscosity with respect to the weakening field,
 
@@ -209,7 +291,9 @@ equation in the per-step Newton. Note `tau_raw` may be
 negative (a strongly negative dynamic pressure), so the sign is not hard-wired.
 """
 function semquad_deta_chi(T::Float64, y::Float64, edot::Float64, p::Float64,
-                          chi::Float64, pr::Params)
+                          chi::Float64, pr::Params; d_ratio::Float64=1.0)
+    pr.eta_law === :composite &&
+        return _composite_vp_eta_and_derivs(T, y, edot, p, chi, pr; d_ratio=d_ratio)[5]
     weak_active(pr) || return 0.0
     (0.0 < chi && chi < 1.0) || return 0.0
     tau, branch = _semquad_yield_stress_and_branch(p, y, chi, pr)
@@ -233,15 +317,17 @@ function semquad_deta_chi(T::Float64, y::Float64, edot::Float64, p::Float64,
 end
 
 """
-    semquad_deta_dp_eps(T, y, edot, p, pr)
+    semquad_deta_dp_eps(T, y, edot, p, pr; d_ratio=1.0)
 
 Strain-rate derivative of the visco-plastic viscosity, `d eta / d edot`.
 
 In the plastic branch `eta_pl = tau_y(p)/(2 edot)` with `tau_y` independent of
 the strain rate, so `d eta_pl / d edot = -eta_pl / edot` (strain-rate
-weakening, negative).  The derivative is zero when the viscous branch wins, at
-a `edot <= yield_eps_min` (the floor makes the viscosity constant there), and
-at the `[eta_min, eta_max]` clip.  Units are the same nondimensional viscosity
+weakening, negative).  For `eta_law = :composite`, includes both the viscous
+dislocation/Peierls strain-rate derivative (when viscous or damped-plastic) and
+the plastic branch derivative.  The derivative is zero when a strain-rate-
+independent viscous branch wins, below `yield_eps_min` (plastic branch), and at
+a hard `[eta_min, eta_max]` clip.  Units are the same nondimensional viscosity
 units as `semquad_visco_plastic_eta`.
 
 Note for the Newton: in the fully yielded limit (`eta_v >> eta_pl`) this
@@ -253,7 +339,9 @@ therefore offers `dp_tangent=:yielded_zero` (freeze the plastic branch) as
 well as the full tangent.
 """
 function semquad_deta_dp_eps(T::Float64, y::Float64, edot::Float64, p::Float64,
-                              chi::Float64, pr::Params)
+                              chi::Float64, pr::Params; d_ratio::Float64=1.0)
+    pr.eta_law === :composite &&
+        return _composite_vp_eta_and_derivs(T, y, edot, p, chi, pr; d_ratio=d_ratio)[3]
     edot <= pr.yield_eps_min && return 0.0
     eta_v, _ = eta_at(T, y, pr)
     tau_y = semquad_yield_stress(p, y, chi, pr)
@@ -267,17 +355,21 @@ function semquad_deta_dp_eps(T::Float64, y::Float64, edot::Float64, p::Float64,
 end
 
 semquad_deta_dp_eps(T::Float64, y::Float64, edot::Float64, p::Float64,
-                    pr::Params) = semquad_deta_dp_eps(T, y, edot, p, 0.0, pr)
+                    pr::Params; d_ratio::Float64=1.0) =
+    semquad_deta_dp_eps(T, y, edot, p, 0.0, pr; d_ratio=d_ratio)
 
 """
-    semquad_dp_deta_T(T, y, edot, p, chi, pr)   /   (T, y, edot, p, pr)
+    semquad_dp_deta_T(T, y, edot, p, chi, pr; d_ratio=1.0)   /   (T, y, edot, p, pr; d_ratio=1.0)
 
 Temperature derivative of the visco-plastic viscosity, `d eta / d T`: the
-viscous branch's `deta_dT_at` when the viscous branch wins, zero in the
-plastic branch (the yield stress does not depend on T), and zero at the clip.
+viscous branch's temperature derivative when the viscous branch wins (or via
+the Perzyna damper chain rule when `yield_damper > 0`), zero in the undamped
+plastic branch (the yield stress does not depend on T), and zero at a hard clip.
 """
 function semquad_dp_deta_T(T::Float64, y::Float64, edot::Float64, p::Float64,
-                           chi::Float64, pr::Params)
+                           chi::Float64, pr::Params; d_ratio::Float64=1.0)
+    pr.eta_law === :composite &&
+        return _composite_vp_eta_and_derivs(T, y, edot, p, chi, pr; d_ratio=d_ratio)[2]
     eta_v, _ = eta_at(T, y, pr)
     tau_y = semquad_yield_stress(p, y, chi, pr)
     eta_pl = tau_y / (2.0 * max(edot, pr.yield_eps_min))
@@ -301,7 +393,8 @@ function semquad_dp_deta_T(T::Float64, y::Float64, edot::Float64, p::Float64,
 end
 
 semquad_dp_deta_T(T::Float64, y::Float64, edot::Float64, p::Float64,
-                  pr::Params) = semquad_dp_deta_T(T, y, edot, p, 0.0, pr)
+                  pr::Params; d_ratio::Float64=1.0) =
+    semquad_dp_deta_T(T, y, edot, p, 0.0, pr; d_ratio=d_ratio)
 
 # The SPD stabilisation factor of the visco-plastic Jacobian: ASPECT's
 # `Utilities::compute_spd_factor`, used by the variable-viscosity assembly.
