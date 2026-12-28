@@ -374,4 +374,6 @@ using QuaST
     # Campaign V, Stage V3: :composite + DP/tensile yielding, analytical MaterialModel derivs, symmetric (u_s, p_f, p_c) two-phase MG, SemDGP & Anderson (G340)
     include("t_g340_v3_composite_yield_twophase.jl")
     include("t_g341_v4_adjoint_physics_lift.jl")
+    # Campaign V, Stage V5: Mapped :schur_cg/:lagged, height/lateral mapped AMR & CPU hot-path optimization (G342)
+    include("t_g342_v5_mapped_solvers_amr_cpu_perf.jl")
 end

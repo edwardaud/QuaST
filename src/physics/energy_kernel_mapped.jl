@@ -121,12 +121,12 @@ function _semquad_assemble_energy_block_mapped!(buf::SemQuadEnergyBuf,
                 tb_loc[k] = semquad_base_T(pr, g, cx_k, cy_k)
             end
         end
-        nu_ev = ev_field !== nothing ? ev_field[ileaf] :
+        nu_ev::Float64 = ev_field !== nothing ? (ev_field::Vector{Float64})[ileaf] :
                 (ev > 0.0 ?
-                 semquad_ev_nu(g, sq, pr, theta, theta_prev, ux_ev_use, uz_ev_use, dt, lf, evg;
-                               ev=ev, ev_cmax=ev_cmax, ev_alpha=ev_alpha,
-                               ev_timestep=ev_timestep, fd=fd_ev, d2tab=d2tab) : 0.0)
-        ev_out !== nothing && (ev_out[ileaf] = nu_ev)
+                 Float64(semquad_ev_nu(g, sq, pr, theta, theta_prev, ux_ev_use, uz_ev_use, dt, lf, evg;
+                                       ev=ev, ev_cmax=ev_cmax, ev_alpha=ev_alpha,
+                                       ev_timestep=ev_timestep, fd=fd_ev, d2tab=d2tab)) : 0.0)
+        ev_out !== nothing && ((ev_out::Vector{Float64})[ileaf] = nu_ev)
         for qy in 1:fd.nq, qx in 1:fd.nq
             x, y = quad_point(lm, sq, lf, fd, qx, qy)
             w = quad_measure(lm, fd, qx, qy)
@@ -206,7 +206,7 @@ function _semquad_assemble_energy_block_mapped!(buf::SemQuadEnergyBuf,
                                         "the phase transitions"))
                 end
             end
-            div_eff = 0.0
+            div_eff::Float64 = 0.0
             if ale_div_u
                 duxdx_a = 0.0; duzdz_a = 0.0
                 for k in 1:nv
@@ -215,19 +215,20 @@ function _semquad_assemble_energy_block_mapped!(buf::SemQuadEnergyBuf,
                 end
                 div_eff = duxdx_a + duzdz_a + (g isa AxisymmetricShell ? (uxq / x) : 0.0)
                 if pr.refstate !== nothing && cfg.mass_form === :anelastic
-                    rs_a = pr.refstate
-                    div_eff += ugh * (semquad_drho_dz(rs_a, h) / semquad_rho(rs_a, h))
+                    rs_a = pr.refstate::SemRefState
+                    div_eff += ugh * (Float64(semquad_drho_dz(rs_a, h)) / Float64(semquad_rho(rs_a, h)))
                 end
                 if pr.rho_multiplier !== nothing && cfg.mass_form === :anelastic
                     rmf = pr.rho_multiplier::Function
-                    rmv = Float64(rmf(x, y))
+                    rmv::Float64 = Float64(rmf(x, y))
                     if rmv > 0.0
                         drx_m, dry_m = _rho_grad_at(rmf, g, x, y)
-                        div_eff += (uxq * drx_m + uzq * dry_m) / rmv
+                        div_eff += (uxq * Float64(drx_m) + uzq * Float64(dry_m)) / rmv
                     end
                 end
             end
             dTb_x = 0.0; dTb_y = 0.0
+            src::Float64 = 0.0
             if nodal_weak_base
                 Tb_q = 0.0
                 @inbounds for k in 1:nv
@@ -239,8 +240,8 @@ function _semquad_assemble_energy_block_mapped!(buf::SemQuadEnergyBuf,
                 src = -rho * (ux_adv * dTb_x + uz_adv * dTb_y +
                               (ale_div_u ? adv_div_w * div_eff * Tb_q : 0.0)) + lat_src
             else
-                Tb_q = ale_div_u ? semquad_base_T(pr, g, x, y) : 0.0
-                src = -rho * (ugh_adv * semquad_base_gradient(pr, g, x, y) +
+                Tb_q = ale_div_u ? Float64(semquad_base_T(pr, g, x, y)) : 0.0
+                src = -rho * (ugh_adv * Float64(semquad_base_gradient(pr, g, x, y)) +
                               (ale_div_u ? adv_div_w * div_eff * Tb_q : 0.0)) + lat_src
             end
             if weak_base
@@ -348,7 +349,7 @@ function _semquad_assemble_energy_block_mapped!(buf::SemQuadEnergyBuf,
                 pl = phi[l]
                 xl = gx[l]
                 zl = gz[l]
-                cx = ux_adv * xl + uz_adv * zl
+                cx::Float64 = ux_adv * xl + uz_adv * zl
                 if ale_div_u
                     cx += adv_div_w * div_eff * pl
                 end
@@ -402,13 +403,14 @@ function _semquad_assemble_energy_blocks_mapped(nt::Int,
                 IK=buf.IK, JK=buf.JK, VK=buf.VK,
                 IC=buf.IC, JC=buf.JC, VC=buf.VC, F=copy(buf.F))
     end
-    # Pre-warm mapped metric/curvature tables before spawning worker threads
-    # (fixes UPG-014 intra-solve geom_cache lazy-init race and ensures hot hits).
+    # Pre-warm mapped metric/curvature tables in parallel before spawning worker
+    # threads (eliminates lazy-init lock contention and ensures hot hits).
     if nleaf > 0
-        leaf_metric(g, sq, sq.leaves[1], fd)
+        _ensure_leaf_metrics!(_geom_cache(g, sq, fd); nthreads=nt)
         if fd_ev !== nothing
-            leaf_metric(g, sq, sq.leaves[1], fd_ev)
-            map_curvature(g, sq, sq.leaves[1], fd_ev)
+            tab_ev = _geom_cache(g, sq, fd_ev)
+            _ensure_leaf_metrics!(tab_ev; nthreads=nt)
+            _ensure_map_curvatures!(tab_ev; nthreads=nt)
         end
     end
     bufs = Vector{SemQuadEnergyBuf}(undef, nt)

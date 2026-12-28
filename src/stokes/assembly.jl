@@ -82,24 +82,67 @@ function _assemble_semquad_pressure_mass(::CartesianBox, sp::SemQuad;
                                          nq::Int=0)
     p = sp.p
     n = p + 1
+    nv = n * n
     fd = make_fedata(max(2, p), p; nq=nq)   # Gauss points; fd.phi_p is the Q_p basis
+    nl = length(sp.leaves)
     I = Int[]; J = Int[]; V = Float64[]
-    for lf in sp.leaves
+    sizehint!(I, nl * nv * nv); sizehint!(J, nl * nv * nv); sizehint!(V, nl * nv * nv)
+    phi_q = Vector{Float64}(undef, nv)
+    if weight === nothing
+        Mref = zeros(Float64, nv, nv)
+        @inbounds for qy in 1:fd.nq, qx in 1:fd.nq
+            wq = fd.gl_w[qx] * fd.gl_w[qy]
+            for b in 1:n, a in 1:n
+                phi_q[(b - 1) * n + a] = fd.phi_p[a, qx] * fd.phi_p[b, qy]
+            end
+            for ib in 1:nv
+                wpb = wq * phi_q[ib]
+                for ia in 1:nv
+                    Mref[ia, ib] += phi_q[ia] * wpb
+                end
+            end
+        end
+        @inbounds for lf in sp.leaves
+            s = 0.25 * leaf_hx(sp, lf[1]) * leaf_hy(sp, lf[1])
+            pids = sp.elem[lf]
+            for ib in 1:nv
+                gb = pids[ib]
+                for ia in 1:nv
+                    v = s * Mref[ia, ib]
+                    if v != 0.0
+                        push!(I, pids[ia]); push!(J, gb); push!(V, v)
+                    end
+                end
+            end
+        end
+        return sparse(I, J, V, sp.N, sp.N)
+    end
+    Me = Matrix{Float64}(undef, nv, nv)
+    @inbounds for lf in sp.leaves
         hx = leaf_hx(sp, lf[1]); hy = leaf_hy(sp, lf[1])
         x0 = lf[2] * hx; y0 = lf[3] * hy
         pids = sp.elem[lf]
+        fill!(Me, 0.0)
         for qy in 1:fd.nq, qx in 1:fd.nq
-            w = 0.25 * hx * hy * fd.gl_w[qx] * fd.gl_w[qy]
-            weight === nothing || (w *= weight(x0 + 0.5 * (fd.gl_x[qx] + 1.0) * hx,
-                                               y0 + 0.5 * (fd.gl_x[qy] + 1.0) * hy))
+            w = 0.25 * hx * hy * fd.gl_w[qx] * fd.gl_w[qy] *
+                weight(x0 + 0.5 * (fd.gl_x[qx] + 1.0) * hx,
+                       y0 + 0.5 * (fd.gl_x[qy] + 1.0) * hy)
             for b in 1:n, a in 1:n
-                pa = fd.phi_p[a, qx] * fd.phi_p[b, qy]
-                ga = pids[(b - 1) * n + a]
-                for b2 in 1:n, a2 in 1:n
-                    pb = fd.phi_p[a2, qx] * fd.phi_p[b2, qy]
-                    gb = pids[(b2 - 1) * n + a2]
-                    v = w * pa * pb
-                    v != 0.0 && (push!(I, ga); push!(J, gb); push!(V, v))
+                phi_q[(b - 1) * n + a] = fd.phi_p[a, qx] * fd.phi_p[b, qy]
+            end
+            for ib in 1:nv
+                wpb = w * phi_q[ib]
+                for ia in 1:nv
+                    Me[ia, ib] += phi_q[ia] * wpb
+                end
+            end
+        end
+        for ib in 1:nv
+            gb = pids[ib]
+            for ia in 1:nv
+                v = Me[ia, ib]
+                if v != 0.0
+                    push!(I, pids[ia]); push!(J, gb); push!(V, v)
                 end
             end
         end
@@ -123,11 +166,17 @@ function _assemble_semquad_pressure_mass(g::AbstractGeometry, sp::SemQuad;
                                          nq::Int=0)
     p = sp.p
     n = p + 1
+    nv = n * n
     fd = make_fedata(max(2, p), p; nq=nq)
+    nl = length(sp.leaves)
     I = Int[]; J = Int[]; V = Float64[]
-    for lf in sp.leaves
+    sizehint!(I, nl * nv * nv); sizehint!(J, nl * nv * nv); sizehint!(V, nl * nv * nv)
+    phi_q = Vector{Float64}(undef, nv)
+    Me = Matrix{Float64}(undef, nv, nv)
+    @inbounds for lf in sp.leaves
         lm = leaf_metric(g, sp, lf, fd)
         pids = sp.elem[lf]
+        fill!(Me, 0.0)
         for qy in 1:fd.nq, qx in 1:fd.nq
             w = quad_measure(lm, fd, qx, qy)
             if weight !== nothing
@@ -135,13 +184,21 @@ function _assemble_semquad_pressure_mass(g::AbstractGeometry, sp::SemQuad;
                 w *= weight(x, y)
             end
             for b in 1:n, a in 1:n
-                pa = fd.phi_p[a, qx] * fd.phi_p[b, qy]
-                ga = pids[(b - 1) * n + a]
-                for b2 in 1:n, a2 in 1:n
-                    pb = fd.phi_p[a2, qx] * fd.phi_p[b2, qy]
-                    gb = pids[(b2 - 1) * n + a2]
-                    v = w * pa * pb
-                    v != 0.0 && (push!(I, ga); push!(J, gb); push!(V, v))
+                phi_q[(b - 1) * n + a] = fd.phi_p[a, qx] * fd.phi_p[b, qy]
+            end
+            for ib in 1:nv
+                wpb = w * phi_q[ib]
+                for ia in 1:nv
+                    Me[ia, ib] += phi_q[ia] * wpb
+                end
+            end
+        end
+        for ib in 1:nv
+            gb = pids[ib]
+            for ia in 1:nv
+                v = Me[ia, ib]
+                if v != 0.0
+                    push!(I, pids[ia]); push!(J, gb); push!(V, v)
                 end
             end
         end
@@ -167,26 +224,43 @@ function _assemble_semquad_pressure_stiffness(::CartesianBox, sp::SemQuad;
                                               weight::Union{Nothing,Function}=nothing)
     p = sp.p
     n = p + 1
+    nv = n * n
     fd = make_fedata(max(2, p), p)
+    nl = length(sp.leaves)
     I = Int[]; J = Int[]; V = Float64[]
-    for lf in sp.leaves
+    sizehint!(I, nl * nv * nv); sizehint!(J, nl * nv * nv); sizehint!(V, nl * nv * nv)
+    gx_q = Vector{Float64}(undef, nv)
+    gz_q = Vector{Float64}(undef, nv)
+    Ke = Matrix{Float64}(undef, nv, nv)
+    @inbounds for lf in sp.leaves
         hx = leaf_hx(sp, lf[1]); hy = leaf_hy(sp, lf[1])
         x0 = lf[2] * hx; y0 = lf[3] * hy
+        ihx = 2.0 / hx; ihy = 2.0 / hy
         pids = sp.elem[lf]
+        fill!(Ke, 0.0)
         for qy in 1:fd.nq, qx in 1:fd.nq
             w = 0.25 * hx * hy * fd.gl_w[qx] * fd.gl_w[qy]
             weight === nothing || (w *= weight(x0 + 0.5 * (fd.gl_x[qx] + 1.0) * hx,
                                                y0 + 0.5 * (fd.gl_x[qy] + 1.0) * hy))
             for b in 1:n, a in 1:n
-                gxa = fd.dphi_p[a, qx] * fd.phi_p[b, qy] * (2.0 / hx)
-                gza = fd.phi_p[a, qx] * fd.dphi_p[b, qy] * (2.0 / hy)
-                ga = pids[(b - 1) * n + a]
-                for b2 in 1:n, a2 in 1:n
-                    gxb = fd.dphi_p[a2, qx] * fd.phi_p[b2, qy] * (2.0 / hx)
-                    gzb = fd.phi_p[a2, qx] * fd.dphi_p[b2, qy] * (2.0 / hy)
-                    gb = pids[(b2 - 1) * n + a2]
-                    v = w * (gxa * gxb + gza * gzb)
-                    v != 0.0 && (push!(I, ga); push!(J, gb); push!(V, v))
+                k = (b - 1) * n + a
+                gx_q[k] = fd.dphi_p[a, qx] * fd.phi_p[b, qy] * ihx
+                gz_q[k] = fd.phi_p[a, qx] * fd.dphi_p[b, qy] * ihy
+            end
+            for ib in 1:nv
+                wgxb = w * gx_q[ib]
+                wgzb = w * gz_q[ib]
+                for ia in 1:nv
+                    Ke[ia, ib] += gx_q[ia] * wgxb + gz_q[ia] * wgzb
+                end
+            end
+        end
+        for ib in 1:nv
+            gb = pids[ib]
+            for ia in 1:nv
+                v = Ke[ia, ib]
+                if v != 0.0
+                    push!(I, pids[ia]); push!(J, gb); push!(V, v)
                 end
             end
         end
@@ -201,11 +275,18 @@ function _assemble_semquad_pressure_stiffness(g::AbstractGeometry, sp::SemQuad;
                                               weight::Union{Nothing,Function}=nothing)
     p = sp.p
     n = p + 1
+    nv = n * n
     fd = make_fedata(max(2, p), p)
+    nl = length(sp.leaves)
     I = Int[]; J = Int[]; V = Float64[]
-    for lf in sp.leaves
+    sizehint!(I, nl * nv * nv); sizehint!(J, nl * nv * nv); sizehint!(V, nl * nv * nv)
+    gx_q = Vector{Float64}(undef, nv)
+    gz_q = Vector{Float64}(undef, nv)
+    Ke = Matrix{Float64}(undef, nv, nv)
+    @inbounds for lf in sp.leaves
         lm = leaf_metric(g, sp, lf, fd)
         pids = sp.elem[lf]
+        fill!(Ke, 0.0)
         for qy in 1:fd.nq, qx in 1:fd.nq
             w = quad_measure(lm, fd, qx, qy)
             if weight !== nothing
@@ -214,12 +295,24 @@ function _assemble_semquad_pressure_stiffness(g::AbstractGeometry, sp::SemQuad;
             end
             for b in 1:n, a in 1:n
                 gxa, gza = basis_grad_p(lm, fd, qx, qy, a, b)
-                ga = pids[(b - 1) * n + a]
-                for b2 in 1:n, a2 in 1:n
-                    gxb, gzb = basis_grad_p(lm, fd, qx, qy, a2, b2)
-                    gb = pids[(b2 - 1) * n + a2]
-                    v = w * (gxa * gxb + gza * gzb)
-                    v != 0.0 && (push!(I, ga); push!(J, gb); push!(V, v))
+                k = (b - 1) * n + a
+                gx_q[k] = gxa
+                gz_q[k] = gza
+            end
+            for ib in 1:nv
+                wgxb = w * gx_q[ib]
+                wgzb = w * gz_q[ib]
+                for ia in 1:nv
+                    Ke[ia, ib] += gx_q[ia] * wgxb + gz_q[ia] * wgzb
+                end
+            end
+        end
+        for ib in 1:nv
+            gb = pids[ib]
+            for ia in 1:nv
+                v = Ke[ia, ib]
+                if v != 0.0
+                    push!(I, pids[ia]); push!(J, gb); push!(V, v)
                 end
             end
         end

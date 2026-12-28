@@ -248,21 +248,6 @@ end
     end
     if !(geom isa CartesianBox)
         gname = geometry_name(geom)
-        (cfg.linear === :direct || cfg.linear === :mg || cfg.linear === :auto) ||
-            throw(ArgumentError("a mapped geometry ($gname) supports " *
-                                "linear=:direct, :mg and :auto in this stage " *
-                                "(got linear=:$(cfg.linear)): :schur_cg and :lagged " *
-                                "have no mapped gate in the suite, so they are " *
-                                "not part of the supported mapped card set.  " *
-                                "This is a gate-coverage restriction, not a " *
-                                "known box-arithmetic defect: the stage-0.5 fix " *
-                                "campaign measured both paths on the annulus " *
-                                "ring in a scratch worktree with the guard " *
-                                "lifted, and the state agreed with linear=:direct " *
-                                "to 1e-12 relative (:lagged) and to its " *
-                                "iteration tolerance (:schur_cg)" *
-                                ".  Pass " *
-                                "linear=:direct, linear=:mg or linear=:auto."))
         cfg.symmetry === :none ||
             throw(ArgumentError("a mapped geometry ($gname) does not support " *
                                 "symmetry=:x: the mirror is logical-x, which is " *
@@ -274,17 +259,6 @@ end
                                 "stage 0 (a geometry that declares logical-x a " *
                                 "physical symmetry would lift it).  Pass " *
                                 "symmetry=:none."))
-        (cfg.top_wall_level == 0 && cfg.hotspot_weight == 0.0 &&
-         cfg.hotspot_min_level == 0 && !cfg.zero_side_eta) ||
-            throw(ArgumentError("a mapped geometry ($gname) does not support " *
-                                "the Cartesian-y AMR policies " *
-                                "(top_wall_level, hotspot_weight/" *
-                                "hotspot_min_level, zero_side_eta) in stage 0 " *
-                                "cut 6: their wall rows and temperature bins are " *
-                                "physical Cartesian y/x criteria, while the " *
-                                "mapped AMR works in `height`.  Pass " *
-                                "top_wall_level=0, hotspot_weight=0.0, " *
-                                "hotspot_min_level=0 and zero_side_eta=false."))
     end
     if _geom_periodic(geom) && pr.side_thermal !== :insulating
         throw(ArgumentError("a periodic geometry ($(geometry_name(geom))) does " *

@@ -311,6 +311,42 @@ end
 # Gauss-Legendre nodes every `make_fedata` builds for that `nq`).
 _geom_rule(nq::Int) = make_fedata(2, 2; nq=nq)
 
+function _fill_mapped_leaf_metrics!(lm::Vector{MappedLeafMetric},
+                                    g::G, lay, lvs::Vector{NTuple{3,Int}},
+                                    fd::FEData, nt::Int) where {G<:AbstractGeometry}
+    nl = length(lvs)
+    if nt <= 1
+        @inbounds for li in 1:nl
+            lm[li] = _build_mapped_leaf_metric(g, lay, lvs[li], fd)
+        end
+    else
+        _par_for_chunks!(nl, nt) do _, rng
+            @inbounds for li in rng
+                lm[li] = _build_mapped_leaf_metric(g, lay, lvs[li], fd)
+            end
+        end
+    end
+    return lm
+end
+
+function _fill_mapped_map_curvatures!(mc::Vector{MappedMapCurvature},
+                                      g::G, lay, lvs::Vector{NTuple{3,Int}},
+                                      fd::FEData, nt::Int) where {G<:AbstractGeometry}
+    nl = length(lvs)
+    if nt <= 1
+        @inbounds for li in 1:nl
+            mc[li] = _build_mapped_map_curvature(g, lay, lvs[li], fd)
+        end
+    else
+        _par_for_chunks!(nl, nt) do _, rng
+            @inbounds for li in rng
+                mc[li] = _build_mapped_map_curvature(g, lay, lvs[li], fd)
+            end
+        end
+    end
+    return mc
+end
+
 function _ensure_leaf_metrics!(t::GeometryCacheEntry; nthreads::Int=1)
     lm0 = @atomic :acquire t.lm
     lm0 === nothing || return lm0
@@ -322,24 +358,13 @@ function _ensure_leaf_metrics!(t::GeometryCacheEntry; nthreads::Int=1)
         nl = length(t.leaves)
         lm = Vector{MappedLeafMetric}(undef, nl)
         nt = _par_thread_count(nthreads, nl)
-        if nt <= 1
-            @inbounds for li in 1:nl
-                lm[li] = _build_mapped_leaf_metric(t.geom, t.lay, t.leaves[li], fd)
-            end
-        else
-            g = t.geom; lay = t.lay; lvs = t.leaves
-            _par_for_chunks!(nl, nt) do _, rng
-                @inbounds for li in rng
-                    lm[li] = _build_mapped_leaf_metric(g, lay, lvs[li], fd)
-                end
-            end
-        end
+        _fill_mapped_leaf_metrics!(lm, t.geom, t.lay, t.leaves, fd, nt)
         @atomic :release t.lm = lm
         return lm
     end
 end
 
-function _ensure_map_curvatures!(t::GeometryCacheEntry)
+function _ensure_map_curvatures!(t::GeometryCacheEntry; nthreads::Int=1)
     mc0 = @atomic :acquire t.mc
     mc0 === nothing || return mc0
     ctx = current_context()
@@ -347,10 +372,10 @@ function _ensure_map_curvatures!(t::GeometryCacheEntry)
         mc_cur = @atomic :acquire t.mc
         mc_cur === nothing || return mc_cur
         fd = _geom_rule(t.nq)
-        mc = Vector{MappedMapCurvature}(undef, length(t.leaves))
-        @inbounds for li in eachindex(t.leaves)
-            mc[li] = _build_mapped_map_curvature(t.geom, t.lay, t.leaves[li], fd)
-        end
+        nl = length(t.leaves)
+        mc = Vector{MappedMapCurvature}(undef, nl)
+        nt = _par_thread_count(nthreads, nl)
+        _fill_mapped_map_curvatures!(mc, t.geom, t.lay, t.leaves, fd, nt)
         @atomic :release t.mc = mc
         return mc
     end

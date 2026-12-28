@@ -532,6 +532,13 @@ function solve_semquad_adjoint_revolve(ss::SemStokes, qt::Quadtree, pr::Params,
 
     max_rel = 0.0
 
+    Mv_x_hoist, Mv_hoist = if !_has_time_dep_closures(pr)
+        sq.geom isa CartesianBox ? (nothing, buoyancy_mass_matrix(sq, pr)) :
+                                   _semquad_mapped_buoyancy_masses(sq, pr)
+    else
+        (nothing, nothing)
+    end
+
     sens = Dict{Symbol,Any}()
     for p_sym in sens_params
         sens[p_sym] = p_sym === :eta_field ? zeros(Float64, N) : 0.0
@@ -712,6 +719,7 @@ function solve_semquad_adjoint_revolve(ss::SemStokes, qt::Quadtree, pr::Params,
                                           rho_cp_fun=rho_cp_fun,
                                           alpha_rho_fun=alpha_rho_fun,
                                           mg_smoother=mg_smoother,
+                                          Mv_pre=Mv_hoist, Mv_x_pre=Mv_x_hoist,
                                           mg_smoothing=mg_smoothing,
                                           mg_omega=mg_omega,
                                           mg_vel_solver=mg_vel_solver,

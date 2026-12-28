@@ -1,5 +1,5 @@
 # ---------------------------------------------------------------------------
-# Stage T3 (V2-P2-07): Conservative Two-Mesh CG ALE Operators
+# Stage T3 (V2-P2-07) & Stage V5 (V3-P2-10): Conservative Two-Mesh CG ALE Operators
 # ---------------------------------------------------------------------------
 #
 # Shared Donea et al. (2004) / Formaggia & Nobile (2004, CMAME 193:4097-4116)
@@ -18,7 +18,9 @@
 #      moving domains and to < 1e-15 for :galerkin on arbitrary splines);
 #   2. Exact global weighted mass conservation int_{Omega(t)} rho * y dV to
 #      < 1e-13 under :conservative on closed/kinematic moving boundaries;
-#   3. Exact L^2 energy stability under :skew (Formaggia & Nobile 2004).
+#   3. Exact L^2 energy stability under :skew (Formaggia & Nobile 2004);
+#   4. 0-ULP deterministic leaf-partitioned multi-threaded assembly across
+#      thread counts (1 / 4 / 8 threads).
 
 # 2-point Gauss-Legendre rule on [0, 1] (exact up to cubic polynomials in tau).
 const _ALE_CG_TAU_PTS = (0.5 - 0.5 / sqrt(3.0), 0.5 + 0.5 / sqrt(3.0))
@@ -63,211 +65,483 @@ function _ale_cg_check_compat(sq::SemQuad, sq_other::SemQuad, label::AbstractStr
     return nothing
 end
 
-# Assemble scalar weighted mass matrix `M_{ij} = int_{Omega(sq)} w_q * phi_i * phi_j dV`
-# where `w_q = (rho_fun === nothing ? 1.0 : rho_fun(x, y)) * (cap_fn === nothing ? 1.0 : cap_fn(li, lf, ids, qx, qy, x, y, phi))`.
-function _ale_cg_mass_matrix(sq::SemQuad, fd::FEData;
-                             rho_fun::Union{Nothing,Function}=nothing,
-                             cap_fn::Union{Nothing,Function}=nothing)
-    g = sq.geom
-    N = sq.N
-    n = sq.p + 1
+# Precompute 2-D tensor-product basis values and reference derivatives on all
+# `nq * nq` quadrature points once per assembly call.
+function _ale_cg_basis_tables(p::Int, fd::FEData)
+    n = p + 1
     nv = n * n
-    IM = Int[]; JM = Int[]; VM = Float64[]
-    cap_est = nv * nv * length(sq.leaves)
-    sizehint!(IM, cap_est); sizehint!(JM, cap_est); sizehint!(VM, cap_est)
-    phi = Vector{Float64}(undef, nv)
-    Me = zeros(Float64, nv, nv)
-    @inbounds for (li, lf) in enumerate(sq.leaves)
-        ids = sq.elem[lf]
-        lm = leaf_metric(g, sq, lf, fd)
-        for qy in 1:fd.nq, qx in 1:fd.nq
-            w = quad_measure(lm, fd, qx, qy)
-            for j in 1:n, i in 1:n
-                phi[(j - 1) * n + i] = fd.phi_v[i, qx] * fd.phi_v[j, qy]
+    nq = fd.nq
+    nq2 = nq * nq
+    phi_tab = Matrix{Float64}(undef, nv, nq2)
+    dxi_tab = Matrix{Float64}(undef, nv, nq2)
+    deta_tab = Matrix{Float64}(undef, nv, nq2)
+    @inbounds for qy in 1:nq, qx in 1:nq
+        kq = (qy - 1) * nq + qx
+        for j in 1:n
+            py = fd.phi_v[j, qy]
+            dpy = fd.dphi_v[j, qy]
+            off = (j - 1) * n
+            for i in 1:n
+                k = off + i
+                phi_tab[k, kq] = fd.phi_v[i, qx] * py
+                dxi_tab[k, kq] = fd.dphi_v[i, qx] * py
+                deta_tab[k, kq] = fd.phi_v[i, qx] * dpy
             end
-            if rho_fun !== nothing || cap_fn !== nothing
-                xq, yq = quad_point(lm, sq, lf, fd, qx, qy)
-                rho_fun !== nothing && (w *= Float64(rho_fun(xq, yq)))
-                cap_fn !== nothing && (w *= Float64(cap_fn(li, lf, ids, qx, qy, xq, yq, phi)))
+        end
+    end
+    return phi_tab, dxi_tab, deta_tab
+end
+
+# Local node index in `1:(n*n)` corresponding to `_logical_wall_node(ids, n, side, k)`.
+@inline function _logical_wall_local_idx(n::Int, side::Symbol, k::Int)::Int
+    if side === :xminus
+        return (k - 1) * n + 1
+    elseif side === :xplus
+        return (k - 1) * n + n
+    elseif side === :yminus
+        return k
+    else
+        return (n - 1) * n + k
+    end
+end
+
+# Zero-allocation stack-only mapped face point/Jacobian/normal evaluator matching
+# `_build_mapped_face_metric` bit for bit, evaluated ONLY on actual boundary faces.
+@inline function _ale_cg_face_point(g::G, lay, lf::NTuple{3,Int},
+                                    side::Symbol, qr::Float64) where {G<:AbstractGeometry}
+    is_x = side === :xminus || side === :xplus
+    sgn = (side === :xplus || side === :yplus) ? 1.0 : -1.0
+    xi, eta = is_x ? (sgn, qr) : (qr, sgn)
+    J, _ = element_jacobian(g, lay, lf, xi, eta)
+    xf, yf = element_map(g, lay, lf, xi, eta)
+    if is_x
+        a = J[2]; b = J[4]
+        jraw = hypot(a, b)
+        nx = sgn * b / jraw
+        ny = -sgn * a / jraw
+    else
+        a = J[1]; b = J[3]
+        jraw = hypot(a, b)
+        nx = -sgn * b / jraw
+        ny = sgn * a / jraw
+    end
+    return xf, yf, jraw, nx, ny
+end
+
+# Assemble flat CSC triplets from per-chunk `(I_b, J_b, V_b)` vectors in exact
+# chunk order (0-ULP identical across thread counts).
+function _ale_cg_merge_sparse(Is::Vector{Vector{Int}},
+                              Js::Vector{Vector{Int}},
+                              Vs::Vector{Vector{Float64}},
+                              N::Int)
+    nb = length(Is)
+    nb == 1 && return sparse(Is[1], Js[1], Vs[1], N, N)
+    tot = 0
+    @inbounds for b in 1:nb
+        tot += length(Is[b])
+    end
+    I = Vector{Int}(undef, tot)
+    J = Vector{Int}(undef, tot)
+    V = Vector{Float64}(undef, tot)
+    off = 1
+    @inbounds for b in 1:nb
+        len = length(Is[b])
+        if len > 0
+            copyto!(I, off, Is[b], 1, len)
+            copyto!(J, off, Js[b], 1, len)
+            copyto!(V, off, Vs[b], 1, len)
+            off += len
+        end
+    end
+    return sparse(I, J, V, N, N)
+end
+
+# ---------------------------------------------------------------------------
+# Matrix-free parallel mass-vector product `y = M(sq; rho_fun, cap_fn) * v`
+# (0-ULP deterministic across 1 / 4 / 8 threads; eliminates sparse M_cur / M_prev
+# builds on `:conservative` two-mesh CG ALE steps).
+# ---------------------------------------------------------------------------
+function _ale_cg_mass_apply_kernel!(el_y::Matrix{Float64}, g::G,
+                                    sq::SemQuad, fd::FEData,
+                                    lm_tab::Vector{MappedLeafMetric},
+                                    idx::Vector{Int},
+                                    phi_tab::Matrix{Float64},
+                                    v::Vector{Float64},
+                                    rho_fun::R, cap_fn::C,
+                                    nt::Int) where {G<:AbstractGeometry,R,C}
+    nl = length(sq.leaves)
+    nv = size(phi_tab, 1)
+    nq = fd.nq
+    has_rho = rho_fun !== nothing
+    has_cap = cap_fn !== nothing
+    _par_for_chunks!(nl, nt) do _, rng
+        phi_buf = has_cap ? Vector{Float64}(undef, nv) : Float64[]
+        @inbounds for li in rng
+            lf = sq.leaves[li]
+            ids = sq.elem[lf]
+            lm = lm_tab[idx[li]]
+            for k in 1:nv
+                el_y[k, li] = 0.0
             end
-            for l in 1:nv
-                wpl = w * phi[l]
-                for k in 1:nv
-                    Me[k, l] += wpl * phi[k]
+            for qy in 1:nq
+                wy = fd.gl_w[qy]
+                for qx in 1:nq
+                    kq = (qy - 1) * nq + qx
+                    w = lm.detJ[kq] * fd.gl_w[qx] * wy
+                    if has_rho || has_cap
+                        xq = lm.xq[kq]; yq = lm.yq[kq]
+                        has_rho && (w *= Float64(rho_fun(xq, yq)))
+                        if has_cap
+                            for k in 1:nv
+                                phi_buf[k] = phi_tab[k, kq]
+                            end
+                            w *= Float64(cap_fn(li, lf, ids, qx, qy, xq, yq, phi_buf))
+                        end
+                    end
+                    vq = 0.0
+                    for l in 1:nv
+                        vq += phi_tab[l, kq] * v[ids[l]]
+                    end
+                    wvq = w * vq
+                    for k in 1:nv
+                        el_y[k, li] += wvq * phi_tab[k, kq]
+                    end
                 end
             end
         end
-        for l in 1:nv, k in 1:nv
-            vm = Me[k, l]
-            vm != 0.0 && (push!(IM, ids[k]); push!(JM, ids[l]); push!(VM, vm))
-        end
-        fill!(Me, 0.0)
     end
-    return sparse(IM, JM, VM, N, N)
+    return el_y
 end
 
-# Accumulate exact 2-point tau-GL mesh-velocity advection matrices on interval `sq_a -> sq_b`
-# with `w = (x_b - x_a) / dt` and multiplier `coeff` (`a_bdf` or `-c_bdf`):
-#   - `C_mesh_gal += coeff * (-sum_r w_r int_{Omega(tau_r)} phi_i (rho w . grad phi_j) dV_r)`
-#   - `C_mesh_con += coeff * (+sum_r w_r [ int_{Omega(tau_r)} (grad phi_i . rho w) phi_j dV_r
-#                                        - int_{bdy Omega(tau_r)} phi_i phi_j rho (w . n_r) dS_r ])`
-function _ale_cg_accum_mesh_interval!(
-        IG::Vector{Int}, JG::Vector{Int}, VG::Vector{Float64},
-        IC::Vector{Int}, JC::Vector{Int}, VC::Vector{Float64},
-        sq_a::SemQuad, sq_b::SemQuad, qt::Quadtree,
-        fd::FEData, bmask::Vector{UInt8},
-        dt::Float64, coeff::Float64,
-        need_gal::Bool, need_con::Bool;
-        rho_fun::Union{Nothing,Function}=nothing,
-        cap_fn::Union{Nothing,Function}=nothing)
-    g_a = sq_a.geom
-    g_b = sq_b.geom
-    is_axisym = g_a isa AxisymmetricShell
+function _ale_cg_mass_apply(sq::SemQuad, fd::FEData, v::Vector{Float64};
+                            rho_fun::Union{Nothing,Function}=nothing,
+                            cap_fn::Union{Nothing,Function}=nothing,
+                            nthreads::Int=1)
+    g = sq.geom
+    N = sq.N
+    nl = length(sq.leaves)
+    n = sq.p + 1
+    nv = n * n
+    nt = _par_thread_count(nthreads, nl)
+    tab = _geom_cache(g, sq, fd)
+    lm_tab = _ensure_leaf_metrics!(tab; nthreads=nt)::Vector{MappedLeafMetric}
+    idx = Int[tab.index[lf] for lf in sq.leaves]
+    phi_tab, _, _ = _ale_cg_basis_tables(sq.p, fd)
+    el_y = Matrix{Float64}(undef, nv, nl)
+    _ale_cg_mass_apply_kernel!(el_y, g, sq, fd, lm_tab, idx, phi_tab, v,
+                               rho_fun, cap_fn, nt)
+    y = zeros(Float64, N)
+    @inbounds for li in 1:nl
+        ids = sq.elem[sq.leaves[li]]
+        for k in 1:nv
+            y[ids[k]] += el_y[k, li]
+        end
+    end
+    return y
+end
+
+# ---------------------------------------------------------------------------
+# Parallel concrete-typed scalar weighted mass matrix
+# `M_{ij} = int_{Omega(sq)} w_q * phi_i * phi_j dV`
+# ---------------------------------------------------------------------------
+function _ale_cg_mass_matrix_kernel(g::G, sq::SemQuad, fd::FEData,
+                                    lm_tab::Vector{MappedLeafMetric},
+                                    idx::Vector{Int},
+                                    phi_tab::Matrix{Float64},
+                                    rho_fun::R, cap_fn::C,
+                                    nt::Int) where {G<:AbstractGeometry,R,C}
+    nl = length(sq.leaves)
+    nv = size(phi_tab, 1)
+    nq = fd.nq
+    has_rho = rho_fun !== nothing
+    has_cap = cap_fn !== nothing
+    nchunks = max(1, nt)
+    Is = Vector{Vector{Int}}(undef, nchunks)
+    Js = Vector{Vector{Int}}(undef, nchunks)
+    Vs = Vector{Vector{Float64}}(undef, nchunks)
+    _par_for_chunks!(nl, nt) do tid, rng
+        cnt = length(rng)
+        cap = cnt * nv * nv
+        Ib = Int[]; sizehint!(Ib, cap)
+        Jb = Int[]; sizehint!(Jb, cap)
+        Vb = Float64[]; sizehint!(Vb, cap)
+        Me = zeros(Float64, nv, nv)
+        phi_buf = has_cap ? Vector{Float64}(undef, nv) : Float64[]
+        @inbounds for li in rng
+            lf = sq.leaves[li]
+            ids = sq.elem[lf]
+            lm = lm_tab[idx[li]]
+            for qy in 1:nq
+                wy = fd.gl_w[qy]
+                for qx in 1:nq
+                    kq = (qy - 1) * nq + qx
+                    w = lm.detJ[kq] * fd.gl_w[qx] * wy
+                    if has_rho || has_cap
+                        xq = lm.xq[kq]; yq = lm.yq[kq]
+                        has_rho && (w *= Float64(rho_fun(xq, yq)))
+                        if has_cap
+                            for k in 1:nv
+                                phi_buf[k] = phi_tab[k, kq]
+                            end
+                            w *= Float64(cap_fn(li, lf, ids, qx, qy, xq, yq, phi_buf))
+                        end
+                    end
+                    for l in 1:nv
+                        wpl = w * phi_tab[l, kq]
+                        for k in 1:nv
+                            Me[k, l] += wpl * phi_tab[k, kq]
+                        end
+                    end
+                end
+            end
+            for l in 1:nv, k in 1:nv
+                vm = Me[k, l]
+                vm != 0.0 && (push!(Ib, ids[k]); push!(Jb, ids[l]); push!(Vb, vm))
+            end
+            fill!(Me, 0.0)
+        end
+        Is[tid] = Ib; Js[tid] = Jb; Vs[tid] = Vb
+    end
+    return _ale_cg_merge_sparse(Is, Js, Vs, sq.N)
+end
+
+function _ale_cg_mass_matrix(sq::SemQuad, fd::FEData;
+                             rho_fun::Union{Nothing,Function}=nothing,
+                             cap_fn::Union{Nothing,Function}=nothing,
+                             nthreads::Int=1)
+    g = sq.geom
+    nl = length(sq.leaves)
+    nt = _par_thread_count(nthreads, nl)
+    tab = _geom_cache(g, sq, fd)
+    lm_tab = _ensure_leaf_metrics!(tab; nthreads=nt)::Vector{MappedLeafMetric}
+    idx = Int[tab.index[lf] for lf in sq.leaves]
+    phi_tab, _, _ = _ale_cg_basis_tables(sq.p, fd)
+    return _ale_cg_mass_matrix_kernel(g, sq, fd, lm_tab, idx, phi_tab,
+                                      rho_fun, cap_fn, nt)
+end
+
+# ---------------------------------------------------------------------------
+# Per-leaf fluid & mesh-velocity ALE advection accumulators (zero heap allocs)
+# ---------------------------------------------------------------------------
+@inline function _ale_cg_leaf_fluid!(
+        Cge::Matrix{Float64}, Cce::Matrix{Float64},
+        gx::Vector{Float64}, gz::Vector{Float64},
+        phi_buf::Vector{Float64}, edge_ids::Vector{Int}, phi_1d::Vector{Float64},
+        g_f::Gf, sq_f::SemQuad, lm::MappedLeafMetric,
+        lf::NTuple{3,Int}, ids::Vector{Int}, li::Int,
+        ux_f::Vector{Float64}, uz_f::Vector{Float64},
+        fd::FEData, phi_tab::Matrix{Float64},
+        dxi_tab::Matrix{Float64}, deta_tab::Matrix{Float64},
+        bmask::Vector{UInt8}, coeff::Float64,
+        need_gal::Bool, need_con::Bool,
+        rho_fun::R, cap_fn::C) where {Gf<:AbstractGeometry,R,C}
+    coeff == 0.0 && return nothing
+    n = sq_f.p + 1
+    nv = n * n
+    nq = fd.nq
+    has_rho = rho_fun !== nothing
+    has_cap = cap_fn !== nothing
+    is_axisym = g_f isa AxisymmetricShell
+
+    # 1. Fluid volume flux on leaf `lf` of `sq_f`
+    @inbounds for qy in 1:nq
+        wy = fd.gl_w[qy]
+        for qx in 1:nq
+            kq = (qy - 1) * nq + qx
+            w = coeff * lm.detJ[kq] * fd.gl_w[qx] * wy
+            j1 = lm.jinv[1][kq]; j2 = lm.jinv[2][kq]
+            j3 = lm.jinv[3][kq]; j4 = lm.jinv[4][kq]
+            uxq = 0.0; uzq = 0.0
+            for k in 1:nv
+                pk = phi_tab[k, kq]
+                dxi = dxi_tab[k, kq]
+                deta = deta_tab[k, kq]
+                gx[k] = j1 * dxi + j2 * deta
+                gz[k] = j3 * dxi + j4 * deta
+                gid = ids[k]
+                uxq += ux_f[gid] * pk
+                uzq += uz_f[gid] * pk
+            end
+            (uxq == 0.0 && uzq == 0.0) && continue
+            if has_rho || has_cap
+                xq = lm.xq[kq]; yq = lm.yq[kq]
+                has_rho && (w *= Float64(rho_fun(xq, yq)))
+                if has_cap
+                    for k in 1:nv
+                        phi_buf[k] = phi_tab[k, kq]
+                    end
+                    w *= Float64(cap_fn(li, lf, ids, qx, qy, xq, yq, phi_buf))
+                end
+            end
+            if need_gal && need_con
+                for l in 1:nv
+                    pl = phi_tab[l, kq]
+                    ugl = w * (uxq * gx[l] + uzq * gz[l])
+                    for k in 1:nv
+                        Cge[k, l] += phi_tab[k, kq] * ugl
+                        Cce[k, l] -= w * (uxq * gx[k] + uzq * gz[k]) * pl
+                    end
+                end
+            elseif need_gal
+                for l in 1:nv
+                    ugl = w * (uxq * gx[l] + uzq * gz[l])
+                    for k in 1:nv
+                        Cge[k, l] += phi_tab[k, kq] * ugl
+                    end
+                end
+            else
+                for l in 1:nv
+                    pl = phi_tab[l, kq]
+                    for k in 1:nv
+                        Cce[k, l] -= w * (uxq * gx[k] + uzq * gz[k]) * pl
+                    end
+                end
+            end
+        end
+    end
+
+    # 2. Fluid boundary flux `+coeff * int_{bdy} phi_i phi_j rho (u . n) dS`
+    if need_con
+        b = 4 * (li - 1)
+        @inbounds if (bmask[b + 1] | bmask[b + 2] | bmask[b + 3] | bmask[b + 4]) != 0x00
+            for s_i in 1:4
+                bmask[b + s_i] != 0x00 || continue
+                side = LOGICAL_SIDES[s_i]
+                for k in 1:n
+                    edge_ids[k] = ids[_logical_wall_local_idx(n, side, k)]
+                end
+                for q in 1:nq
+                    xf, yf, jraw, nx, ny = _ale_cg_face_point(g_f, sq_f, lf, side, fd.gl_x[q])
+                    vx = 0.0; vz = 0.0
+                    for k in 1:n
+                        pk = fd.phi_v[k, q]
+                        phi_1d[k] = pk
+                        gid = edge_ids[k]
+                        vx += ux_f[gid] * pk
+                        vz += uz_f[gid] * pk
+                    end
+                    un = vx * nx + vz * ny
+                    abs(un) <= 1.0e-16 && continue
+                    mw = is_axisym ? (2.0 * pi * xf) : 1.0
+                    wq = coeff * fd.gl_w[q] * jraw * mw * un
+                    if has_rho || has_cap
+                        has_rho && (wq *= Float64(rho_fun(xf, yf)))
+                        has_cap && (wq *= Float64(cap_fn(li, lf, edge_ids, q, s_i, xf, yf, phi_1d)))
+                    end
+                    for l in 1:n
+                        loc_l = _logical_wall_local_idx(n, side, l)
+                        wpl = wq * phi_1d[l]
+                        for k in 1:n
+                            loc_k = _logical_wall_local_idx(n, side, k)
+                            Cce[loc_k, loc_l] += wpl * phi_1d[k]
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return nothing
+end
+
+@inline function _ale_cg_leaf_mesh_interval!(
+        Cge::Matrix{Float64}, Cce::Matrix{Float64},
+        phi_buf::Vector{Float64}, edge_ids::Vector{Int}, phi_1d::Vector{Float64},
+        g_a::Ga, g_b::Gb, sq_a::SemQuad, sq_b::SemQuad,
+        lm0::MappedLeafMetric, lm1::MappedLeafMetric,
+        lf::NTuple{3,Int}, ids::Vector{Int}, li::Int,
+        fd::FEData, phi_tab::Matrix{Float64},
+        dxi_tab::Matrix{Float64}, deta_tab::Matrix{Float64},
+        bmask::Vector{UInt8}, inv_dt::Float64, coeff::Float64,
+        need_gal::Bool, need_con::Bool,
+        rho_fun::R, cap_fn::C) where {Ga<:AbstractGeometry,Gb<:AbstractGeometry,R,C}
     n = sq_a.p + 1
     nv = n * n
     nq = fd.nq
-    nl = length(sq_a.leaves)
-    inv_dt = 1.0 / dt
-
-    tab_a = _geom_cache(g_a, sq_a, fd)
-    tab_b = _geom_cache(g_b, sq_b, fd)
-    lm_a_tab = _ensure_leaf_metrics!(tab_a)::Vector{MappedLeafMetric}
-    lm_b_tab = _ensure_leaf_metrics!(tab_b)::Vector{MappedLeafMetric}
-    idx_a = Int[tab_a.index[lf] for lf in sq_a.leaves]
-    idx_b = Int[tab_b.index[lf] for lf in sq_a.leaves]
-
-    phi = Vector{Float64}(undef, nv)
-    dphi_xi = Vector{Float64}(undef, nv)
-    dphi_eta = Vector{Float64}(undef, nv)
-    Cge = need_gal ? zeros(Float64, nv, nv) : Matrix{Float64}(undef, 0, 0)
-    Cce = need_con ? zeros(Float64, nv, nv) : Matrix{Float64}(undef, 0, 0)
+    has_rho = rho_fun !== nothing
+    has_cap = cap_fn !== nothing
+    is_axisym = g_a isa AxisymmetricShell
 
     # 1. Volume integral over 2-point Gauss-Legendre in tau in [0, 1]
-    @inbounds for li in 1:nl
-        lf = sq_a.leaves[li]
-        ids = sq_a.elem[lf]
-        lm0 = lm_a_tab[idx_a[li]]
-        lm1 = lm_b_tab[idx_b[li]]
-        for qy in 1:nq
-            wy = fd.gl_w[qy]
-            for qx in 1:nq
-                w_gl = fd.gl_w[qx] * wy
-                kq = (qy - 1) * nq + qx
-                x0 = lm0.xq[kq]; x1 = lm1.xq[kq]
-                y0 = lm0.yq[kq]; y1 = lm1.yq[kq]
-                wx_m = (x1 - x0) * inv_dt
-                wy_m = (y1 - y0) * inv_dt
-                mw0 = is_axisym ? (2.0 * pi * x0) : 1.0
-                mw1 = is_axisym ? (2.0 * pi * x1) : 1.0
-                d0 = is_axisym ? (lm0.detJ[kq] / mw0) : lm0.detJ[kq]
-                d1 = is_axisym ? (lm1.detJ[kq] / mw1) : lm1.detJ[kq]
-                yet0 = d0 * lm0.jinv[1][kq]; xet0 = -d0 * lm0.jinv[3][kq]
-                yxi0 = -d0 * lm0.jinv[2][kq]; xxi0 = d0 * lm0.jinv[4][kq]
-                yet1 = d1 * lm1.jinv[1][kq]; xet1 = -d1 * lm1.jinv[3][kq]
-                yxi1 = -d1 * lm1.jinv[2][kq]; xxi1 = d1 * lm1.jinv[4][kq]
-                for j in 1:n
-                    py = fd.phi_v[j, qy]; dpy = fd.dphi_v[j, qy]
-                    off = (j - 1) * n
-                    for i in 1:n
-                        k = off + i
-                        phi[k] = fd.phi_v[i, qx] * py
-                        dphi_xi[k] = fd.dphi_v[i, qx] * py
-                        dphi_eta[k] = fd.phi_v[i, qx] * dpy
-                    end
+    @inbounds for qy in 1:nq
+        wy = fd.gl_w[qy]
+        for qx in 1:nq
+            w_gl = fd.gl_w[qx] * wy
+            kq = (qy - 1) * nq + qx
+            x0 = lm0.xq[kq]; x1 = lm1.xq[kq]
+            y0 = lm0.yq[kq]; y1 = lm1.yq[kq]
+            wx_m = (x1 - x0) * inv_dt
+            wy_m = (y1 - y0) * inv_dt
+            mw0 = is_axisym ? (2.0 * pi * x0) : 1.0
+            mw1 = is_axisym ? (2.0 * pi * x1) : 1.0
+            d0 = is_axisym ? (lm0.detJ[kq] / mw0) : lm0.detJ[kq]
+            d1 = is_axisym ? (lm1.detJ[kq] / mw1) : lm1.detJ[kq]
+            yet0 = d0 * lm0.jinv[1][kq]; xet0 = -d0 * lm0.jinv[3][kq]
+            yxi0 = -d0 * lm0.jinv[2][kq]; xxi0 = d0 * lm0.jinv[4][kq]
+            yet1 = d1 * lm1.jinv[1][kq]; xet1 = -d1 * lm1.jinv[3][kq]
+            yxi1 = -d1 * lm1.jinv[2][kq]; xxi1 = d1 * lm1.jinv[4][kq]
+            if has_cap
+                for k in 1:nv
+                    phi_buf[k] = phi_tab[k, kq]
                 end
-                for r in 1:2
-                    tau = _ALE_CG_TAU_PTS[r]
-                    omt = 1.0 - tau
-                    wt_r = coeff * _ALE_CG_TAU_WTS[r] * w_gl
-                    xt = omt * x0 + tau * x1
-                    yt = omt * y0 + tau * y1
-                    mw_t = is_axisym ? (2.0 * pi * xt) : 1.0
-                    wq = wt_r * mw_t
-                    if rho_fun !== nothing
-                        wq *= Float64(rho_fun(xt, yt))
-                    end
-                    if cap_fn !== nothing
-                        wq *= Float64(cap_fn(li, lf, ids, qx, qy, xt, yt, phi))
-                    end
-                    yet = omt * yet0 + tau * yet1
-                    xet = omt * xet0 + tau * xet1
-                    yxi = omt * yxi0 + tau * yxi1
-                    xxi = omt * xxi0 + tau * xxi1
-                    # Contravariant mesh velocity J^{cof}(tau) * w:
-                    # (w . grad_x phi) * detJ = (yet*wx - xet*wy)*dphi_xi + (-yxi*wx + xxi*wy)*dphi_eta
-                    w_xi = wq * (yet * wx_m - xet * wy_m)
-                    w_eta = wq * (-yxi * wx_m + xxi * wy_m)
-                    if need_gal && need_con
-                        for l in 1:nv
-                            pl = phi[l]
-                            dwl = w_xi * dphi_xi[l] + w_eta * dphi_eta[l]
-                            for k in 1:nv
-                                Cge[k, l] -= phi[k] * dwl
-                                Cce[k, l] += (w_xi * dphi_xi[k] + w_eta * dphi_eta[k]) * pl
-                            end
+            end
+            for r in 1:2
+                tau = _ALE_CG_TAU_PTS[r]
+                omt = 1.0 - tau
+                wt_r = coeff * _ALE_CG_TAU_WTS[r] * w_gl
+                xt = omt * x0 + tau * x1
+                yt = omt * y0 + tau * y1
+                mw_t = is_axisym ? (2.0 * pi * xt) : 1.0
+                wq = wt_r * mw_t
+                has_rho && (wq *= Float64(rho_fun(xt, yt)))
+                has_cap && (wq *= Float64(cap_fn(li, lf, ids, qx, qy, xt, yt, phi_buf)))
+                yet = omt * yet0 + tau * yet1
+                xet = omt * xet0 + tau * xet1
+                yxi = omt * yxi0 + tau * yxi1
+                xxi = omt * xxi0 + tau * xxi1
+                w_xi = wq * (yet * wx_m - xet * wy_m)
+                w_eta = wq * (-yxi * wx_m + xxi * wy_m)
+                if need_gal && need_con
+                    for l in 1:nv
+                        pl = phi_tab[l, kq]
+                        dwl = w_xi * dxi_tab[l, kq] + w_eta * deta_tab[l, kq]
+                        for k in 1:nv
+                            Cge[k, l] -= phi_tab[k, kq] * dwl
+                            Cce[k, l] += (w_xi * dxi_tab[k, kq] + w_eta * deta_tab[k, kq]) * pl
                         end
-                    elseif need_gal
-                        for l in 1:nv
-                            dwl = w_xi * dphi_xi[l] + w_eta * dphi_eta[l]
-                            for k in 1:nv
-                                Cge[k, l] -= phi[k] * dwl
-                            end
+                    end
+                elseif need_gal
+                    for l in 1:nv
+                        dwl = w_xi * dxi_tab[l, kq] + w_eta * deta_tab[l, kq]
+                        for k in 1:nv
+                            Cge[k, l] -= phi_tab[k, kq] * dwl
                         end
-                    elseif need_con
-                        for l in 1:nv
-                            pl = phi[l]
-                            for k in 1:nv
-                                Cce[k, l] += (w_xi * dphi_xi[k] + w_eta * dphi_eta[k]) * pl
-                            end
+                    end
+                elseif need_con
+                    for l in 1:nv
+                        pl = phi_tab[l, kq]
+                        for k in 1:nv
+                            Cce[k, l] += (w_xi * dxi_tab[k, kq] + w_eta * deta_tab[k, kq]) * pl
                         end
                     end
                 end
             end
-        end
-        if need_gal
-            for l in 1:nv, k in 1:nv
-                v = Cge[k, l]
-                v != 0.0 && (push!(IG, ids[k]); push!(JG, ids[l]); push!(VG, v))
-            end
-            fill!(Cge, 0.0)
-        end
-        if need_con
-            for l in 1:nv, k in 1:nv
-                v = Cce[k, l]
-                v != 0.0 && (push!(IC, ids[k]); push!(JC, ids[l]); push!(VC, v))
-            end
-            fill!(Cce, 0.0)
         end
     end
 
     # 2. Boundary flux integral `-coeff * sum_r w_r int_{bdy} phi_i phi_j rho (w . n_r) dS_r`
     if need_con
-        fm_a_sides = ntuple(s -> _ensure_face_metrics!(tab_a, LOGICAL_SIDES[s], fd.gl_x)::Vector{MappedFaceMetric}, 4)
-        fm_b_sides = ntuple(s -> _ensure_face_metrics!(tab_b, LOGICAL_SIDES[s], fd.gl_x)::Vector{MappedFaceMetric}, 4)
-        edge_ids = Vector{Int}(undef, n)
-        phi_1d = Vector{Float64}(undef, n)
-        Be = zeros(Float64, n, n)
-        @inbounds for li in 1:nl
-            b = 4 * (li - 1)
-            (bmask[b + 1] | bmask[b + 2] | bmask[b + 3] | bmask[b + 4]) != 0x00 ||
-                continue
-            lf = sq_a.leaves[li]
-            ids = sq_a.elem[lf]
-            ia = idx_a[li]; ib = idx_b[li]
-            for (s_i, side) in enumerate(LOGICAL_SIDES)
+        b = 4 * (li - 1)
+        @inbounds if (bmask[b + 1] | bmask[b + 2] | bmask[b + 3] | bmask[b + 4]) != 0x00
+            for s_i in 1:4
                 bmask[b + s_i] != 0x00 || continue
+                side = LOGICAL_SIDES[s_i]
                 for k in 1:n
-                    edge_ids[k] = _logical_wall_node(ids, n, side, k)
+                    edge_ids[k] = ids[_logical_wall_local_idx(n, side, k)]
                 end
-                fm0 = fm_a_sides[s_i][ia]
-                fm1 = fm_b_sides[s_i][ib]
                 for q in 1:nq
-                    xf0 = fm0.xq[q]; xf1 = fm1.xq[q]
-                    yf0 = fm0.yq[q]; yf1 = fm1.yq[q]
-                    mw0 = is_axisym ? (2.0 * pi * xf0) : 1.0
-                    mw1 = is_axisym ? (2.0 * pi * xf1) : 1.0
-                    j0 = is_axisym ? (mw0 > 0.0 ? fm0.jac[q] / mw0 : 0.0) : fm0.jac[q]
-                    j1 = is_axisym ? (mw1 > 0.0 ? fm1.jac[q] / mw1 : 0.0) : fm1.jac[q]
+                    qr = fd.gl_x[q]
+                    xf0, yf0, j0, nx0, ny0 = _ale_cg_face_point(g_a, sq_a, lf, side, qr)
+                    xf1, yf1, j1, nx1, ny1 = _ale_cg_face_point(g_b, sq_b, lf, side, qr)
                     wx_f = (xf1 - xf0) * inv_dt
                     wy_f = (yf1 - yf0) * inv_dt
                     for k in 1:n
@@ -278,176 +552,198 @@ function _ale_cg_accum_mesh_interval!(
                         omt = 1.0 - tau
                         xt = omt * xf0 + tau * xf1
                         yt = omt * yf0 + tau * yf1
-                        nsx = omt * j0 * fm0.nx[q] + tau * j1 * fm1.nx[q]
-                        nsy = omt * j0 * fm0.ny[q] + tau * j1 * fm1.ny[q]
+                        nsx = omt * j0 * nx0 + tau * j1 * nx1
+                        nsy = omt * j0 * ny0 + tau * j1 * ny1
                         wn = wx_f * nsx + wy_f * nsy
                         abs(wn) <= 1.0e-16 && continue
                         mw_t = is_axisym ? (2.0 * pi * xt) : 1.0
                         wq = -coeff * _ALE_CG_TAU_WTS[r] * fd.gl_w[q] * mw_t * wn
-                        if rho_fun !== nothing
-                            wq *= Float64(rho_fun(xt, yt))
-                        end
-                        if cap_fn !== nothing
-                            # Evaluate boundary capacity using 1-D edge values
-                            wq *= Float64(cap_fn(li, lf, edge_ids, q, s_i, xt, yt, phi_1d))
-                        end
+                        has_rho && (wq *= Float64(rho_fun(xt, yt)))
+                        has_cap && (wq *= Float64(cap_fn(li, lf, edge_ids, q, s_i, xt, yt, phi_1d)))
                         for l in 1:n
+                            loc_l = _logical_wall_local_idx(n, side, l)
                             wpl = wq * phi_1d[l]
                             for k in 1:n
-                                Be[k, l] += wpl * phi_1d[k]
+                                loc_k = _logical_wall_local_idx(n, side, k)
+                                Cce[loc_k, loc_l] += wpl * phi_1d[k]
                             end
                         end
                     end
                 end
-                for l in 1:n, k in 1:n
-                    v = Be[k, l]
-                    v != 0.0 && (push!(IC, edge_ids[k]); push!(JC, edge_ids[l]); push!(VC, v))
-                end
-                fill!(Be, 0.0)
             end
         end
     end
     return nothing
 end
 
-# Accumulate weighted fluid volume + boundary advection flux on mesh `sq_f`
-# with velocity `(ux_f, uz_f)` and scalar multiplier `coeff`.
-function _ale_cg_accum_fluid!(IG::Vector{Int}, JG::Vector{Int}, VG::Vector{Float64},
-                              IC::Vector{Int}, JC::Vector{Int}, VC::Vector{Float64},
-                              sq_f::SemQuad, ux_f::Vector{Float64}, uz_f::Vector{Float64},
-                              fd::FEData, bmask::Vector{UInt8}, coeff::Float64,
-                              need_gal::Bool, need_con::Bool;
-                              rho_fun::Union{Nothing,Function}=nothing,
-                              cap_fn::Union{Nothing,Function}=nothing)
-    coeff == 0.0 && return nothing
-    g0 = sq_f.geom
-    n = sq_f.p + 1
-    nv = n * n
+# Optional fused `(ca * M_next + K_next)` contribution added into `Cce` on leaf `li`
+# (used by conservative `solve_semquad_composition_ev` to assemble the entire
+# LHS operator in ONE parallel leaf pass and ONE `sparse(...)` call).
+@inline function _ale_cg_leaf_fuse_mk!(
+        Cce::Matrix{Float64}, gx::Vector{Float64}, gz::Vector{Float64},
+        lm_next::MappedLeafMetric, fd::FEData,
+        phi_tab::Matrix{Float64}, dxi_tab::Matrix{Float64}, deta_tab::Matrix{Float64},
+        ca::Float64, k_eff::Float64, rho_fun::R) where {R}
+    nv = size(phi_tab, 1)
     nq = fd.nq
-    nl = length(sq_f.leaves)
-
-    phi = Vector{Float64}(undef, nv)
-    gx = Vector{Float64}(undef, nv)
-    gz = Vector{Float64}(undef, nv)
-    Cge = need_gal ? zeros(Float64, nv, nv) : Matrix{Float64}(undef, 0, 0)
-    Cce = need_con ? zeros(Float64, nv, nv) : Matrix{Float64}(undef, 0, 0)
-
-    # 1. Fluid volume flux on `sq_f`
-    @inbounds for (li, lf) in enumerate(sq_f.leaves)
-        ids = sq_f.elem[lf]
-        lm = leaf_metric(g0, sq_f, lf, fd)
-        for qy in 1:nq, qx in 1:nq
-            w = coeff * quad_measure(lm, fd, qx, qy)
-            uxq = 0.0; uzq = 0.0
-            for j in 1:n, i in 1:n
-                k = (j - 1) * n + i
-                pk = fd.phi_v[i, qx] * fd.phi_v[j, qy]
-                phi[k] = pk
-                gx[k], gz[k] = basis_grad(lm, fd, qx, qy, i, j)
-                gid = ids[k]
-                uxq += ux_f[gid] * pk
-                uzq += uz_f[gid] * pk
+    has_rho = rho_fun !== nothing
+    has_k = k_eff != 0.0
+    @inbounds for qy in 1:nq
+        wy = fd.gl_w[qy]
+        for qx in 1:nq
+            kq = (qy - 1) * nq + qx
+            w = lm_next.detJ[kq] * fd.gl_w[qx] * wy
+            wm = ca * w
+            if has_rho
+                wm *= Float64(rho_fun(lm_next.xq[kq], lm_next.yq[kq]))
             end
-            (uxq == 0.0 && uzq == 0.0) && continue
-            if rho_fun !== nothing || cap_fn !== nothing
-                xq, yq = quad_point(lm, sq_f, lf, fd, qx, qy)
-                rho_fun !== nothing && (w *= Float64(rho_fun(xq, yq)))
-                cap_fn !== nothing && (w *= Float64(cap_fn(li, lf, ids, qx, qy, xq, yq, phi)))
-            end
-            if need_gal && need_con
-                for l in 1:nv
-                    pl = phi[l]
-                    ugl = w * (uxq * gx[l] + uzq * gz[l])
-                    for k in 1:nv
-                        Cge[k, l] += phi[k] * ugl
-                        Cce[k, l] -= w * (uxq * gx[k] + uzq * gz[k]) * pl
-                    end
+            if has_k
+                ck = w * k_eff
+                j1 = lm_next.jinv[1][kq]; j2 = lm_next.jinv[2][kq]
+                j3 = lm_next.jinv[3][kq]; j4 = lm_next.jinv[4][kq]
+                for k in 1:nv
+                    dxi = dxi_tab[k, kq]; deta = deta_tab[k, kq]
+                    gx[k] = j1 * dxi + j2 * deta
+                    gz[k] = j3 * dxi + j4 * deta
                 end
-            elseif need_gal
                 for l in 1:nv
-                    ugl = w * (uxq * gx[l] + uzq * gz[l])
+                    wpl = wm * phi_tab[l, kq]
+                    xl = gx[l]; zl = gz[l]
                     for k in 1:nv
-                        Cge[k, l] += phi[k] * ugl
+                        Cce[k, l] += wpl * phi_tab[k, kq] + ck * (gx[k] * xl + gz[k] * zl)
                     end
                 end
             else
                 for l in 1:nv
-                    pl = phi[l]
+                    wpl = wm * phi_tab[l, kq]
                     for k in 1:nv
-                        Cce[k, l] -= w * (uxq * gx[k] + uzq * gz[k]) * pl
+                        Cce[k, l] += wpl * phi_tab[k, kq]
                     end
                 end
-            end
-        end
-        if need_gal
-            for l in 1:nv, k in 1:nv
-                v = Cge[k, l]
-                v != 0.0 && (push!(IG, ids[k]); push!(JG, ids[l]); push!(VG, v))
-            end
-            fill!(Cge, 0.0)
-        end
-        if need_con
-            for l in 1:nv, k in 1:nv
-                v = Cce[k, l]
-                v != 0.0 && (push!(IC, ids[k]); push!(JC, ids[l]); push!(VC, v))
-            end
-            fill!(Cce, 0.0)
-        end
-    end
-
-    # 2. Fluid boundary flux `+coeff * int_{bdy Omega(sq_f)} phi_i phi_j rho (u . n) dS`
-    if need_con
-        tab0 = _geom_cache(g0, sq_f, fd)
-        fm0_sides = ntuple(s -> _ensure_face_metrics!(tab0, LOGICAL_SIDES[s], fd.gl_x)::Vector{MappedFaceMetric}, 4)
-        edge_ids = Vector{Int}(undef, n)
-        phi_1d = Vector{Float64}(undef, n)
-        Be = zeros(Float64, n, n)
-        @inbounds for li in 1:nl
-            b = 4 * (li - 1)
-            (bmask[b + 1] | bmask[b + 2] | bmask[b + 3] | bmask[b + 4]) != 0x00 ||
-                continue
-            lf = sq_f.leaves[li]
-            ids = sq_f.elem[lf]
-            i0 = tab0.index[lf]
-            for (s_i, side) in enumerate(LOGICAL_SIDES)
-                bmask[b + s_i] != 0x00 || continue
-                for k in 1:n
-                    edge_ids[k] = _logical_wall_node(ids, n, side, k)
-                end
-                fm0 = fm0_sides[s_i][i0]
-                for q in 1:nq
-                    vx = 0.0; vz = 0.0
-                    for k in 1:n
-                        pk = fd.phi_v[k, q]
-                        phi_1d[k] = pk
-                        gid = edge_ids[k]
-                        vx += ux_f[gid] * pk
-                        vz += uz_f[gid] * pk
-                    end
-                    un = vx * fm0.nx[q] + vz * fm0.ny[q]
-                    abs(un) <= 1.0e-16 && continue
-                    wq = coeff * fd.gl_w[q] * fm0.jac[q] * un
-                    if rho_fun !== nothing || cap_fn !== nothing
-                        xq = fm0.xq[q]; yq = fm0.yq[q]
-                        rho_fun !== nothing && (wq *= Float64(rho_fun(xq, yq)))
-                        cap_fn !== nothing && (wq *= Float64(cap_fn(li, lf, edge_ids, q, s_i, xq, yq, phi_1d)))
-                    end
-                    for l in 1:n
-                        wpl = wq * phi_1d[l]
-                        for k in 1:n
-                            Be[k, l] += wpl * phi_1d[k]
-                        end
-                    end
-                end
-                for l in 1:n, k in 1:n
-                    v = Be[k, l]
-                    v != 0.0 && (push!(IC, edge_ids[k]); push!(JC, edge_ids[l]); push!(VC, v))
-                end
-                fill!(Be, 0.0)
             end
         end
     end
     return nothing
+end
+
+# Concrete-typed single-pass parallel kernel for `_ale_cg_advection`.
+function _ale_cg_advection_kernel(
+        g_cur::G0, g_next::G1, g_u::Gu, g_prev::Gp,
+        sq::SemQuad, sq_next::SemQuad, sq_u::SemQuad, sq_prev::Any,
+        lm_cur::Vector{MappedLeafMetric}, idx_cur::Vector{Int},
+        lm_next::Vector{MappedLeafMetric}, idx_next::Vector{Int},
+        lm_u::Vector{MappedLeafMetric}, idx_u::Vector{Int},
+        lm_prev::Vector{MappedLeafMetric}, idx_prev::Vector{Int},
+        ux::Vector{Float64}, uz::Vector{Float64},
+        ux_prev::Any, uz_prev::Any,
+        fd::FEData, phi_tab::Matrix{Float64},
+        dxi_tab::Matrix{Float64}, deta_tab::Matrix{Float64},
+        bmask::Vector{UInt8}, inv_dt::Float64,
+        a_bdf::Float64, c_bdf::Float64, w_prev_f::Float64,
+        use_paired_bdf2::Bool, has_prev_mesh::Bool,
+        need_gal::Bool, need_con::Bool,
+        rho_fun::R, cap_fn::C,
+        fuse_ca::Float64, fuse_nu_ev::Any, fuse_kappa::Float64,
+        nt::Int) where {G0<:AbstractGeometry,G1<:AbstractGeometry,
+                        Gu<:AbstractGeometry,Gp,R,C}
+    nl = length(sq.leaves)
+    n = sq.p + 1
+    nv = n * n
+    nchunks = max(1, nt)
+    IGs = need_gal ? Vector{Vector{Int}}(undef, nchunks) : Vector{Vector{Int}}()
+    JGs = need_gal ? Vector{Vector{Int}}(undef, nchunks) : Vector{Vector{Int}}()
+    VGs = need_gal ? Vector{Vector{Float64}}(undef, nchunks) : Vector{Vector{Float64}}()
+    ICs = need_con ? Vector{Vector{Int}}(undef, nchunks) : Vector{Vector{Int}}()
+    JCs = need_con ? Vector{Vector{Int}}(undef, nchunks) : Vector{Vector{Int}}()
+    VCs = need_con ? Vector{Vector{Float64}}(undef, nchunks) : Vector{Vector{Float64}}()
+    do_fuse = need_con && !need_gal && (fuse_ca != 0.0 || fuse_nu_ev !== nothing || fuse_kappa != 0.0)
+    w_cur_f = use_paired_bdf2 ? a_bdf : 1.0
+    has_cap = cap_fn !== nothing
+
+    _par_for_chunks!(nl, nt) do tid, rng
+        cnt = length(rng)
+        cap = cnt * nv * nv
+        IGb = need_gal ? (v = Int[]; sizehint!(v, cap); v) : Int[]
+        JGb = need_gal ? (v = Int[]; sizehint!(v, cap); v) : Int[]
+        VGb = need_gal ? (v = Float64[]; sizehint!(v, cap); v) : Float64[]
+        ICb = need_con ? (v = Int[]; sizehint!(v, cap); v) : Int[]
+        JCb = need_con ? (v = Int[]; sizehint!(v, cap); v) : Int[]
+        VCb = need_con ? (v = Float64[]; sizehint!(v, cap); v) : Float64[]
+
+        Cge = need_gal ? zeros(Float64, nv, nv) : Matrix{Float64}(undef, 0, 0)
+        Cce = need_con ? zeros(Float64, nv, nv) : Matrix{Float64}(undef, 0, 0)
+        gx = Vector{Float64}(undef, nv)
+        gz = Vector{Float64}(undef, nv)
+        phi_buf = has_cap ? Vector{Float64}(undef, nv) : Float64[]
+        edge_ids = need_con ? Vector{Int}(undef, n) : Int[]
+        phi_1d = need_con ? Vector{Float64}(undef, n) : Float64[]
+
+        @inbounds for li in rng
+            lf = sq.leaves[li]
+            ids = sq.elem[lf]
+            # 1. Fluid volume & boundary flux
+            _ale_cg_leaf_fluid!(Cge, Cce, gx, gz, phi_buf, edge_ids, phi_1d,
+                                g_u, sq_u, lm_u[idx_u[li]], lf, ids, li,
+                                ux, uz, fd, phi_tab, dxi_tab, deta_tab,
+                                bmask, w_cur_f, need_gal, need_con, rho_fun, cap_fn)
+            if use_paired_bdf2
+                sq_p = sq_prev::SemQuad
+                _ale_cg_leaf_fluid!(Cge, Cce, gx, gz, phi_buf, edge_ids, phi_1d,
+                                    g_prev, sq_p, lm_prev[idx_prev[li]], lf, ids, li,
+                                    ux_prev::Vector{Float64}, uz_prev::Vector{Float64},
+                                    fd, phi_tab, dxi_tab, deta_tab,
+                                    bmask, w_prev_f, need_gal, need_con, rho_fun, cap_fn)
+            end
+            # 2. Moving-mesh interval(s)
+            _ale_cg_leaf_mesh_interval!(Cge, Cce, phi_buf, edge_ids, phi_1d,
+                                        g_cur, g_next, sq, sq_next,
+                                        lm_cur[idx_cur[li]], lm_next[idx_next[li]],
+                                        lf, ids, li, fd, phi_tab, dxi_tab, deta_tab,
+                                        bmask, inv_dt, a_bdf, need_gal, need_con,
+                                        rho_fun, cap_fn)
+            if has_prev_mesh
+                sq_p = sq_prev::SemQuad
+                _ale_cg_leaf_mesh_interval!(Cge, Cce, phi_buf, edge_ids, phi_1d,
+                                            g_prev, g_cur, sq_p, sq,
+                                            lm_prev[idx_prev[li]], lm_cur[idx_cur[li]],
+                                            lf, ids, li, fd, phi_tab, dxi_tab, deta_tab,
+                                            bmask, inv_dt, -c_bdf, need_gal, need_con,
+                                            rho_fun, cap_fn)
+            end
+            # 3. Optional fused `(ca * M_next + K_next)` for single-sparse conservative LHS
+            if do_fuse
+                ke = fuse_kappa + (fuse_nu_ev === nothing ? 0.0 : (fuse_nu_ev::Vector{Float64})[li])
+                _ale_cg_leaf_fuse_mk!(Cce, gx, gz, lm_next[idx_next[li]], fd,
+                                      phi_tab, dxi_tab, deta_tab,
+                                      fuse_ca, ke, rho_fun)
+            end
+            if need_gal
+                for l in 1:nv, k in 1:nv
+                    v = Cge[k, l]
+                    v != 0.0 && (push!(IGb, ids[k]); push!(JGb, ids[l]); push!(VGb, v))
+                end
+                fill!(Cge, 0.0)
+            end
+            if need_con
+                for l in 1:nv, k in 1:nv
+                    v = Cce[k, l]
+                    v != 0.0 && (push!(ICb, ids[k]); push!(JCb, ids[l]); push!(VCb, v))
+                end
+                fill!(Cce, 0.0)
+            end
+        end
+        if need_gal
+            IGs[tid] = IGb; JGs[tid] = JGb; VGs[tid] = VGb
+        end
+        if need_con
+            ICs[tid] = ICb; JCs[tid] = JCb; VCs[tid] = VCb
+        end
+    end
+
+    N = sq.N
+    C_gal = need_gal ? _ale_cg_merge_sparse(IGs, JGs, VGs, N) : spzeros(Float64, N, N)
+    C_con = need_con ? _ale_cg_merge_sparse(ICs, JCs, VCs, N) : spzeros(Float64, N, N)
+    return C_gal, C_con
 end
 
 # Assemble conservative/Galerkin/skew two-mesh ALE advection matrix `C_ale`
@@ -472,60 +768,63 @@ function _ale_cg_advection(sq::SemQuad, sq_next::SemQuad, qt::Quadtree,
                            ux_prev::Union{Nothing,Vector{Float64}}=nothing,
                            uz_prev::Union{Nothing,Vector{Float64}}=nothing,
                            rho_fun::Union{Nothing,Function}=nothing,
-                           cap_fn::Union{Nothing,Function}=nothing)
+                           cap_fn::Union{Nothing,Function}=nothing,
+                           nthreads::Int=1,
+                           fuse_mass_scale::Float64=0.0,
+                           fuse_diff_leaf::Union{Nothing,Vector{Float64}}=nothing,
+                           fuse_kappa::Float64=0.0)
     N = sq.N
-    n = sq.p + 1
-    nv = n * n
     fd = make_fedata(sq.p, max(sq.p - 1, 1))
     nl = length(sq.leaves)
+    nt = _par_thread_count(nthreads, nl)
     need_gal = (advection === :galerkin || advection === :skew)
     need_con = (advection === :conservative || advection === :skew)
 
-    IG = Int[]; JG = Int[]; VG = Float64[]
-    IC = Int[]; JC = Int[]; VC = Float64[]
-    if need_gal
-        sizehint!(IG, nv * nv * nl); sizehint!(JG, nv * nv * nl); sizehint!(VG, nv * nv * nl)
-    end
-    if need_con
-        sizehint!(IC, nv * nv * nl); sizehint!(JC, nv * nv * nl); sizehint!(VC, nv * nv * nl)
-    end
-
     bmask = _semquad_boundary_face_mask(qt, sq)
-
-    # 1-2. Fluid volume & boundary fluxes (matched to BDF2 mesh-interval weights
-    #      when previous velocity `(ux_prev, uz_prev)` is supplied).
     use_paired_bdf2 = (c_bdf != 0.0 && sq_prev !== nothing &&
                        ux_prev !== nothing && uz_prev !== nothing &&
                        length(ux_prev) == N && length(uz_prev) == N &&
                        dt_prev > 0.0)
-    if use_paired_bdf2
-        w_prev_f = -c_bdf * (dt_prev / dt)
-        _ale_cg_accum_fluid!(IG, JG, VG, IC, JC, VC, sq_u, ux, uz, fd, bmask,
-                             a_bdf, need_gal, need_con;
-                             rho_fun=rho_fun, cap_fn=cap_fn)
-        _ale_cg_accum_fluid!(IG, JG, VG, IC, JC, VC, sq_prev, ux_prev, uz_prev,
-                             fd, bmask, w_prev_f, need_gal, need_con;
-                             rho_fun=rho_fun, cap_fn=cap_fn)
+    has_prev_mesh = (c_bdf != 0.0 && sq_prev !== nothing)
+    w_prev_f = use_paired_bdf2 ? (-c_bdf * (dt_prev / dt)) : 0.0
+
+    tab_cur = _geom_cache(sq.geom, sq, fd)
+    tab_next = _geom_cache(sq_next.geom, sq_next, fd)
+    lm_cur = _ensure_leaf_metrics!(tab_cur; nthreads=nt)::Vector{MappedLeafMetric}
+    lm_next = _ensure_leaf_metrics!(tab_next; nthreads=nt)::Vector{MappedLeafMetric}
+    idx_cur = Int[tab_cur.index[lf] for lf in sq.leaves]
+    idx_next = Int[tab_next.index[lf] for lf in sq.leaves]
+
+    if sq_u === sq
+        lm_u = lm_cur; idx_u = idx_cur
     else
-        _ale_cg_accum_fluid!(IG, JG, VG, IC, JC, VC, sq_u, ux, uz, fd, bmask,
-                             1.0, need_gal, need_con;
-                             rho_fun=rho_fun, cap_fn=cap_fn)
+        tab_u = _geom_cache(sq_u.geom, sq_u, fd)
+        lm_u = _ensure_leaf_metrics!(tab_u; nthreads=nt)::Vector{MappedLeafMetric}
+        idx_u = Int[tab_u.index[lf] for lf in sq.leaves]
     end
 
-    # 3. Mesh-velocity interval(s): `a_bdf * C_mesh(sq -> sq_next) - c_bdf * C_mesh(sq_prev -> sq)`
-    _ale_cg_accum_mesh_interval!(IG, JG, VG, IC, JC, VC,
-                                 sq, sq_next, qt, fd, bmask, dt, a_bdf,
-                                 need_gal, need_con;
-                                 rho_fun=rho_fun, cap_fn=cap_fn)
-    if c_bdf != 0.0 && sq_prev !== nothing
-        _ale_cg_accum_mesh_interval!(IG, JG, VG, IC, JC, VC,
-                                     sq_prev, sq, qt, fd, bmask, dt, -c_bdf,
-                                     need_gal, need_con;
-                                     rho_fun=rho_fun, cap_fn=cap_fn)
+    if has_prev_mesh || use_paired_bdf2
+        sq_p = sq_prev::SemQuad
+        tab_prev = _geom_cache(sq_p.geom, sq_p, fd)
+        lm_prev = _ensure_leaf_metrics!(tab_prev; nthreads=nt)::Vector{MappedLeafMetric}
+        idx_prev = Int[tab_prev.index[lf] for lf in sq.leaves]
+        g_prev = sq_p.geom
+    else
+        lm_prev = lm_cur; idx_prev = idx_cur; g_prev = nothing
     end
 
-    C_gal = need_gal ? sparse(IG, JG, VG, N, N) : spzeros(Float64, N, N)
-    C_con = need_con ? sparse(IC, JC, VC, N, N) : spzeros(Float64, N, N)
+    phi_tab, dxi_tab, deta_tab = _ale_cg_basis_tables(sq.p, fd)
+    C_gal, C_con = _ale_cg_advection_kernel(
+        sq.geom, sq_next.geom, sq_u.geom, g_prev,
+        sq, sq_next, sq_u, sq_prev,
+        lm_cur, idx_cur, lm_next, idx_next, lm_u, idx_u, lm_prev, idx_prev,
+        ux, uz, ux_prev, uz_prev,
+        fd, phi_tab, dxi_tab, deta_tab,
+        bmask, 1.0 / dt, a_bdf, c_bdf, w_prev_f,
+        use_paired_bdf2, has_prev_mesh, need_gal, need_con,
+        rho_fun, cap_fn,
+        fuse_mass_scale, fuse_diff_leaf, fuse_kappa, nt)
+
     if need_gal
         # Subtract exact discrete mass-rate `D_eff` so `(D_eff + C_gal) * 1 == 0` identically
         # on any smooth, spline, curved, or 2:1 AMR mesh!

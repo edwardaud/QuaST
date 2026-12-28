@@ -163,49 +163,21 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
                   mg_threads=0))
     end
     # ------------------------------------------------------------------
-    # Stage 0 cut 5: the mapped-geometry linear-path restriction of the solve.
+    # Mapped-geometry linear-path support (Campaign V Stage V5).
     #
-    # Cut 1 created the layer, cut 2 routed the assembled Stokes operator, cuts 3
-    # and 4 the energy/step/diagnostics; cut 5 routes the matrix-free operator
-    # and the multigrid hierarchy.  A mapped geometry is therefore accepted for
-    # the **linear** paths `:direct`, `:auto` and `:mg` (`:auto` is resolved above
-    # and becomes one of the two; on a mapped space it decides from the mapped
-    # eta contrast).  `:schur_cg` and `:lagged` are refused here because they have
-    # no mapped gate in the suite — *not* because a box formula was found on
-    # their mapped path: the stage-0.5 fix campaign measured both on the annulus
-    # ring in a scratch worktree with this guard lifted (state vs `:direct`
-    # agreeing to 1e-12 relative for `:lagged`, and to the Schur-CG iteration
-    # tolerance for `:schur_cg`) and the `:lagged` saddle is the *mapped*
-    # assembled matrix whose `_saddle_key` already carries the geometry
-    # The refusal is kept as a gate-coverage
-    # restriction; it can be lifted when a mapped gate lands.
-    #
-    # The remaining mapped restrictions below are *feature* restrictions owned by
-    # later cuts (strain-rate Jacobian, wall BC kinds), not by the linear solver;
-    # they are kept because their elements still run the box-only leaf kernel.
+    # All five Stokes linear paths (`:direct`, `:auto`, `:mg`, `:schur_cg`,
+    # `:lagged`) operate on the mapped assembled/matrix-free operators and
+    # mapped pressure mass matrix (`assemble_semquad_pressure_mass`).
+    # `:open` walls and `:anelastic`+`:schur_cg` remain independently guarded.
     # ------------------------------------------------------------------
     geom = ss.su.geom
-    if !(geom isa CartesianBox)
+    if !(geom isa CartesianBox) && linear === :mg && schur_precond !== :mass
         gname = geometry_name(geom)
-        if !(linear === :direct || linear === :mg)
-            throw(ArgumentError("a mapped geometry ($gname) supports " *
-                "linear=:direct, :auto and :mg (resolved linear = :$linear): " *
-                ":schur_cg and :lagged have no mapped gate in the suite and " *
-                "stay out of the supported mapped set.  This is a " *
-                "gate-coverage restriction, not a known correctness defect: the " *
-                "stage-0.5 fix campaign measured both paths on the annulus ring " *
-                "with the guard lifted, agreeing with :direct to 1e-12 relative " *
-                "(:lagged) and to its iteration tolerance (:schur_cg)" *
-                ".  Pass linear=:direct, " *
-                "linear=:mg or linear=:auto."))
-        end
-        if linear === :mg && schur_precond !== :mass
-            throw(ArgumentError("a mapped geometry ($gname) with linear=:mg " *
-                "needs schur_precond=:mass: the pressure-block preconditioner " *
-                "is built from the mapped pressure mass / w-BFBT factors, and " *
-                "the :none Schur path has no mapped equivalent.  Pass " *
-                "schur_precond=:mass (the default)."))
-        end
+        throw(ArgumentError("a mapped geometry ($gname) with linear=:mg " *
+            "needs schur_precond=:mass: the pressure-block preconditioner " *
+            "is built from the mapped pressure mass / w-BFBT factors, and " *
+            "the :none Schur path has no mapped equivalent.  Pass " *
+            "schur_precond=:mass (the default)."))
     end
     # BFBT weight: the exact restricted diagonal
     # `diag(Cu' M_u(sqrt(eta)) Cu)` is the shipped default on the matrix-free
@@ -625,7 +597,8 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
     elseif linear === :lagged
         ufree, pfree, nit = _solve_stokes_var_lagged(
             Kred, Bs, Bt, fr, gr, qt, geom, ss.su.p, bc, sp isa SemDGP,
-            nf, nfp, ctx; wall_bc=wall_bc, deviatoric=deviatoric)
+            nf, nfp, ctx; wall_bc=wall_bc, deviatoric=deviatoric,
+            nonsym_tag=_pressure_nonsym_tag(Bc, Bm, compress_block, sp))
     else
         ufree, pfree, nit = _solve_stokes_var_direct(
             Kred, Bs, Bt, fr, gr, nf, nfp, stokes_scaling,

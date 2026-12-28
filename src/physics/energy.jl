@@ -211,6 +211,48 @@ end
 # in perturbation coordinates `theta = T - Tbar`, preserving BOTH exact discrete
 # GCL (`T == const` to < 1e-13) and exact global enthalpy conservation under
 # `advection = :conservative` on kinematic moving boundaries.
+# Concrete-typed helpers for parallel EV precomputation and base-T evaluation
+# in two-mesh CG ALE energy solves (avoids abstract-geometry boxing).
+function _ale_energy_ev_precompute(g0::G0, sq::SemQuad, qt::Quadtree, pr::Params,
+                                   theta_n::Vector{Float64}, theta_nm1::Vector{Float64},
+                                   ux_ev::Vector{Float64}, uz_ev::Vector{Float64},
+                                   dt::Float64, dt_prev::Float64,
+                                   ev::Float64, ev_cmax::Float64,
+                                   ev_alpha::Int, ev_timestep::Int,
+                                   nthreads::Int) where {G0<:AbstractGeometry}
+    evg = semquad_ev_globals(g0, sq, qt, pr, theta_n, theta_nm1, ux_ev, uz_ev, dt / dt_prev)
+    fd_ev = make_fedata(sq.p, sq.p)
+    d2tab = [lagrange_d2(gll_rule_cached(sq.p), fd_ev.gl_x[k])[3] for k in 1:fd_ev.nq]
+    nl = length(sq.leaves)
+    nt = _par_thread_count(nthreads, nl)
+    if nl > 0
+        tab_ev = _geom_cache(g0, sq, fd_ev)
+        _ensure_leaf_metrics!(tab_ev; nthreads=nt)
+        _ensure_map_curvatures!(tab_ev; nthreads=nt)
+    end
+    ev_field_pre = Vector{Float64}(undef, nl)
+    _par_for_chunks!(nl, nt) do _, rng
+        @inbounds for li in rng
+            ev_field_pre[li] = semquad_ev_nu(
+                g0, sq, pr, theta_n, theta_nm1, ux_ev, uz_ev, dt_prev,
+                sq.leaves[li], evg;
+                ev=ev, ev_cmax=ev_cmax, ev_alpha=ev_alpha,
+                ev_timestep=ev_timestep, fd=fd_ev, d2tab=d2tab)
+        end
+    end
+    return ev_field_pre
+end
+
+function _ale_eval_base_T(g::G, pr::Params, sq::SemQuad) where {G<:AbstractGeometry}
+    N = sq.N
+    out = Vector{Float64}(undef, N)
+    @inbounds for i in 1:N
+        x, y = sq.coords[i]
+        out[i] = semquad_base_T(pr, g, x, y)
+    end
+    return out
+end
+
 function _solve_semquad_energy_ale_two_mesh(
         sq::SemQuad, sq_next::SemQuad, sq_prev::Union{Nothing,SemQuad},
         qt::Quadtree, pr::Params,
@@ -275,14 +317,9 @@ function _solve_semquad_energy_ale_two_mesh(
                Float64[(sq_next.coords[i][2] - sq.coords[i][2]) * inv_dt for i in 1:N]
         ux_ev = ux .- ux_m
         uz_ev = uz .- uz_m
-        evg = semquad_ev_globals(g0, sq, qt, pr, theta_n, theta_nm1, ux_ev, uz_ev, dt / dt_prev)
-        fd_ev = make_fedata(sq.p, sq.p)
-        d2tab = [lagrange_d2(gll_rule_cached(sq.p), fd_ev.gl_x[k])[3] for k in 1:fd_ev.nq]
-        ev_field_pre = Float64[
-            semquad_ev_nu(g0, sq, pr, theta_n, theta_nm1, ux_ev, uz_ev, dt_prev, lf, evg;
-                          ev=ev, ev_cmax=ev_cmax, ev_alpha=ev_alpha,
-                          ev_timestep=ev_timestep, fd=fd_ev, d2tab=d2tab)
-            for lf in sq.leaves]
+        ev_field_pre = _ale_energy_ev_precompute(
+            g0, sq, qt, pr, theta_n, theta_nm1, ux_ev, uz_ev,
+            dt, dt_prev, ev, ev_cmax, ev_alpha, ev_timestep, assemble_threads)
         ev_out_used !== nothing && copyto!(ev_out_used, ev_field_pre)
     end
 
@@ -310,7 +347,8 @@ function _solve_semquad_energy_ale_two_mesh(
         alpha_rho_fun=alpha_rho_fun,
         dissipation_fun=dissipation_fun,
         mass_form=mass_form,
-        assemble_threads=assemble_threads)
+        assemble_threads=assemble_threads,
+        skip_C=true)
 
     # Matching capacity weight `(1 + lat_cp) * rho` for `M_cur`, `M_prev`, and `C_ale`
     lat_active = semquad_latent_active(pr, phases)
@@ -354,15 +392,29 @@ function _solve_semquad_energy_ale_two_mesh(
         end
     end
     cap_cur = make_cap_fn(g0)
-    M_cur = _ale_cg_mass_matrix(sq, fd; cap_fn=cap_cur)
-    M_prev = sq_prev_use === nothing ? M_cur :
-             _ale_cg_mass_matrix(sq_prev_use, fd; cap_fn=make_cap_fn(sq_prev_use.geom))
-    C_ale = _ale_cg_advection(sq, sq_next, qt, ux, uz, dt, advection,
-                              M_next, M_cur;
-                              sq_prev=sq_prev_use, M_prev=M_prev,
-                              a_bdf=a_bdf, c_bdf=c_bdf,
-                              dt_prev=dt_prev, ux_prev=ux_prev, uz_prev=uz_prev,
-                              cap_fn=cap_cur)
+    cap_prev = sq_prev_use === nothing ? cap_cur : make_cap_fn(sq_prev_use.geom)
+    use_mf_mass = (advection === :conservative)
+    if use_mf_mass
+        dummy_M = spzeros(Float64, N, N)
+        M_cur = dummy_M
+        M_prev = dummy_M
+        C_ale = _ale_cg_advection(sq, sq_next, qt, ux, uz, dt, :conservative,
+                                  M_next, dummy_M;
+                                  sq_prev=sq_prev_use, M_prev=nothing,
+                                  a_bdf=a_bdf, c_bdf=c_bdf,
+                                  dt_prev=dt_prev, ux_prev=ux_prev, uz_prev=uz_prev,
+                                  cap_fn=cap_cur, nthreads=assemble_threads)
+    else
+        M_cur = _ale_cg_mass_matrix(sq, fd; cap_fn=cap_cur, nthreads=assemble_threads)
+        M_prev = sq_prev_use === nothing ? M_cur :
+                 _ale_cg_mass_matrix(sq_prev_use, fd; cap_fn=cap_prev, nthreads=assemble_threads)
+        C_ale = _ale_cg_advection(sq, sq_next, qt, ux, uz, dt, advection,
+                                  M_next, M_cur;
+                                  sq_prev=sq_prev_use, M_prev=M_prev,
+                                  a_bdf=a_bdf, c_bdf=c_bdf,
+                                  dt_prev=dt_prev, ux_prev=ux_prev, uz_prev=uz_prev,
+                                  cap_fn=cap_cur, nthreads=assemble_threads)
+    end
 
     # Boundary conditions on the t^{n+1} geometry (`sq_next`)
     fixed = Dict{Int,Float64}()
@@ -407,16 +459,25 @@ function _solve_semquad_energy_ale_two_mesh(
     end
 
     # Shift total-temperature conservation into perturbation coordinates `theta = T - Tbar`
-    Tbar_next = Float64[semquad_base_T(pr, g1, x, y) for (x, y) in sq_next.coords]
-    Tbar_cur  = Float64[semquad_base_T(pr, g0, x, y) for (x, y) in sq.coords]
+    Tbar_next = _ale_eval_base_T(g1, pr, sq_next)
+    Tbar_cur  = _ale_eval_base_T(g0, pr, sq)
     Tbar_prev = sq_prev_use === nothing ? Tbar_cur :
-                Float64[semquad_base_T(pr, sq_prev_use.geom, x, y) for (x, y) in sq_prev_use.coords]
+                _ale_eval_base_T(sq_prev_use.geom, pr, sq_prev_use)
     T_n = theta_n .+ Tbar_cur
     T_nm1 = theta_nm1 .+ Tbar_prev
 
     A = ca * M_next + K_next + C_ale
-    rhs = cb * (M_cur * T_n) - (cc != 0.0 ? cc * (M_prev * T_nm1) : zeros(Float64, N)) +
-          F - ca * (M_next * Tbar_next) - (C_ale * Tbar_next)
+    m_cur_Tn = use_mf_mass ?
+        _ale_cg_mass_apply(sq, fd, T_n; cap_fn=cap_cur, nthreads=assemble_threads) :
+        (M_cur * T_n)
+    rhs = cb * m_cur_Tn + F - ca * (M_next * Tbar_next) - (C_ale * Tbar_next)
+    if cc != 0.0
+        m_prev_Tnm1 = use_mf_mass ?
+            _ale_cg_mass_apply(sq_prev_use === nothing ? sq : sq_prev_use,
+                               fd, T_nm1; cap_fn=cap_prev, nthreads=assemble_threads) :
+            (M_prev * T_nm1)
+        axpy!(-cc, m_prev_Tnm1, rhs)
+    end
 
     cons = semquad_constraints(sq_next, qt)
     u0, Cfree, free = _affine_constraint(N, cons, fixed)

@@ -186,8 +186,8 @@ end
 
 @inline function _semquad_apply_Kgeo_leaf!(ox_loc::AbstractVector{Float64},
                                            oz_loc::AbstractVector{Float64},
-                                           vx_loc::Vector{Float64},
-                                           vz_loc::Vector{Float64},
+                                           vx_loc::AbstractVector{Float64},
+                                           vz_loc::AbstractVector{Float64},
                                            li::Int, op::AnySemQuadKOp,
                                            geo::SemQuadKGeoData,
                                            v::AbstractVector{Float64},
@@ -328,7 +328,8 @@ function _semquad_apply_Kgeo_driver!(out::AbstractVector{Float64},
                                      scale::Float64,
                                      zero_out::Bool,
                                      nthreads::Int,
-                                     transpose_mode::Bool)
+                                     transpose_mode::Bool,
+                                     par::Union{Nothing,SemQuadKPar}=nothing)
     N = op.N
     length(v) == 2 * N || throw(ArgumentError(
         "v has $(length(v)) entries, expected 2*N = $(2 * N)"))
@@ -356,11 +357,12 @@ function _semquad_apply_Kgeo_driver!(out::AbstractVector{Float64},
         end
         return out
     end
-    ox_all = Matrix{Float64}(undef, nv, nleaf)
-    oz_all = Matrix{Float64}(undef, nv, nleaf)
-    _par_for_chunks!(nleaf, nt) do _, rng
-        local vx_t = zeros(Float64, nv)
-        local vz_t = zeros(Float64, nv)
+    reuse_par = par !== nothing && size(par.elx) == (nv, nleaf) && nt <= par.nt
+    ox_all = reuse_par ? (par::SemQuadKPar).elx : Matrix{Float64}(undef, nv, nleaf)
+    oz_all = reuse_par ? (par::SemQuadKPar).elz : Matrix{Float64}(undef, nv, nleaf)
+    _par_for_chunks!(nleaf, nt) do tid, rng
+        vx_t = reuse_par ? @view((par::SemQuadKPar).kgeo_vx[:, tid]) : zeros(Float64, nv)
+        vz_t = reuse_par ? @view((par::SemQuadKPar).kgeo_vz[:, tid]) : zeros(Float64, nv)
         @inbounds for li in rng
             _semquad_apply_Kgeo_leaf!(@view(ox_all[:, li]), @view(oz_all[:, li]),
                                       vx_t, vz_t, li, op, geo, v, scale,
@@ -393,9 +395,10 @@ function semquad_apply_Kgeo!(out::AbstractVector{Float64},
                              v::AbstractVector{Float64};
                              scale::Float64=1.0,
                              zero_out::Bool=true,
-                             nthreads::Int=1)
+                             nthreads::Int=1,
+                             par::Union{Nothing,SemQuadKPar}=nothing)
     return _semquad_apply_Kgeo_driver!(out, op, geo, v, scale, zero_out,
-                                       nthreads, false)
+                                       nthreads, false, par)
 end
 
 """
@@ -412,9 +415,10 @@ function semquad_apply_Kgeo_transpose!(out::AbstractVector{Float64},
                                        v::AbstractVector{Float64};
                                        scale::Float64=1.0,
                                        zero_out::Bool=true,
-                                       nthreads::Int=1)
+                                       nthreads::Int=1,
+                                       par::Union{Nothing,SemQuadKPar}=nothing)
     return _semquad_apply_Kgeo_driver!(out, op, geo, v, scale, zero_out,
-                                       nthreads, true)
+                                       nthreads, true, par)
 end
 
 """
@@ -444,7 +448,8 @@ function semquad_apply_Ktan_red!(out::Vector{Float64},
     if geo !== nothing && geo.has_geo && scale != 0.0
         semquad_apply_Kgeo!(work.op_out, op, geo, work.full;
                             scale=scale, zero_out=false,
-                            nthreads=(par === nothing ? 1 : par.nt))
+                            nthreads=(par === nothing ? 1 : par.nt),
+                            par=par)
     end
     mul!(out, transpose(Cu), work.op_out)
     return out
@@ -471,7 +476,8 @@ function _semquad_apply_Ktan_red_transpose!(out::Vector{Float64},
     if geo !== nothing && geo.has_geo && scale != 0.0
         semquad_apply_Kgeo_transpose!(work.op_out, op, geo, work.full;
                                       scale=scale, zero_out=false,
-                                      nthreads=(par === nothing ? 1 : par.nt))
+                                      nthreads=(par === nothing ? 1 : par.nt),
+                                      par=par)
     end
     mul!(out, transpose(Cu), work.op_out)
     return out

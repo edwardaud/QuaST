@@ -94,8 +94,11 @@ function g217_old_transfer(old::SemQuad, uold::Vector{Float64}, new::SemQuad)
         for j in 1:n, i in 1:n
             x = x0 + 0.5 * (new.xi[i] + 1.0) * hx
             y = y0 + 0.5 * (new.xi[j] + 1.0) * hy
+            # Verbatim HEAD 8501b53 positive control: allocates one `SemQuadEvalWork`
+            # per (leaf, node) evaluation (Stage V5 made `_semquad_eval_at` itself 0-B).
             unew[ids[(j - 1) * n + i]] =
-                MS._semquad_eval_at(old, uold, x, y, oldleaves)
+                MS._semquad_eval_at!(MS.SemQuadEvalWork(old.p + 1),
+                                     old, uold, x, y, oldleaves)
         end
     end
     return unew

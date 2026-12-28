@@ -152,16 +152,20 @@ convention used by ASPECT and by `eta_plastic` on the earlier structured-grid la
 """
 function semquad_strain_rate_at(sq::SemQuad, ux::Vector{Float64},
                                 uz::Vector{Float64}, x::Float64, y::Float64,
-                                leaves::Set{NTuple{3,Int}})
-    uxx, uxy = _semquad_grad_at(sq, ux, x, y, leaves)
-    uzx, uzz = _semquad_grad_at(sq, uz, x, y, leaves)
-    exz = 0.5 * (uxy + uzx)
-    if sq.geom isa AxisymmetricShell
-        g_ax = sq.geom::AxisymmetricShell
-        ephi = x > _axisym_pole_tol(g_ax) ?
-               (_semquad_eval_at(sq, ux, x, y, leaves) / x) : uxx
+                                leaves::Set{NTuple{3,Int}})::Float64
+    g = sq.geom
+    if g isa CartesianBox
+        uxx, uxy, uzx, uzz, _ = _semquad_grad2_at(g, sq, ux, uz, x, y, leaves; want_ux=false)
+        exz = 0.5 * (uxy + uzx)
+        return sqrt(0.5 * (uxx^2 + uzz^2 + 2.0 * exz^2))
+    elseif g isa AxisymmetricShell
+        uxx, uxy, uzx, uzz, ux_v = _semquad_grad2_at(g, sq, ux, uz, x, y, leaves; want_ux=true)
+        exz = 0.5 * (uxy + uzx)
+        ephi = x > _axisym_pole_tol(g) ? (ux_v / x) : uxx
         return sqrt(0.5 * (uxx^2 + uzz^2 + ephi^2 + 2.0 * exz^2))
     end
+    uxx, uxy, uzx, uzz, _ = _semquad_grad2_at(g, sq, ux, uz, x, y, leaves; want_ux=false)
+    exz = 0.5 * (uxy + uzx)
     return sqrt(0.5 * (uxx^2 + uzz^2 + 2.0 * exz^2))
 end
 

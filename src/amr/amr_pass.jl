@@ -16,6 +16,49 @@ Diagnostic `Ref` recording leaf counts from the most recent
 """
 const LAST_AMR_STATS = Ref((refined=0, coarsened=0, merged=0, leaves=0))
 
+# Maximum physical normal gradient `|grad(theta) . n|` over the GLL nodes of
+# mapped wall face `side` of leaf `lf` (zero-allocation stack face normal).
+function _amr_mapped_wall_normal_grad_max(g::AbstractGeometry, sq::SemQuad,
+                                          lf::NTuple{3,Int}, side::Symbol,
+                                          theta::Vector{Float64})::Float64
+    n = sq.p + 1
+    isx = side === :xminus || side === :xplus
+    sgn = (side === :xplus || side === :yplus) ? 1.0 : -1.0
+    ids = sq.elem[lf]
+    d = 0.0
+    @inbounds for q in 1:n
+        xi, eta = _wall_ref_point(side, sq.xi[q])
+        J, _ = element_jacobian(g, sq, lf, xi, eta)
+        inv = jacobian_inverse(g, sq, lf, xi, eta)
+        if isx
+            a = J[2]; b = J[4]
+            jmag = hypot(a, b)
+            nx = sgn * b / jmag
+            ny = -sgn * a / jmag
+            i = side === :xplus ? n : 1
+            j = q
+        else
+            a = J[1]; b = J[3]
+            jmag = hypot(a, b)
+            nx = -sgn * b / jmag
+            ny = sgn * a / jmag
+            i = q
+            j = side === :yplus ? n : 1
+        end
+        dxi = 0.0
+        deta = 0.0
+        for c in 1:n
+            dxi += sq.D[i, c] * theta[ids[(j - 1) * n + c]]
+            deta += sq.D[j, c] * theta[ids[(c - 1) * n + i]]
+        end
+        gx = dxi * inv[1] + deta * inv[2]
+        gy = dxi * inv[3] + deta * inv[4]
+        gn = abs(gx * nx + gy * ny)
+        gn > d && (d = gn)
+    end
+    return d
+end
+
 """
     semquad_amr_passes!(ss, qt, theta, theta_prev; passes=1, refine_frac=0.2,
                         coarsen_frac=0.0)
@@ -116,24 +159,6 @@ function semquad_amr_passes!(ss::SemStokes, qt::Quadtree,
     cool = amr_cooldown === nothing ? AmrCooldown() : amr_cooldown
     sq = ss.su
     g = sq.geom
-    # Stage 0 cut 6: the indicator, the transfer and the balanced cycle are
-    # mapped.  The remaining Cartesian-y AMR *policies* (top-wall forcing,
-    # hotspot temperature binning, side-strip eta zeroing) are written against
-    # the physical `y`/`x` and are not routed through the geometry yet; refuse
-    # them on a mapped geometry instead of running the box bodies silently on a
-    # mapped mesh (the driver refuses them before setup too).
-    if !(g isa CartesianBox)
-        (top_wall_level == 0 && hotspot_weight == 0.0 &&
-         hotspot_min_level == 0 && !zero_side_eta) ||
-            throw(ArgumentError("a mapped geometry ($(geometry_name(g))) does " *
-                                "not support the Cartesian-y AMR policies " *
-                                "(top_wall_level, hotspot_weight/" *
-                                "hotspot_min_level, zero_side_eta) in stage 0: " *
-                                "their wall rows and bins are physical-y " *
-                                "criteria.  Pass top_wall_level=0, " *
-                                "hotspot_weight=0.0, hotspot_min_level=0 and " *
-                                "zero_side_eta=false."))
-    end
     if indicator === :velocity || indicator === :both
         ux === nothing &&
             throw(ArgumentError("indicator=$(indicator) needs the velocity " *
@@ -212,89 +237,181 @@ function semquad_amr_passes!(ss::SemStokes, qt::Quadtree,
             end
         end
         if zero_side_eta
-            for lf in qt.leaves
-                hx = leaf_hx(qt, lf[1])
-                xc = (lf[2] + 0.5) * hx
-                if xc <= side_strip || xc >= sq.Lx - side_strip
-                    eta[lf] = 0.0
+            if g isa CartesianBox
+                for lf in qt.leaves
+                    hx = leaf_hx(qt, lf[1])
+                    xc = (lf[2] + 0.5) * hx
+                    if xc <= side_strip || xc >= sq.Lx - side_strip
+                        eta[lf] = 0.0
+                    end
+                end
+            else
+                lat_is_x, has_lo, has_hi = _amr_lateral_side_info(g)
+                if has_lo || has_hi
+                    for lf in qt.leaves
+                        if _amr_in_side_strip(g, qt, lf, side_strip,
+                                              lat_is_x, has_lo, has_hi)
+                            eta[lf] = 0.0
+                        end
+                    end
                 end
             end
         end
         if top_wall_level > 0
-            n = sq.p + 1
-            ds = Dict{NTuple{3,Int},Float64}()
-            dmax_top = 0.0; dmax_bot = 0.0
-            for lf in qt.leaves
-                (lf[3] == 0 || lf[3] == qt.ny0 * (1 << lf[1]) - 1) || continue
-                ids = sq.elem[lf]
-                h = leaf_hy(qt, lf[1])
-                jf = lf[3] == 0 ? 1 : n
-                d = 0.0
-                for j in 1:n
-                    c = (2.0 / h) * sq.D[jf, j]
-                    for i in 1:n
-                        d = max(d, abs(c * theta[ids[(j - 1) * n + i]]))
+            if g isa CartesianBox
+                n = sq.p + 1
+                ds = Dict{NTuple{3,Int},Float64}()
+                dmax_top = 0.0; dmax_bot = 0.0
+                for lf in qt.leaves
+                    (lf[3] == 0 || lf[3] == qt.ny0 * (1 << lf[1]) - 1) || continue
+                    ids = sq.elem[lf]
+                    h = leaf_hy(qt, lf[1])
+                    jf = lf[3] == 0 ? 1 : n
+                    d = 0.0
+                    for j in 1:n
+                        c = (2.0 / h) * sq.D[jf, j]
+                        for i in 1:n
+                            d = max(d, abs(c * theta[ids[(j - 1) * n + i]]))
+                        end
+                    end
+                    ds[lf] = d
+                    if lf[3] == 0
+                        dmax_bot = max(dmax_bot, d)
+                    else
+                        dmax_top = max(dmax_top, d)
                     end
                 end
-                ds[lf] = d
-                if lf[3] == 0
-                    dmax_bot = max(dmax_bot, d)
-                else
-                    dmax_top = max(dmax_top, d)
+                if dmax_top + dmax_bot > 0.0
+                    target = 10.0 * maximum(values(eta))
+                    for (lf, d) in ds
+                        lf[1] < top_wall_level || continue
+                        dm = lf[3] == 0 ? dmax_bot : dmax_top
+                        d > top_wall_frac * dm && (eta[lf] = max(eta[lf], target))
+                    end
                 end
-            end
-            if dmax_top + dmax_bot > 0.0
-                target = 10.0 * maximum(values(eta))
-                for (lf, d) in ds
-                    lf[1] < top_wall_level || continue
-                    dm = lf[3] == 0 ? dmax_bot : dmax_top
-                    d > top_wall_frac * dm && (eta[lf] = max(eta[lf], target))
+            else
+                side_bot, side_top = nu_wall_sides(g)
+                ds_bot = Dict{NTuple{3,Int},Float64}()
+                ds_top = Dict{NTuple{3,Int},Float64}()
+                dmax_top = 0.0; dmax_bot = 0.0
+                for lf in qt.leaves
+                    if _on_logical_wall(lf, side_bot, sq)
+                        d = _amr_mapped_wall_normal_grad_max(g, sq, lf, side_bot, theta)
+                        ds_bot[lf] = d
+                        dmax_bot = max(dmax_bot, d)
+                    end
+                    if _on_logical_wall(lf, side_top, sq)
+                        d = _amr_mapped_wall_normal_grad_max(g, sq, lf, side_top, theta)
+                        ds_top[lf] = d
+                        dmax_top = max(dmax_top, d)
+                    end
+                end
+                if dmax_top + dmax_bot > 0.0
+                    target = 10.0 * maximum(values(eta))
+                    for (ds_side, dm) in ((ds_bot, dmax_bot), (ds_top, dmax_top))
+                        dm > 0.0 || continue
+                        for (lf, d) in ds_side
+                            lf[1] < top_wall_level || continue
+                            d > top_wall_frac * dm && (eta[lf] = max(eta[lf], target))
+                        end
+                    end
                 end
             end
         end
         if hotspot_weight > 0.0 || hotspot_min_level > 0
-            if hotspot_mode === :anomaly
-                nb = 256
-                sums = zeros(Float64, nb); cnts = zeros(Int, nb)
-                for g in 1:sq.N
-                    b = clamp(floor(Int, sq.coords[g][2] * nb) + 1, 1, nb)
-                    sums[b] += theta[g]; cnts[b] += 1
-                end
-                means = [cnts[b] > 0 ? sums[b] / cnts[b] : 0.0
-                         for b in 1:nb]
-            end
-            hotval = function (lf)
-                ids = sq.elem[lf]
-                m = -Inf
-                for g in ids
-                    v = theta[g]
-                    if hotspot_mode === :anomaly
+            if g isa CartesianBox
+                if hotspot_mode === :anomaly
+                    nb = 256
+                    sums = zeros(Float64, nb); cnts = zeros(Int, nb)
+                    for g in 1:sq.N
                         b = clamp(floor(Int, sq.coords[g][2] * nb) + 1, 1, nb)
-                        v -= means[b]
+                        sums[b] += theta[g]; cnts[b] += 1
                     end
-                    m = max(m, v)
+                    means = [cnts[b] > 0 ? sums[b] / cnts[b] : 0.0
+                             for b in 1:nb]
                 end
-                m
-            end
-            vals = Dict(lf => hotval(lf) for lf in qt.leaves)
-            thmax = maximum(values(vals))
-            if thmax > 0.0
-                th0 = hotspot_frac * thmax
-                if hotspot_weight > 0.0
-                    for lf in qt.leaves
-                        hot = (vals[lf] - th0) / (thmax - th0)
-                        hot > 0.0 && (eta[lf] *= 1.0 + hotspot_weight * hot)
+                hotval = function (lf)
+                    ids = sq.elem[lf]
+                    m = -Inf
+                    for g in ids
+                        v = theta[g]
+                        if hotspot_mode === :anomaly
+                            b = clamp(floor(Int, sq.coords[g][2] * nb) + 1, 1, nb)
+                            v -= means[b]
+                        end
+                        m = max(m, v)
+                    end
+                    m
+                end
+                vals = Dict(lf => hotval(lf) for lf in qt.leaves)
+                thmax = maximum(values(vals))
+                if thmax > 0.0
+                    th0 = hotspot_frac * thmax
+                    if hotspot_weight > 0.0
+                        for lf in qt.leaves
+                            hot = (vals[lf] - th0) / (thmax - th0)
+                            hot > 0.0 && (eta[lf] *= 1.0 + hotspot_weight * hot)
+                        end
+                    end
+                    if hotspot_min_level > 0
+                        target = 10.0 * maximum(values(eta))
+                        for lf in qt.leaves
+                            lf[1] < hotspot_min_level || continue
+                            lf in protect && continue
+                            zc = (lf[3] + 0.5) * leaf_hy(qt, lf[1])
+                            zc >= hotspot_zmin || continue
+                            vals[lf] > th0 &&
+                                (eta[lf] = max(eta[lf], target))
+                        end
                     end
                 end
-                if hotspot_min_level > 0
-                    target = 10.0 * maximum(values(eta))
-                    for lf in qt.leaves
-                        lf[1] < hotspot_min_level || continue
-                        lf in protect && continue
-                        zc = (lf[3] + 0.5) * leaf_hy(qt, lf[1])
-                        zc >= hotspot_zmin || continue
-                        vals[lf] > th0 &&
-                            (eta[lf] = max(eta[lf], target))
+            else
+                inv_H = 1.0 / _amr_height_span(g)
+                nb = 256
+                bins = hotspot_mode === :anomaly ? Vector{Int}(undef, sq.N) : Int[]
+                means = Float64[]
+                if hotspot_mode === :anomaly
+                    sums = zeros(Float64, nb); cnts = zeros(Int, nb)
+                    @inbounds for nid in 1:sq.N
+                        pt = sq.coords[nid]
+                        b = clamp(floor(Int, height(g, pt[1], pt[2]) * inv_H * nb) + 1, 1, nb)
+                        bins[nid] = b
+                        sums[b] += theta[nid]; cnts[b] += 1
+                    end
+                    means = [cnts[b] > 0 ? sums[b] / cnts[b] : 0.0 for b in 1:nb]
+                end
+                vals = Dict{NTuple{3,Int},Float64}()
+                for lf in qt.leaves
+                    ids = sq.elem[lf]
+                    m = -Inf
+                    @inbounds for nid in ids
+                        v = theta[nid]
+                        if hotspot_mode === :anomaly
+                            v -= means[bins[nid]]
+                        end
+                        v > m && (m = v)
+                    end
+                    vals[lf] = m
+                end
+                thmax = maximum(values(vals))
+                if thmax > 0.0
+                    th0 = hotspot_frac * thmax
+                    if hotspot_weight > 0.0
+                        for lf in qt.leaves
+                            hot = (vals[lf] - th0) / (thmax - th0)
+                            hot > 0.0 && (eta[lf] *= 1.0 + hotspot_weight * hot)
+                        end
+                    end
+                    if hotspot_min_level > 0
+                        target = 10.0 * maximum(values(eta))
+                        for lf in qt.leaves
+                            lf[1] < hotspot_min_level || continue
+                            lf in protect && continue
+                            hc = _amr_center_height(g, qt, lf) * inv_H
+                            hc >= hotspot_zmin || continue
+                            vals[lf] > th0 &&
+                                (eta[lf] = max(eta[lf], target))
+                        end
                     end
                 end
             end

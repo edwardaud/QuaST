@@ -220,6 +220,90 @@ function semquad_mg_gmres(applyK!::Function, b::Vector{Float64}, mg::SemQuadMG;
     return z, k, rel
 end
 
+mutable struct SemQuadSaddleWork
+    nf::Int
+    nfp::Int
+    wA::Vector{Float64}
+    wP::Vector{Float64}
+    zc::Vector{Float64}
+    rp::Vector{Float64}
+    rp2::Vector{Float64}
+    s1::Vector{Float64}
+    s2::Vector{Float64}
+    ku::Vector{Float64}
+    vu::Vector{Float64}
+    vp_buf::Vector{Float64}
+    kpu::Vector{Float64}
+    kpt::Vector{Float64}
+    cgwork::Union{Nothing,SemQuadCGWork}
+    gmreswork::Union{Nothing,SemQuadGMRESWork}
+    in_use::Bool
+end
+
+function SemQuadSaddleWork(nf::Int, nfp::Int;
+                           vel_solver::Symbol=:vcycle, vel_maxit::Int=10,
+                           has_kp::Bool=false, has_kp_T::Bool=false)
+    nftot = nf + nfp
+    return SemQuadSaddleWork(
+        nf, nfp,
+        zeros(Float64, nftot), zeros(Float64, nftot),
+        zeros(Float64, nf), zeros(Float64, nfp), zeros(Float64, nfp),
+        zeros(Float64, nf), zeros(Float64, nf), zeros(Float64, nf),
+        zeros(Float64, nf), zeros(Float64, nfp),
+        has_kp ? zeros(Float64, nf) : Float64[],
+        has_kp_T ? zeros(Float64, nfp) : Float64[],
+        vel_solver === :cg ? SemQuadCGWork(nf) : nothing,
+        vel_solver === :gmres ? SemQuadGMRESWork(nf, max(vel_maxit, 1)) : nothing,
+        false)
+end
+
+const SEMQUAD_SADDLE_WORK = Ref{Any}(nothing)
+
+function _semquad_saddle_work(nf::Int, nfp::Int, vel_solver::Symbol,
+                              vel_maxit::Int, has_kp::Bool, has_kp_T::Bool)::SemQuadSaddleWork
+    slot = current_context().saddle_work
+    sw = slot[]
+    if sw isa SemQuadSaddleWork && sw.nf == nf && sw.nfp == nfp && !sw.in_use
+        if has_kp && length(sw.kpu) != nf
+            sw.kpu = zeros(Float64, nf)
+        end
+        if has_kp_T && length(sw.kpt) != nfp
+            sw.kpt = zeros(Float64, nfp)
+        end
+        if vel_solver === :cg && sw.cgwork === nothing
+            sw.cgwork = SemQuadCGWork(nf)
+        elseif vel_solver === :gmres &&
+               (sw.gmreswork === nothing || size((sw.gmreswork::SemQuadGMRESWork).V, 2) < max(vel_maxit, 1) + 1)
+            sw.gmreswork = SemQuadGMRESWork(nf, max(vel_maxit, 1))
+        end
+        return sw
+    end
+    sw_new = SemQuadSaddleWork(nf, nfp; vel_solver=vel_solver, vel_maxit=vel_maxit,
+                               has_kp=has_kp, has_kp_T=has_kp_T)
+    if !(sw isa SemQuadSaddleWork && sw.in_use)
+        slot[] = sw_new
+    end
+    return sw_new
+end
+
+@noinline function _run_saddle_fgmres_guarded(sw::SemQuadSaddleWork, use_sw::Bool,
+                                              applyA, b::Vector{Float64}, precond,
+                                              tol::Float64, maxit::Int, restart::Int,
+                                              wk::FGMRESWork, stagnation::Float64)
+    if use_sw
+        try
+            return fgmres_restarted(applyA, b; precond=precond, tol=tol,
+                                    maxit=maxit, restart=restart,
+                                    work=wk, stagnation=stagnation)
+        finally
+            sw.in_use = false
+        end
+    end
+    return fgmres_restarted(applyA, b; precond=precond, tol=tol,
+                            maxit=maxit, restart=restart,
+                            work=wk, stagnation=stagnation)
+end
+
 """
     semquad_mg_saddle_solve(Kred, Bs, Bt, Fp, pscale, b, mg; tol, maxit, restart,
                             vel_solver, vel_tol, vel_maxit)
@@ -265,6 +349,7 @@ function semquad_mg_saddle_solve(Kred::Union{Nothing,AbstractMatrix{Float64}},
                                  applyKp::Union{Nothing,Function}=nothing,
                                  applyKp_T::Union{Nothing,Function}=nothing,
                                  work::Union{Nothing,FGMRESWork}=nothing,
+                                 saddle_work::Union{Nothing,SemQuadSaddleWork}=nothing,
                                  stagnation::Float64=0.0)
     vel_solver in (:cg, :vcycle, :gmres) ||
         throw(ArgumentError("MG velocity solver must be :cg, :vcycle, or :gmres"))
@@ -285,20 +370,28 @@ function semquad_mg_saddle_solve(Kred::Union{Nothing,AbstractMatrix{Float64}},
     # Reused scratch: FGMRES copies the returned vectors into Z/W immediately,
     # so returning the same buffer every call is safe and keeps the outer
     # iteration allocation-free on the large levels.
-    wA = zeros(Float64, nftot)
-    wP = zeros(Float64, nftot)
-    zc = zeros(Float64, nf)
-    rp = zeros(Float64, nfp)
-    rp2 = zeros(Float64, nfp)
-    s1 = zeros(Float64, nf)
-    s2 = zeros(Float64, nf)
-    ku = zeros(Float64, nf)
-    vu = zeros(Float64, nf)
-    vp_buf = zeros(Float64, nfp)
-    kpu = applyKp === nothing ? Float64[] : zeros(Float64, nf)
-    kpt = applyKp_T === nothing ? Float64[] : zeros(Float64, nfp)
-    cgwork = vel_solver === :cg ? SemQuadCGWork(nf) : nothing
-    gmreswork = vel_solver === :gmres ? SemQuadGMRESWork(nf, max(vel_maxit, 1)) : nothing
+    use_sw = saddle_work !== nothing && saddle_work.nf == nf &&
+             saddle_work.nfp == nfp && !saddle_work.in_use
+    sw = if use_sw
+        sw_c = saddle_work::SemQuadSaddleWork
+        sw_c.in_use = true
+        applyKp !== nothing && length(sw_c.kpu) != nf && (sw_c.kpu = zeros(Float64, nf))
+        applyKp_T !== nothing && length(sw_c.kpt) != nfp && (sw_c.kpt = zeros(Float64, nfp))
+        vel_solver === :cg && sw_c.cgwork === nothing && (sw_c.cgwork = SemQuadCGWork(nf))
+        if vel_solver === :gmres &&
+           (sw_c.gmreswork === nothing || size((sw_c.gmreswork::SemQuadGMRESWork).V, 2) < max(vel_maxit, 1) + 1)
+            sw_c.gmreswork = SemQuadGMRESWork(nf, max(vel_maxit, 1))
+        end
+        sw_c
+    else
+        SemQuadSaddleWork(nf, nfp; vel_solver=vel_solver, vel_maxit=vel_maxit,
+                          has_kp=(applyKp !== nothing), has_kp_T=(applyKp_T !== nothing))
+    end
+    wA = sw.wA; wP = sw.wP; zc = sw.zc; rp = sw.rp; rp2 = sw.rp2
+    s1 = sw.s1; s2 = sw.s2; ku = sw.ku; vu = sw.vu; vp_buf = sw.vp_buf
+    kpu = sw.kpu; kpt = sw.kpt
+    cgwork = sw.cgwork
+    gmreswork = sw.gmreswork
     function applyA(v::Vector{Float64})
         copyto!(vu, 1, v, 1, nf)
         applyK!(ku, vu)
@@ -347,9 +440,8 @@ function semquad_mg_saddle_solve(Kred::Union{Nothing,AbstractMatrix{Float64}},
         return wP
     end
     wk = work === nothing ? _semquad_fgmres_work(nftot, min(restart, maxit)) : work
-    sol, relres, nit = fgmres_restarted(applyA, b; precond=precond, tol=tol,
-                                        maxit=maxit, restart=restart,
-                                        work=wk, stagnation=stagnation)
+    sol, relres, nit = _run_saddle_fgmres_guarded(
+        sw, use_sw, applyA, b, precond, tol, maxit, restart, wk, stagnation)
     return sol, nit, relres, cgiters[]
 end
 

@@ -571,25 +571,22 @@ end
                                        _G271_Z2, _G271_Z2, _G271_Z2;
                                        bc=:rigid, linear=:auto) isa Tuple
         @test QuaST.LAST_SEMSTOKES_AUTO_CHOICE[].choice in (:direct, :mg)
-        # `:schur_cg` / `:lagged` are refused for a mapped space, with the
-        # actionable message (not a silent box-body run).  Since the stage-0.5
-        # fix campaign (audit F6) the stated reason is gate coverage, not a
-        # claimed box assumption; the message must say so and name the mapped
-        # alternatives.
+        # Campaign V Stage V5 lifted the mapped `:schur_cg` / `:lagged`
+        # gate-coverage restriction (full cross-geometry verification in G342).
+        u_ref, p_ref = solve_semquad_stokes_var(ss, qt, (x, y) -> 1.0,
+                                                (x, y) -> sinpi(x) * sinpi(y),
+                                                (x, y) -> 0.3 * cospi(x) * sinpi(y),
+                                                _G271_Z2, _G271_Z2;
+                                                bc=:rigid, linear=:direct)
         for lin in (:schur_cg, :lagged)
-            err = try
-                solve_semquad_stokes_var(ss, qt, (x, y) -> 1.0, _G271_Z2,
-                                         _G271_Z2, _G271_Z2, _G271_Z2;
-                                         bc=:rigid, linear=lin)
-                nothing
-            catch e
-                e
-            end
-            @test err isa ArgumentError
-            msg = sprint(showerror, err)
-            @test occursin("mapped geometry", msg)
-            @test occursin("no mapped gate", msg)
-            @test occursin("linear=:direct", msg)
+            u_l, p_l = solve_semquad_stokes_var(ss, qt, (x, y) -> 1.0,
+                                                (x, y) -> sinpi(x) * sinpi(y),
+                                                (x, y) -> 0.3 * cospi(x) * sinpi(y),
+                                                _G271_Z2, _G271_Z2;
+                                                bc=:rigid, linear=lin)
+            @test all(isfinite, u_l) && all(isfinite, p_l)
+            @test norm(u_l - u_ref) / max(norm(u_ref), 1.0e-12) < 1.0e-8
+            @test norm(p_l - p_ref) / max(norm(p_ref), 1.0e-12) < 1.0e-7
         end
         # mapped `linear=:auto` must be able to resolve to the mapped MG: above
         # the selector's crossover (2*Nu+Np >= 2000, contrast 1) it picks :mg,
@@ -619,12 +616,18 @@ end
                     ch.saddle_dofs, " contrast=", ch.contrast,
                     " |du|(auto vs direct)=", da)
         end
-        # the mapped driver refuses them before the setup work
+        # Campaign V Stage V5: mapped driver accepts `:schur_cg` and `:lagged`
+        r_dir = run_semquad_simulation(
+            deepcopy(qt), pr, copy(th0); geom=g, p=p, tstop=dt, dt0=dt, dtmax=dt,
+            linear=:direct, maxsteps=1, amr_every=0, initial_refine=0,
+            symmetry=:none, maxpic=1, verbose=false)
         for lin in (:schur_cg, :lagged)
-            @test_throws ArgumentError run_semquad_simulation(
-                qt, pr, th0; geom=g, p=p, tstop=dt, dt0=dt, dtmax=dt,
+            r_lin = run_semquad_simulation(
+                deepcopy(qt), pr, copy(th0); geom=g, p=p, tstop=dt, dt0=dt, dtmax=dt,
                 linear=lin, maxsteps=1, amr_every=0, initial_refine=0,
                 symmetry=:none, maxpic=1, verbose=false)
+            @test all(isfinite, r_lin.theta) && all(isfinite, r_lin.ux)
+            @test norm(r_lin.theta - r_dir.theta) / max(norm(r_dir.theta), 1.0e-12) < 1.0e-8
         end
     end
 end

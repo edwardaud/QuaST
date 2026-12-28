@@ -18,58 +18,46 @@ struct FGMRESWork
     Z::Matrix{Float64}
     W::Matrix{Float64}
     H::Matrix{Float64}
+    dx::Vector{Float64}
+    r::Vector{Float64}
+    vk::Vector{Float64}
+    g_buf::Vector{Float64}
+    cs_buf::Vector{Float64}
+    sn_buf::Vector{Float64}
+    yk_buf::Vector{Float64}
+    in_use::Base.RefValue{Bool}
 end
 
 FGMRESWork(n::Int, m::Int) = FGMRESWork(zeros(Float64, n, m + 1),
                                         zeros(Float64, n, m),
                                         zeros(Float64, n, m),
-                                        zeros(Float64, m + 1, m))
+                                        zeros(Float64, m + 1, m),
+                                        zeros(Float64, n),
+                                        zeros(Float64, n),
+                                        zeros(Float64, n),
+                                        zeros(Float64, m + 1),
+                                        zeros(Float64, m),
+                                        zeros(Float64, m),
+                                        zeros(Float64, m),
+                                        Ref(false))
 
-"""
-    fgmres_restarted(applyA, b; precond=nothing, tol=1e-10, maxit=200,
-                     restart=30, x0=nothing, work=nothing)
-
-Right-preconditioned **flexible** GMRES (Saad 1993): the preconditioner may be
-a different operator at every application (an inner CG whose iteration count
-depends on the right-hand side, a V-cycle with a data-dependent smoother, ...).
-Standard GMRES cannot do this because it applies the *same* preconditioner to
-the final correction.  FGMRES stores each preconditioned direction
-`Z[:, k] = M_k^{-1} v_k` and updates `x += Z y`, which stays valid for a
-varying `M_k` (this is what ASPECT/deal.II do for the Stokes saddle: FGMRES
-outside, CG+AMG/multigrid inside).
-
-The stopping criterion is the **true** residual `norm(b - A x) / norm(b)`,
-recomputed from the current iterate at every inner step.  The Hessenberg
-estimate `|g[k+1]|` is not used: with a variable preconditioner it can be far
-from the true residual, and even with a fixed one it can drift under
-finite-precision Arnoldi orthogonalisation.  The true residual is assembled from the stored
-`A Z[:, k]` columns, `r_k = r_0 - W[1:k] y`, so it costs `O(k n)` and needs no
-extra operator application.  (`applyA` and `precond` may therefore return a
-reused scratch vector: the values are copied into `Z`/`W` immediately.)
-
-Returns `(x, true_relres, nit)` with `nit` the number of Arnoldi steps
-(iterations).  `maxit` caps `nit`.
-"""
-function fgmres_restarted(applyA, b::Vector{Float64};
-                          precond=nothing, tol::Float64=1e-10,
-                          maxit::Int=200, restart::Int=30,
-                          x0::Union{Nothing,Vector{Float64}}=nothing,
-                          work::Union{Nothing,FGMRESWork}=nothing,
-                          stagnation::Float64=0.0)
+# Separate `@noinline` loop body without `try/finally` so LLVM's late GC
+# lowering never builds quadratic unwind-edge dataflow graphs over the 15+
+# live vector/matrix roots in the Arnoldi loop (keeps cold JIT < 0.3 s).
+@noinline function _fgmres_restarted_body(applyA, b::Vector{Float64},
+                                        precond, tol::Float64,
+                                        maxit::Int, restart::Int,
+                                        x::Vector{Float64}, nb::Float64,
+                                        dx::Vector{Float64}, r::Vector{Float64},
+                                        vk::Vector{Float64}, g_buf::Vector{Float64},
+                                        cs_buf::Vector{Float64}, sn_buf::Vector{Float64},
+                                        yk_buf::Vector{Float64},
+                                        work::Union{Nothing,FGMRESWork},
+                                        reuse_w::Bool,
+                                        stagnation::Float64)
     n = length(b)
-    x = x0 === nothing ? zeros(Float64, n) : copy(x0)
-    nb = norm(b)
-    nb == 0.0 && return x, 0.0, 0
     nit = 0
     true_rel = Inf
-    dx = zeros(Float64, n)
-    r = zeros(Float64, n)
-    vk = zeros(Float64, n)
-    m_cap = min(restart, maxit)
-    g_buf = zeros(Float64, m_cap + 1)
-    cs_buf = zeros(Float64, m_cap)
-    sn_buf = zeros(Float64, m_cap)
-    yk_buf = zeros(Float64, m_cap)
     while nit < maxit
         ax = applyA(x)
         @. r = b - ax
@@ -77,12 +65,17 @@ function fgmres_restarted(applyA, b::Vector{Float64};
         true_rel = beta / nb
         true_rel <= tol && break
         m = min(restart, maxit - nit)
-        V, Z, W, H = if work === nothing || size(work.V, 1) != n ||
-                        size(work.V, 2) != m + 1
-            (zeros(Float64, n, m + 1), zeros(Float64, n, m), zeros(Float64, n, m),
-             zeros(Float64, m + 1, m))
+        if reuse_w
+            wk_r = work::FGMRESWork
+            V = wk_r.V; Z = wk_r.Z; W = wk_r.W; H = wk_r.H
+        elseif work !== nothing && size(work.V, 1) == n &&
+               size(work.V, 2) == m + 1 && !work.in_use[]
+            V = work.V; Z = work.Z; W = work.W; H = work.H
         else
-            (work.V, work.Z, work.W, work.H)
+            V = zeros(Float64, n, m + 1)
+            Z = zeros(Float64, n, m)
+            W = zeros(Float64, n, m)
+            H = zeros(Float64, m + 1, m)
         end
         @views @. V[:, 1] = r / beta
         fill!(view(g_buf, 1:(m + 1)), 0.0)
@@ -163,6 +156,64 @@ function fgmres_restarted(applyA, b::Vector{Float64};
         end
     end
     return x, true_rel, nit
+end
+
+"""
+    fgmres_restarted(applyA, b; precond=nothing, tol=1e-10, maxit=200,
+                     restart=30, x0=nothing, work=nothing)
+
+Right-preconditioned **flexible** GMRES (Saad 1993): the preconditioner may be
+a different operator at every application (an inner CG whose iteration count
+depends on the right-hand side, a V-cycle with a data-dependent smoother, ...).
+Standard GMRES cannot do this because it applies the *same* preconditioner to
+the final correction.  FGMRES stores each preconditioned direction
+`Z[:, k] = M_k^{-1} v_k` and updates `x += Z y`, which stays valid for a
+varying `M_k` (this is what ASPECT/deal.II do for the Stokes saddle: FGMRES
+outside, CG+AMG/multigrid inside).
+
+The stopping criterion is the **true** residual `norm(b - A x) / norm(b)`,
+recomputed from the current iterate at every inner step.  The Hessenberg
+estimate `|g[k+1]|` is not used: with a variable preconditioner it can be far
+from the true residual, and even with a fixed one it can drift under
+finite-precision Arnoldi orthogonalisation.  The true residual is assembled from the stored
+`A Z[:, k]` columns, `r_k = r_0 - W[1:k] y`, so it costs `O(k n)` and needs no
+extra operator application.  (`applyA` and `precond` may therefore return a
+reused scratch vector: the values are copied into `Z`/`W` immediately.)
+
+Returns `(x, true_relres, nit)` with `nit` the number of Arnoldi steps
+(iterations).  `maxit` caps `nit`.
+"""
+function fgmres_restarted(applyA, b::Vector{Float64};
+                          precond=nothing, tol::Float64=1e-10,
+                          maxit::Int=200, restart::Int=30,
+                          x0::Union{Nothing,Vector{Float64}}=nothing,
+                          work::Union{Nothing,FGMRESWork}=nothing,
+                          stagnation::Float64=0.0)
+    n = length(b)
+    x = x0 === nothing ? zeros(Float64, n) : copy(x0)
+    nb = norm(b)
+    nb == 0.0 && return x, 0.0, 0
+    m_cap = min(restart, maxit)
+    if work !== nothing && size(work.V, 1) == n &&
+       size(work.V, 2) >= m_cap + 1 && !work.in_use[]
+        wk_r = work::FGMRESWork
+        wk_r.in_use[] = true
+        try
+            return _fgmres_restarted_body(
+                applyA, b, precond, tol, maxit, restart, x, nb,
+                wk_r.dx, wk_r.r, wk_r.vk, wk_r.g_buf,
+                wk_r.cs_buf, wk_r.sn_buf, wk_r.yk_buf,
+                wk_r, true, stagnation)
+        finally
+            wk_r.in_use[] = false
+        end
+    end
+    return _fgmres_restarted_body(
+        applyA, b, precond, tol, maxit, restart, x, nb,
+        zeros(Float64, n), zeros(Float64, n), zeros(Float64, n),
+        zeros(Float64, m_cap + 1), zeros(Float64, m_cap),
+        zeros(Float64, m_cap), zeros(Float64, m_cap),
+        work, false, stagnation)
 end
 
 function gmres_restarted(applyA, b::Vector{Float64};
@@ -256,6 +307,20 @@ end
 # Reusable workspace cache for the MG saddle FGMRES; it belongs with the
 # generic FGMRES implementation above (moved verbatim from mg/saddle.jl).
 const SEMQUAD_FGMRES_WORK = Ref{Any}(nothing)
+const SEMQUAD_FGMRES_OUTER_WORK = Ref{Any}(nothing)
+
+function _semquad_fgmres_work_from!(slot::Base.RefValue{Any}, n::Int, m::Int)::FGMRESWork
+    w = slot[]
+    if w isa FGMRESWork && size(w.V, 1) == n && size(w.V, 2) >= m + 1
+        w.in_use[] || return w
+        return FGMRESWork(n, m)
+    end
+    w_new = FGMRESWork(n, m)
+    if !(w isa FGMRESWork && w.in_use[])
+        slot[] = w_new
+    end
+    return w_new
+end
 
 """
     _semquad_fgmres_work(n, m)
@@ -266,12 +331,9 @@ on the 1024-leaf blob tree and costs ~0.1 s of page faults per solve, so it is
 kept across solves (see `FGMRESWork`).
 """
 function _semquad_fgmres_work(n::Int, m::Int)
-    ctx = current_context()
-    w = ctx.fgmres_work[]
-    if w === nothing || !(w isa FGMRESWork) || size(w.V, 1) != n ||
-       size(w.V, 2) != m + 1
-        w = FGMRESWork(n, m)
-        ctx.fgmres_work[] = w
-    end
-    return w
+    return _semquad_fgmres_work_from!(current_context().fgmres_work, n, m)
+end
+
+function _semquad_fgmres_outer_work(n::Int, m::Int)
+    return _semquad_fgmres_work_from!(current_context().fgmres_outer_work, n, m)
 end

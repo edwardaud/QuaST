@@ -75,6 +75,7 @@ caller's `mg_pressure_eta_tol` (`nothing` when empty).  Not thread-safe across
 concurrent solves.
 """
 const SEMQUAD_PRESSURE_CACHE = Ref{Union{Nothing,SemQuadPressureCache}}(nothing)
+const SEMQUAD_PRESSURE_CACHE_ADJ = Ref{Union{Nothing,SemQuadPressureCache}}(nothing)
 
 """
     SEMQUAD_PRESSURE_DEFAULT_ETA_TOL
@@ -297,7 +298,8 @@ function semquad_mg_pressure_precond(ss::SemStokes, Cu, Cp, Bs, Bt, Kred,
                                      applyK::Union{Nothing,Function}=nothing,
                                      etav=nothing,
                                      deviatoric::Bool=false,
-                                     kred_tag::UInt64=UInt64(0))
+                                     kred_tag::UInt64=UInt64(0),
+                                     cache_ref::Union{Nothing,Base.RefValue{Union{Nothing,SemQuadPressureCache}}}=nothing)
     bfbt_d === :auto && (bfbt_d = :exact)
     bfbt_d in (:leaf, :exact, :matrix) ||
         throw(ArgumentError("bfbt_d must be :auto, :leaf, :exact or :matrix"))
@@ -320,7 +322,8 @@ function semquad_mg_pressure_precond(ss::SemStokes, Cu, Cp, Bs, Bt, Kred,
     else
         Float64[]
     end
-    st = ctx.pressure_cache[]
+    cref = cache_ref === nothing ? ctx.pressure_cache : cache_ref
+    st = cref[]
     is_level_s1 = (bfbt_s1 === :chol && bfbt_s1_solve === :level)
     eff_s1minwork = is_level_s1 ? bfbt_s1_minwork : 0
     eff_s1chunk = is_level_s1 ? bfbt_s1_chunk : 0
@@ -417,7 +420,7 @@ function semquad_mg_pressure_precond(ss::SemStokes, Cu, Cp, Bs, Bt, Kred,
         # tuples so old workspaces are eligible for GC between time steps.
         Fp_store = (Fp isa NamedTuple && haskey(Fp, :S2) && Fp.S2 === nothing) ?
                    merge(Fp, (applyK=nothing, Kred=nothing)) : Fp
-        ctx.pressure_cache[] = SemQuadPressureCache(key, pmode, pscale,
+        cref[] = SemQuadPressureCache(key, pmode, pscale,
                                                     weight, bfbt_d, bfbt_s1,
                                                     bfbt_s2, mf_path,
                                                     bfbt_s1_solve, bfbt_s1_tol,

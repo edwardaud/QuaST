@@ -377,7 +377,8 @@ end
                 ux_mesh=ux_mesh_step, uz_mesh=uz_mesh_step,
                 rho_fun=rho_tr,
                 sq_next=sq_next_ale, sq_prev=sqp_ce_arg,
-                ux_prev=uxp_ce_arg, uz_prev=uzp_ce_arg)
+                ux_prev=uxp_ce_arg, uz_prev=uzp_ce_arg,
+                assemble_threads=cfg.assemble_threads)
             st.comp_ev_prev[m] = c_old
             st.comp_fields[m] = c_new
         end
@@ -413,7 +414,8 @@ end
                 clamp_bounds=(0.0, 1.0), ux_mesh=ux_mesh_step,
                 uz_mesh=uz_mesh_step, rho_fun=rho_tr,
                 sq_next=sq_next_ale, sq_prev=sqp_dep_arg,
-                ux_prev=uxp_dep_arg, uz_prev=uzp_dep_arg)
+                ux_prev=uxp_dep_arg, uz_prev=uzp_dep_arg,
+                assemble_threads=cfg.assemble_threads)
             if st.melt_gamma_step !== nothing
                 gam_d = st.melt_gamma_step::Vector{Float64}
                 @inbounds for i in eachindex(dep_new)

@@ -64,7 +64,9 @@ coordinate is compared with a tolerance.
 """
 function _semquad_leaf_at(sq::SemQuad, x::Float64, y::Float64,
                           leaves::Set{NTuple{3,Int}})
-    return _semquad_leaf_at(sq.geom, sq, x, y, leaves)
+    g = sq.geom
+    g isa CartesianBox && return _semquad_leaf_at(g, sq, x, y, leaves)
+    return _semquad_leaf_at(g, sq, x, y, leaves)
 end
 
 function _semquad_leaf_at(::CartesianBox, sq::SemQuad, x::Float64,
@@ -203,37 +205,138 @@ function _semquad_grad_ref(sq::SemQuad, u::Vector{Float64},
     return _semquad_grad_ref(sq.geom, sq, u, lf, xi, eta)
 end
 
-function _semquad_grad_ref(::CartesianBox, sq::SemQuad, u::Vector{Float64},
-                           lf::NTuple{3,Int}, xi::Float64, eta::Float64)
+@inline function _semquad_eval_ref_tuple(::Val{N}, sq::SemQuad, u::Vector{Float64},
+                                         ids::Vector{Int}, rule::GLLRule,
+                                         xi::Float64, eta::Float64)::Float64 where {N}
+    Lb = _lagrange_values_tuple(Val(N), rule, xi)
+    Lc = _lagrange_values_tuple(Val(N), rule, eta)
+    v = 0.0
+    @inbounds for j in 1:N, i in 1:N
+        v += u[ids[(j - 1) * N + i]] * Lb[i] * Lc[j]
+    end
+    return v
+end
+
+@inline function _semquad_grad_ref_tuple(::Val{N}, u::Vector{Float64},
+                                         ids::Vector{Int}, rule::GLLRule,
+                                         xi::Float64, eta::Float64) where {N}
+    Lb, dLb = _lagrange_eval_tuple(Val(N), rule, xi)
+    Lc, dLc = _lagrange_eval_tuple(Val(N), rule, eta)
+    dxi = 0.0; deta = 0.0
+    @inbounds for j in 1:N, i in 1:N
+        v = u[ids[(j - 1) * N + i]]
+        dxi += v * dLb[i] * Lc[j]
+        deta += v * Lb[i] * dLc[j]
+    end
+    return dxi, deta
+end
+
+@inline function _semquad_grad2_ref_tuple(::Val{N}, ux::Vector{Float64},
+                                          uz::Vector{Float64},
+                                          ids::Vector{Int}, rule::GLLRule,
+                                          xi::Float64, eta::Float64,
+                                          want_ux::Bool) where {N}
+    Lb, dLb = _lagrange_eval_tuple(Val(N), rule, xi)
+    Lc, dLc = _lagrange_eval_tuple(Val(N), rule, eta)
+    ux_xi = 0.0; ux_eta = 0.0
+    uz_xi = 0.0; uz_eta = 0.0
+    ux_v = 0.0
+    @inbounds for j in 1:N, i in 1:N
+        gid = ids[(j - 1) * N + i]
+        vx = ux[gid]
+        vz = uz[gid]
+        ux_xi += vx * dLb[i] * Lc[j]
+        ux_eta += vx * Lb[i] * dLc[j]
+        uz_xi += vz * dLb[i] * Lc[j]
+        uz_eta += vz * Lb[i] * dLc[j]
+        if want_ux
+            ux_v += vx * Lb[i] * Lc[j]
+        end
+    end
+    return ux_xi, ux_eta, uz_xi, uz_eta, ux_v
+end
+
+@inline function _semquad_eval_ref_fast(sq::SemQuad, u::Vector{Float64},
+                                        ids::Vector{Int}, rule::GLLRule,
+                                        xi::Float64, eta::Float64)::Float64
     n = sq.p + 1
-    lm = leaf_metric(sq.geom, sq, lf)
-    rule = gll_rule_cached(sq.p)
+    n == 3 && return _semquad_eval_ref_tuple(Val(3), sq, u, ids, rule, xi, eta)
+    n == 4 && return _semquad_eval_ref_tuple(Val(4), sq, u, ids, rule, xi, eta)
+    n == 5 && return _semquad_eval_ref_tuple(Val(5), sq, u, ids, rule, xi, eta)
+    n == 2 && return _semquad_eval_ref_tuple(Val(2), sq, u, ids, rule, xi, eta)
+    n == 6 && return _semquad_eval_ref_tuple(Val(6), sq, u, ids, rule, xi, eta)
+    Lb = lagrange_values(rule, xi)
+    Lc = lagrange_values(rule, eta)
+    v = 0.0
+    @inbounds for j in 1:n, i in 1:n
+        v += u[ids[(j - 1) * n + i]] * Lb[i] * Lc[j]
+    end
+    return v
+end
+
+@inline function _semquad_grad_ref_fast(sq::SemQuad, u::Vector{Float64},
+                                        ids::Vector{Int}, rule::GLLRule,
+                                        xi::Float64, eta::Float64)
+    n = sq.p + 1
+    n == 3 && return _semquad_grad_ref_tuple(Val(3), u, ids, rule, xi, eta)
+    n == 4 && return _semquad_grad_ref_tuple(Val(4), u, ids, rule, xi, eta)
+    n == 5 && return _semquad_grad_ref_tuple(Val(5), u, ids, rule, xi, eta)
+    n == 2 && return _semquad_grad_ref_tuple(Val(2), u, ids, rule, xi, eta)
+    n == 6 && return _semquad_grad_ref_tuple(Val(6), u, ids, rule, xi, eta)
     Lb, dLb = lagrange_eval(rule, xi)
     Lc, dLc = lagrange_eval(rule, eta)
-    ids = sq.elem[lf]
     dxi = 0.0; deta = 0.0
-    for j in 1:n, i in 1:n
+    @inbounds for j in 1:n, i in 1:n
         v = u[ids[(j - 1) * n + i]]
         dxi += v * dLb[i] * Lc[j]
         deta += v * Lb[i] * dLc[j]
     end
+    return dxi, deta
+end
+
+@inline function _semquad_grad2_ref_fast(sq::SemQuad, ux::Vector{Float64},
+                                         uz::Vector{Float64},
+                                         ids::Vector{Int}, rule::GLLRule,
+                                         xi::Float64, eta::Float64,
+                                         want_ux::Bool)
+    n = sq.p + 1
+    n == 3 && return _semquad_grad2_ref_tuple(Val(3), ux, uz, ids, rule, xi, eta, want_ux)
+    n == 4 && return _semquad_grad2_ref_tuple(Val(4), ux, uz, ids, rule, xi, eta, want_ux)
+    n == 5 && return _semquad_grad2_ref_tuple(Val(5), ux, uz, ids, rule, xi, eta, want_ux)
+    n == 2 && return _semquad_grad2_ref_tuple(Val(2), ux, uz, ids, rule, xi, eta, want_ux)
+    n == 6 && return _semquad_grad2_ref_tuple(Val(6), ux, uz, ids, rule, xi, eta, want_ux)
+    Lb, dLb = lagrange_eval(rule, xi)
+    Lc, dLc = lagrange_eval(rule, eta)
+    ux_xi = 0.0; ux_eta = 0.0
+    uz_xi = 0.0; uz_eta = 0.0
+    ux_v = 0.0
+    @inbounds for j in 1:n, i in 1:n
+        gid = ids[(j - 1) * n + i]
+        vx = ux[gid]; vz = uz[gid]
+        ux_xi += vx * dLb[i] * Lc[j]
+        ux_eta += vx * Lb[i] * dLc[j]
+        uz_xi += vz * dLb[i] * Lc[j]
+        uz_eta += vz * Lb[i] * dLc[j]
+        want_ux && (ux_v += vx * Lb[i] * Lc[j])
+    end
+    return ux_xi, ux_eta, uz_xi, uz_eta, ux_v
+end
+
+function _semquad_grad_ref(::CartesianBox, sq::SemQuad, u::Vector{Float64},
+                           lf::NTuple{3,Int}, xi::Float64, eta::Float64)
+    lm = leaf_metric(sq.geom, sq, lf)
+    rule = gll_rule_cached(sq.p)
+    ids = sq.elem[lf]
+    dxi, deta = _semquad_grad_ref_fast(sq, u, ids, rule, xi, eta)
     return dxi * lm.ihx, deta * lm.ihy
 end
 
 function _semquad_grad_ref(g::AbstractGeometry, sq::SemQuad,
                            u::Vector{Float64}, lf::NTuple{3,Int},
                            xi::Float64, eta::Float64)
-    n = sq.p + 1
     rule = gll_rule_cached(sq.p)
-    Lb, dLb = lagrange_eval(rule, xi)
-    Lc, dLc = lagrange_eval(rule, eta)
     ids = sq.elem[lf]
-    dxi = 0.0; deta = 0.0
-    for j in 1:n, i in 1:n
-        v = u[ids[(j - 1) * n + i]]
-        dxi += v * dLb[i] * Lc[j]
-        deta += v * Lb[i] * dLc[j]
-    end
+    dxi, deta = _semquad_grad_ref_fast(sq, u, ids, rule, xi, eta)
     inv = jacobian_inverse(g, sq, lf, xi, eta)
     return (inv[1] * dxi + inv[2] * deta, inv[3] * dxi + inv[4] * deta)
 end
@@ -241,8 +344,29 @@ end
 """Evaluate a quadtree SEM field at (x,y) with an O(maxlevel) point search."""
 function _semquad_eval_at(sq::SemQuad, u::Vector{Float64},
                           x::Float64, y::Float64,
-                          leaves::Set{NTuple{3,Int}})
-    return _semquad_eval_at!(SemQuadEvalWork(sq.p + 1), sq, u, x, y, leaves)
+                          leaves::Set{NTuple{3,Int}})::Float64
+    g = sq.geom
+    g isa CartesianBox && return _semquad_eval_at(g, sq, u, x, y, leaves)
+    return _semquad_eval_at(g, sq, u, x, y, leaves)
+end
+
+function _semquad_eval_at(g::CartesianBox, sq::SemQuad, u::Vector{Float64},
+                          x::Float64, y::Float64,
+                          leaves::Set{NTuple{3,Int}})::Float64
+    lf = _semquad_leaf_at(g, sq, x, y, leaves)
+    hx = leaf_hx(sq, lf[1]); hy = leaf_hy(sq, lf[1])
+    x0 = lf[2] * hx; y0 = lf[3] * hy
+    xi = 2.0 * (x - x0) / hx - 1.0
+    eta = 2.0 * (y - y0) / hy - 1.0
+    return _semquad_eval_ref_fast(sq, u, sq.elem[lf], gll_rule_cached(sq.p), xi, eta)
+end
+
+function _semquad_eval_at(g::AbstractGeometry, sq::SemQuad, u::Vector{Float64},
+                          x::Float64, y::Float64,
+                          leaves::Set{NTuple{3,Int}})::Float64
+    lf = _semquad_leaf_at(g, sq, x, y, leaves)
+    xi, eta = element_inverse(g, sq, lf, x, y)
+    return _semquad_eval_ref_fast(sq, u, sq.elem[lf], gll_rule_cached(sq.p), xi, eta)
 end
 
 """Out-parameter form of [`_semquad_eval_at`](@ref); same value bit for bit."""
@@ -263,48 +387,58 @@ the inverse Jacobian at the point (chain rule).
 """
 function _semquad_grad_at(sq::SemQuad, u::Vector{Float64},
                           x::Float64, y::Float64,
-                          leaves::Set{NTuple{3,Int}})
-    return _semquad_grad_at(sq.geom, sq, u, x, y, leaves)
+                          leaves::Set{NTuple{3,Int}})::Tuple{Float64,Float64}
+    g = sq.geom
+    g isa CartesianBox && return _semquad_grad_at(g, sq, u, x, y, leaves)
+    return _semquad_grad_at(g, sq, u, x, y, leaves)
 end
 
-function _semquad_grad_at(::CartesianBox, sq::SemQuad, u::Vector{Float64},
+function _semquad_grad_at(g::CartesianBox, sq::SemQuad, u::Vector{Float64},
                           x::Float64, y::Float64,
-                          leaves::Set{NTuple{3,Int}})
-    lf = _semquad_leaf_at(sq, x, y, leaves)
-    n = sq.p + 1
+                          leaves::Set{NTuple{3,Int}})::Tuple{Float64,Float64}
+    lf = _semquad_leaf_at(g, sq, x, y, leaves)
     hx = leaf_hx(sq, lf[1]); hy = leaf_hy(sq, lf[1])
     x0 = lf[2] * hx; y0 = lf[3] * hy
     xi = 2.0 * (x - x0) / hx - 1.0
     eta = 2.0 * (y - y0) / hy - 1.0
-    rule = gll_rule_cached(sq.p)
-    Lb, dLb = lagrange_eval(rule, xi)
-    Lc, dLc = lagrange_eval(rule, eta)
-    ids = sq.elem[lf]
-    dx = 0.0; dy = 0.0
-    for j in 1:n, i in 1:n
-        v = u[ids[(j - 1) * n + i]]
-        dx += v * dLb[i] * Lc[j]
-        dy += v * Lb[i] * dLc[j]
-    end
+    dx, dy = _semquad_grad_ref_fast(sq, u, sq.elem[lf], gll_rule_cached(sq.p), xi, eta)
     return dx * 2.0 / hx, dy * 2.0 / hy
 end
 
 function _semquad_grad_at(g::AbstractGeometry, sq::SemQuad, u::Vector{Float64},
                           x::Float64, y::Float64,
-                          leaves::Set{NTuple{3,Int}})
-    lf = _semquad_leaf_at(sq, x, y, leaves)
-    n = sq.p + 1
+                          leaves::Set{NTuple{3,Int}})::Tuple{Float64,Float64}
+    lf = _semquad_leaf_at(g, sq, x, y, leaves)
     xi, eta = element_inverse(g, sq, lf, x, y)
-    rule = gll_rule_cached(sq.p)
-    Lb, dLb = lagrange_eval(rule, xi)
-    Lc, dLc = lagrange_eval(rule, eta)
-    ids = sq.elem[lf]
-    dxi = 0.0; deta = 0.0
-    for j in 1:n, i in 1:n
-        v = u[ids[(j - 1) * n + i]]
-        dxi += v * dLb[i] * Lc[j]
-        deta += v * Lb[i] * dLc[j]
-    end
+    dxi, deta = _semquad_grad_ref_fast(sq, u, sq.elem[lf], gll_rule_cached(sq.p), xi, eta)
     inv = jacobian_inverse(g, sq, lf, xi, eta)
     return (inv[1] * dxi + inv[2] * deta, inv[3] * dxi + inv[4] * deta)
+end
+
+# Zero-allocation combined velocity-gradient (and optional ux) evaluator at (x, y)
+# doing one leaf lookup, one inverse map, and one barycentric Lagrange evaluation.
+function _semquad_grad2_at(g::CartesianBox, sq::SemQuad, ux::Vector{Float64},
+                           uz::Vector{Float64}, x::Float64, y::Float64,
+                           leaves::Set{NTuple{3,Int}}; want_ux::Bool=false)
+    lf = _semquad_leaf_at(g, sq, x, y, leaves)
+    hx = leaf_hx(sq, lf[1]); hy = leaf_hy(sq, lf[1])
+    x0 = lf[2] * hx; y0 = lf[3] * hy
+    xi = 2.0 * (x - x0) / hx - 1.0
+    eta = 2.0 * (y - y0) / hy - 1.0
+    ux_xi, ux_eta, uz_xi, uz_eta, ux_v =
+        _semquad_grad2_ref_fast(sq, ux, uz, sq.elem[lf], gll_rule_cached(sq.p), xi, eta, want_ux)
+    return (ux_xi * 2.0 / hx, ux_eta * 2.0 / hy,
+            uz_xi * 2.0 / hx, uz_eta * 2.0 / hy, ux_v)
+end
+
+function _semquad_grad2_at(g::AbstractGeometry, sq::SemQuad, ux::Vector{Float64},
+                           uz::Vector{Float64}, x::Float64, y::Float64,
+                           leaves::Set{NTuple{3,Int}}; want_ux::Bool=false)
+    lf = _semquad_leaf_at(g, sq, x, y, leaves)
+    xi, eta = element_inverse(g, sq, lf, x, y)
+    ux_xi, ux_eta, uz_xi, uz_eta, ux_v =
+        _semquad_grad2_ref_fast(sq, ux, uz, sq.elem[lf], gll_rule_cached(sq.p), xi, eta, want_ux)
+    inv = jacobian_inverse(g, sq, lf, xi, eta)
+    return (inv[1] * ux_xi + inv[2] * ux_eta, inv[3] * ux_xi + inv[4] * ux_eta,
+            inv[1] * uz_xi + inv[2] * uz_eta, inv[3] * uz_xi + inv[4] * uz_eta, ux_v)
 end

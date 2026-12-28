@@ -1029,11 +1029,7 @@ end
                                       maxpic=1, verbose=false, kw...)
     end
     for (tag, kw, needle) in (
-            ("symmetry=:x", (symmetry=:x,), "GEOM_DESIGN"),
-            ("hotspot", (hotspot_weight=1.0,), "Cartesian-y AMR policies"),
-            # stage-0.5 fix campaign (audit F6): the stated reason is gate
-            # coverage now, not a claimed box reference-matrix assumption
-            ("schur_cg", (linear=:schur_cg,), "no mapped gate"))
+            ("symmetry=:x", (symmetry=:x,), "GEOM_DESIGN"),)
         err = nothing
         try
             g272_refusal(gcur; kw...)
@@ -1046,6 +1042,14 @@ end
                 first(replace(msg, "\n" => " "), 110))
         @test err isa ArgumentError
         @test occursin(needle, msg)
+    end
+    # Campaign V Stage V5 lifted mapped height-based AMR policies and
+    # `:schur_cg` / `:lagged` (G342 owns full multi-geometry verification).
+    for kw in ((hotspot_weight=1.0, top_wall_level=3, zero_side_eta=true),
+               (linear=:schur_cg,),
+               (linear=:lagged,))
+        r_ok = g272_refusal(gcur; kw...)
+        @test all(isfinite, r_ok.theta) && all(isfinite, r_ok.ux)
     end
     # Stage U5: mapped pic_mode=:newton is now supported (G304 owns full
     # mapped Newton-direct and matrix-free Newton-MG parity).

@@ -109,7 +109,7 @@ QuaST 中瑞利数 `Ra` 由参考黏度 `eta_ref` 定义，Stokes 求解时始�
 
 ### 瞬态两相 Darcy–Stokes（`:coupled` 与 `:split`）
 
-将熔体渗流接入瞬态驱动器 `TwoPhaseModel` 时有两个经典数值难题：当 $\phi \to 0$ 时流体速度 $\mathbf u\_f = \mathbf u\_s - (K\_D/\phi)(\nabla p\_f - \rho\_f\mathbf g)$ 存在 $1/\phi$ 奇异性，且强压实耦合要求压力分解一致。QuaST 在固相参考系下采用守恒孔隙度方程，以有限压实源项 $-p\_c / \xi(\phi)$ 取代直接显式散度 $\nabla\cdot(\phi\mathbf u\_f)$ ，从根源消除低孔隙度奇异并将总孔隙度质量（ALA 下为 $\int\bar\rho\phi\,\mathrm dV$ ）守恒精度维持在机器精度（约 `1e-12–1e-15`）。需要精确求解高孔隙度压实孤波或强耦合岩浆通道时选 `mode = :coupled`（同时支持 Boussinesq 与可压缩非弹性 ALA 连续方程，仅走直接稀疏 LU 求解，显式拒绝 `linear = :mg`）；若问题网格庞大、压实耦合较弱且希望使用无矩阵 `:mg` / `:auto`，选 `mode = :split`（算子分裂 Darcy 步 `solve_semquad_darcy_compaction` 支持 `darcy_solver = :direct | :cg`）。瞬态 `two_phase` 驱动当前要求 `pic_mode = :picard`。
+将熔体渗流接入瞬态驱动器 `TwoPhaseModel` 时有两个经典数值难题：当 $\phi \to 0$ 时流体速度 $\mathbf u\_f = \mathbf u\_s - (K\_D/\phi)(\nabla p\_f - \rho\_f\mathbf g)$ 存在 $1/\phi$ 奇异性，且强压实耦合要求压力分解一致。QuaST 在固相参考系下采用守恒孔隙度方程，以有限压实源项 $-p\_c / \xi(\phi)$ 取代直接显式散度 $\nabla\cdot(\phi\mathbf u\_f)$ ，从根源消除低孔隙度奇异并将总孔隙度质量（ALA 下为 $\int\bar\rho\phi\,\mathrm dV$ ）守恒精度维持在机器精度（约 `1e-12–1e-15`）。需要精确求解高孔隙度压实孤波或强耦合岩浆通道时选 `mode = :coupled`：采用对称三场 `(u_s, p_f, p_c)` 变分形式，同时支持 Boussinesq 与可压缩非弹性 ALA 连续方程，兼容稀疏直接法 `:direct`、零稀疏 `K` 的无矩阵 GMG + 2×2 Schur FGMRES（`linear = :mg` / `:auto`）、封闭固相域可渗熔体边界（`pf_dirichlet_walls`）及混合局部守恒压实元 $Q\_p / Q\_{p-1}(p\_f) / P\_{-(p-1)}(p\_c)$ ；若偏好算子分裂 Darcy 步，选 `mode = :split`（`solve_semquad_darcy_compaction` 支持 `darcy_solver = :direct | :cg`）。瞬态 `two_phase` 驱动同时支持 `pic_mode = :picard` 与 Walker–Ni QR `:anderson`。
 
 ---
 

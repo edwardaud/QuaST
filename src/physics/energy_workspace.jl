@@ -184,7 +184,7 @@ SemQuadEnergyCfg(pr, ux, uz, theta, theta_lat, rho_heating, rho_cp, ev,
 
 # Shared physical gradient helper for density-weighted ALE transport (`V2-P0-08`).
 @inline function _rho_grad_at(rho_fun::Function, g::AbstractGeometry,
-                              x::Float64, y::Float64)
+                              x::Float64, y::Float64)::Tuple{Float64,Float64}
     hd = 1.0e-7
     if g isa CartesianBox
         xp = min(x + hd, g.Lx); xm = max(x - hd, 0.0)

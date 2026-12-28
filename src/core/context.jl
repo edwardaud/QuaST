@@ -45,11 +45,14 @@ mutable struct SolverContext
     local_balance::LocalBalance
     mg_cache::Dict{Any,Any}
     pressure_cache::Base.RefValue{Union{Nothing,SemQuadPressureCache}}
+    pressure_cache_adj::Base.RefValue{Union{Nothing,SemQuadPressureCache}}
     energy_buf_cache::Dict{Int,Vector{SemQuadEnergyBuf}}
     energy_buf_used::Base.RefValue{Int}
     stale_saddle::Base.RefValue{Union{Nothing,StaleSaddle}}
     kop_cache::Dict{Any,AnySemQuadKOp}
     fgmres_work::Base.RefValue{Any}
+    fgmres_outer_work::Base.RefValue{Any}
+    saddle_work::Base.RefValue{Any}
 
     # --- (B) Runtime tuning switches (6) ------------------------------------
     mg_level_cache::Base.RefValue{Bool}
@@ -126,10 +129,13 @@ function SolverContext(;
         LocalBalance(),
         Dict{Any,Any}(),
         Ref{Union{Nothing,SemQuadPressureCache}}(nothing),
+        Ref{Union{Nothing,SemQuadPressureCache}}(nothing),
         Dict{Int,Vector{SemQuadEnergyBuf}}(),
         Ref(0),
         Ref{Union{Nothing,StaleSaddle}}(nothing),
         Dict{Any,AnySemQuadKOp}(),
+        Ref{Any}(nothing),
+        Ref{Any}(nothing),
         Ref{Any}(nothing),
         # (B) Tuning switches
         Ref(mg_level_cache),
@@ -198,11 +204,14 @@ const DEFAULT_CONTEXT = SolverContext(
     LOCAL_BALANCE,
     SEMQUAD_MG_CACHE,
     SEMQUAD_PRESSURE_CACHE,
+    SEMQUAD_PRESSURE_CACHE_ADJ,
     _SEMQUAD_ENERGY_BUF_CACHE,
     _SEMQUAD_ENERGY_BUF_USED,
     STALE_SADDLE,
     SEMQUAD_KOP_CACHE,
     SEMQUAD_FGMRES_WORK,
+    SEMQUAD_FGMRES_OUTER_WORK,
+    SEMQUAD_SADDLE_WORK,
     SEMQUAD_MG_LEVEL_CACHE,
     SEMQUAD_MG_SERIAL_DOFS,
     SEMQUAD_MG_REGION,
@@ -317,11 +326,14 @@ function reset_solver_context!(ctx::SolverContext=current_context())
     end
     empty!(ctx.mg_cache)
     ctx.pressure_cache[] = nothing
+    ctx.pressure_cache_adj[] = nothing
     empty!(ctx.energy_buf_cache)
     ctx.energy_buf_used[] = 0
     ctx.stale_saddle[] = nothing
     empty!(ctx.kop_cache)
     ctx.fgmres_work[] = nothing
+    ctx.fgmres_outer_work[] = nothing
+    ctx.saddle_work[] = nothing
 
     ctx.step_profile[] = nothing
     ctx.pic_diag[] = nothing

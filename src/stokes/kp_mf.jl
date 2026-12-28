@@ -254,10 +254,18 @@ function _semquad_apply_Kp_red!(out_u::AbstractVector{Float64},
                                 kp::SemQuadKpData,
                                 xp::AbstractVector{Float64};
                                 zero_out::Bool=true,
-                                nthreads::Int=1)
+                                nthreads::Int=1,
+                                work_u::Union{Nothing,Vector{Float64}}=nothing,
+                                work_p::Union{Nothing,Vector{Float64}}=nothing,
+                                par::Union{Nothing,SemQuadKPar}=nothing)
     zero_out && fill!(out_u, 0.0)
     kp.has_kp || return out_u
-    pfull = Cp * xp
+    pfull = if work_p !== nothing && length(work_p) == size(Cp, 1)
+        mul!(work_p, Cp, xp)
+        work_p
+    else
+        Cp * xp
+    end
     N = op.N
     n = op.n
     nleaf = op.nleaf
@@ -268,7 +276,12 @@ function _semquad_apply_Kp_red!(out_u::AbstractVector{Float64},
     is_box = op isa SemQuadKOp
     is_axisym = !is_box && (op::SemQuadKOpMapped).axisym && !isempty(kp.ephi)
     nv = n * n
-    full_u = zeros(Float64, 2 * N)
+    full_u = if work_u !== nothing && length(work_u) == 2 * N
+        fill!(work_u, 0.0)
+        work_u
+    else
+        zeros(Float64, 2 * N)
+    end
     nt = nleaf >= 64 ? _par_thread_count(nthreads, nleaf) : 1
     if nt <= 1
         p_loc = zeros(Float64, npq)
@@ -286,8 +299,9 @@ function _semquad_apply_Kp_red!(out_u::AbstractVector{Float64},
             end
         end
     else
-        ox_all = Matrix{Float64}(undef, nv, nleaf)
-        oz_all = Matrix{Float64}(undef, nv, nleaf)
+        reuse_par = par !== nothing && size(par.elx) == (nv, nleaf)
+        ox_all = reuse_par ? (par::SemQuadKPar).elx : Matrix{Float64}(undef, nv, nleaf)
+        oz_all = reuse_par ? (par::SemQuadKPar).elz : Matrix{Float64}(undef, nv, nleaf)
         _par_for_chunks!(nleaf, nt) do _, rng
             local p_loc_t = zeros(Float64, npq)
             local pvals_t = is_dgp ? Vector{Float64}(undef, npq) : Float64[]
@@ -308,7 +322,7 @@ function _semquad_apply_Kp_red!(out_u::AbstractVector{Float64},
     if zero_out
         mul!(out_u, transpose(Cu), full_u)
     else
-        out_u .+= transpose(Cu) * full_u
+        mul!(out_u, transpose(Cu), full_u, 1.0, 1.0)
     end
     return out_u
 end
@@ -322,10 +336,17 @@ function _semquad_apply_Kp_red_transpose!(out_p::AbstractVector{Float64},
                                           Cp::SparseMatrixCSC{Float64,Int},
                                           kp::SemQuadKpData,
                                           lu::AbstractVector{Float64};
-                                          zero_out::Bool=true)
+                                          zero_out::Bool=true,
+                                          work_u::Union{Nothing,Vector{Float64}}=nothing,
+                                          work_p::Union{Nothing,Vector{Float64}}=nothing)
     zero_out && fill!(out_p, 0.0)
     kp.has_kp || return out_p
-    v_u = Cu * lu
+    v_u = if work_u !== nothing && length(work_u) == size(Cu, 1)
+        mul!(work_u, Cu, lu)
+        work_u
+    else
+        Cu * lu
+    end
     N = op.N
     n = op.n
     nq = op.nq
@@ -346,7 +367,12 @@ function _semquad_apply_Kp_red_transpose!(out_p::AbstractVector{Float64},
     is_box = op isa SemQuadKOp
     is_axisym = !is_box && (op::SemQuadKOpMapped).axisym && !isempty(ephi_v)
     nv = n * n
-    full_p = zeros(Float64, size(Cp, 1))
+    full_p = if work_p !== nothing && length(work_p) == size(Cp, 1)
+        fill!(work_p, 0.0)
+        work_p
+    else
+        zeros(Float64, size(Cp, 1))
+    end
     vx_loc = zeros(Float64, nv)
     vz_loc = zeros(Float64, nv)
     pvals = is_dgp ? Vector{Float64}(undef, npq) : Float64[]
@@ -427,7 +453,7 @@ function _semquad_apply_Kp_red_transpose!(out_p::AbstractVector{Float64},
     if zero_out
         mul!(out_p, transpose(Cp), full_p)
     else
-        out_p .+= transpose(Cp) * full_p
+        mul!(out_p, transpose(Cp), full_p, 1.0, 1.0)
     end
     return out_p
 end

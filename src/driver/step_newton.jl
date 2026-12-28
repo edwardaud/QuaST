@@ -409,6 +409,7 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
         pscale_mg = 1.0
         inner_sad_work = nothing
         outer_fgmres_work = nothing
+        sad_ws_n = nothing
         applyKp_fn = nothing
         if use_mg
             mg_hier = make_semquad_mg(ss, qt, ss.p, pr.bc, pr.deviatoric,
@@ -443,13 +444,17 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
                 applyK=c.sys.mfapplyK,
                 etav=c.sys.mfetav,
                 deviatoric=pr.deviatoric)
-            inner_sad_work = FGMRESWork(nf + nfp, min(40, 80))
-            outer_fgmres_work = FGMRESWork(nf + nfp + nt + nw, min(restart, krylov))
+            inner_sad_work = _semquad_fgmres_work(nf + nfp, min(40, 80))
+            outer_fgmres_work = _semquad_fgmres_outer_work(nf + nfp + nt + nw, min(restart, krylov))
+            sad_ws_n = _semquad_saddle_work(nf, nfp, mg_vel_solver, 10,
+                                            c.kp_data !== nothing && c.kp_data.has_kp, false)
             if c.kp_data !== nothing && c.kp_data.has_kp
                 kpd = c.kp_data
                 op_kp = c.sys.mfop
+                kp_work_p = Vector{Float64}(undef, size(Cp, 1))
                 applyKp_fn = (out_u, vp) -> _semquad_apply_Kp_red!(
-                    out_u, op_kp, Cu, Cp, kpd, vp; zero_out=true, nthreads=mg_nt)
+                    out_u, op_kp, Cu, Cp, kpd, vp; zero_out=true, nthreads=mg_nt,
+                    work_u=c.sys.mfwork.op_out, work_p=kp_work_p, par=c.sys.mfpar)
             end
         end
         # ---- Kgeo continuation + backtracking line search -------------------
@@ -521,6 +526,7 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
                         precond_applyK=(mg_vel_solver === :gmres ? applyK_tan : c.sys.mfapplyK),
                         applyKp=applyKp_fn,
                         work=inner_sad_work,
+                        saddle_work=sad_ws_n,
                         stagnation=krylov_stagnation)
                     z[1:nf] = sol[1:nf]
                     z[(nf + 1):(nf + nfp)] = sol[(nf + 1):end]

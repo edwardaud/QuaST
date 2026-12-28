@@ -35,6 +35,8 @@ struct SemQuadKPar
     scr::Vector{SemQuadKScratch} # one per worker
     elx::Matrix{Float64}         # (n*n, nleaf) leaf-local x outputs
     elz::Matrix{Float64}         # (n*n, nleaf) leaf-local z outputs
+    kgeo_vx::Matrix{Float64}     # (n*n, nt) reusable per-worker Kgeo/Kp input scratch
+    kgeo_vz::Matrix{Float64}     # (n*n, nt) reusable per-worker Kgeo/Kp input scratch
 end
 
 
@@ -58,8 +60,9 @@ function SemQuadKPar(op::AbstractSemQuadKOp, nt::Int)
     end
     scr = [SemQuadKScratch(op.n, op.nq;
                            mapped = op isa SemQuadKOpMapped) for _ in 1:nt]
-    return SemQuadKPar(nt, nchunks, bounds, scr, zeros(op.n * op.n, nl),
-                       zeros(op.n * op.n, nl))
+    nv = op.n * op.n
+    return SemQuadKPar(nt, nchunks, bounds, scr, zeros(nv, nl),
+                       zeros(nv, nl), zeros(nv, nt), zeros(nv, nt))
 end
 
 # `Val(n)` dispatch of the element-buffer kernel (same list as the serial path).

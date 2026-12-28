@@ -603,7 +603,9 @@ end
                                  mg_tol::Float64=1.0e-4,
                                  mg_pressure_eta_tol::Float64=SEMQUAD_PRESSURE_DEFAULT_ETA_TOL,
                                  mg_threads::Int=1,
-                                 t_eval::Any=nothing)
+                                 t_eval::Any=nothing,
+                                 Mv_pre::Any=nothing,
+                                 Mv_x_pre::Any=nothing)
     sq = ss.su
     N = sq.N
     g = sq.geom
@@ -658,7 +660,10 @@ end
                 rel=0.0, iters=0, ctx=ctx, t_eval=t_eval)
     end
 
-    if g isa CartesianBox
+    if Mv_pre !== nothing
+        Mv_x = Mv_x_pre
+        Mv = Mv_pre
+    elseif g isa CartesianBox
         Mv_x = nothing
         Mv = buoyancy_mass_matrix(sq, pr)
     else
@@ -668,8 +673,8 @@ end
     Mv_buoy = ctx.dbuoy_dth_fn === nothing ? nothing :
               _semquad_step_buoy_tangent_mass(sq, ctx.dbuoy_dth_fn)
 
-    FArT = lu(SparseMatrixCSC{Float64,Int}(transpose(ctx.parts.Ar)))
-    FArWT = is_weak ? lu(SparseMatrixCSC{Float64,Int}(transpose(ctx.partsW.Ar))) : nothing
+    FArT = transpose(ctx.FAr)
+    FArWT = is_weak ? transpose(ctx.FArW) : nothing
     adv_ctx = hasproperty(ctx, :advection) ? ctx.advection : :galerkin
     diss_ctx = hasproperty(ctx, :dissipation_fun) ? ctx.dissipation_fun : nothing
     dchi_ctx = hasproperty(ctx, :dchi_fun) ? ctx.dchi_fun : nothing
@@ -691,6 +696,8 @@ end
         is_nonsym_K = (has_geo && pr.deviatoric) || ke_nonsym
         vel_s = mg_vel_solver === :auto ? ((has_geo || is_nonsym_K) ? :gmres : :vcycle) :
                 mg_vel_solver
+        ws = _build_adjoint_workspace(ctx, ss, pr, theta, ufull,
+                                      rho_cp_fun, alpha_rho_fun, mg_threads)
 
         applyK_pic_T = if ke_red_T === nothing
             ctx.sys.mfapplyK
@@ -707,7 +714,9 @@ end
                 return out_u
             end
         end
-        applyK_tan_T = if ke_red_T === nothing
+        applyK_tan_T = if !has_geo
+            applyK_pic_T
+        elseif ke_red_T === nothing
             (out_u, vu) -> _semquad_apply_Ktan_red_transpose!(
                 out_u, op_mf, Cu, etav_mf, geo_mf, vu, work_mf;
                 scale=1.0, par=par_mf)
@@ -724,13 +733,20 @@ end
                           ctx.kp_data.has_kp
             kpd = ctx.kp_data
             (out_p, vu) -> _semquad_apply_Kp_red_transpose!(
-                out_p, op_mf, Cu, Cp, kpd, vu; zero_out=true)
+                out_p, op_mf, Cu, Cp, kpd, vu; zero_out=true,
+                work_u=work_mf.full, work_p=ws.work_kp_p)
         else
             nothing
         end
 
-        Bs_adj = SparseMatrixCSC{Float64,Int}(transpose(ctx.sys.Bt))
-        Bt_adj = SparseMatrixCSC{Float64,Int}(transpose(ctx.sys.Bs))
+        sym_B = (ctx.sys.Bc === ctx.sys.Bm) && !pr.compress_p
+        if sym_B
+            Bs_adj = ctx.sys.Bs
+            Bt_adj = ctx.sys.Bt
+        else
+            Bs_adj = SparseMatrixCSC{Float64,Int}(transpose(ctx.sys.Bt))
+            Bt_adj = SparseMatrixCSC{Float64,Int}(transpose(ctx.sys.Bs))
+        end
         mg_hier = make_semquad_mg(ss, qt, ss.p, pr.bc, pr.deviatoric,
                                   ctx.eta_fun, nothing;
                                   wall_bc=pr.wall_bc,
@@ -752,7 +768,10 @@ end
                                   allow_rot_gauge=ctx.sys.allow_rot_gauge,
                                   allow_y_free=ctx.sys.allow_y_free)
         Pcm_adj = pr.compress_p ? compress_block_fun(ss, qt, pr) : nothing
-        nonsym_tag = hash((:adjoint_T, _pressure_nonsym_tag(ctx.sys.Bc, ctx.sys.Bm, Pcm_adj, ss.sp)))
+        base_ntag = _pressure_nonsym_tag(ctx.sys.Bc, ctx.sys.Bm, Pcm_adj, ss.sp)
+        nonsym_tag = sym_B ? base_ntag : hash((:adjoint_T, base_ntag))
+        cur_sctx = current_context()
+        p_cache_ref = sym_B ? cur_sctx.pressure_cache : cur_sctx.pressure_cache_adj
         Fp_mg, pscale_mg = semquad_mg_pressure_precond(
             ss, Cu, Cp, Bs_adj, Bt_adj, nothing, ctx.eta_fun;
             key=_saddle_key(qt, g, ss.p, pr.bc, nf, nfp;
@@ -763,58 +782,89 @@ end
             nthreads=_semquad_mg_thread_count(mg_threads),
             applyK=applyK_pic_T,
             etav=etav_mf,
-            deviatoric=pr.deviatoric)
+            deviatoric=pr.deviatoric,
+            cache_ref=p_cache_ref)
 
-        inner_sad_work = FGMRESWork(nf + nfp, min(60, 200))
-        outer_fgmres_work = FGMRESWork(ntot, min(restart, krylov))
+        inner_sad_work = _semquad_fgmres_work(nf + nfp, min(60, 200))
+        outer_fgmres_work = _semquad_fgmres_outer_work(ntot, min(restart, krylov))
+        sad_ws = _semquad_saddle_work(nf, nfp, vel_s, 12, false, applyKp_T_fn !== nothing)
         inner_tol = clamp(mg_tol, 1.0e-12, 1.0e-1)
         prec_applyK_T = vel_s === :gmres ? applyK_tan_T : applyK_pic_T
 
-        jtvp = x -> semquad_adjoint_jtvp(ctx, theta, ufull, x, Mv;
-                                         N=N, sq=sq, q=ss.q, pr=pr,
-                                         applyKtan_T=applyK_tan_T,
-                                         Mv_x=Mv_x, Mv_phase=Mv_phase, Mv_buoy=Mv_buoy,
-                                         rho_cp_fun=rho_cp_fun,
-                                         alpha_rho_fun=alpha_rho_fun,
-                                         steady_thn=steady_thn)
+        jtvp = x -> _semquad_adjoint_jtvp_ws!(ws, ctx, theta, ufull, x, Mv;
+                                              N=N, sq=sq, q=ss.q, pr=pr,
+                                              applyKtan_T=applyK_tan_T,
+                                              applyKp_T=applyKp_T_fn,
+                                              Mv_x=Mv_x, Mv_phase=Mv_phase, Mv_buoy=Mv_buoy,
+                                              rho_cp_fun=rho_cp_fun,
+                                              alpha_rho_fun=alpha_rho_fun,
+                                              steady_thn=steady_thn)
         precond = b -> begin
-            z = zeros(Float64, ntot)
-            zth = FArT \ b[(nf + nfp + 1):(nf + nfp + nt)]
-            z[(nf + nfp + 1):(nf + nfp + nt)] = zth
-            gu_E, _, gp_diss, _ = _semquad_adj_energy_u_T(
-                sq, pr, theta, ctx.theta_n, u_e, Cfree * zth;
-                advection=adv_ctx,
-                eta_fun=ctx.eta_fun, deta_T_fun=ctx.deta_T_fun,
-                deta_eps_fun=ctx.deta_eps_fun,
-                dp_fun=ctx.dp_fun, dchi_fun=dchi_ctx,
-                dissipation_fun=diss_ctx,
-                pfull=hasproperty(ctx, :pfull) ? ctx.pfull : nothing,
-                sp=hasproperty(ctx, :sp) ? ctx.sp : nothing,
-                phases=ctx.phases, latent_implicit=ctx.latent_implicit,
-                rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
-                u_stokes=ufull, gauge_proj=gp_ctx)
-            if is_weak
-                zchi = FArWT \ b[(nf + nfp + nt + 1):ntot]
-                z[(nf + nfp + nt + 1):ntot] = zchi
-                gu_W = _semquad_adj_weak_u_T(
-                    sq, ctx.sp, pr, theta, u_e, ctx.pfull, ctx.chi,
-                    ctx.partsW.Cfree * zchi;
-                    advection=adv_ctx, grain_d=gd_ctx, gauge_proj=gp_ctx)
-                gu_E = gu_E .+ gu_W
+            z = ws.z_out
+            b_th = @view b[(nf + nfp + 1):(nf + nfp + nt)]
+            copyto!(ws.tmp_th, b_th)
+            ldiv!(ws.z_th, FArT, ws.tmp_th)
+            @views copyto!(z[(nf + nfp + 1):(nf + nfp + nt)], ws.z_th)
+            mul!(ws.w_th, Cfree, ws.z_th)
+            gp_diss = nothing
+            if ws.eu_tab !== nothing
+                _semquad_adj_energy_u_T!(ws.gu_E, ws.eu_tab, sq, ws.w_th,
+                                         ws.el_ex, ws.el_ez, ws.nt_par;
+                                         gauge_proj=gp_ctx)
+                gu_E_use = ws.gu_E
+            else
+                gu_E_use, _, gp_diss, _ = _semquad_adj_energy_u_T(
+                    sq, pr, theta, ctx.theta_n, u_e, ws.w_th;
+                    advection=adv_ctx,
+                    eta_fun=ctx.eta_fun, deta_T_fun=ctx.deta_T_fun,
+                    deta_eps_fun=ctx.deta_eps_fun,
+                    dp_fun=ctx.dp_fun, dchi_fun=dchi_ctx,
+                    dissipation_fun=diss_ctx,
+                    pfull=hasproperty(ctx, :pfull) ? ctx.pfull : nothing,
+                    sp=hasproperty(ctx, :sp) ? ctx.sp : nothing,
+                    phases=ctx.phases, latent_implicit=ctx.latent_implicit,
+                    rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
+                    u_stokes=ufull, gauge_proj=gp_ctx)
             end
-            rhs_p_adj = gp_diss === nothing ? -b[(nf + 1):(nf + nfp)] :
-                        -(b[(nf + 1):(nf + nfp)] .- Cp' * gp_diss)
-            rhs_sad = vcat(-(b[1:nf] .- Cu' * gu_E), rhs_p_adj)
+            if is_weak
+                b_ch = @view b[(nf + nfp + nt + 1):ntot]
+                copyto!(ws.z_chi, b_ch)
+                ldiv!(FArWT, ws.z_chi)
+                @views copyto!(z[(nf + nfp + nt + 1):ntot], ws.z_chi)
+                mul!(ws.w_chi, ctx.partsW.Cfree, ws.z_chi)
+                gu_W = _semquad_adj_weak_u_T(
+                    sq, ctx.sp, pr, theta, u_e, ctx.pfull, ctx.chi, ws.w_chi;
+                    advection=adv_ctx, grain_d=gd_ctx, gauge_proj=gp_ctx)
+                if gu_E_use === ws.gu_E
+                    ws.gu_E .+= gu_W
+                else
+                    gu_E_use = gu_E_use .+ gu_W
+                end
+            end
+            mul!(ws.tmp_u, transpose(Cu), gu_E_use)
+            @inbounds @simd for i in 1:nf
+                ws.rhs_sad[i] = -(b[i] - ws.tmp_u[i])
+            end
+            if gp_diss === nothing
+                @inbounds @simd for i in 1:nfp
+                    ws.rhs_sad[nf + i] = -b[nf + i]
+                end
+            else
+                mul!(ws.tmp_p, transpose(Cp), gp_diss)
+                @inbounds @simd for i in 1:nfp
+                    ws.rhs_sad[nf + i] = -(b[nf + i] - ws.tmp_p[i])
+                end
+            end
             sol_s, _, _, _ = semquad_mg_saddle_solve(
-                nothing, Bs_adj, Bt_adj, Fp_mg, pscale_mg, rhs_sad, mg_hier;
+                nothing, Bs_adj, Bt_adj, Fp_mg, pscale_mg, ws.rhs_sad, mg_hier;
                 tol=inner_tol, maxit=200, restart=60,
                 vel_solver=vel_s, vel_tol=1.0e-2, vel_maxit=12,
                 applyK=applyK_tan_T,
                 precond_applyK=prec_applyK_T,
                 applyKp_T=applyKp_T_fn,
-                work=inner_sad_work)
-            z[1:nf] = sol_s[1:nf]
-            z[(nf + 1):(nf + nfp)] = sol_s[(nf + 1):end]
+                work=inner_sad_work,
+                saddle_work=sad_ws)
+            copyto!(z, 1, sol_s, 1, nf + nfp)
             return z
         end
         lam, rel, nit = fgmres_restarted(jtvp, rhs; precond=precond,
@@ -1022,6 +1072,13 @@ function solve_semquad_adjoint_transient(ss::SemStokes, qt::Quadtree, pr::Params
     l_tyy_carry = is_ve ? zeros(Float64, N) : Float64[]
     l_txy_carry = is_ve ? zeros(Float64, N) : Float64[]
 
+    Mv_x_hoist, Mv_hoist = if !_has_time_dep_closures(pr)
+        sq.geom isa CartesianBox ? (nothing, buoyancy_mass_matrix(sq, pr)) :
+                                   _semquad_mapped_buoyancy_masses(sq, pr)
+    else
+        (nothing, nothing)
+    end
+
     for n in Nsteps:-1:1
         st = trajectory[n]
         th_n = n == 1 ? theta0 : trajectory[n - 1].theta
@@ -1093,6 +1150,7 @@ function solve_semquad_adjoint_transient(ss::SemStokes, qt::Quadtree, pr::Params
                                       rho_cp_fun=rho_cp_fun,
                                       alpha_rho_fun=alpha_rho_fun,
                                       mg_smoother=mg_smoother,
+                                      Mv_pre=Mv_hoist, Mv_x_pre=Mv_x_hoist,
                                       mg_smoothing=mg_smoothing,
                                       mg_omega=mg_omega,
                                       mg_vel_solver=mg_vel_solver,

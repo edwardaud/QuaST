@@ -79,7 +79,8 @@ function assemble_semquad_energy(sq::SemQuad, qt::Quadtree, pr::Params,
                                  alpha_rho_fun::Union{Nothing,Function}=nothing,
                                  dissipation_fun::Union{Nothing,Function}=nothing,
                                  mass_form::Symbol=:anelastic,
-                                 assemble_threads::Int=1)
+                                 assemble_threads::Int=1,
+                                 skip_C::Bool=false)
     advection in (:galerkin, :skew, :conservative) ||
         throw(ArgumentError("advection must be galerkin, skew or conservative"))
     assemble_threads >= 1 ||
@@ -174,6 +175,9 @@ function assemble_semquad_energy(sq::SemQuad, qt::Quadtree, pr::Params,
 
     M = sparse(IM, JM, VM, N, N)
     K = sparse(IK, JK, VK, N, N)
+    if skip_C
+        return M, K, spzeros(Float64, N, N), F
+    end
     C = sparse(IC, JC, VC, N, N)
     # On moving ALE meshes, `_semquad_assemble_energy_block_mapped!` already
     # assembled `C(u - u_mesh) + alpha_div * M_{div(u_phys)}` so `C*1 = 0`

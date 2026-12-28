@@ -297,3 +297,61 @@ fresh zero vector with a single 1).
     end
     return L
 end
+
+# Zero-allocation stack-tuple forms of `lagrange_values` and `lagrange_eval`
+# executing the exact same barycentric arithmetic and summation order (0-ULP
+# identical to `lagrange_values!` / `lagrange_eval!`).  Loop accumulators are
+# copied to immutable locals before `ntuple` so closures never box them.
+@inline function _lagrange_values_tuple(::Val{N}, rule::GLLRule, x::Float64) where {N}
+    nodes = rule.nodes
+    bary = rule.bary
+    @inbounds for i in 1:N
+        if abs(x - nodes[i]) < 1e-14
+            ii = i
+            return ntuple(k -> k == ii ? 1.0 : 0.0, Val(N))
+        end
+    end
+    t = 0.0
+    @inbounds for j in 1:N
+        t += bary[j] / (x - nodes[j])
+    end
+    t_val = t
+    return @inbounds ntuple(i -> (bary[i] / (x - nodes[i])) / t_val, Val(N))
+end
+
+@inline function _lagrange_eval_tuple(::Val{N}, rule::GLLRule, x::Float64) where {N}
+    nodes = rule.nodes
+    bary = rule.bary
+    @inbounds for i in 1:N
+        if abs(x - nodes[i]) < 1e-14
+            ii = i
+            bi = bary[i]
+            xi = nodes[i]
+            s = 0.0
+            for j in 1:N
+                j == ii && continue
+                s += (bary[j] / bi) / (xi - nodes[j])
+            end
+            neg_s = -s
+            L_hit = ntuple(k -> k == ii ? 1.0 : 0.0, Val(N))
+            dL_hit = ntuple(j -> j == ii ? neg_s : ((bary[j] / bi) / (xi - nodes[j])), Val(N))
+            return L_hit, dL_hit
+        end
+    end
+    t = 0.0
+    dt = 0.0
+    @inbounds for j in 1:N
+        dx = x - nodes[j]
+        bj = bary[j]
+        t += bj / dx
+        dt += -bj / (dx * dx)
+    end
+    t_val = t
+    dt_t = dt / t_val
+    L_out = @inbounds ntuple(i -> (bary[i] / (x - nodes[i])) / t_val, Val(N))
+    dL_out = @inbounds ntuple(i -> begin
+        dx = x - nodes[i]
+        (-bary[i] / (dx * dx)) / t_val - L_out[i] * dt_t
+    end, Val(N))
+    return L_out, dL_out
+end

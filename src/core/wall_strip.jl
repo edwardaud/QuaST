@@ -76,6 +76,32 @@ end
     return hc <= strip || hc >= 1.0 - strip
 end
 
+@inline _amr_height_span(g::AbstractGeometry) =
+    (g isa PolarAnnulus || g isa AxisymmetricShell) ? (g.R1 - g.R0) : 1.0
+
+@inline function _amr_lateral_side_info(g::AbstractGeometry)
+    lat_is_x = nu_wall_sides(g) == (:yminus, :yplus)
+    bs = boundaries(g)
+    lo_idx, hi_idx = lat_is_x ? (1, 2) : (3, 4)
+    return (lat_is_x, bs[lo_idx].kind !== :periodic, bs[hi_idx].kind !== :periodic)
+end
+
+@inline function _amr_in_side_strip(g::AbstractGeometry, lay, lf::NTuple{3,Int},
+                                    side_strip::Float64,
+                                    lat_is_x::Bool, has_lo::Bool, has_hi::Bool)::Bool
+    S_c, T_c = global_logical(lay, lf, 0.0, 0.0)
+    inv = jacobian_inverse(g, lay, lf, 0.0, 0.0)
+    if lat_is_x
+        u_c = S_c
+        L_lat = (2.0 * leaf_nside_x(lay, lf[1])) / hypot(inv[1], inv[3])
+    else
+        u_c = T_c
+        L_lat = (2.0 * leaf_nside_y(lay, lf[1])) / hypot(inv[2], inv[4])
+    end
+    return (has_lo && u_c * L_lat <= side_strip) ||
+           (has_hi && (1.0 - u_c) * L_lat <= side_strip)
+end
+
 function _wall_graded_init_tree(wall_level::Int, geom,
                                 cells_x::Union{Nothing,Int},
                                 cells_y::Union{Nothing,Int})
@@ -206,7 +232,7 @@ end
 # the physical height (`_height_at` maps the leaf corners through the geometry).
 function _wall_graded_tree_height!(qt::Quadtree, g, base::Int, wall_level::Int;
                                    strip::Float64=0.1)
-    H_span = (g isa PolarAnnulus || g isa AxisymmetricShell) ? (g.R1 - g.R0) : 1.0
+    H_span = _amr_height_span(g)
     for _ in 1:base
         for lf in collect(qt.leaves)
             refine!(qt, lf)

@@ -135,12 +135,13 @@ function _solve_stokes_var_lagged(
         qt::Quadtree, geom::AbstractGeometry, p::Int, bc::Symbol,
         is_dgp::Bool, nf::Int, nfp::Int, ctx;
         wall_bc::NTuple{4,Symbol}=(:same, :same, :same, :same),
-        deviatoric::Bool=false)
+        deviatoric::Bool=false,
+        nonsym_tag::UInt64=(is_dgp ? UInt64(0x9e3779b97f4a7c15) : UInt64(0)))
     S = [Kred Bt; Bs spzeros(nfp, nfp)]
     rhs = vcat(fr, gr)
     key = _saddle_key(qt, geom, p, bc, nf, nfp;
                       wall_bc=wall_bc, deviatoric=deviatoric,
-                      nonsym_tag=(is_dgp ? UInt64(0x9e3779b97f4a7c15) : UInt64(0)))
+                      nonsym_tag=nonsym_tag)
     sol, rn = _lagged_solve!(S, rhs, key; tol=1.0e-8, maxit=25)
     ctx.last_regularized[] = false
     if rn > 1.0e-8
