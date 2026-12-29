@@ -193,10 +193,12 @@ function _solve_l2_transfer(M::SparseMatrixCSC{Float64,Int}, b::Vector{Float64},
                      semquad_constraints(new, qt_new; geom=g))
     if cons === nothing || isempty(cons)
         if zero_walls
+            h_span = is_box ? 1.0 : _amr_height_span(g)
+            tol_w = is_box ? 0.0 : (1.0e-12 * h_span)
             free = is_box ?
                    [gid for gid in 1:new.N if 0.0 < new.coords[gid][2] < 1.0] :
                    [gid for gid in 1:new.N
-                    if 0.0 < height(g, new.coords[gid][1], new.coords[gid][2]) < 1.0]
+                    if tol_w < height(g, new.coords[gid][1], new.coords[gid][2]) < h_span - tol_w]
             unew = zeros(Float64, new.N)
             isempty(free) || (unew[free] = M[free, free] \ b[free])
             return unew
@@ -205,10 +207,12 @@ function _solve_l2_transfer(M::SparseMatrixCSC{Float64,Int}, b::Vector{Float64},
     end
     fixed = Dict{Int,Float64}()
     if zero_walls
+        h_span = is_box ? 1.0 : _amr_height_span(g)
+        tol_w = is_box ? 0.0 : (1.0e-12 * h_span)
         @inbounds for gid in 1:new.N
             c = new.coords[gid]
             h = is_box ? c[2] : height(g, c[1], c[2])
-            if !(0.0 < h < 1.0)
+            if !(tol_w < h < h_span - tol_w)
                 fixed[gid] = 0.0
             end
         end
@@ -230,7 +234,7 @@ function _transfer_semquad_box(old::SemQuad, uold::Vector{Float64},
     if mode === :nodal
         unew = zeros(Float64, new.N)
         n = new.p + 1
-        w = SemQuadEvalWork(n)
+        w = SemQuadEvalWork(old.p + 1)
         # Shared nodes (faces, corners, and the hanging nodes of a fine face)
         # are written by several new leaves.  Every duplicate evaluation sees
         # the same (x,y) and the same old leaf -- the coordinates are exact
@@ -314,7 +318,7 @@ function _transfer_semquad_mapped(g::AbstractGeometry, old::SemQuad,
     if mode === :nodal
         unew = zeros(Float64, new.N)
         n = new.p + 1
-        w = SemQuadEvalWork(n)
+        w = SemQuadEvalWork(old.p + 1)
         # Shared nodes are written by several new leaves; the logical position
         # is canonical (`global_logical`), so the first occurrence is the value.
         seen = falses(new.N)

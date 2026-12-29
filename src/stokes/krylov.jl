@@ -68,9 +68,6 @@ FGMRESWork(n::Int, m::Int) = FGMRESWork(zeros(Float64, n, m + 1),
         if reuse_w
             wk_r = work::FGMRESWork
             V = wk_r.V; Z = wk_r.Z; W = wk_r.W; H = wk_r.H
-        elseif work !== nothing && size(work.V, 1) == n &&
-               size(work.V, 2) == m + 1 && !work.in_use[]
-            V = work.V; Z = work.Z; W = work.W; H = work.H
         else
             V = zeros(Float64, n, m + 1)
             Z = zeros(Float64, n, m)
@@ -103,14 +100,18 @@ FGMRESWork(n::Int, m::Int) = FGMRESWork(zeros(Float64, n, m + 1),
                 # zeroed explicitly to keep the iterates identical.
                 @views fill!(V[:, k+1], 0.0)
             end
+            hcol_norm = norm(view(H, 1:(k + 1), k))
             for i in 1:k-1
                 t = cs_buf[i] * H[i, k] + sn_buf[i] * H[i+1, k]
                 H[i+1, k] = -sn_buf[i] * H[i, k] + cs_buf[i] * H[i+1, k]
                 H[i, k] = t
             end
             den = hypot(H[k, k], H[k+1, k])
-            if den == 0.0
-                k_used = k        # lucky breakdown: the correction is exact
+            if den <= 1.0e-14 * max(hcol_norm, 1.0)
+                # Degenerate/rank-deficient breakdown (`H[k, k]` & `H[k+1, k]` vanish
+                # up to roundoff): `H[1:k, 1:k]` is numerically singular, while
+                # `H[1:k-1, 1:k-1]` is nonsingular upper triangular (Saad 2003).
+                k_used = k - 1
                 true_rel_fresh = false
                 break
             end

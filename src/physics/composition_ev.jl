@@ -126,7 +126,7 @@ function _comp_ev_field_kernel!(nu_ev::Vector{Float64}, g::G,
             end
             he = sqrt(2.0 * area)
             nu_max = ev_cmax * umax * he
-            if firststep || ev <= 0.0
+            if firststep
                 nu_ev[li] = nu_max
             else
                 nu_e = ev * (he * he) * rmax / cvar
@@ -147,7 +147,7 @@ function _comp_ev_field(sq::SemQuad, C_n::Vector{Float64},
                         nthreads::Int=1)
     nl = length(sq.leaves)
     nu_ev = zeros(Float64, nl)
-    (ev <= 0.0 && ev_cmax <= 0.0) && return nu_ev
+    (ev <= 0.0 || ev_cmax <= 0.0) && return nu_ev
     cmin = minimum(C_n); cmax = maximum(C_n)
     cavg = 0.5 * (cmin + cmax)
     cvar = max((cmax - cavg)^2, 1.0e-30)

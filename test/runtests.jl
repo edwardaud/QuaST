@@ -376,4 +376,6 @@ using QuaST
     include("t_g341_v4_adjoint_physics_lift.jl")
     # Campaign V, Stage V5: Mapped :schur_cg/:lagged, height/lateral mapped AMR & CPU hot-path optimization (G342)
     include("t_g342_v5_mapped_solvers_amr_cpu_perf.jl")
+    # Campaign W, Stage W1: P0 memory safety, solver guards & transport boundary flux (G343)
+    include("t_g343_w1_p0_memory_solver_transport.jl")
 end

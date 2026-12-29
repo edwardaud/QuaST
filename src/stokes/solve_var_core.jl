@@ -496,6 +496,9 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
     # sign gives Vrms 26.94 (the historical 8% King error).
     Bmm = nothing
     if compress_block !== nothing
+        linear === :schur_cg &&
+            throw(ArgumentError("compress_block makes the saddle system " *
+                                "nonsymmetric (Bm - compress_block != Bc'); use linear=:direct or :mg"))
         Bmm = sparse(transpose(Bm)) - compress_block
         Bt = -(Cu' * Bmm * Cp)
     end

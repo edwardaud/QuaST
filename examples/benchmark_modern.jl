@@ -779,7 +779,7 @@ function run_spiegelman2016_brick(; cells_x::Int=24, cells_y::Int=6,
                             s_val != 1.0 && rmul!(out_u, s_val)
                             out_u
                         end) : nothing
-                    sol, rel_lin, _, _ = QuaST.semquad_mg_saddle_solve(
+                    sol, _, rel_lin, _ = QuaST.semquad_mg_saddle_solve(
                         nothing, sys.Bs, sys.Bt, Fp_mg, pscale_mg, rhs_sad,
                         mg_hier; tol=ew_tol, maxit=150, restart=50,
                         vel_solver=:vcycle, applyK=applyK_tan,
