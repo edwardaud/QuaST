@@ -579,7 +579,8 @@ function solve_semquad_adjoint_steady(ss::SemStokes, qt::Quadtree, pr::Params,
         g_txx = sv_tau === nothing ? rt[1] : (rt[1] .+ sv_tau.g_txx_n)
         g_tyy = sv_tau === nothing ? rt[2] : (rt[2] .+ sv_tau.g_tyy_n)
         g_txy = sv_tau === nothing ? rt[3] : (rt[3] .+ sv_tau.g_txy_n)
-        return merge(adj, (grad_tau_n=(txx=g_txx, tyy=g_tyy, txy=g_txy),))
+        return merge(adj, (grad_tau_n=(txx=g_txx, tyy=g_tyy, txy=g_txy),
+                           mu_tau=dPhi_dtau))
     end
     return adj
 end

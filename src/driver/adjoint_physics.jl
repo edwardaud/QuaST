@@ -1875,24 +1875,26 @@ function semquad_maxwell_vep_step_factories(ss::SemStokes, qt::Quadtree, pr::Par
             d_coll + v.g_eta_v * dem_ded
         end
         dp_vep_fn = (x, y, edot, pq) -> begin
-            xf = Float64(x); yf = Float64(y)
+            xf = Float64(x); yf = Float64(y); edf = Float64(edot); pqf = Float64(pq)
             s = _pt_state(xf, yf)
-            s.dty_dp == 0.0 && return 0.0
+            dem_dp = dp_m === nothing ? 0.0 : Float64(dp_m(xf, yf, edf, pqf))
+            (s.dty_dp == 0.0 && dem_dp == 0.0) && return 0.0
             v = _vep_return_map_vjp(s.eh_xx, s.eh_yy, s.eh_xy, s.rxx, s.ryy, s.rxy,
                                     s.em, s.Gq, dt, s.ty, 1.0,
                                     0.0, 0.0, 0.0, 0.0, 0.0, 0.0;
                                     eta_damper=damper, eta_min=emin, eta_max=emax)
-            v.g_tau_y * s.dty_dp
+            v.g_tau_y * s.dty_dp + v.g_eta_v * dem_dp
         end
-        dc_vep_fn = weak_active(pr) ? ((x, y, edot) -> begin
-            xf = Float64(x); yf = Float64(y)
+        dc_vep_fn = (weak_active(pr) || dc_m !== nothing) ? ((x, y, edot) -> begin
+            xf = Float64(x); yf = Float64(y); edf = Float64(edot)
             s = _pt_state(xf, yf)
-            s.dty_dchi == 0.0 && return 0.0
+            dem_dc = dc_m === nothing ? 0.0 : Float64(dc_m(xf, yf, edf))
+            (s.dty_dchi == 0.0 && dem_dc == 0.0) && return 0.0
             v = _vep_return_map_vjp(s.eh_xx, s.eh_yy, s.eh_xy, s.rxx, s.ryy, s.rxy,
                                     s.em, s.Gq, dt, s.ty, 1.0,
                                     0.0, 0.0, 0.0, 0.0, 0.0, 0.0;
                                     eta_damper=damper, eta_min=emin, eta_max=emax)
-            v.g_tau_y * s.dty_dchi
+            v.g_tau_y * s.dty_dchi + v.g_eta_v * dem_dc
         end) : nothing
         deta_u_corr = (x, y, eh_xx, eh_yy, exz, wxy, ed_u, tr_u,
                        deh_xx, deh_yy, dexz, dwxy, ded_sc, tr_du) -> begin
@@ -2010,7 +2012,8 @@ function semquad_maxwell_vep_step_factories(ss::SemStokes, qt::Quadtree, pr::Par
             end
             _scatter_nodal_eta_m_vjp!(gu, gp, gth, gchi, g_eta_m, mat_n, uf)
             return (gu=gu, gp=gp, gth=gth, gchi=gchi,
-                    g_txx_n=g_txx_n, g_tyy_n=g_tyy_n, g_txy_n=g_txy_n)
+                    g_txx_n=g_txx_n, g_tyy_n=g_tyy_n, g_txy_n=g_txy_n,
+                    g_eta_m=g_eta_m)
         end
 
         # VEP `:return_mapping` nodal elastic load VJP
@@ -2065,7 +2068,8 @@ function semquad_maxwell_vep_step_factories(ss::SemStokes, qt::Quadtree, pr::Par
         any(!iszero, g_p_nodal) && _scatter_sp_nodal_eval_T!(gp, sp, sq, g_p_nodal, pleaves)
         _scatter_nodal_eta_m_vjp!(gu, gp, gth, gchi, g_eta_m, mat_n, uf)
         return (gu=gu, gp=gp, gth=gth, gchi=gchi,
-                g_txx_n=g_txx_n, g_tyy_n=g_tyy_n, g_txy_n=g_txy_n)
+                g_txx_n=g_txx_n, g_tyy_n=g_tyy_n, g_txy_n=g_txy_n,
+                g_eta_m=g_eta_m)
     end
 
     # -------------------------------------------------------------------------
@@ -2105,13 +2109,14 @@ function semquad_maxwell_vep_step_factories(ss::SemStokes, qt::Quadtree, pr::Par
 
     function _dissipation_vjp_full(th::Vector{Float64}, uf::Vector{Float64},
                                    pf::Vector{Float64}, ch,
-                                   u_e::Vector{Float64}, w_th::Vector{Float64})
+                                   u_e::Vector{Float64}, w_th::Vector{Float64};
+                                   g_eta_out::Union{Nothing,Vector{Float64}}=nothing)
         gu = zeros(Float64, 2 * N)
         gp = zeros(Float64, Np)
         gth = zeros(Float64, N)
         gchi = zeros(Float64, N)
         g_txx_n = zeros(Float64, N); g_tyy_n = zeros(Float64, N); g_txy_n = zeros(Float64, N)
-        has_diss || return (gu, gp, gth, gchi, g_txx_n, g_tyy_n, g_txy_n)
+        has_diss || return (gu, gp, gth, gchi, g_txx_n, g_tyy_n, g_txy_n, nothing)
 
         mk = _call_mat(th, uf, pf, ch)
         ef_m = mk[1]; de_m = mk[3]
@@ -2246,6 +2251,11 @@ function semquad_maxwell_vep_step_factories(ss::SemStokes, qt::Quadtree, pr::Par
                 end
                 # Material viscosity `em(T, edot(u_s), p, chi)` and `ty(p, chi)` sensitivities
                 g_em = dv.g_eta_v
+                if g_eta_out !== nothing && g_em != 0.0
+                    for k in 1:nv
+                        (g_eta_out::Vector{Float64})[ids[k]] += g_em * phi[k]
+                    end
+                end
                 dT_q = g_em != 0.0 ? _eval_deta_T_mat(mk, x, y, h, thq) : 0.0
                 if dT_q != 0.0
                     cth = g_em * dT_q
@@ -2357,7 +2367,8 @@ function semquad_maxwell_vep_step_factories(ss::SemStokes, qt::Quadtree, pr::Par
         g_txx_n = zeros(Float64, N); g_tyy_n = zeros(Float64, N); g_txy_n = zeros(Float64, N)
         (all(iszero, l_txx) && all(iszero, l_tyy) && all(iszero, l_txy)) &&
             return (gu=gu, gp=gp, gth=gth, gchi=gchi,
-                    g_txx_n=g_txx_n, g_tyy_n=g_tyy_n, g_txy_n=g_txy_n)
+                    g_txx_n=g_txx_n, g_tyy_n=g_tyy_n, g_txy_n=g_txy_n,
+                    g_eta_m=zeros(Float64, N))
 
         mk = _call_mat(th, uf, pf, ch)
         mat_n = _eval_mat_at_nodes(mk, th, uf, pf)
@@ -2421,7 +2432,8 @@ function semquad_maxwell_vep_step_factories(ss::SemStokes, qt::Quadtree, pr::Par
         any(!iszero, g_p_nodal) && _scatter_sp_nodal_eval_T!(gp, sp, sq, g_p_nodal, pleaves)
         _scatter_nodal_eta_m_vjp!(gu, gp, gth, gchi, g_eta_m, mat_n, uf)
         return (gu=gu, gp=gp, gth=gth, gchi=gchi,
-                g_txx_n=g_txx_n, g_tyy_n=g_tyy_n, g_txy_n=g_txy_n)
+                g_txx_n=g_txx_n, g_tyy_n=g_tyy_n, g_txy_n=g_txy_n,
+                g_eta_m=g_eta_m)
     end
 
     # Exact `-(d R_n / d tau^n)' * (lambda_u, lambda_theta)` propagating step n's
@@ -2547,6 +2559,139 @@ function semquad_maxwell_vep_step_factories(ss::SemStokes, qt::Quadtree, pr::Par
         return (out_xx, out_yy, out_xy)
     end
 
+    # Exact nodal material-viscosity sensitivity `dPhi / d(eta_m_a)` for Maxwell/VEP
+    # (`V4-P0-06`): sums all 4 channels:
+    #   1. Stokes viscous stiffness `-K(eta_eff(eta_m)) u`:
+    #      `+int 2 (eps'(u) : eps(lambda_u)) * (d eta_eff / d eta_m) * phi_a dV`
+    #   2. Stokes elastic load `+Cu' f_el(eta_m)`: `-g_el_eta_m[a]`
+    #   3. VEP irreversible dissipation `-F_diss(eta_m)`: `-g_diss_eta_m[a]`
+    #   4. Post-step stress advance `tau^{n+1}(eta_m)`: `+g_sv_eta_m[a]`
+    function eta_field_vjp(th::Vector{Float64}, uf::Vector{Float64},
+                           u_e::Vector{Float64}, pf::Vector{Float64}, ch,
+                           lambda_u::Vector{Float64}, lambda_theta::Vector{Float64},
+                           mu_tau::Union{Nothing,NTuple{3,Vector{Float64}}}=nothing;
+                           gauge::Symbol=:none)
+        grad = zeros(Float64, N)
+        mk = _call_mat(th, uf, pf, ch)
+        ef_m = mk[1]
+        uxv = uf[1:N]; uzv = uf[(N + 1):(2 * N)]
+        p = sq.p; n = p + 1; nv = n * n
+        fd = make_fedata(p, ss.q)
+        phi = zeros(Float64, nv)
+        for lf in sq.leaves
+            ids = sq.elem[lf]
+            if is_box
+                hx = leaf_hx(sq, lf[1]); hy = leaf_hy(sq, lf[1])
+                x0 = lf[2] * hx; y0 = lf[3] * hy
+                lm = nothing
+            else
+                hx = 0.0; hy = 0.0; x0 = 0.0; y0 = 0.0
+                lm = leaf_metric(g, sq, lf, fd)
+            end
+            @inbounds for qy in 1:fd.nq, qx in 1:fd.nq
+                if is_box
+                    x = x0 + 0.5 * (fd.gl_x[qx] + 1.0) * hx
+                    y = y0 + 0.5 * (fd.gl_x[qy] + 1.0) * hy
+                    w = 0.25 * hx * hy * fd.gl_w[qx] * fd.gl_w[qy]
+                    h = y
+                else
+                    x, y = quad_point(lm, sq, lf, fd, qx, qy)
+                    w = quad_measure(lm, fd, qx, qy)
+                    h = height(g, x, y)
+                end
+                uxx = 0.0; uxz = 0.0; uzx = 0.0; uzz = 0.0; uxq = 0.0
+                vxx = 0.0; vxz = 0.0; vzx = 0.0; vzz = 0.0; vxq = 0.0
+                t0_xx = 0.0; t0_yy = 0.0; t0_xy = 0.0; chq = 0.0
+                for j in 1:n, i in 1:n
+                    k = (j - 1) * n + i
+                    gid = ids[k]
+                    phk = fd.phi_v[i, qx] * fd.phi_v[j, qy]
+                    phi[k] = phk
+                    if is_box
+                        gxk = fd.dphi_v[i, qx] * fd.phi_v[j, qy] * (2.0 / hx)
+                        gzk = fd.phi_v[i, qx] * fd.dphi_v[j, qy] * (2.0 / hy)
+                    else
+                        gxk, gzk = basis_grad(lm, fd, qx, qy, i, j)
+                    end
+                    ukx = uxv[gid]; ukz = uzv[gid]
+                    vkx = lambda_u[gid]; vkz = lambda_u[N + gid]
+                    uxx += ukx * gxk; uxz += ukx * gzk
+                    uzx += ukz * gxk; uzz += ukz * gzk
+                    vxx += vkx * gxk; vxz += vkx * gzk
+                    vzx += vkz * gxk; vzz += vkz * gzk
+                    if is_axisym
+                        uxq += ukx * phk; vxq += vkx * phk
+                    end
+                    if vep_rm
+                        t0_xx += txx_s[gid] * phk
+                        t0_yy += tyy_s[gid] * phk
+                        t0_xy += txy_s[gid] * phk
+                        ch !== nothing && (chq += ch[gid] * phk)
+                    end
+                end
+                ephi_u = is_axisym ? (uxq / x) : 0.0
+                ephi_v = is_axisym ? (vxq / x) : 0.0
+                exz_u = 0.5 * (uxz + uzx); exz_v = 0.5 * (vxz + vzx)
+                s_uv = 2.0 * (uxx * vxx + uzz * vzz + ephi_u * ephi_v + 2.0 * exz_u * exz_v)
+                if pr.deviatoric
+                    s_uv -= (2.0 / 3.0) * (uxx + uzz + ephi_u) * (vxx + vzz + ephi_v)
+                end
+                sw = s_uv * w
+                sw == 0.0 && continue
+                em = Float64(ef_m(x, y))
+                Gq = _G_at(x, y)
+                d_eff = if !vep_rm
+                    if Gq > 0.0 && isfinite(Gq)
+                        Gdt = Gq * dt
+                        r = Gdt / (em + Gdt)
+                        r * r
+                    else
+                        1.0
+                    end
+                else
+                    wxy = 0.5 * (uxz - uzx)
+                    tr_u = uxx + uzz + ephi_u
+                    eh_xx = uxx - tr_u / 3.0; eh_yy = uzz - tr_u / 3.0
+                    rxx, ryy, rxy = corot_load ?
+                        (use_exact ? maxwell_stress_corotate_exact(t0_xx, t0_yy, t0_xy, wxy, dt) :
+                                     maxwell_stress_corotate(t0_xx, t0_yy, t0_xy, wxy, dt)) :
+                        (t0_xx, t0_yy, t0_xy)
+                    pq = _semquad_eval_at(sp, pf, x, y, pleaves) * pr.eta_ref
+                    ty = semquad_yield_stress(pq, h, chq, pr)
+                    vj = _vep_return_map_vjp(eh_xx, eh_yy, exz_u, rxx, ryy, rxy,
+                                             em, Gq, dt, ty, 1.0,
+                                             0.0, 0.0, 0.0, 0.0, 0.0, 0.0;
+                                             eta_damper=damper, eta_min=emin, eta_max=emax)
+                    vj.g_eta_v
+                end
+                c = sw * d_eff
+                c == 0.0 && continue
+                for k in 1:nv
+                    grad[ids[k]] += c * phi[k]
+                end
+            end
+        end
+
+        # Channel 2: elastic load in `r_S` (`-g_el_eta_m`)
+        g_exx, g_eyy, g_exy = _semquad_adj_elastic_load_T(g, sq, lambda_u; gauge=gauge)
+        el_v = make_elastic_adj(th, uf, pf, ch, g_exx, g_eyy, g_exy)
+        @. grad -= el_v.g_eta_m
+
+        # Channel 3: VEP irreversible dissipation in `r_E` (`-g_diss_eta_m`)
+        if has_diss
+            g_diss_eta = zeros(Float64, N)
+            _dissipation_vjp_full(th, uf, pf, ch, u_e, lambda_theta; g_eta_out=g_diss_eta)
+            @. grad -= g_diss_eta
+        end
+
+        # Channel 4: post-step stress advance `tau^{n+1}(eta_m)` (`+g_sv_eta_m`)
+        if mu_tau !== nothing
+            sv = stress_vjp(th, u_e, pf, ch, mu_tau[1], mu_tau[2], mu_tau[3])
+            @. grad += sv.g_eta_m
+        end
+        return grad
+    end
+
     return (make_eta_eff=make_eta_eff,
             make_elastic=make_elastic,
             make_elastic_adj=make_elastic_adj,
@@ -2554,7 +2699,8 @@ function semquad_maxwell_vep_step_factories(ss::SemStokes, qt::Quadtree, pr::Par
             make_dissipation_adj=make_dissipation_adj,
             advance_stress=advance_stress,
             stress_vjp=stress_vjp,
-            res_tau_vjp=res_tau_vjp)
+            res_tau_vjp=res_tau_vjp,
+            eta_field_vjp=eta_field_vjp)
 end
 
 # Exact transpose of evaluating `sp` (SemQuad or SemDGP) at every velocity node

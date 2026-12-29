@@ -194,13 +194,24 @@ function semquad_sensitivity_gradient(ss::SemStokes, qt::Quadtree, pr::Params,
                fill(Float64(dPhi_dm_partial), N)
         # Since r_S = Cu' (fv - K(eta) u + Bm' p), d r_S / d eta_a = -Cu' K(phi_a) u,
         # so -lambda_u' * (d r_S / d eta_a) = +int 2 (eps'(u) : eps(lambda_u)) phi_a dV!
+        # Under Maxwell/VEP (`ctx.maxwell_vep !== nothing`), include all 4 exact
+        # channels: `d eta_vep / d eta_m`, elastic load, VEP dissipation & stress advance.
         for n in 1:Nsteps
             st = st_list[n]; adj = adj_list[n]
             uf = vcat(st.ux, st.uz)
             u_s = _semquad_unproject_gauge(uf, sq, adj.ctx.sys.gauge, adj.ctx.sys.gauge_dof)
             u_e = hasproperty(adj.ctx, :u_energy) ? adj.ctx.u_energy : uf
-            grad .+= _semquad_adj_eta_kernel(sq, ss.q, pr, u_s, adj.lambda_u;
-                                             w_th=adj.lambda_theta, u_energy=u_e)
+            if hasproperty(adj.ctx, :maxwell_vep) && adj.ctx.maxwell_vep !== nothing
+                mv = adj.ctx.maxwell_vep
+                ch_n = (hasproperty(adj.ctx, :weak) && adj.ctx.weak) ? adj.ctx.chi : nothing
+                mt_n = hasproperty(adj, :mu_tau) ? adj.mu_tau : nothing
+                grad .+= mv.eta_field_vjp(st.theta, u_s, u_e, st.pv, ch_n,
+                                          adj.lambda_u, adj.lambda_theta, mt_n;
+                                          gauge=adj.ctx.sys.gauge)
+            else
+                grad .+= _semquad_adj_eta_kernel(sq, ss.q, pr, u_s, adj.lambda_u;
+                                                 w_th=adj.lambda_theta, u_energy=u_e)
+            end
         end
         return grad
     end
@@ -310,11 +321,18 @@ function semquad_sensitivity_gradient(ss::SemStokes, qt::Quadtree, pr::Params,
             st_list[n - 2].chi
         end
         is_ve_n = (pr_n.shear_modulus > 0.0 || pr_n.G_fun !== nothing)
+        # Under Maxwell/VEP with param === :H and no `make_eta_for_pr`, shift the
+        # temperature perturbation passed into `make_eta` by `Tbar(pr_pm) - Tbar(pr_n)`
+        # so `eta_vep`, elastic load, VEP dissipation and `advance_stress` all see the
+        # exact perturbed base temperature (`V4-P0-06`).
+        ve_shift_H = is_ve_n && param === :H && make_eta_for_pr === nothing
+        mk_p_use = ve_shift_H ? _wrap_make_eta_dTbar(sq, pr_n, pr_p, mk_p) : mk_p
+        mk_m_use = ve_shift_H ? _wrap_make_eta_dTbar(sq, pr_n, pr_m, mk_m) : mk_m
         tx_n = is_ve_n ? (n == 1 ? (txx0 === nothing ? zeros(Float64, N) : txx0) : st_list[n - 1].txx) : nothing
         ty_n = is_ve_n ? (n == 1 ? (tyy0 === nothing ? zeros(Float64, N) : tyy0) : st_list[n - 1].tyy) : nothing
         tz_n = is_ve_n ? (n == 1 ? (txy0 === nothing ? zeros(Float64, N) : txy0) : st_list[n - 1].txy) : nothing
-        mv_p = is_ve_n ? semquad_maxwell_vep_step_factories(ss, qt, pr_p, tx_n, ty_n, tz_n, dt_n, mk_p; leaves=leaves) : nothing
-        mv_m = is_ve_n ? semquad_maxwell_vep_step_factories(ss, qt, pr_m, tx_n, ty_n, tz_n, dt_n, mk_m; leaves=leaves) : nothing
+        mv_p = is_ve_n ? semquad_maxwell_vep_step_factories(ss, qt, pr_p, tx_n, ty_n, tz_n, dt_n, mk_p_use; leaves=leaves) : nothing
+        mv_m = is_ve_n ? semquad_maxwell_vep_step_factories(ss, qt, pr_m, tx_n, ty_n, tz_n, dt_n, mk_m_use; leaves=leaves) : nothing
         mk_p_eff = mv_p === nothing ? mk_p : mv_p.make_eta_eff
         mk_m_eff = mv_m === nothing ? mk_m : mv_m.make_eta_eff
         opt_p = _StepCtxOpts(dt_n, dt_prev, firststep, adv_n,
@@ -376,7 +394,7 @@ function semquad_sensitivity_gradient(ss::SemStokes, qt::Quadtree, pr::Params,
                              dot(mt[2], sp_t[2] .- sm_t[2]) +
                              dot(mt[3], sp_t[3] .- sm_t[3]))
         end
-        if param === :H && make_eta_for_pr === nothing &&
+        if param === :H && make_eta_for_pr === nothing && !is_ve_n &&
            (adj.ctx.deta_T_fun !== nothing ||
             !(pr.eta_law in (:const, :tosi, :composite)))
             u_e = hasproperty(adj.ctx, :u_energy) ? adj.ctx.u_energy : uf

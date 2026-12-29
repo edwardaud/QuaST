@@ -378,4 +378,6 @@ using QuaST
     include("t_g342_v5_mapped_solvers_amr_cpu_perf.jl")
     # Campaign W, Stage W1: P0 memory safety, solver guards & transport boundary flux (G343)
     include("t_g343_w1_p0_memory_solver_transport.jl")
+    # Campaign W, Stage W2: Adjoint VEP chain rules, Maxwell/VEP sensitivity & Revolve stepper (G344)
+    include("t_g344_w2_adjoint_vep_sensitivity.jl")
 end

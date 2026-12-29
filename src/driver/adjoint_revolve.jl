@@ -252,6 +252,80 @@ function _revolve_default_forward_step(ss::SemStokes, qt::Quadtree, pr::Params,
             txx=nothing, tyy=nothing, txy=nothing)
 end
 
+# Shift `theta` passed into `make_eta` by `Tbar(pr_pert) - Tbar(pr_base)` so
+# Maxwell/VEP `:H` sensitivity without `make_eta_for_pr` propagates exact base
+# temperature shifts through `eta_vep`, elastic load, dissipation & `advance_stress` (`V4-P0-06`).
+function _wrap_make_eta_dTbar(sq::SemQuad, pr_base::Params, pr_pert::Params,
+                              make_eta::Function)
+    g = sq.geom
+    is_box = g isa CartesianBox
+    dTb = Float64[
+        (is_box ? (semquad_base_T(pr_pert, y) - semquad_base_T(pr_base, y)) :
+                  (semquad_base_T(pr_pert, g, x, y) - semquad_base_T(pr_base, g, x, y)))
+        for (x, y) in sq.coords]
+    return (th, uf, pf=nothing, ch=nothing) -> begin
+        th_s = th .+ dTb
+        return applicable(make_eta, th_s, uf, pf, ch) ? make_eta(th_s, uf, pf, ch) :
+               (applicable(make_eta, th_s, uf, pf) ? make_eta(th_s, uf, pf) : make_eta(th_s, uf))
+    end
+end
+
+# Safely invoke user-supplied `step_forward` in `solve_semquad_adjoint_revolve`,
+# forwarding & validating `chi` / `(txx, tyy, txy)` when weakening or Maxwell/VEP
+# is active (`V4-P1-12`).
+function _revolve_call_step_forward(step_forward::Function, is_weak::Bool, is_ve::Bool,
+                                    N::Int, k::Int,
+                                    th_nm1_k::Vector{Float64}, th_n_k::Vector{Float64},
+                                    dt_k::Float64, dt_p::Float64,
+                                    ux::Vector{Float64}, uz::Vector{Float64},
+                                    pv::Vector{Float64},
+                                    ch_nm1_k, ch_n_k, tx_n_k, ty_n_k, tz_n_k)
+    if !is_weak && !is_ve
+        return step_forward(k, th_nm1_k, th_n_k, dt_k, dt_p, ux, uz, pv)
+    end
+    req_kws = Symbol[]
+    is_weak && append!(req_kws, (:chi_nm1, :chi_n))
+    is_ve && append!(req_kws, (:txx_n, :tyy_n, :txy_n))
+    accepts_kw = false
+    for m in methods(step_forward, NTuple{8,Any})
+        kds = Base.kwarg_decl(m)
+        has_var = any(s -> endswith(String(s), "..."), kds)
+        if has_var || all(r -> r in kds, req_kws)
+            accepts_kw = true
+            break
+        end
+    end
+    accepts_kw || throw(ArgumentError(
+        "solve_semquad_adjoint_revolve: custom step_forward with weak_active(pr) or " *
+        "Maxwell/VEP must accept keyword arguments $(tuple(req_kws...)) and return " *
+        "matching state fields ($(is_weak ? ":chi" : "")$(is_weak && is_ve ? ", " : "")" *
+        "$(is_ve ? ":txx, :tyy, :txy" : ""))"))
+    res_k = if is_weak && is_ve
+        step_forward(k, th_nm1_k, th_n_k, dt_k, dt_p, ux, uz, pv;
+                     chi_nm1=ch_nm1_k, chi_n=ch_n_k,
+                     txx_n=tx_n_k, tyy_n=ty_n_k, txy_n=tz_n_k)
+    elseif is_weak
+        step_forward(k, th_nm1_k, th_n_k, dt_k, dt_p, ux, uz, pv;
+                     chi_nm1=ch_nm1_k, chi_n=ch_n_k)
+    else
+        step_forward(k, th_nm1_k, th_n_k, dt_k, dt_p, ux, uz, pv;
+                     txx_n=tx_n_k, tyy_n=ty_n_k, txy_n=tz_n_k)
+    end
+    if is_weak
+        (hasproperty(res_k, :chi) && res_k.chi isa Vector{Float64} && length(res_k.chi) == N) ||
+            throw(ArgumentError("solve_semquad_adjoint_revolve: custom step_forward with " *
+                                "weak_active(pr) must return a NamedTuple with `chi::Vector{Float64}` of length $N"))
+    end
+    if is_ve
+        (hasproperty(res_k, :txx) && hasproperty(res_k, :tyy) && hasproperty(res_k, :txy) &&
+         res_k.txx isa Vector{Float64} && res_k.tyy isa Vector{Float64} && res_k.txy isa Vector{Float64} &&
+         length(res_k.txx) == N && length(res_k.tyy) == N && length(res_k.txy) == N) ||
+            throw(ArgumentError("solve_semquad_adjoint_revolve: custom step_forward with " *
+                                "Maxwell/VEP must return a NamedTuple with `txx, tyy, txy::Vector{Float64}` of length $N"))
+    end
+    return res_k
+end
+
 # Single-step scalar parameter sensitivity contribution
 #   dot(dPhi_dtheta_raw, du0/dm) - lambda' * (dR_n / dm) [+ eta_dH].
 function _revolve_step_param_sens(ss::SemStokes, qt::Quadtree, pr::Params,
@@ -306,11 +380,14 @@ function _revolve_step_param_sens(ss::SemStokes, qt::Quadtree, pr::Params,
     ch_cur = is_wk ? adj.ctx.chi : nothing
     is_ve = (pr.shear_modulus > 0.0 || pr.G_fun !== nothing)
     N = ss.su.N
+    ve_shift_H = is_ve && param === :H && make_eta_for_pr === nothing
+    mk_p_use = ve_shift_H ? _wrap_make_eta_dTbar(ss.su, pr, pr_p, mk_p) : mk_p
+    mk_m_use = ve_shift_H ? _wrap_make_eta_dTbar(ss.su, pr, pr_m, mk_m) : mk_m
     tx0 = is_ve ? (txx_n === nothing ? zeros(Float64, N) : txx_n) : nothing
     ty0 = is_ve ? (tyy_n === nothing ? zeros(Float64, N) : tyy_n) : nothing
     tz0 = is_ve ? (txy_n === nothing ? zeros(Float64, N) : txy_n) : nothing
-    mv_p = is_ve ? semquad_maxwell_vep_step_factories(ss, qt, pr_p, tx0, ty0, tz0, dt_n, mk_p; leaves=leaves) : nothing
-    mv_m = is_ve ? semquad_maxwell_vep_step_factories(ss, qt, pr_m, tx0, ty0, tz0, dt_n, mk_m; leaves=leaves) : nothing
+    mv_p = is_ve ? semquad_maxwell_vep_step_factories(ss, qt, pr_p, tx0, ty0, tz0, dt_n, mk_p_use; leaves=leaves) : nothing
+    mv_m = is_ve ? semquad_maxwell_vep_step_factories(ss, qt, pr_m, tx0, ty0, tz0, dt_n, mk_m_use; leaves=leaves) : nothing
     mk_p_eff = mv_p === nothing ? mk_p : mv_p.make_eta_eff
     mk_m_eff = mv_m === nothing ? mk_m : mv_m.make_eta_eff
     opt_p = _StepCtxOpts(dt_n, dt_prev, firststep, advection,
@@ -366,7 +443,7 @@ function _revolve_step_param_sens(ss::SemStokes, qt::Quadtree, pr::Params,
                        dot(mu_tau[2], sp_t[2] .- sm_t[2]) +
                        dot(mu_tau[3], sp_t[3] .- sm_t[3]))
     end
-    if param === :H && make_eta_for_pr === nothing &&
+    if param === :H && make_eta_for_pr === nothing && !is_ve &&
        (adj.ctx.deta_T_fun !== nothing ||
         !(pr.eta_law in (:const, :tosi, :composite)))
         u_e = hasproperty(adj.ctx, :u_energy) ? adj.ctx.u_energy : uf
@@ -603,7 +680,10 @@ function solve_semquad_adjoint_revolve(ss::SemStokes, qt::Quadtree, pr::Params,
                 ty_n_k = is_ve ? cur.tyy : nothing
                 tz_n_k = is_ve ? cur.txy : nothing
                 res_k = step_forward !== nothing ?
-                        stepper(k, th_nm1_k, th_n_k, dt_k, dt_p, cur.ux, cur.uz, cur.pv) :
+                        _revolve_call_step_forward(step_forward, is_weak, is_ve, N,
+                                                   k, th_nm1_k, th_n_k, dt_k, dt_p,
+                                                   cur.ux, cur.uz, cur.pv,
+                                                   ch_nm1_k, ch_n_k, tx_n_k, ty_n_k, tz_n_k) :
                         stepper(k, th_nm1_k, th_n_k, dt_k, dt_p, cur.ux, cur.uz, cur.pv;
                                 chi_nm1=ch_nm1_k, chi_n=ch_n_k,
                                 txx_n=tx_n_k, tyy_n=ty_n_k, txy_n=tz_n_k)
@@ -731,9 +811,16 @@ function solve_semquad_adjoint_revolve(ss::SemStokes, qt::Quadtree, pr::Params,
             # Accumulate on-the-fly parameter sensitivities
             for p_sym in sens_params
                 if p_sym === :eta_field
-                    sens[:eta_field] .+= _semquad_adj_eta_kernel(
-                        sq, ss.q, pr_n, ufull, adj.lambda_u;
-                        w_th=adj.lambda_theta, u_energy=ctx.u_energy)
+                    if is_ve
+                        sens[:eta_field] .+= ctx.maxwell_vep.eta_field_vjp(
+                            cur.theta, ufull, ctx.u_energy, cur.pv, cur.chi,
+                            adj.lambda_u, adj.lambda_theta, mu_tau_n;
+                            gauge=ctx.sys.gauge)
+                    else
+                        sens[:eta_field] .+= _semquad_adj_eta_kernel(
+                            sq, ss.q, pr_n, ufull, adj.lambda_u;
+                            w_th=adj.lambda_theta, u_energy=ctx.u_energy)
+                    end
                 else
                     sens[p_sym] += _revolve_step_param_sens(
                         ss, qt, pr_n, mk_n, p_sym, n, dt_n, dt_p,
