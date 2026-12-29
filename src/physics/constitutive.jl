@@ -139,3 +139,28 @@ its viscosity also depends on the strain rate.
     end
     return 0.0
 end
+
+# Internal unclipped viscous law & temperature derivative used by the visco-plastic
+# branch when `eta_soft > 0` so the smooth softplus floor is applied ONCE (`V4-P1-05`).
+@inline function _eta_raw_at(T::Float64, z::Float64, pr::Params)::Float64
+    if pr.eta_law === :expTz
+        return exp(-pr.eta_b * T + pr.eta_c * (1.0 - z))
+    elseif pr.eta_law === :arrhenius
+        return exp(pr.eta_E * (1.0 / (T + pr.eta_T0) - 1.0 / (1.0 + pr.eta_T0)))
+    elseif pr.eta_law === :expT
+        return exp(-log(pr.deta_T) * T)
+    end
+    return pr.eta_const
+end
+
+@inline function _deta_dT_raw_at(T::Float64, z::Float64, pr::Params)::Float64
+    if pr.eta_law === :expTz
+        return -pr.eta_b * exp(-pr.eta_b * T + pr.eta_c * (1.0 - z))
+    elseif pr.eta_law === :arrhenius
+        raw = exp(pr.eta_E * (1.0 / (T + pr.eta_T0) - 1.0 / (1.0 + pr.eta_T0)))
+        return isfinite(raw) ? raw * (-pr.eta_E / (T + pr.eta_T0)^2) : 0.0
+    elseif pr.eta_law === :expT
+        return -log(pr.deta_T) * exp(-log(pr.deta_T) * T)
+    end
+    return 0.0
+end

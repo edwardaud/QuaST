@@ -439,9 +439,8 @@ function _project_darcy_fluid_velocity(su::SemQuad, sp::SemQuad,
     return ux_f, uz_f
 end
 
-function _tp_wall_dofs(sp::SemQuad, wall::Symbol;
-                       param_name::AbstractString="pc_dirichlet_walls")
-    g = sp.geom
+function _tp_canonical_side(g::AbstractGeometry, wall::Symbol;
+                            param_name::AbstractString="pc_dirichlet_walls")::Symbol
     sideb, sidet = nu_wall_sides(g)
     sidel, sider = (sideb === :xminus || sidet === :xminus) ?
                    (:yminus, :yplus) : (:xminus, :xplus)
@@ -458,6 +457,32 @@ function _tp_wall_dofs(sp::SemQuad, wall::Symbol;
     else
         throw(ArgumentError("unknown boundary wall :$wall in $param_name"))
     end
+    b_idx = side === :xminus ? 1 : (side === :xplus ? 2 : (side === :yminus ? 3 : 4))
+    lb = boundaries(g)[b_idx]
+    lb.kind === :wall || throw(ArgumentError(
+        "$param_name: boundary :$wall (logical :$side) is a :$(lb.kind) boundary " *
+        "($(lb.tag)) on $(geometry_name(g)), not a physical wall"))
+    return side
+end
+
+function _tp_check_wall_lists(g::AbstractGeometry,
+                              pc_walls::AbstractVector{Symbol},
+                              pf_walls::AbstractVector{Symbol};
+                              caller::AbstractString="two_phase")
+    pc_sides = Symbol[_tp_canonical_side(g, w; param_name="pc_dirichlet_walls") for w in pc_walls]
+    pf_sides = Symbol[_tp_canonical_side(g, w; param_name="pf_dirichlet_walls") for w in pf_walls]
+    if !isempty(pc_sides) && !isempty(pf_sides)
+        ov = intersect(pc_sides, pf_sides)
+        isempty(ov) || throw(ArgumentError(
+            "$caller: pc_dirichlet_walls and pf_dirichlet_walls cannot overlap on the " *
+            "same physical wall (canonical sides: $ov)."))
+    end
+    return pc_sides, pf_sides
+end
+
+function _tp_wall_dofs(sp::SemQuad, wall::Symbol;
+                       param_name::AbstractString="pc_dirichlet_walls")
+    side = _tp_canonical_side(sp.geom, wall; param_name=param_name)
     n = sp.p + 1
     isx = (side === :xminus || side === :xplus)
     dofs = Int[]

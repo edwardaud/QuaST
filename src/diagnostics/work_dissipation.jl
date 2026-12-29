@@ -131,6 +131,12 @@ function _semquad_work_dissipation_mapped(g::AbstractGeometry, sq::SemQuad,
     U = 0.0
     diss_takes_ephi = (g isa AxisymmetricShell) && dissipation_fun !== nothing &&
                       applicable(dissipation_fun, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    # On deformed `FreeSurfaceBox` / `FreeSurfaceAnnulus`, gravity acts along
+    # `_buoyancy_up_dir` (`(0, 1)` or `e_r`), which is NOT parallel to `grad h`;
+    # hence `Tbar(h) * _buoyancy_up_dir` has nonzero curl and adds a spurious
+    # non-conservative integral absent from `_semquad_buoyancy_load` (`V4-P1-01`).
+    # Use `thq` directly there while preserving `Tbar + thq` bitwise elsewhere.
+    use_theta_only = g isa Union{FreeSurfaceBox,FreeSurfaceAnnulus}
     for lf in sq.leaves
         m = leaf_metric(g, sq, lf, fd)
         ids = sq.elem[lf]
@@ -162,11 +168,16 @@ function _semquad_work_dissipation_mapped(g::AbstractGeometry, sq::SemQuad,
             # direction (GEOM_DESIGN §2.7/§6.4): the mapped `u_z`.
             # Stage 0.5b1: the geometry's conductive base state (radial log/H on
             # the annulus; the historical quadratic on the validation maps).
-            T = semquad_base_T(pr, g, x, y) + thq
+            T = use_theta_only ? thq : (semquad_base_T(pr, g, x, y) + thq)
             rho_w = (pr.refstate === nothing ? 1.0 :
                      semquad_rho(pr.refstate, h) *
                      semquad_alpha(pr.refstate, h))::Float64
-            ugh = upward_velocity(g, x, y, uxq, uzq)
+            # Match `_semquad_buoyancy_load` (`src/driver/buoyancy.jl`): on
+            # `FreeSurfaceBox` / `FreeSurfaceAnnulus`, gravity acts along
+            # `_buoyancy_up_dir` (`(0, 1)` or `e_r`), not the deformed mesh
+            # `grad_height` (`V4-P1-01`).
+            upx, upz = _buoyancy_up_dir(g, x, y)
+            ugh = uxq * upx + uzq * upz
             if rho_multiplier === nothing
                 W += w * rho_w * T * ugh
             else

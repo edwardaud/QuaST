@@ -28,7 +28,7 @@
 | 2-D annulus benchmark, 32×384 | `ANN_CFL=0 ANN_DT0=1e3 ANN_MAXPIC=25 ANN_PIC_RELAX=0.5 ANN_TMIN=0 ANN_WINDOW=3 ANN_TSTOP=1e12 ANN_CKPT_DIR=out_julia/ann_ckpt julia --project=. --threads=8 examples/annulus_benchmark.jl 32x384` | 193 s driver; ~4 min total | `steady=1`, `Nu_T = 9.89994` |
 | External benchmarks (King / Davies 2.3 / van Keken) | `julia --project=. --threads=4 examples/benchmark_external.jl king` (or `davies`, `vankeken`, `all`) | ~1–4 min per suite | King ALA `Di=0.25`: `Nu_cbf = 4.4149`, `Vrms = 39.957` |
 | Modern community benchmarks (Hager / Crameri / Schmeling / Spiegelman / van Keken 2008) | `julia --project=. --threads=4 examples/benchmark_modern.jl all` (or `hager`, `crameri`, `schmeling`, `spiegelman`, `vankeken`) | ~230 s total (4 threads) | Hager `G(m=1, 30x) = +0.12586`; Crameri `h_peak = 615.3 m`; van Keken 2a `||T_wedge|| = 1003.23 C` |
-| Adaptive blob regression | `julia --project=. --threads=8 examples/run_blob_kelly_1024.jl` | 141 s; ~2.5 min total | `Tmax25 = 1.264329738` + two SHA-256 digests |
+| Adaptive blob regression | `julia --project=. --threads=8 examples/run_blob_kelly_1024.jl` | 99 s; ~2 min total | `Tmax25 = 1.257959253` + two SHA-256 digests |
 | Regional channel (Poiseuille) | `julia --project=. --threads=8 examples/channel_flow_2d.jl` | 0.04 s warm; ~1 min cold | `err_u = 1.832e-14`, `err_p = 4.567e-13` |
 | Regional subduction, `validate` | `julia --project=. --threads=8 examples/subduction_2d.jl validate` | 15 s warm | 13 of 13 checks pass |
 
@@ -144,10 +144,10 @@ ANNULUS_DEV NuT_vs_aspect=3.6860% ... Vrms_vs_aspect=-0.0582% ... dNu_rel=-0.442
 
 - **Card:** 1×1 free-slip box, `Ra = 1e8`, `H = 5`, two-exponent viscosity, Gaussian plume IC, `p = 4`, `:direct`, AMR every 5 steps, `max_level = 6`, `max_leaves = 1024`, 25 frames (`256×256`) every `4e-10` up to `t = 1e-8`.
 - **Output knob:** `BLOB_OUT` (cleared automatically at start if it holds only previous blob outputs).
-- **Terminal check (126 steps, 898 final leaves):**
+- **Terminal check (126 steps, 550 final leaves, `N = 9461`):**
 
 ```text
-FINAL frames=25 end_theta_sha256=a4fb8248558a5c8fb7c776a7d3364a981374f27533528ce56ea105542b8cdeda end_u_sha256=1cfcb5c63a476ed2e9a62e9700917ae718bc3165d9a485a9d54609a4844b0b51 Tmax25=1.264329738
+FINAL frames=25 end_theta_sha256=bfa166c1e41743f5322bd1c808830b7dda359d9206c311084b0f78318976f754 end_u_sha256=159b196c0a2e53eeec2de9c184368e992544dafd4cc4edee455ea2d700a810ee Tmax25=1.257959253
 ```
 
 The SHA-256 digests pin the exact Julia 1.12 / BLAS / thread stack; `Tmax25` is the portable scalar check across platforms.

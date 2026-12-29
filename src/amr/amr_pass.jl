@@ -238,11 +238,13 @@ function semquad_amr_passes!(ss::SemStokes, qt::Quadtree,
         end
         if zero_side_eta
             if g isa CartesianBox
-                for lf in qt.leaves
-                    hx = leaf_hx(qt, lf[1])
-                    xc = (lf[2] + 0.5) * hx
-                    if xc <= side_strip || xc >= sq.Lx - side_strip
-                        eta[lf] = 0.0
+                if !_geom_periodic_x(g)
+                    for lf in qt.leaves
+                        hx = leaf_hx(qt, lf[1])
+                        xc = (lf[2] + 0.5) * hx
+                        if xc <= side_strip || xc >= sq.Lx - side_strip
+                            eta[lf] = 0.0
+                        end
                     end
                 end
             else

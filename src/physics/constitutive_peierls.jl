@@ -68,15 +68,73 @@ peierls_q = 2.0` reproduces Kameyama et al. (1999).
     (pr.peierls_A > 0.0 && tau > 0.0) || return 0.0
     Tnd = composite_Tnd(T, pr)
     QP = pr.peierls_E + pr.peierls_V * (1.0 - z)
+    q_over_T = QP / Tnd
     r = tau / pr.peierls_sigma
     barrier = r < 1.0 ? (1.0 - r^pr.peierls_p)^pr.peierls_q : 0.0
-    pref = pr.peierls_n == 0.0 ? pr.peierls_A : pr.peierls_A * (r^pr.peierls_n)
-    return pref * exp(-(QP / Tnd) * barrier)
+    if pr.peierls_n == 0.0
+        # Net forward-minus-equilibrium glide rate (Frost & Ashby 1982; Kameyama
+        # 1999) so `edot_P(tau -> 0+) = 0` continuously with no unphysical creep
+        # at zero stress and no `ed_crit` viscosity discontinuity (`V4-P1-07`):
+        #   edot_P = A_P * (exp(-q_over_T * barrier) - exp(-q_over_T))
+        #          = A_P * exp(-q_over_T * barrier) * (-expm1(-Delta))
+        # Compute `1 - barrier = -expm1(q * log1p(-r^p))` to avoid cancellation
+        # as `r -> 0+`.
+        q_over_T <= 0.0 && return 0.0
+        one_m_bar = r < 1.0 ? (-expm1(pr.peierls_q * log1p(-(r^pr.peierls_p)))) : 1.0
+        delta = q_over_T * one_m_bar
+        return pr.peierls_A * exp(-q_over_T * barrier) * (-expm1(-delta))
+    end
+    return pr.peierls_A * (r^pr.peierls_n) * exp(-q_over_T * barrier)
+end
+
+# Exact log-derivatives `(alpha_P, Q_eff)` of `peierls_strain_rate(tau, T, z, pr)`:
+#   alpha_P = d(log edot_P)/d(log tau),   Q_eff = T_nd^2 * d(log edot_P)/dT.
+@inline function _peierls_log_derivs(r::Float64, Tnd::Float64, QP::Float64,
+                                     pr::Params)
+    nP = pr.peierls_n
+    pP = pr.peierls_p
+    qP = pr.peierls_q
+    q_over_T = QP / Tnd
+    if nP == 0.0
+        q_over_T <= 0.0 && return 0.0, 0.0
+        if r < 1.0
+            rp = r^pP
+            om = max(1.0 - rp, 0.0)
+            bar = qP == 1.0 ? om : om^qP
+            one_m_bar = -expm1(qP * log1p(-rp))
+            delta = q_over_T * one_m_bar
+            if delta > 36.0
+                alpha = q_over_T * pP * qP * rp * (qP == 1.0 ? 1.0 : om^(qP - 1.0))
+                return alpha, QP * bar
+            end
+            # Overflow- and cancellation-free evaluation as delta -> 0+:
+            #   f(delta) = 1 / (-expm1(-delta)),  delta / expm1(delta) -> 1 - delta/2
+            d_base = q_over_T * pP * qP * rp * (qP == 1.0 ? 1.0 : om^(qP - 1.0))
+            alpha = delta > 1.0e-12 ? (d_base / (-expm1(-delta))) :
+                    (pP * (1.0 + 0.5 * delta))
+            ratio = delta > 1.0e-8 ? (delta / expm1(delta)) :
+                    (1.0 - 0.5 * delta + (delta * delta) / 12.0)
+            return alpha, QP * bar - Tnd * ratio
+        else
+            ratio = q_over_T > 36.0 ? 0.0 :
+                    (q_over_T > 1.0e-8 ? (q_over_T / expm1(q_over_T)) :
+                     (1.0 - 0.5 * q_over_T + (q_over_T * q_over_T) / 12.0))
+            return 0.0, -Tnd * ratio
+        end
+    end
+    if r < 1.0
+        rp = r^pP
+        om = max(1.0 - rp, 0.0)
+        bar = qP == 1.0 ? om : om^qP
+        alpha = nP + q_over_T * pP * qP * rp * (qP == 1.0 ? 1.0 : om^(qP - 1.0))
+        return alpha, QP * bar
+    end
+    return nP, 0.0
 end
 
 # Internal helper: solve `peierls_strain_rate(tau, T, z, pr) = ed` for
 # `(tau, eta_P, alpha_P, Q_eff)` where `alpha_P = d(log edot_P)/d(log tau)`
-# and `Q_eff = (E_P + V_P*(1-z)) * (1 - min(r, 1)^p)^q`.
+# and `Q_eff = T_nd^2 * d(log edot_P)/dT`.
 @inline function _peierls_solve_tau(T::Float64, ed::Float64, z::Float64,
                                     pr::Params)
     AP = pr.peierls_A
@@ -88,21 +146,25 @@ end
     QP = pr.peierls_E + pr.peierls_V * (1.0 - z)
     q_over_T = QP / Tnd
     if nP == 0.0
-        # Exact closed-form Kameyama (1999) inverse.
-        if ed >= AP || q_over_T <= 0.0
+        # Exact closed-form continuous inverse of the net Kameyama (1999) glide rate:
+        #   ed = A_P * (exp(-q_over_T * bar) - exp(-q_over_T)),  ed in (0, ed_max).
+        if q_over_T <= 0.0
+            return Inf, Inf, 0.0, 0.0
+        end
+        ed_max = AP * (-expm1(-q_over_T))
+        if ed >= ed_max
             tau = sigP
             return tau, tau / (2.0 * ed), Inf, 0.0
         end
-        y = -log(ed / AP) / q_over_T
-        if y >= 1.0
-            return Inf, Inf, 0.0, 0.0
-        end
-        rp = 1.0 - y^(1.0 / qP)
+        # Overflow- and cancellation-free Delta = log(1 + (ed / A_P) * exp(q_over_T))
+        # in (0, q_over_T):  bar = 1 - Delta / q_over_T in (0, 1).
+        u = log(ed / AP) + q_over_T
+        delta = u > 0.0 ? (u + log1p(exp(-u))) : log1p(exp(u))
+        df = delta / q_over_T
+        rp = -expm1(log1p(-df) / qP)
         r = rp^(1.0 / pP)
         tau = sigP * r
-        one_m_rp = 1.0 - rp
-        alpha = q_over_T * pP * qP * rp * (qP == 1.0 ? 1.0 : one_m_rp^(qP - 1.0))
-        qeff = QP * y
+        alpha, qeff = _peierls_log_derivs(r, Tnd, QP, pr)
         return tau, tau / (2.0 * ed), alpha, qeff
     end
     # Mei et al. (2010) / general nP > 0: log-ratio equation g(u) = 0 with u = log(tau/sigma_P).

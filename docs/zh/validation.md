@@ -123,7 +123,7 @@ ASPECT 对比均在固定 Docker 镜像 `gassmoeller/aspect@sha256:e91937f39770e
 内部场一致度优于 `1e-5`；粗网格上的 `Nu_T` 差值源于 ASPECT 输出 C 类 CBF 通量而 QuaST 默认输出 A 类单侧梯度，随加密即迅速合拢。
 
 - **真实方盒同态导入（`t_nd = 9.586e-4`）：** 将 ASPECT 充分发展场导入 QuaST 并用同一壁面泛函计算，`Nu_top` 为 `5.990543` 对 `5.990543`（**0.000%**），`Nu_bot` 为 `-3.074986` 对 `-3.075076`（**+0.003%**）。全窗口 `t_nd = 1e-3..5e-3` 内顶壁散热量一致在 `0.005–0.9%`（互相关 ≥ `0.994`），底壁受边界层演化历史差异影响（前期 CBF `−6.11%` / 梯度 `−8.44%`，后期 `+6.05%` / `+5.83%`）。
-- **热羽流回归（`Ra = 1e8`，第 25 帧）：** 经典 AMR 下 `Tmax = 1.2644` 对 ASPECT `1.2531`（`+0.9%`）；现行平衡 AMR 回归值为 `1.264329738`。
+- **热羽流回归（`Ra = 1e8`，第 25 帧）：** 经典 AMR 下 `Tmax = 1.2644` 对 ASPECT `1.2531`（`+0.9%`）；现行平衡 AMR 回归值为 `1.257959253`（较 ASPECT 偏差 `+0.39%`）。
 - **ASPECT 镜像限制：** 该固定镜像在 5 级加密的 Davies 自由滑移算例第 1 步即报错 `AztecOO::Iterate error code -3`，故镜像内复现止于 4 级（[aspc-davies-case11_nu-vrms_ref5.md](../../benchmarks/results/aspc-davies-case11_nu-vrms_ref5.md)、[aspc-davies-case21_nu-vrms_ref4.md](../../benchmarks/results/aspc-davies-case21_nu-vrms_ref4.md)、[aspc-davies-case22_nu-vrms_ref4.md](../../benchmarks/results/aspc-davies-case22_nu-vrms_ref4.md)）。
 
 ### 外部发表文献基准（King 2010、Davies 2.3、van Keken 1997）

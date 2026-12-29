@@ -177,13 +177,21 @@ function TwoPhaseModel(; mode::Symbol=:coupled,
 end
 
 function _two_phase_config_str(tp::TwoPhaseModel)
+    cl_s = tp.porosity_clamp === nothing ? "none" :
+           string(tp.porosity_clamp[1], ":", tp.porosity_clamp[2])
     s = string("mode=", tp.mode, ",k0=", tp.k0, ",n=", tp.n_perm,
                ",ef=", tp.eta_f, ",es=", tp.eta_s,
                ",xi=", tp.xi_fun === nothing ? "default" : "custom",
+               ",pmin=", tp.phi_min, ",pmax=", tp.phi_max,
                ",drho=", tp.drho_melt, ",am=", tp.alpha_melt,
                ",sch=", tp.porosity_scheme, ",adv=", tp.porosity_advection,
-               ",mha=", tp.melt_heat_advection, ",vD=", tp.volatile_D,
+               ",pev=", tp.porosity_ev, ",pkp=", tp.porosity_kappa,
+               ",pcl=", cl_s, ",mha=", tp.melt_heat_advection,
+               ",vD=", tp.volatile_D, ",vev=", tp.volatile_ev,
+               ",vkp=", tp.volatile_kappa,
+               ",gam=", tp.gamma_fun === nothing ? "none" : "custom",
                ",sub=", tp.substeps)
+    isempty(tp.pc_dirichlet_walls) || (s *= ",pcw=" * join(tp.pc_dirichlet_walls, ";"))
     isempty(tp.pf_dirichlet_walls) || (s *= ",pfw=" * join(tp.pf_dirichlet_walls, ";"))
     return s
 end

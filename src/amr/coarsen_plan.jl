@@ -194,6 +194,7 @@ function _coarsen_plan(qt::Quadtree, eta::Dict{NTuple{3,Int},Float64},
         end
         m = maximum(k -> max(get(eta, k, 0.0), 0.0), kids)
         m < tau_r || continue          # never coarsen a refine-flagged cell
+        qs = sum(k -> max(get(eta, k, 0.0), 0.0), kids)
         if symmetry === :x
             ml = _mirror_leaf(qt, lf)
             if ml != lf
@@ -203,12 +204,18 @@ function _coarsen_plan(qt::Quadtree, eta::Dict{NTuple{3,Int},Float64},
                 if cooldown !== nothing
                     any(k -> haskey(cooldown.no_coarsen, k), mk) && continue
                 end
-                maximum(k -> max(get(eta, k, 0.0), 0.0), mk) < tau_r || continue
+                mm = maximum(k -> max(get(eta, k, 0.0), 0.0), mk)
+                mm < tau_r || continue
+                # Evaluate joint mirror-pair deadband & deduplicate `(p, mirror(p))`
+                # so the candidate window is not halved by duplicate mirrors (`V4-P1-10`).
+                m = max(m, mm)
+                qs = 0.5 * (qs + sum(k -> max(get(eta, k, 0.0), 0.0), mk))
+                push!(seen, _pq(ml))
             end
         end
         push!(seen, p)
         push!(leaf, lf)
-        push!(qsum, sum(k -> max(get(eta, k, 0.0), 0.0), kids))
+        push!(qsum, qs)
         push!(maxe, m)
     end
     n = length(leaf)
@@ -217,6 +224,7 @@ function _coarsen_plan(qt::Quadtree, eta::Dict{NTuple{3,Int},Float64},
     # deadband first, then summed indicator: the criterion's own choice first
     perm = sortperm(1:n, by=i -> (maxe[i] > tau_h ? 1 : 0, qsum[i], leaf[i]))
     granted = Set{NTuple{3,Int}}()
+    plan_idx = symmetry === :x ? Int[] : nothing
     per = symmetry === :x ? 6 : 3
     target = max(1, cld(need, per))
     limit = min(n, target + 8)
@@ -244,6 +252,7 @@ function _coarsen_plan(qt::Quadtree, eta::Dict{NTuple{3,Int},Float64},
                 if symmetry === :x
                     ml = _mirror_leaf(qt, lf)
                     ml != lf && push!(granted, _pq(ml))
+                    push!(plan_idx::Vector{Int}, j)
                 end
                 push!(plan, lf)
                 changed = true
@@ -262,15 +271,26 @@ function _coarsen_plan(qt::Quadtree, eta::Dict{NTuple{3,Int},Float64},
         end
         limit = min(n, limit + max(target, 8))
     end
-    sort!(plan, by=lf -> (max(get(eta, lf, 0.0), 0.0), lf))
+    if symmetry === :x
+        pidx = plan_idx::Vector{Int}
+        sp = sortperm(1:length(pidx),
+                      by=k -> (maxe[pidx[k]] > tau_h ? 1 : 0,
+                               qsum[pidx[k]], leaf[pidx[k]]))
+        plan = plan[sp]
+        for k in eachindex(pidx)
+            maxe[pidx[k]] > tau_h && (extended += 1)
+        end
+    else
+        sort!(plan, by=lf -> (max(get(eta, lf, 0.0), 0.0), lf))
+        for lf in plan
+            maximum(k -> max(get(eta, k, 0.0), 0.0), _kids4(lf)) > tau_h &&
+                (extended += 1)
+        end
+    end
     for i in 1:limit
         maxe[perm[i]] > tau_h && continue      # only deadband quartets count
         _pq(leaf[perm[i]]) in granted && continue
         refused += 1
-    end
-    for lf in plan
-        maximum(k -> max(get(eta, k, 0.0), 0.0), _kids4(lf)) > tau_h &&
-            (extended += 1)
     end
     return (order=plan, refused=refused, extended=extended,
             sweeps=sweeps, rounds=rounds, capped=capped)

@@ -112,35 +112,54 @@ instead of allocating two `n`-vectors per evaluation.
                                dL::AbstractVector{Float64},
                                rule::GLLRule, x::Float64)
     n = rule.p + 1
-    # exact node hit: L_i = delta, dL_i = sum_j (b_j/b_i)/(x_i-x_j)
-    @inbounds for i in 1:n
-        if abs(x - rule.nodes[i]) < 1e-14
-            fill!(L, 0.0)
-            L[i] = 1.0
-            s = 0.0
+    nodes = rule.nodes
+    bary = rule.bary
+    # Near-node cancellation-free shifted barycentric form (Berrut & Trefethen
+    # 2004 / Schneider & Werner 1986; `V4-P1-11`): multiplying numerator and
+    # denominator by `h / b_k` (`h = x - x_k`) eliminates all `1/h` and `1/h^2`
+    # cancellation for `|h| < 1e-3` (including exact hits `h == 0`), while
+    # preserving bitwise-identical historical arithmetic at all GL nodes.
+    @inbounds for k in 1:n
+        h = x - nodes[k]
+        if abs(h) < 1.0e-3
+            bk = bary[k]
+            s0 = 0.0
+            s1 = 0.0
             for j in 1:n
-                j == i && continue
-                dL[j] = (rule.bary[j] / rule.bary[i]) /
-                        (rule.nodes[i] - rule.nodes[j])
-                s += dL[j]
+                j == k && continue
+                dx = x - nodes[j]
+                q = (bary[j] / bk) / dx
+                s0 += q
+                s1 += q / dx
             end
-            dL[i] = -s
+            D = 1.0 + h * s0
+            invD = 1.0 / D
+            L[k] = invD
+            dL[k] = -(s0 - h * s1) * invD * invD
+            f1 = (1.0 + h * h * s1) * invD
+            for j in 1:n
+                j == k && continue
+                dx = x - nodes[j]
+                g_j = ((bary[j] / bk) / dx) * invD
+                L[j] = h * g_j
+                dL[j] = g_j * (f1 - h / dx)
+            end
             return L, dL
         end
     end
     t = 0.0
     dt = 0.0
     @inbounds for j in 1:n
-        dx = x - rule.nodes[j]
-        bj = rule.bary[j]
+        dx = x - nodes[j]
+        bj = bary[j]
         t += bj / dx
         dt += -bj / (dx * dx)
     end
     @inbounds for i in 1:n
-        dx = x - rule.nodes[i]
-        Li = (rule.bary[i] / dx) / t
+        dx = x - nodes[i]
+        Li = (bary[i] / dx) / t
         L[i] = Li
-        dL[i] = (-rule.bary[i] / (dx * dx)) / t - Li * (dt / t)
+        dL[i] = (-bary[i] / (dx * dx)) / t - Li * (dt / t)
     end
     return L, dL
 end
@@ -184,20 +203,47 @@ zero vector there), so the buffer is cleared first.
                               d2::AbstractVector{Float64},
                               rule::GLLRule, x::Float64)
     n = rule.p + 1
-    # exact node hit: use the existing stable first-derivative formula
-    @inbounds for i in 1:n
-        if abs(x - rule.nodes[i]) < 1e-14
-            fill!(L, 0.0)
-            fill!(d2, 0.0)
-            L[i] = 1.0
-            s = 0.0
+    nodes = rule.nodes
+    bary = rule.bary
+    @inbounds for k in 1:n
+        h = x - nodes[k]
+        if abs(h) < 1.0e-3
+            bk = bary[k]
+            s0 = 0.0
+            s1 = 0.0
+            s2 = 0.0
             for j in 1:n
-                j == i && continue
-                dL[j] = (rule.bary[j] / rule.bary[i]) /
-                        (rule.nodes[i] - rule.nodes[j])
-                s += dL[j]
+                j == k && continue
+                dx = x - nodes[j]
+                q = (bary[j] / bk) / dx
+                q1 = q / dx
+                s0 += q
+                s1 += q1
+                s2 += q1 / dx
             end
-            dL[i] = -s
+            D = 1.0 + h * s0
+            invD = 1.0 / D
+            invD2 = invD * invD
+            invD3 = invD2 * invD
+            dD = s0 - h * s1
+            ddD = s1 - h * s2
+            L[k] = invD
+            dL[k] = -dD * invD2
+            d2[k] = 2.0 * ddD * invD2 + 2.0 * dD * dD * invD3
+            f0 = h * invD
+            f1 = (1.0 + h * h * s1) * invD2
+            f2 = 2.0 * (h * ddD * D - (1.0 + h * h * s1) * dD) * invD3
+            for j in 1:n
+                j == k && continue
+                dx = x - nodes[j]
+                invdx = 1.0 / dx
+                g0 = (bary[j] / bk) * invdx
+                g1 = -g0 * invdx
+                g2 = 2.0 * g0 * invdx * invdx
+                L[j] = g0 * f0
+                dL[j] = g0 * f1 + g1 * f0
+                d2[j] = g0 * f2 + 2.0 * g1 * f1 + g2 * f0
+            end
             return L, dL, d2
         end
     end
@@ -205,15 +251,15 @@ zero vector there), so the buffer is cleared first.
     Sp = 0.0
     Spp = 0.0
     @inbounds for j in 1:n
-        dx = x - rule.nodes[j]
-        bj = rule.bary[j]
+        dx = x - nodes[j]
+        bj = bary[j]
         S += bj / dx
         Sp -= bj / (dx * dx)
         Spp += 2.0 * bj / (dx * dx * dx)
     end
     @inbounds for i in 1:n
-        dx = x - rule.nodes[i]
-        Li = (rule.bary[i] / dx) / S
+        dx = x - nodes[i]
+        Li = (bary[i] / dx) / S
         ratio = -1.0 / dx - Sp / S
         L[i] = Li
         dL[i] = Li * ratio
@@ -281,19 +327,32 @@ fresh zero vector with a single 1).
 @inline function lagrange_values!(L::AbstractVector{Float64}, rule::GLLRule,
                                   x::Float64)
     n = rule.p + 1
-    @inbounds for i in 1:n
-        if abs(x - rule.nodes[i]) < 1e-14
-            fill!(L, 0.0)
-            L[i] = 1.0
+    nodes = rule.nodes
+    bary = rule.bary
+    @inbounds for k in 1:n
+        h = x - nodes[k]
+        if abs(h) < 1.0e-3
+            bk = bary[k]
+            s0 = 0.0
+            for j in 1:n
+                j == k && continue
+                s0 += (bary[j] / bk) / (x - nodes[j])
+            end
+            invD = 1.0 / (1.0 + h * s0)
+            L[k] = invD
+            for j in 1:n
+                j == k && continue
+                L[j] = h * (((bary[j] / bk) / (x - nodes[j])) * invD)
+            end
             return L
         end
     end
     t = 0.0
     @inbounds for j in 1:n
-        t += rule.bary[j] / (x - rule.nodes[j])
+        t += bary[j] / (x - nodes[j])
     end
     @inbounds for i in 1:n
-        L[i] = (rule.bary[i] / (x - rule.nodes[i])) / t
+        L[i] = (bary[i] / (x - nodes[i])) / t
     end
     return L
 end
@@ -302,13 +361,56 @@ end
 # executing the exact same barycentric arithmetic and summation order (0-ULP
 # identical to `lagrange_values!` / `lagrange_eval!`).  Loop accumulators are
 # copied to immutable locals before `ntuple` so closures never box them.
+@inline function _lagrange_values_tuple_near(::Val{N}, nodes::Vector{Float64},
+                                             bary::Vector{Float64}, x::Float64,
+                                             kk::Int, hv::Float64) where {N}
+    bk = @inbounds bary[kk]
+    s0 = 0.0
+    @inbounds for j in 1:N
+        j == kk && continue
+        s0 += (bary[j] / bk) / (x - nodes[j])
+    end
+    invD = 1.0 / (1.0 + hv * s0)
+    return @inbounds ntuple(j -> j == kk ? invD :
+                                 hv * (((bary[j] / bk) / (x - nodes[j])) * invD), Val(N))
+end
+
+@inline function _lagrange_eval_tuple_near(::Val{N}, nodes::Vector{Float64},
+                                           bary::Vector{Float64}, x::Float64,
+                                           kk::Int, hv::Float64) where {N}
+    bk = @inbounds bary[kk]
+    s0 = 0.0
+    s1 = 0.0
+    @inbounds for j in 1:N
+        j == kk && continue
+        dx = x - nodes[j]
+        q = (bary[j] / bk) / dx
+        s0 += q
+        s1 += q / dx
+    end
+    invD = 1.0 / (1.0 + hv * s0)
+    dLk = -(s0 - hv * s1) * invD * invD
+    f1 = (1.0 + hv * hv * s1) * invD
+    L_out = @inbounds ntuple(j -> j == kk ? invD :
+                                  hv * (((bary[j] / bk) / (x - nodes[j])) * invD), Val(N))
+    dL_out = @inbounds ntuple(j -> begin
+        if j == kk
+            dLk
+        else
+            dx = x - nodes[j]
+            (((bary[j] / bk) / dx) * invD) * (f1 - hv / dx)
+        end
+    end, Val(N))
+    return L_out, dL_out
+end
+
 @inline function _lagrange_values_tuple(::Val{N}, rule::GLLRule, x::Float64) where {N}
     nodes = rule.nodes
     bary = rule.bary
-    @inbounds for i in 1:N
-        if abs(x - nodes[i]) < 1e-14
-            ii = i
-            return ntuple(k -> k == ii ? 1.0 : 0.0, Val(N))
+    @inbounds for k in 1:N
+        h = x - nodes[k]
+        if abs(h) < 1.0e-3
+            return _lagrange_values_tuple_near(Val(N), nodes, bary, x, k, h)
         end
     end
     t = 0.0
@@ -322,20 +424,10 @@ end
 @inline function _lagrange_eval_tuple(::Val{N}, rule::GLLRule, x::Float64) where {N}
     nodes = rule.nodes
     bary = rule.bary
-    @inbounds for i in 1:N
-        if abs(x - nodes[i]) < 1e-14
-            ii = i
-            bi = bary[i]
-            xi = nodes[i]
-            s = 0.0
-            for j in 1:N
-                j == ii && continue
-                s += (bary[j] / bi) / (xi - nodes[j])
-            end
-            neg_s = -s
-            L_hit = ntuple(k -> k == ii ? 1.0 : 0.0, Val(N))
-            dL_hit = ntuple(j -> j == ii ? neg_s : ((bary[j] / bi) / (xi - nodes[j])), Val(N))
-            return L_hit, dL_hit
+    @inbounds for k in 1:N
+        h = x - nodes[k]
+        if abs(h) < 1.0e-3
+            return _lagrange_eval_tuple_near(Val(N), nodes, bary, x, k, h)
         end
     end
     t = 0.0

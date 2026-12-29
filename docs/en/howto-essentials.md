@@ -40,7 +40,7 @@ steps=5 leaves=768 Nu_T=1.322297 Nu_B=0.739827 Vrms=4.244236
 ```
 
 **Adjusting this recipe:**
-- For an annular sector (wedge) instead of a closed ring, set `Phi = pi / 2` and `seam = :wall` on both `Quadtree` and `PolarAnnulus`.
+- For an annular sector (wedge) instead of a closed ring, set `Phi = pi / 2` with `seam = :wall` on `PolarAnnulus` and `seam = :none` (default) on `Quadtree`.
 - For a horizontally periodic Cartesian channel (`x` wraps, top and bottom stay physical walls), construct `Quadtree(2; Lx=1.0, cells_x=4, cells_y=4, seam=:periodic_x)` paired with `CartesianBox(1.0; seam=:periodic_x)`.
 - `R1 - R0` must equal `1.0` (the nondimensional length unit).
 - If internal heating causes the conductive radial base flux to reverse sign at `R0`, pass `nu_undefined = :nan` (see [Configuration reference](reference-config.md#validation-refusals)).

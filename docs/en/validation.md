@@ -123,7 +123,7 @@ On matched 3 072-cell Q2–Q1–Q2 meshes (identical 25 344 velocity + 3 264 pre
 The interior state agrees to better than `1e-5` relative; the coarse-mesh `Nu_T` gap reflects Family C (ASPECT CBF) vs Family A (QuaST one-sided GLL derivative) on an under-resolved wall layer, and disappears as the mesh is refined.
 
 - **Same-state realistic box import (`t_nd = 9.586e-4`):** Importing ASPECT's developed realistic state into QuaST and evaluating the same wall functional yields `Nu_top` `5.990543` vs `5.990543` (**0.000%**) and `Nu_bot` `-3.074986` vs `-3.075076` (**+0.003%**). Over the full `t_nd = 1e-3..5e-3` trajectory, top heat loss agrees within `0.005–0.9%` (cross-correlation ≥ `0.994`), while bottom flux reflects divergent boundary-layer histories (`−6.11%` CBF / `−8.44%` gradient early; `+6.05%` / `+5.83%` late).
-- **Blob regression (`Ra = 1e8`, frame 25):** Classic QuaST `Tmax = 1.2644` vs ASPECT `1.2531` (`+0.9%`); the balanced AMR regression gives `1.264329738`.
+- **Blob regression (`Ra = 1e8`, frame 25):** Classic QuaST `Tmax = 1.2644` vs ASPECT `1.2531` (`+0.9%`); the current balanced AMR regression (`symmetry = :x`) gives `1.257959253` (`+0.39%` vs ASPECT).
 - **ASPECT image limitation:** Shipped ASPECT Davies cards abort at refinement 5 inside this pinned image (`AztecOO::Iterate error code -3`), so reproduced ASPECT records stop at refinement 4 ([aspc-davies-case11_nu-vrms_ref5.md](../../benchmarks/results/aspc-davies-case11_nu-vrms_ref5.md), [aspc-davies-case21_nu-vrms_ref4.md](../../benchmarks/results/aspc-davies-case21_nu-vrms_ref4.md), [aspc-davies-case22_nu-vrms_ref4.md](../../benchmarks/results/aspc-davies-case22_nu-vrms_ref4.md)).
 
 ### External literature benchmarks (King 2010, Davies 2.3, van Keken 1997)

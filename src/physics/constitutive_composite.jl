@@ -189,7 +189,8 @@ end
     q_over_T = QP / Tnd
     tau_d = inv_diff > 0.0 ? (2.0 * ed / inv_diff) : Inf
     tau_s = inv_disl > 0.0 ? (2.0 * ed / inv_disl) : Inf
-    tau_p_hi = (nP == 0.0 && (ed >= pr.peierls_A || q_over_T <= 0.0)) ? Inf : tau_p
+    ed_p_max = (nP == 0.0 && q_over_T > 0.0) ? (pr.peierls_A * (-expm1(-q_over_T))) : Inf
+    tau_p_hi = (nP == 0.0 && (ed >= ed_p_max || q_over_T <= 0.0)) ? Inf : tau_p
     tau_hi = min(tau_d, min(tau_s, tau_p_hi))
     if tau_hi <= 0.0
         return CompositeIsoState(0.0, 0.0, 0.0, 0.0, inv_diff, inv_disl, ed, 0, true, ed)
@@ -251,13 +252,7 @@ end
             break
         end
         r = tau / sigP
-        alpha_p = if r < 1.0
-            rp = r^pP
-            om = max(1.0 - rp, 0.0)
-            nP + q_over_T * pP * qP * rp * (qP == 1.0 ? 1.0 : om^(qP - 1.0))
-        else
-            nP
-        end
+        alpha_p, _ = _peierls_log_derivs(r, Tnd, QP, pr)
         dg = (ed_d + n * ed_s + alpha_p * ed_p) / etot
         snew = isfinite(dg) && dg > 0.0 ? s - g / dg : NaN
         if !isfinite(snew) || snew <= s_lo || snew >= s_hi
@@ -398,17 +393,7 @@ end
     tau = 2.0 * raw * st.ed
     r = tau / pr.peierls_sigma
     QP = pr.peierls_E + pr.peierls_V * depth
-    if r < 1.0
-        rp = r^pr.peierls_p
-        om = max(1.0 - rp, 0.0)
-        bar = pr.peierls_q == 1.0 ? om : om^pr.peierls_q
-        alpha_p = pr.peierls_n + (QP / Tnd) * pr.peierls_p * pr.peierls_q * rp *
-                  (pr.peierls_q == 1.0 ? 1.0 : om^(pr.peierls_q - 1.0))
-        qeff_p = QP * bar
-    else
-        alpha_p = pr.peierls_n
-        qeff_p = 0.0
-    end
+    alpha_p, qeff_p = _peierls_log_derivs(r, Tnd, QP, pr)
     if pr.peierls_n == 0.0 && r >= 1.0 && st.ed_d == 0.0 && st.ed_s == 0.0 && st.ed_p > 0.0
         # Pure Peierls n = 0 stress-cap limit: tau = sigma_P -> eta = sigma_P / (2 edot)
         de_raw = edot > pr.comp_eps_min ? (-raw / edot) : 0.0

@@ -189,14 +189,14 @@ $$
 
 ### 两相 Darcy–Stokes 压实流动
 
-采用无闭锁三场 McKenzie (1984) / Dannberg & Heister (2016) 离散形式，未知量为固相速度 $\mathbf u\_s$ 、总压力 $p\_t$ 与压实压力 $p\_c = -\xi(\phi)\nabla\cdot\mathbf u\_s$ （流体压力 $p\_f = p\_t - p\_c$ ，默认体积/压实黏度 $\xi(\phi) = \eta\_s / \phi$ ）：
+采用无闭锁对称三场 McKenzie (1984) / Dannberg & Heister (2016) 离散形式，未知量为固相速度 $\mathbf u\_s$ 、流体压力 $p\_f$ 与压实压力 $p\_c = -\xi(\phi)\nabla\cdot\mathbf u\_s$ （总压力 $p\_t = p\_f + p\_c$ ，默认体积/压实黏度 $\xi(\phi) = \eta\_s / \phi$ ；支持 $Q\_p / Q\_{p-1}(p\_f) / Q\_{p-1}(p\_c)$ 及局部守恒混合空间 $Q\_p / Q\_{p-1}(p\_f) / P\_{-(p-1)}(p\_c)$ ）：
 
 $$
--\nabla\cdot\left(2\eta\,\boldsymbol\varepsilon'(\mathbf u_s)\right) + \nabla p_t = \mathbf f,
+-\nabla\cdot\left(2\eta\,\boldsymbol\varepsilon'(\mathbf u_s)\right) + \nabla p_f + \nabla p_c = \mathbf f,
 \qquad
--\nabla\cdot\mathbf u_s - \frac{p_c}{\xi(\phi)} = 0,
+-\nabla\cdot\mathbf u_s - \nabla\cdot\!\left(\frac{k_0\,\phi^{n_{\mathrm{perm}}}}{\eta_f}(\nabla p_f - \rho_f\mathbf g)\right) = \Gamma_{\mathrm{src}},
 \qquad
--\nabla\cdot\left(\frac{k_0\,\phi^{n_{\mathrm{perm}}}}{\eta_f}(\nabla(p_t - p_c) - \rho_f\mathbf g)\right) - \frac{p_c}{\xi(\phi)} = \Gamma_{\mathrm{src}}
+-\nabla\cdot\mathbf u_s - \frac{p_c}{\xi(\phi)} = 0
 $$
 
 在无熔体区（ $\phi = 0$ ）严格退化为标准不可压缩 Taylor–Hood Stokes 方程（ $p\_c = 0$ ）。启用可压缩非弹性近似（ALA，`refstate` 配 `mass_form = :anelastic`）时，Darcy 刚度、压实质量、连续方程及固相系孔隙度输运统一乘入参考密度权重 $\bar\rho(h)$ ，在封闭域内精确守恒 $\int\bar\rho\,\phi\,\mathrm dV$ 。
@@ -213,7 +213,7 @@ $$
 \frac{\partial X}{\partial t} + \nabla\cdot\bigl(X(\mathbf u_{\mathrm{eff},X} - \mathbf u_{\mathrm{mesh}})\bigr) = \nabla\cdot\bigl((\kappa_X + \nu_{\mathrm{ev}})\nabla X\bigr)
 $$
 
-其中 $D = X\_s / X\_f > 0$ （`volatile_D`）为固/熔分配系数。若同时配置 `melting = KatzMeltingModel(...)` 且未启用示踪粒子，欧拉网格上的平衡部分熔融增量直接耦合进 $\Gamma\_{\mathrm{src}}$ 与熔融潜热冷却。一维 Barcilon & Richter (1986) 孔隙度孤波解析解（ $n = 3$ 、 $m = 0$ 、幅值 $A = \phi\_{\max}/\phi\_0$ 、波速 $c / w\_0 = 2A + 1$ ）由 `solitary_wave_profile` 给出。
+其中 $D = X\_s / X\_f > 0$ （`volatile_D`）为固/熔分配系数。若同时配置 `melting_model = KatzMeltingModel(...)` 且未启用示踪粒子，欧拉网格上的平衡部分熔融增量直接耦合进 $\Gamma\_{\mathrm{src}}$ 与熔融潜热冷却。一维 Barcilon & Richter (1986) 孔隙度孤波解析解（ $n = 3$ 、 $m = 0$ 、幅值 $A = \phi\_{\max}/\phi\_0$ 、波速 $c / w\_0 = 2A + 1$ ）由 `solitary_wave_profile` 给出。
 
 ### 一维参数化地核冷却
 
@@ -258,7 +258,7 @@ $$
 
 - **CBF 动力地形（`semquad_dynamic_topography`）：** 依据 Zhong, Gurnis & Hulbert (1993) 一致边界通量法提取壁面法向应力 $\sigma\_{nn}$ ，按 $h\_{\mathrm{dyn}} = \mp \sigma\_{nn} / (\Delta\rho\,g)$ 换算地形起伏。
 - **重力与大地水准面（`semquad_gravity_geoid`）：** 在直角余弦/傅里叶或柱谐波基下合并内部密度异常与顶底地形贡献得到位势 $U\_k$ ，进而计算大地水准面 $N = U / g$ 、自由空气重力异常 $\delta g$ 与导纳 $Z\_k = \delta g\_k / h\_k$ 。
-- **板块运动学诊断（`semquad_plate_diagnostics`）：** 计算 Tackley (2000) 板块性 $P\_{80} = 1 - f\_{80}/0.8$ 、 $L^2$ 局部化指标（`plateness_l2`）、活动度 $M = u\_{\mathrm{rms,surf}} / V\_{\mathrm{rms}}$ ，并由表面切向散度 $\partial u\_t/\partial s$ 自动识别俯冲海沟与洋中脊位置。
+- **板块运动学诊断（`semquad_plate_diagnostics`）：** 计算 Tackley (2000) 板块性 $P\_{80} = 1 - f\_{80}/0.8$ 、 $L^2$ 局部化指标（`plateness_l2`）、活动度 $M = u\_{\mathrm{rms,surf}} / V\_{\mathrm{rms}}$ ，并由表面切向散度（方盒/圆环为 $\partial u\_t/\partial s$ ，`AxisymmetricShell` 轴对称球壳为球面散度 $\frac{1}{r\cos\phi}\frac{\partial}{\partial\phi}(u\_\phi\cos\phi)$ ）自动识别俯冲海沟与洋中脊位置。
 
 ### 离散 Stokes–能量伴随与偏微分方程约束反演
 
@@ -270,7 +270,7 @@ $$
 \frac{\mathrm d\Phi}{\mathrm dm} = \frac{\partial\Phi}{\partial m} - \sum_n \boldsymbol\lambda_n^{\mathsf T}\frac{\partial\mathbf R_n}{\partial m}
 $$
 
-代码提供稳态伴随（`solve_semquad_adjoint_steady`）、全时程存储 BDF2 瞬态伴随（`solve_semquad_adjoint_transient`）以及内存有界的 Griewank & Walther (2000) Revolve 二项检查点伴随（`revolve_beta`、`revolve_actions`、`solve_semquad_adjoint_revolve`，以 $s$ 个检查点槽和重算阶 $r$ 覆盖至多 $\beta(s, r) = \binom{s + r}{s}$ 个时间步），核心梯度装配由 `semquad_adjoint_jtvp` 与 `semquad_sensitivity_gradient` 完成。全部伴随与反演入口均支持稀疏直接法（`linear = :direct`）与零稀疏 `K` 组装的无矩阵几何多重网格（`linear = :mg` / `:auto`，采用精确无矩阵 `Ktan'` 与第二行 `Kp'` 转置算子），并覆盖 `:galerkin`/`:skew`/`:conservative` 对流、`H_half_life`、时变 `(x, y, t)` 闭包、冻结场组分/晶粒以及 `make_buoy_for_pr`。
+代码提供稳态伴随（`solve_semquad_adjoint_steady`）、全时程存储 BDF2 瞬态伴随（`solve_semquad_adjoint_transient`）以及内存有界的 Griewank & Walther (2000) Revolve 二项检查点伴随（`revolve_beta`、`revolve_actions`、`solve_semquad_adjoint_revolve`，以 $s$ 个检查点槽和重算阶 $r$ 覆盖至多 $\beta(s, r) = \binom{s + r}{s}$ 个时间步），核心梯度装配由 `semquad_adjoint_jtvp` 与 `semquad_sensitivity_gradient` 完成。全部伴随与反演入口均支持稀疏直接法（`linear = :direct`）与零稀疏 `K` 组装的无矩阵几何多重网格（`linear = :mg` / `:auto`，采用精确无矩阵 `Ktan'` 与第二行 `Kp'` 转置算子），并覆盖 `:galerkin`/`:skew`/`:conservative` 对流、`H_half_life`、时变 `(x, y, t)` 闭包、平滑黏度下限（`eta_soft > 0`）、隐式潜热（`latent_scheme = :implicit`）、熵黏度（`ev > 0`）、四块应变弱化（`weak_active(pr)`）、Maxwell `:split` 与 VEP `:return_mapping`（含精确 `:eta_field`/`:H` 敏感度与 `SemDGP`）、冻结场组分/晶粒以及 `make_buoy_for_pr`。
 
 初值反演（`invert_semquad_initial_condition`）在终端 $L^2$ 观测拟合误差上叠加 Tikhonov $L^2$ 与 Sobolev $H^1$ 正则项，并由内置两循环 L-BFGS（`lbfgs_minimize`）配合 Riesz 预条件子 $(M\_{\mathrm{red}} + \alpha\_1 K\_{H^1})^{-1}$ 极小化：
 

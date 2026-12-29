@@ -67,6 +67,8 @@ end
     end
     if cfg.tp_active
         tp_v = cfg.tp_model::TwoPhaseModel
+        _tp_check_wall_lists(geom, tp_v.pc_dirichlet_walls, tp_v.pf_dirichlet_walls;
+                             caller="run_semquad_simulation (two_phase)")
         if tp_v.mode === :coupled && cfg.pressure === :discontinuous &&
            !isempty(tp_v.pc_dirichlet_walls)
             throw(ArgumentError(

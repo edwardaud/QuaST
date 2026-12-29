@@ -1,6 +1,7 @@
 """
     semquad_heat_budget(sq, qt, pr, theta; phases=PhaseTransition[],
-                        ux=nothing, uz=nothing, eta_fun=nothing)
+                        ux=nothing, uz=nothing, eta_fun=nothing,
+                        dissipation_fun=nothing, t=0.0, heating_scale=nothing)
 
 Volume integrals of the terms of the latent-heat energy budget, on the same
 quadrature the energy assembly uses (Gauss for the volumes, the wall GLL rule of
@@ -54,12 +55,26 @@ function semquad_heat_budget(sq::SemQuad, qt::Quadtree, pr::Params,
                              ux::Union{Nothing,Vector{Float64}}=nothing,
                              uz::Union{Nothing,Vector{Float64}}=nothing,
                              eta_fun::Union{Nothing,Function}=nothing,
-                             dissipation_fun::Union{Nothing,Function}=nothing)
+                             dissipation_fun::Union{Nothing,Function}=nothing,
+                             t::Real=0.0,
+                             heating_scale::Union{Nothing,Real}=nothing)
+    tf = Float64(t)
+    isfinite(tf) || throw(ArgumentError("semquad_heat_budget: t must be finite (got $t)"))
+    hs = if heating_scale !== nothing
+        hsf = Float64(heating_scale)
+        isfinite(hsf) || throw(ArgumentError("semquad_heat_budget: heating_scale must be finite (got $heating_scale)"))
+        hsf
+    elseif isfinite(pr.H_half_life)
+        exp(-log(2.0) * tf / pr.H_half_life)
+    else
+        1.0
+    end
     g = sq.geom
     g isa CartesianBox ||
         return _semquad_heat_budget_mapped(g, sq, qt, pr, theta; phases=phases,
                                            ux=ux, uz=uz, eta_fun=eta_fun,
-                                           dissipation_fun=dissipation_fun)
+                                           dissipation_fun=dissipation_fun,
+                                           heating_scale=hs)
     p = sq.p
     n = p + 1
     fd = make_fedata(p, p - 1)
@@ -164,7 +179,9 @@ function semquad_heat_budget(sq::SemQuad, qt::Quadtree, pr::Params,
                 end
             end
             if pr.rho_heating
-                heating += w * (-T * pr.H)
+                heating += w * (-T * pr.H * hs)
+            elseif hs != 1.0 && pr.H != 0.0
+                heating += w * (pr.H * (hs - 1.0))
             end
             if pr.Di > 0.0 && (pr.heating_adiabatic || pr.heating_dissipation)
                 if pr.heating_adiabatic
@@ -244,7 +261,8 @@ function _semquad_heat_budget_mapped(g::AbstractGeometry, sq::SemQuad,
                                      ux::Union{Nothing,Vector{Float64}}=nothing,
                                      uz::Union{Nothing,Vector{Float64}}=nothing,
                                      eta_fun::Union{Nothing,Function}=nothing,
-                                     dissipation_fun::Union{Nothing,Function}=nothing)
+                                     dissipation_fun::Union{Nothing,Function}=nothing,
+                                     heating_scale::Float64=1.0)
     p = sq.p
     n = p + 1
     fd = make_fedata(p, p - 1)
@@ -349,7 +367,9 @@ function _semquad_heat_budget_mapped(g::AbstractGeometry, sq::SemQuad,
                 end
             end
             if pr.rho_heating
-                heating += w * (-T * pr.H)
+                heating += w * (-T * pr.H * heating_scale)
+            elseif heating_scale != 1.0 && pr.H != 0.0
+                heating += w * (pr.H * (heating_scale - 1.0))
             end
             if pr.Di > 0.0 && (pr.heating_adiabatic || pr.heating_dissipation)
                 if pr.heating_adiabatic

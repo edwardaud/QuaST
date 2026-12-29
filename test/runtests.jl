@@ -380,4 +380,6 @@ using QuaST
     include("t_g343_w1_p0_memory_solver_transport.jl")
     # Campaign W, Stage W2: Adjoint VEP chain rules, Maxwell/VEP sensitivity & Revolve stepper (G344)
     include("t_g344_w2_adjoint_vep_sensitivity.jl")
+    # Campaign W, Stage W3: Diagnostics, two-phase BCs/restart, rheology/GLL, AMR & IO closure (G345)
+    include("t_g345_w3_diagnostics_rheology_amr_io.jl")
 end

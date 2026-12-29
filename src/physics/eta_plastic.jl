@@ -204,7 +204,7 @@ end
         eta_raw = eta_pl < eta_v ? min(eta_v, _damper_blend(eta_v, eta_pl, pr)) : eta_v
         return _clip_eta(eta_raw, pr)
     end
-    eta_v, _ = eta_at(T, y, pr)
+    eta_v = pr.eta_soft > 0.0 ? _eta_raw_at(T, y, pr) : eta_at(T, y, pr)[1]
     tau_y = semquad_yield_stress(p, y, chi, pr)
     eta_pl = tau_y / (2.0 * max(edot, pr.yield_eps_min))
     return _clip_eta(min(eta_v, _damper_blend(eta_v, eta_pl, pr)), pr)
@@ -251,7 +251,7 @@ function semquad_plastic_strain_rate(T::Float64, y::Float64, edot::Float64,
     yield_active(pr) || return 0.0
     eta_v = pr.eta_law === :composite ?
             _composite_raw_eta(T, edot, y, pr; d_ratio=d_ratio) :
-            eta_at(T, y, pr)[1]
+            (pr.eta_soft > 0.0 ? _eta_raw_at(T, y, pr) : eta_at(T, y, pr)[1])
     tau_y = semquad_yield_stress(p, y, chi, pr)
     eta_pl = tau_y / (2.0 * max(edot, pr.yield_eps_min))
     return eta_pl < eta_v ? edot : 0.0

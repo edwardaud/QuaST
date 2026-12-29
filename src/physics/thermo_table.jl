@@ -151,6 +151,7 @@ end
 
 @inline function _tt_locate(v::Vector{Float64}, unif::Bool, inv_dv::Float64,
                             x::Float64)
+    isfinite(x) || throw(ArgumentError("thermo_eval: lookup coordinate must be finite (got $x)"))
     n = length(v)
     nm1 = n - 1
     if x <= @inbounds v[1]

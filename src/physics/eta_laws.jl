@@ -261,7 +261,7 @@ function semquad_deta_dp(T::Float64, y::Float64, edot::Float64, p::Float64,
         f * mu
     end
     dtau_dp != 0.0 || return 0.0
-    eta_v, _ = eta_at(T, y, pr)
+    eta_v = pr.eta_soft > 0.0 ? _eta_raw_at(T, y, pr) : eta_at(T, y, pr)[1]
     ed = max(edot, pr.yield_eps_min)
     eta_pl = tau / (2.0 * ed)
     eta_pl < eta_v || return 0.0
@@ -305,7 +305,7 @@ function semquad_deta_chi(T::Float64, y::Float64, edot::Float64, p::Float64,
                   p * semquad_yield_friction(y, pr)
         -(1.0 - pr.weak_f) * tau_raw
     end
-    eta_v, _ = eta_at(T, y, pr)
+    eta_v = pr.eta_soft > 0.0 ? _eta_raw_at(T, y, pr) : eta_at(T, y, pr)[1]
     ed = max(edot, pr.yield_eps_min)
     eta_pl = tau / (2.0 * ed)
     eta_pl < eta_v || return 0.0
@@ -343,7 +343,7 @@ function semquad_deta_dp_eps(T::Float64, y::Float64, edot::Float64, p::Float64,
     pr.eta_law === :composite &&
         return _composite_vp_eta_and_derivs(T, y, edot, p, chi, pr; d_ratio=d_ratio)[3]
     edot <= pr.yield_eps_min && return 0.0
-    eta_v, _ = eta_at(T, y, pr)
+    eta_v = pr.eta_soft > 0.0 ? _eta_raw_at(T, y, pr) : eta_at(T, y, pr)[1]
     tau_y = semquad_yield_stress(p, y, chi, pr)
     eta_pl = tau_y / (2.0 * edot)
     eta_pl < eta_v || return 0.0
@@ -370,7 +370,7 @@ function semquad_dp_deta_T(T::Float64, y::Float64, edot::Float64, p::Float64,
                            chi::Float64, pr::Params; d_ratio::Float64=1.0)
     pr.eta_law === :composite &&
         return _composite_vp_eta_and_derivs(T, y, edot, p, chi, pr; d_ratio=d_ratio)[2]
-    eta_v, _ = eta_at(T, y, pr)
+    eta_v = pr.eta_soft > 0.0 ? _eta_raw_at(T, y, pr) : eta_at(T, y, pr)[1]
     tau_y = semquad_yield_stress(p, y, chi, pr)
     eta_pl = tau_y / (2.0 * max(edot, pr.yield_eps_min))
     # plastic branch wins
@@ -379,16 +379,19 @@ function semquad_dp_deta_T(T::Float64, y::Float64, edot::Float64, p::Float64,
         _, _, dclip = _clip_eta_with_deriv(min(eta_v, eta_b), pr)
         dclip == 0.0 && return 0.0
         # eta_b = (eta_d + eta_pl)/(1 + eta_d/eta_v): the denominator carries
-        # eta_v(T), so the damper gives the yielded branch a T dependence
-        (pr.yield_damper > 0.0) || return 0.0
+        # eta_v(T), so the damper gives the yielded branch a T dependence.
+        # In the cold overflow limit `eta_v = Inf`, `eta_b -> eta_d + eta_pl`
+        # has exact zero temperature derivative (`V4-P1-06`).
+        (pr.yield_damper > 0.0 && isfinite(eta_v)) || return 0.0
         D = 1.0 + pr.yield_damper / eta_v
+        d_v_T = pr.eta_soft > 0.0 ? _deta_dT_raw_at(T, y, pr) : deta_dT_at(T, y, pr)
         d_raw = (pr.yield_damper + eta_pl) * pr.yield_damper *
-                deta_dT_at(T, y, pr) / (eta_v^2 * D^2)
+                d_v_T / (eta_v^2 * D^2)
         return dclip == 1.0 ? d_raw : d_raw * dclip
     end
     _, _, dclip = _clip_eta_with_deriv(min(eta_v, eta_pl), pr)
     dclip == 0.0 && return 0.0
-    d_raw = deta_dT_at(T, y, pr)
+    d_raw = pr.eta_soft > 0.0 ? _deta_dT_raw_at(T, y, pr) : deta_dT_at(T, y, pr)
     return dclip == 1.0 ? d_raw : d_raw * dclip
 end
 

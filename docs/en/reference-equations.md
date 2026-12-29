@@ -189,14 +189,14 @@ Equilibrium melt fraction $F\_{\mathrm{eq}}(T, P, X\_{\mathrm{H\_2O}})$ follows 
 
 ### Two-phase Darcy–Stokes compaction
 
-Lock-free 3-field McKenzie (1984) / Dannberg & Heister (2016) system for solid velocity $\mathbf u\_s$, total pressure $p\_t$, and compaction pressure $p\_c = -\xi(\phi)\nabla\cdot\mathbf u\_s$ (with fluid pressure $p\_f = p\_t - p\_c$ and compaction viscosity $\xi(\phi) = \eta\_s / \phi$ by default):
+Lock-free symmetric 3-field McKenzie (1984) / Dannberg & Heister (2016) system for solid velocity $\mathbf u\_s$, fluid pressure $p\_f$, and compaction pressure $p\_c = -\xi(\phi)\nabla\cdot\mathbf u\_s$ (total pressure $p\_t = p\_f + p\_c$ and compaction viscosity $\xi(\phi) = \eta\_s / \phi$ by default; discretized on $Q\_p / Q\_{p-1}(p\_f) / Q\_{p-1}(p\_c)$ or locally conservative $Q\_p / Q\_{p-1}(p\_f) / P\_{-(p-1)}(p\_c)$):
 
 $$
--\nabla\cdot\left(2\eta\,\boldsymbol\varepsilon'(\mathbf u_s)\right) + \nabla p_t = \mathbf f,
+-\nabla\cdot\left(2\eta\,\boldsymbol\varepsilon'(\mathbf u_s)\right) + \nabla p_f + \nabla p_c = \mathbf f,
 \qquad
--\nabla\cdot\mathbf u_s - \frac{p_c}{\xi(\phi)} = 0,
+-\nabla\cdot\mathbf u_s - \nabla\cdot\!\left(\frac{k_0\,\phi^{n_{\mathrm{perm}}}}{\eta_f}(\nabla p_f - \rho_f\mathbf g)\right) = \Gamma_{\mathrm{src}},
 \qquad
--\nabla\cdot\left(\frac{k_0\,\phi^{n_{\mathrm{perm}}}}{\eta_f}(\nabla(p_t - p_c) - \rho_f\mathbf g)\right) - \frac{p_c}{\xi(\phi)} = \Gamma_{\mathrm{src}}
+-\nabla\cdot\mathbf u_s - \frac{p_c}{\xi(\phi)} = 0
 $$
 
 Reduces identically to incompressible Taylor–Hood Stokes ($p\_c = 0$) wherever $\phi = 0$. Under compressible anelastic ALA (`refstate` with `mass_form = :anelastic`), the Darcy stiffness, compaction mass, continuity equation, and solid-frame porosity transport carry the reference density weight $\bar\rho(h)$, conserving $\int \bar\rho\,\phi\,\mathrm dV$ in closed domains.
@@ -213,7 +213,7 @@ $$
 \frac{\partial X}{\partial t} + \nabla\cdot\bigl(X(\mathbf u_{\mathrm{eff},X} - \mathbf u_{\mathrm{mesh}})\bigr) = \nabla\cdot\bigl((\kappa_X + \nu_{\mathrm{ev}})\nabla X\bigr)
 $$
 
-where $D = X\_s / X\_f > 0$ (`volatile_D`) is the solid/melt partition coefficient. When `melting = KatzMeltingModel(...)` is also supplied without tracers, the Eulerian equilibrium melt increment feeds $\Gamma\_{\mathrm{src}}$ and latent cooling directly. The exact 1-D Barcilon & Richter (1986) solitary porosity wave ($n = 3$, $m = 0$, amplitude $A = \phi\_{\max}/\phi\_0$, wave speed $c / w\_0 = 2A + 1$) is provided by `solitary_wave_profile`.
+where $D = X\_s / X\_f > 0$ (`volatile_D`) is the solid/melt partition coefficient. When `melting_model = KatzMeltingModel(...)` is also supplied without tracers, the Eulerian equilibrium melt increment feeds $\Gamma\_{\mathrm{src}}$ and latent cooling directly. The exact 1-D Barcilon & Richter (1986) solitary porosity wave ($n = 3$, $m = 0$, amplitude $A = \phi\_{\max}/\phi\_0$, wave speed $c / w\_0 = 2A + 1$) is provided by `solitary_wave_profile`.
 
 ### 1-D parameterized core cooling
 
@@ -258,7 +258,7 @@ Steady-state energy balance on the unit-depth box satisfies $\mathrm{Nu}\_{\math
 
 - **CBF dynamic topography (`semquad_dynamic_topography`):** solves the consistent boundary flux equation for wall normal stress $\sigma\_{nn}$ (Zhong, Gurnis & Hulbert 1993) and scales $h\_{\mathrm{dyn}} = \mp \sigma\_{nn} / (\Delta\rho\,g)$.
 - **Gravity & geoid (`semquad_gravity_geoid`):** 2-D Cartesian cosine/Fourier or cylindrical harmonic potential $U\_k$ combining internal density anomalies and top/bottom boundary deflections, yielding geoid height $N = U / g$, free-air gravity anomaly $\delta g$, and admittance $Z\_k = \delta g\_k / h\_k$.
-- **Plate kinematics (`semquad_plate_diagnostics`):** Tackley (2000) plateness $P\_{80} = 1 - f\_{80}/0.8$, $L^2$ localization (`plateness_l2`), mobility $M = u\_{\mathrm{rms,surf}} / V\_{\mathrm{rms}}$, and trench/ridge detection from surface tangential divergence $\partial u\_t/\partial s$.
+- **Plate kinematics (`semquad_plate_diagnostics`):** Tackley (2000) plateness $P\_{80} = 1 - f\_{80}/0.8$, $L^2$ localization (`plateness_l2`), mobility $M = u\_{\mathrm{rms,surf}} / V\_{\mathrm{rms}}$, and trench/ridge detection from surface tangential divergence ($\partial u\_t/\partial s$ on boxes/annuli, or spherical surface divergence $\frac{1}{r\cos\phi}\frac{\partial}{\partial\phi}(u\_\phi\cos\phi)$ on `AxisymmetricShell`).
 
 ### Discrete Stokes–energy adjoint and PDE-constrained inversion
 
@@ -270,7 +270,7 @@ $$
 \frac{\mathrm d\Phi}{\mathrm dm} = \frac{\partial\Phi}{\partial m} - \sum_n \boldsymbol\lambda_n^{\mathsf T}\frac{\partial\mathbf R_n}{\partial m}
 $$
 
-Implemented for steady (`solve_semquad_adjoint_steady`), full-storage BDF2 transient (`solve_semquad_adjoint_transient`), and memory-bounded Griewank & Walther (2000) Revolve binomial checkpointing (`revolve_beta`, `revolve_actions`, `solve_semquad_adjoint_revolve`, advancing up to $\beta(s, r) = \binom{s + r}{s}$ steps with $s$ checkpoints and repetition count $r$) via `semquad_adjoint_jtvp` and `semquad_sensitivity_gradient`. All adjoint and inversion entry points support both sparse direct (`linear = :direct`) and zero-sparse-`K` matrix-free geometric multigrid (`linear = :mg` / `:auto`, using exact matrix-free `Ktan'` and row-2 `Kp'` transpose operators), across `:galerkin`/`:skew`/`:conservative` advection, `H_half_life`, time-dependent `(x, y, t)` closures, frozen-field composition/grain size, and `make_buoy_for_pr`.
+Implemented for steady (`solve_semquad_adjoint_steady`), full-storage BDF2 transient (`solve_semquad_adjoint_transient`), and memory-bounded Griewank & Walther (2000) Revolve binomial checkpointing (`revolve_beta`, `revolve_actions`, `solve_semquad_adjoint_revolve`, advancing up to $\beta(s, r) = \binom{s + r}{s}$ steps with $s$ checkpoints and repetition count $r$) via `semquad_adjoint_jtvp` and `semquad_sensitivity_gradient`. All adjoint and inversion entry points support both sparse direct (`linear = :direct`) and zero-sparse-`K` matrix-free geometric multigrid (`linear = :mg` / `:auto`, using exact matrix-free `Ktan'` and row-2 `Kp'` transpose operators), across `:galerkin`/`:skew`/`:conservative` advection, `H_half_life`, time-dependent `(x, y, t)` closures, smooth viscosity floor (`eta_soft > 0`), `latent_scheme = :implicit`, entropy viscosity (`ev > 0`), 4-block strain weakening (`weak_active(pr)`), Maxwell `:split` and VEP `:return_mapping` (with exact `:eta_field` and `:H` sensitivities and `SemDGP`), frozen-field composition/grain size, and `make_buoy_for_pr`.
 
 For initial-condition recovery (`invert_semquad_initial_condition`), the regularized objective combines $L^2$ terminal misfit with Tikhonov $L^2$ and Sobolev $H^1$ penalties and is minimized by two-loop L-BFGS (`lbfgs_minimize`) with Riesz preconditioner $(M\_{\mathrm{red}} + \alpha\_1 K\_{H^1})^{-1}$:
 

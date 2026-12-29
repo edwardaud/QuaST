@@ -275,9 +275,9 @@ julia --project=. --threads=4 examples/benchmark_modern.jl all
 # 1. 核对 :composite 流变与 ASPECT 扩散-位错模型的量纲映射（约 3 秒）
 julia --project=. examples/validate_aspect_mapping.jl
 
-# 2. 将 ASPECT 方盒或圆环导出的状态转为 QuaST HDF5 检查点
-julia --project=. examples/import_aspect_state.jl <aspect_dump> <out_ckpt.h5>
-julia --project=. examples/import_annulus_aspect_state.jl <aspect_dump> <out_ckpt.h5>
+# 2. 将提取的 ASPECT Q2 HDF5 状态转为 QuaST HDF5 检查点
+julia --project=. examples/import_aspect_state.jl --state <asp_state.h5> --template <template_ckpt.h5> --out <out_ckpt.h5>
+julia --project=. examples/import_annulus_aspect_state.jl --state <asp_ann_state.h5> --template <template_ckpt.h5> --out <out_ckpt.h5>
 ```
 
 **第 1 步预期输出：**
@@ -286,4 +286,4 @@ julia --project=. examples/import_annulus_aspect_state.jl <aspect_dump> <out_ckp
 180 points: worst relative difference = 3.523e-06 at (T=0.10, edot=1.0e-04, z=0.00)
 ```
 
-第 2 步生成的检查点可直接传给 `run_semquad_simulation(...; restart_from=<out_ckpt.h5>)`；在 ASPECT 真实方盒状态（`t_nd = 9.586e-4`）上，`Nu_top` 误差为 `0.000%`、`Nu_bot` 为 `+0.003%`。各脚本顶部注释注明了 ASPECT 导出表所需的列顺序。
+第 2 步生成的检查点可直接传给 `run_semquad_simulation(...; restart_from=<out_ckpt.h5>)`；在 ASPECT 真实方盒状态（`t_nd = 9.586e-4`）上，`Nu_top` 误差为 `0.000%`、`Nu_bot` 为 `+0.003%`。各脚本顶部注释注明了由 `aspect_runs/realistic/extract_aspect_state.py` 与 `aspect_runs/davies_et_al/extract_annulus_state.py` 生成的 HDF5 字段格式。

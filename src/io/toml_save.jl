@@ -106,6 +106,7 @@ function save_toml_card(path::AbstractString, pr::Params;
         if geom.harmonic !== nothing
             gd["ale_smoothing"] = String(geom.harmonic.mode)
             gd["ale_stiff_wall"] = geom.harmonic.stiff_wall
+            gd["ny_h"] = length(geom.harmonic.t_knots)
         end
     elseif geom isa FreeSurfaceAnnulus
         gd["R0"] = geom.R0
@@ -119,6 +120,7 @@ function save_toml_card(path::AbstractString, pr::Params;
         if geom.harmonic !== nothing
             gd["ale_smoothing"] = String(geom.harmonic.mode)
             gd["ale_stiff_wall"] = geom.harmonic.stiff_wall
+            gd["nr_h"] = length(geom.harmonic.s_knots)
         end
     else
         throw(ArgumentError("save_toml_card: unsupported geometry type $(typeof(geom))"))

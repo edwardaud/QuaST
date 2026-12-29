@@ -131,6 +131,8 @@ function semquad_gravity_geoid(sq::SemQuad, qt::Quadtree,
     end
     all(>(0), modes) ||
         throw(ArgumentError("modes must contain positive integers (>= 1)"))
+    length(unique(modes)) == length(modes) ||
+        throw(ArgumentError("modes must not contain duplicate indices (got $(collect(modes)))"))
     (isfinite(G_grav) && G_grav > 0.0 && isfinite(g) && g > 0.0 && isfinite(D) && D > 0.0) ||
         throw(ArgumentError("G_grav, g, D must be finite and > 0"))
 

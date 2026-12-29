@@ -291,6 +291,7 @@ end
                                               tol::Float64, maxit::Int, restart::Int,
                                               wk::FGMRESWork, stagnation::Float64)
     if use_sw
+        sw.in_use = true
         try
             return fgmres_restarted(applyA, b; precond=precond, tol=tol,
                                     maxit=maxit, restart=restart,
@@ -374,7 +375,6 @@ function semquad_mg_saddle_solve(Kred::Union{Nothing,AbstractMatrix{Float64}},
              saddle_work.nfp == nfp && !saddle_work.in_use
     sw = if use_sw
         sw_c = saddle_work::SemQuadSaddleWork
-        sw_c.in_use = true
         applyKp !== nothing && length(sw_c.kpu) != nf && (sw_c.kpu = zeros(Float64, nf))
         applyKp_T !== nothing && length(sw_c.kpt) != nfp && (sw_c.kpt = zeros(Float64, nfp))
         vel_solver === :cg && sw_c.cgwork === nothing && (sw_c.cgwork = SemQuadCGWork(nf))

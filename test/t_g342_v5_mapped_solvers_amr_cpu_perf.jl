@@ -497,6 +497,20 @@ end
             advection=:conservative, ev=0.5, sq_next=sq1, sq_prev=sq_p,
             ux_prev=ux_s6, uz_prev=uz_s6, assemble_threads=nt_test)
         @test norm(th_en - th_e1) / max(norm(th_e1), 1.0e-12) < 1.0e-13
+        # Explicit constant-total-T GCL assertion (`T = T_const = 0.5` everywhere; `V4-P2-06`):
+        pr_gcl = Params(Ra=1.0e4, H=0.0, bc=:free, eta_law=:const,
+                        Twall_top=0.5, Twall_bot=0.5)
+        T_const = 0.5
+        th_gcl_n = [T_const - semquad_base_T(pr_gcl, sq0.geom, x, y) for (x, y) in sq0.coords]
+        th_gcl_nm1 = [T_const - semquad_base_T(pr_gcl, sq_p.geom, x, y) for (x, y) in sq_p.coords]
+        th_gcl_out = solve_semquad_energy(
+            sq0, qt_s6, pr_gcl, th_gcl_nm1, th_gcl_n, zeros(sq0.N), zeros(sq0.N),
+            dt_s6, dt_s6, false;
+            advection=:conservative, ev=0.0, sq_next=sq1, sq_prev=sq_p,
+            ux_prev=zeros(sq0.N), uz_prev=zeros(sq0.N), assemble_threads=nt_test)
+        T_gcl_out = [th_gcl_out[i] + semquad_base_T(pr_gcl, sq1.geom, sq1.coords[i][1], sq1.coords[i][2])
+                     for i in 1:sq1.N]
+        @test maximum(abs, T_gcl_out .- T_const) < 1.0e-12
 
         # (c.3) S7 _AdjointSolveWorkspace (_AdjKuTable/_AdjEnergyUTable) exact parity vs direct jtvp
         for (geom_a, qt_a) in (

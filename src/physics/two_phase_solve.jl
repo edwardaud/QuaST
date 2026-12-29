@@ -64,12 +64,8 @@ function solve_semquad_darcy_compaction(sq::SemQuad, qt::Quadtree,
     (isfinite(eff) && eff > 0.0) || throw(ArgumentError("eta_f must be finite and > 0"))
     (isfinite(esf) && esf > 0.0) || throw(ArgumentError("eta_s must be finite and > 0"))
     (isfinite(pmf) && pmf >= 0.0) || throw(ArgumentError("phi_min must be finite and >= 0"))
-    if !isempty(pc_dirichlet_walls) && !isempty(pf_dirichlet_walls) &&
-       !isempty(intersect(pc_dirichlet_walls, pf_dirichlet_walls))
-        throw(ArgumentError(
-            "solve_semquad_darcy_compaction: pc_dirichlet_walls and pf_dirichlet_walls " *
-            "cannot overlap on the same wall ($(intersect(pc_dirichlet_walls, pf_dirichlet_walls)))."))
-    end
+    _tp_check_wall_lists(sq.geom, pc_dirichlet_walls, pf_dirichlet_walls;
+                         caller="solve_semquad_darcy_compaction")
 
     rho_ala = _tp_ala_rho_fun(sq.geom, mass_rho, mass_form, mass_rho_mult)
     A_D, M_xi, rhs, active = _assemble_darcy_compaction_ops(
@@ -407,12 +403,8 @@ end
     (isfinite(eff) && eff > 0.0) || throw(ArgumentError("eta_f must be finite and > 0"))
     (isfinite(esf) && esf > 0.0) || throw(ArgumentError("eta_s must be finite and > 0"))
     (isfinite(pmf) && pmf >= 0.0) || throw(ArgumentError("phi_min must be finite and >= 0"))
-    if !isempty(pc_dirichlet_walls) && !isempty(pf_dirichlet_walls) &&
-       !isempty(intersect(pc_dirichlet_walls, pf_dirichlet_walls))
-        throw(ArgumentError(
-            "solve_semquad_two_phase_stokes: pc_dirichlet_walls and pf_dirichlet_walls " *
-            "cannot overlap on the same wall ($(intersect(pc_dirichlet_walls, pf_dirichlet_walls)))."))
-    end
+    _tp_check_wall_lists(su.geom, pc_dirichlet_walls, pf_dirichlet_walls;
+                         caller="solve_semquad_two_phase_stokes")
     if is_dgp && !isempty(pc_dirichlet_walls)
         throw(ArgumentError(
             "solve_semquad_two_phase_stokes: discontinuous pressure (SemDGP) has no boundary " *

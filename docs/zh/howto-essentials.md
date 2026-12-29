@@ -40,7 +40,7 @@ steps=5 leaves=768 Nu_T=1.322297 Nu_B=0.739827 Vrms=4.244236
 ```
 
 **常见调整：**
-- 若只需扇形圆环（而非整环），将 `Phi` 改为如 `pi / 2` 并把树与几何的 `seam` 均改为 `:wall`。
+- 若只需扇形圆环（而非整环），将 `Phi` 改为如 `pi / 2`，`PolarAnnulus` 设 `seam = :wall`，`Quadtree` 设 `seam = :none`（默认值）。
 - 若需要水平周期直角盒（`x` 方向首尾相连，顶底保留物理壁面），构造 `Quadtree(2; Lx=1.0, cells_x=4, cells_y=4, seam=:periodic_x)` 并配对 `CartesianBox(1.0; seam=:periodic_x)`。
 - `R1 - R0` 必须严格等于 `1.0`（无量纲厚度基准）。
 - 圆环开启较强内热导致内壁背景热通量变号时，传入 `nu_undefined = :nan`（详见[配置参考拒绝清单](reference-config.md#参数校验与显式拒绝清单)）。

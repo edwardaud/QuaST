@@ -421,6 +421,7 @@ end
                                  theta_n=nothing, theta_nm1=nothing,
                                  dt=1.0e30, dt_prev=dt, firststep=true,
                                  t_eval=0.0, advection=:galerkin,
+                                 ev=0.0, ev_cmax=0.052, ev_alpha=2, ev_timestep=0,
                                  tol=1.0e-10, krylov=80, restart=30,
                                  linear=:direct, mg_smoother=:auto,
                                  mg_smoothing=:auto, mg_omega=nothing,
@@ -430,23 +431,32 @@ end
                                  mass_form=:anelastic,
                                  make_eta_for_pr=nothing,
                                  phases=PhaseTransition[],
+                                 latent_scheme=:lagged,
+                                 chi=nothing, chi_n=nothing, chi_nm1=nothing,
+                                 dPhi_dchi=nothing,
+                                 txx_n=nothing, tyy_n=nothing, txy_n=nothing,
+                                 dPhi_dtau=nothing,
+                                 grain_d=nothing,
                                  comp_buoy=nothing, make_buoy=nothing,
                                  rho_cp_fun=nothing, alpha_rho_fun=nothing,
                                  K_extra=nothing, heating_scale=nothing,
                                  check_residual=false)
-        -> NamedTuple{(:lambda, :lu, :lp, :lth, :lambda_u, :lambda_p,
-                       :lambda_theta, :dPhi_dtheta_raw, :rel, :iters, :ctx)}
+        -> NamedTuple
 
 Solve the discrete coupled adjoint linear system `J' * lambda = dPhi_dx` at
-state `(theta, ux, uz, pv)` using upper block-triangular preconditioned Krylov
-iteration (mirroring [`semquad_step_newton`](@ref)'s lower block-triangular
-preconditioner).
+state `(theta, ux, uz, pv)` (and optionally `chi` for 4-block strain weakening
+or `(txx_n, tyy_n, txy_n)` for Maxwell/VEP) using upper block-triangular
+preconditioned Krylov iteration (mirroring [`semquad_step_newton`](@ref)'s
+lower block-triangular preconditioner).
 
 Supports `linear = :direct` (sparse transpose saddle LU), `linear = :mg` (zero
 sparse velocity assembly; matrix-free `Ktan'` and `Kp'` transpose operators
 with SPD Picard geometric multigrid, Schur preconditioning, and outer FGMRES),
 and `linear = :auto` (selecting `:direct` or `:mg` from saddle DOF count and
-viscosity contrast).
+viscosity contrast).  Also supports `latent_scheme = :implicit`, entropy
+viscosity (`ev > 0`, `ev_alpha = 1 | 2`), 4-block strain weakening
+(`weak_active(pr)`, `weak_ev = 0.0` only), and Maxwell `:split` / VEP
+`:return_mapping` (returning `grad_tau_n` and `mu_tau` when active).
 
 `dPhi_du` (length `2 * sq.N`), `dPhi_dp` (length `ss.sp.N`), and `dPhi_dtheta`
 (length `sq.N`) are the partial derivatives of the scalar objective `Phi` w.r.t.

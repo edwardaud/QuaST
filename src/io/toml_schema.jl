@@ -32,7 +32,7 @@ const _TOML_GEOM_KEYS = Set([
     "type", "Lx", "A", "b", "a", "R0", "R1", "Phi", "seam",
     "phi_min", "phi_max",
     "xs", "phis", "top_h", "bot_h", "nx", "nphi", "spline_bc",
-    "ale_smoothing", "ale_stiff_wall",
+    "ale_smoothing", "ale_stiff_wall", "ny_h", "nr_h",
 ])
 const _TOML_MESH_KEYS = Set(["p", "pressure", "maxlevel", "cells_x", "cells_y", "uniform_level", "seam"])
 const _TOML_SCALES_KEYS = Set([

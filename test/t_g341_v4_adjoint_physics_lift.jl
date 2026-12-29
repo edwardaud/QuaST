@@ -503,8 +503,53 @@ end
         end
         g_Ra_fd = (obj_wk_Ra(eps_Ra) - obj_wk_Ra(-eps_Ra)) / (2.0 * eps_Ra)
         @test abs(g_Ra - g_Ra_fd) / max(abs(g_Ra_fd), 1.0e-12) < 1.0e-5
-        @printf("G341(c) 4-block weak AMR: th_rel=%.2e chi_rel=%.2e Ra_rel=%.2e\n",
-                tc_th.rel_g, tc_ch.rel_g, abs(g_Ra - g_Ra_fd) / abs(g_Ra_fd))
+
+        # Mapped PolarAnnulus 4-block weakening Taylor FD (`V4-P2-06`)
+        g_pa = PolarAnnulus(1.22, 2.22, pi / 2)
+        qt_pa = Quadtree(0; Lx=1.0, cells_x=2, cells_y=2)
+        ss_pa = make_semstokes(qt_pa, 2; geom=g_pa)
+        sq_pa = ss_pa.su; sp_pa = ss_pa.sp; Npa = sq_pa.N; Nppa = sp_pa.N
+        lvs_pa = Set(qt_pa.leaves); plvs_pa = Set(sp_pa.leaves)
+        M_pa = semquad_mass(sq_pa)
+        pr_wpa = Params(; Ra=2.0e3, eta_law=:expT, deta_T=2.0, bc=:free,
+                        Di=0.1, heating_dissipation=true, heating_adiabatic=false,
+                        yield_c=0.35, yield_phi=0.25, yield_taumax=1.0e5,
+                        yield_damper=0.1, eta_min=1.0e-3, eta_max=10.0,
+                        weak_f=0.5, weak_eps_ref=1.5, weak_mode=:rate)
+        mk_wpa = _v4_make_eta_dp(sq_pa, sp_pa, pr_wpa, lvs_pa, plvs_pa)
+        th0_pa = [0.08 * sinpi(height(g_pa, x, y)) * cos(2 * atan(y, x)) for (x, y) in sq_pa.coords]
+        dir_th_pa = [0.04 * sinpi(height(g_pa, x, y)) * sin(2 * atan(y, x)) for (x, y) in sq_pa.coords]
+        for (i, (x, y)) in enumerate(sq_pa.coords)
+            h = height(g_pa, x, y)
+            (h <= 1.0e-12 || h >= 1.0 - 1.0e-12) && (th0_pa[i] = 0.0; dir_th_pa[i] = 0.0)
+        end
+        chi0_pa = [0.20 + 0.06 * sinpi(height(g_pa, x, y)) * cos(2 * atan(y, x)) for (x, y) in sq_pa.coords]
+        dir_ch_pa = [0.03 * cos(2 * atan(y, x)) * sinpi(height(g_pa, x, y)) + 0.01 for (x, y) in sq_pa.coords]
+        dts_wpa = [0.004, 0.004]
+        tr_wpa = _v4_fwd_traj(ss_pa, qt_pa, pr_wpa, th0_pa, dts_wpa, mk_wpa; chi0=chi0_pa)
+        z2pa = zeros(2 * Npa); zPpa = zeros(Nppa); zNpa = zeros(Npa)
+        adj_wpa = solve_semquad_adjoint_transient(
+            ss_pa, qt_pa, pr_wpa, th0_pa, tr_wpa, mk_wpa,
+            [z2pa, z2pa], [zPpa, zPpa], [zNpa, M_pa * tr_wpa[end].theta];
+            chi0=chi0_pa, dPhi_dchi_list=[zNpa, M_pa * tr_wpa[end].chi],
+            linear=:direct, tol=1.0e-11)
+        obj_wpa(th_in, ch_in) = begin
+            t = _v4_fwd_traj(ss_pa, qt_pa, pr_wpa, th_in, dts_wpa, mk_wpa; chi0=ch_in)
+            0.5 * dot(t[end].theta, M_pa * t[end].theta) + 0.5 * dot(t[end].chi, M_pa * t[end].chi)
+        end
+        tc_pa_th = _v4_taylor_check(e -> obj_wpa(th0_pa .+ e .* dir_th_pa, chi0_pa),
+                                    dot(adj_wpa.grad_theta0, dir_th_pa);
+                                    eps_list=(2.0e-4, 1.0e-4, 5.0e-5), fd_eps=1.0e-6)
+        tc_pa_ch = _v4_taylor_check(e -> obj_wpa(th0_pa, chi0_pa .+ e .* dir_ch_pa),
+                                    dot(adj_wpa.grad_chi0, dir_ch_pa);
+                                    eps_list=(2.0e-4, 1.0e-4, 5.0e-5), fd_eps=1.0e-6)
+        @test tc_pa_th.rel_g < 1.0e-5
+        @test all(o -> o > 1.9, tc_pa_th.ords)
+        @test tc_pa_ch.rel_g < 1.0e-5
+        @test all(o -> o > 1.9, tc_pa_ch.ords)
+        @printf("G341(c) 4-block weak AMR & PolarAnnulus: th_rel=%.2e chi_rel=%.2e Ra_rel=%.2e pa_th=%.2e pa_chi=%.2e\n",
+                tc_th.rel_g, tc_ch.rel_g, abs(g_Ra - g_Ra_fd) / abs(g_Ra_fd),
+                tc_pa_th.rel_g, tc_pa_ch.rel_g)
     end
 
     # =========================================================================

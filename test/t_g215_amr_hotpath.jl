@@ -89,24 +89,32 @@ function g215_old_plan(qt::Quadtree, eta::Dict{NTuple{3,Int},Float64},
         end
         m = maximum(k -> max(get(eta, k, 0.0), 0.0), kids)
         m < tau_r || continue
+        qs = sum(k -> max(get(eta, k, 0.0), 0.0), kids)
         if symmetry === :x
             ml = MS._mirror_leaf(qt, lf)
             if ml != lf
                 mk = MS._quartet_kids(ml)
                 all(k -> k in qt.leaves && !(k in protect) &&
                          k[1] > lmin(k), mk) || continue
-                maximum(k -> max(get(eta, k, 0.0), 0.0), mk) < tau_r || continue
+                mm = maximum(k -> max(get(eta, k, 0.0), 0.0), mk)
+                mm < tau_r || continue
+                # Campaign W Stage W3 (`V4-P1-10`): joint mirror-pair deadband &
+                # deduplication under `symmetry === :x` (`:none` unchanged).
+                m = max(m, mm)
+                qs = 0.5 * (qs + sum(k -> max(get(eta, k, 0.0), 0.0), mk))
+                push!(seen, MS._pq(ml))
             end
         end
         push!(seen, p)
         push!(leaf, lf)
-        push!(qsum, sum(k -> max(get(eta, k, 0.0), 0.0), kids))
+        push!(qsum, qs)
         push!(maxe, m)
     end
     n = length(leaf)
     n > 0 || return (order=plan, refused=refused, extended=extended)
     perm = sortperm(1:n, by=i -> (maxe[i] > tau_h ? 1 : 0, qsum[i], leaf[i]))
     granted = Set{NTuple{3,Int}}()
+    plan_idx = symmetry === :x ? Int[] : nothing
     per = symmetry === :x ? 6 : 3
     target = max(1, cld(need, per))
     limit = min(n, target + 8)
@@ -128,6 +136,7 @@ function g215_old_plan(qt::Quadtree, eta::Dict{NTuple{3,Int},Float64},
                 if symmetry === :x
                     ml = MS._mirror_leaf(qt, lf)
                     ml != lf && push!(granted, MS._pq(ml))
+                    push!(plan_idx::Vector{Int}, j)
                 end
                 push!(plan, lf)
                 changed = true
@@ -137,15 +146,26 @@ function g215_old_plan(qt::Quadtree, eta::Dict{NTuple{3,Int},Float64},
         limit >= n && break
         limit = min(n, limit + max(target, 8))
     end
-    sort!(plan, by=lf -> (max(get(eta, lf, 0.0), 0.0), lf))
+    if symmetry === :x
+        pidx = plan_idx::Vector{Int}
+        sp = sortperm(1:length(pidx),
+                      by=k -> (maxe[pidx[k]] > tau_h ? 1 : 0,
+                               qsum[pidx[k]], leaf[pidx[k]]))
+        plan = plan[sp]
+        for k in eachindex(pidx)
+            maxe[pidx[k]] > tau_h && (extended += 1)
+        end
+    else
+        sort!(plan, by=lf -> (max(get(eta, lf, 0.0), 0.0), lf))
+        for lf in plan
+            maximum(k -> max(get(eta, k, 0.0), 0.0), MS._quartet_kids(lf)) > tau_h &&
+                (extended += 1)
+        end
+    end
     for i in 1:limit
         maxe[perm[i]] > tau_h && continue
         MS._pq(leaf[perm[i]]) in granted && continue
         refused += 1
-    end
-    for lf in plan
-        maximum(k -> max(get(eta, k, 0.0), 0.0), MS._quartet_kids(lf)) > tau_h &&
-            (extended += 1)
     end
     return (order=plan, refused=refused, extended=extended)
 end

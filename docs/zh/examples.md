@@ -28,7 +28,7 @@
 | 二维圆环基准（32×384） | `ANN_CFL=0 ANN_DT0=1e3 ANN_MAXPIC=25 ANN_PIC_RELAX=0.5 ANN_TMIN=0 ANN_WINDOW=3 ANN_TSTOP=1e12 ANN_CKPT_DIR=out_julia/ann_ckpt julia --project=. --threads=8 examples/annulus_benchmark.jl 32x384` | 求解器 193 s；端到端 ~4 min | `steady=1`，`Nu_T = 9.89994` |
 | 外部文献基准（King / Davies 2.3 / van Keken） | `julia --project=. --threads=4 examples/benchmark_external.jl king`（可选 `davies`、`vankeken`、`all`） | 单组 ~1–4 min | King ALA `Di=0.25`：`Nu_cbf = 4.4149`，`Vrms = 39.957` |
 | 现代社区基准（Hager / Crameri / Schmeling / Spiegelman / van Keken 2008） | `julia --project=. --threads=4 examples/benchmark_modern.jl all`（可选 `hager`、`crameri`、`schmeling`、`spiegelman`、`vankeken`） | 4 线程全套 ~230 s | Hager `G(m=1, 30x) = +0.12586`；Crameri `h_peak = 615.3 m`；van Keken 2a `||T_wedge|| = 1003.23 C` |
-| 自适应热羽流回归 | `julia --project=. --threads=8 examples/run_blob_kelly_1024.jl` | 141 s；含启动 ~2.5 min | `Tmax25 = 1.264329738` 及两组 SHA-256 |
+| 自适应热羽流回归 | `julia --project=. --threads=8 examples/run_blob_kelly_1024.jl` | 99 s；含启动 ~2 min | `Tmax25 = 1.257959253` 及两组 SHA-256 |
 | 区域槽流（Poiseuille） | `julia --project=. --threads=8 examples/channel_flow_2d.jl` | 求解 0.04 s；冷启动 ~1 min | `err_u = 1.832e-14`，`err_p = 4.567e-13` |
 | 区域俯冲（`validate`） | `julia --project=. --threads=8 examples/subduction_2d.jl validate` | 热运行 15 s | 13 / 13 项解析校验全部通过 |
 
@@ -142,10 +142,10 @@ ANNULUS_DEV NuT_vs_aspect=3.6860% ... Vrms_vs_aspect=-0.0582% ... dNu_rel=-0.442
 
 - **算例设置：** 1×1 自由滑移盒，`Ra = 1e8`，`H = 5`，温深双指数黏度，高斯热异常初场，`p = 4` 直接法，每 5 步自适应，`max_level = 6`，`max_leaves = 1024`，每 `4e-10` 输出一帧 `256×256` 栅格直至 `t = 1e-8`（共 25 帧）。
 - **输出控制：** 通过 `BLOB_OUT` 指定目录（若目录内仅含既有热羽流输出，启动前会自动清理）。
-- **预期结果（126 步，终态 898 单元）：**
+- **预期结果（126 步，终态 550 单元，`N = 9461`）：**
 
 ```text
-FINAL frames=25 end_theta_sha256=a4fb8248558a5c8fb7c776a7d3364a981374f27533528ce56ea105542b8cdeda end_u_sha256=1cfcb5c63a476ed2e9a62e9700917ae718bc3165d9a485a9d54609a4844b0b51 Tmax25=1.264329738
+FINAL frames=25 end_theta_sha256=bfa166c1e41743f5322bd1c808830b7dda359d9206c311084b0f78318976f754 end_u_sha256=159b196c0a2e53eeec2de9c184368e992544dafd4cc4edee455ea2d700a810ee Tmax25=1.257959253
 ```
 
 两组 SHA-256 绑定于固定 Julia 1.12 / BLAS / 线程栈；跨平台核对以标量 `Tmax25` 为准。

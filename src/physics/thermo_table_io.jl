@@ -59,12 +59,67 @@ function _tt_classify_col(tok::AbstractString)
     return :other
 end
 
-# Split a header/data line by comma (if comma-separated CSV) or whitespace.
-function _tt_split_tokens(line::AbstractString, is_csv::Bool)
-    if is_csv
-        return [strip(s) for s in split(line, ',')]
+# Return `true` iff `line` contains a comma outside parentheses/brackets
+# (`V4-P2-04`: avoids misclassifying whitespace headers like `T(K, abs)` as CSV).
+function _tt_has_top_level_comma(line::AbstractString)::Bool
+    depth = 0
+    for c in line
+        if c == '(' || c == '['
+            depth += 1
+        elseif c == ')' || c == ']'
+            depth = max(depth - 1, 0)
+        elseif c == ',' && depth == 0
+            return true
+        end
     end
-    return split(strip(line))
+    return false
+end
+
+# Split a header/data line by top-level comma (CSV) or top-level whitespace,
+# keeping parenthesized unit annotations like `T(K, abs)` intact (`V4-P2-04`).
+function _tt_split_tokens(line::AbstractString, is_csv::Bool)
+    toks = String[]
+    buf = IOBuffer()
+    depth = 0
+    if is_csv
+        for c in line
+            if c == '(' || c == '['
+                depth += 1
+                write(buf, c)
+            elseif c == ')' || c == ']'
+                depth = max(depth - 1, 0)
+                write(buf, c)
+            elseif c == ',' && depth == 0
+                push!(toks, strip(String(take!(buf))))
+            else
+                write(buf, c)
+            end
+        end
+        push!(toks, strip(String(take!(buf))))
+        return toks
+    end
+    in_tok = false
+    for c in line
+        if c == '(' || c == '['
+            depth += 1
+            in_tok = true
+            write(buf, c)
+        elseif c == ')' || c == ']'
+            depth = max(depth - 1, 0)
+            in_tok = true
+            write(buf, c)
+        elseif isspace(c) && depth == 0
+            if in_tok
+                push!(toks, String(take!(buf)))
+                in_tok = false
+            end
+        else
+            in_tok = true
+            write(buf, c)
+        end
+    end
+    in_tok && push!(toks, String(take!(buf)))
+    return toks
 end
 
 # ---------------------------------------------------------------------------
@@ -197,7 +252,7 @@ function _load_tabular_thermo(path::AbstractString, fmt::Symbol)
             continue
         end
         # First non-comment line: either header or first numeric row (if header was commented).
-        is_csv_cand = occursin(',', s)
+        is_csv_cand = _tt_has_top_level_comma(s)
         toks = _tt_split_tokens(s, is_csv_cand)
         if !isempty(toks) && tryparse(Float64, toks[1]) === nothing
             header_line = s
@@ -208,7 +263,7 @@ function _load_tabular_thermo(path::AbstractString, fmt::Symbol)
     !isempty(header_line) ||
         throw(ArgumentError("Thermodynamic table $path has no recognizable column header (need T, P, rho, alpha, cp)"))
 
-    is_csv = occursin(',', header_line)
+    is_csv = _tt_has_top_level_comma(header_line)
     col_names = _tt_split_tokens(header_line, is_csv)
     idx_T = 0; idx_P = 0; idx_rho = 0; idx_alpha = 0; idx_cp = 0; idx_vp = 0; idx_vs = 0
     T_off = 0.0; P_scale = 1.0; vp_scale = 1.0; vs_scale = 1.0

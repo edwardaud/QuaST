@@ -72,7 +72,7 @@ end
 @inline function _amr_in_wall_strip(g::AbstractGeometry, lay, lf::NTuple{3,Int},
                                     strip::Float64)
     _amr_wall_leaf(g, lay, lf) && return true
-    hc = _amr_center_height(g, lay, lf)
+    hc = _amr_center_height(g, lay, lf) / _amr_height_span(g)
     return hc <= strip || hc >= 1.0 - strip
 end
 

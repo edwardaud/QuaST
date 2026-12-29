@@ -275,9 +275,9 @@ For exact same-state wall-flux and operator comparisons against ASPECT 2.5.0-pre
 # 1. Verify dimensional composite-rheology mapping (runs in ~3 s):
 julia --project=. examples/validate_aspect_mapping.jl
 
-# 2. Import an ASPECT box or annulus dump into a QuaST HDF5 checkpoint:
-julia --project=. examples/import_aspect_state.jl <aspect_dump> <out_ckpt.h5>
-julia --project=. examples/import_annulus_aspect_state.jl <aspect_dump> <out_ckpt.h5>
+# 2. Import an extracted ASPECT Q2 HDF5 state into a QuaST HDF5 checkpoint:
+julia --project=. examples/import_aspect_state.jl --state <asp_state.h5> --template <template_ckpt.h5> --out <out_ckpt.h5>
+julia --project=. examples/import_annulus_aspect_state.jl --state <asp_ann_state.h5> --template <template_ckpt.h5> --out <out_ckpt.h5>
 ```
 
 **Expected output for step 1:**
@@ -286,4 +286,4 @@ julia --project=. examples/import_annulus_aspect_state.jl <aspect_dump> <out_ckp
 180 points: worst relative difference = 3.523e-06 at (T=0.10, edot=1.0e-04, z=0.00)
 ```
 
-For step 2, pass the imported checkpoint to `run_semquad_simulation(...; restart_from=<out_ckpt.h5>)`; on the realistic ASPECT box state (`t_nd = 9.586e-4`), `Nu_top` matches to `0.000%` and `Nu_bot` to `+0.003%`. Check the header comments inside each import script for the expected ASPECT CSV/ASCII input columns.
+For step 2, pass the imported checkpoint to `run_semquad_simulation(...; restart_from=<out_ckpt.h5>)`; on the realistic ASPECT box state (`t_nd = 9.586e-4`), `Nu_top` matches to `0.000%` and `Nu_bot` to `+0.003%`. Check the header comments inside each import script for the HDF5 datasets written by `aspect_runs/realistic/extract_aspect_state.py` and `aspect_runs/davies_et_al/extract_annulus_state.py`.
