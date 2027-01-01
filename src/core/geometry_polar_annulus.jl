@@ -257,7 +257,14 @@ every mapped geometry.  The `atan` branch matters for `Φ > pi`: a point with
     r = hypot(x, y)
     S = (r - g.R0) / (g.R1 - g.R0)
     phi = atan(y, x)
-    phi < 0.0 && (phi += 2.0 * pi)
+    if phi < 0.0
+        if g.seam === :periodic
+            phi_w = phi + 2.0 * pi
+            phi = phi_w >= g.Φ ? 0.0 : phi_w
+        elseif phi <= 0.5 * g.Φ - pi
+            phi += 2.0 * pi
+        end
+    end
     return (S, phi / g.Φ)
 end
 

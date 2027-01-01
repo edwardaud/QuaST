@@ -193,6 +193,7 @@ function _two_phase_config_str(tp::TwoPhaseModel)
                ",sub=", tp.substeps)
     isempty(tp.pc_dirichlet_walls) || (s *= ",pcw=" * join(tp.pc_dirichlet_walls, ";"))
     isempty(tp.pf_dirichlet_walls) || (s *= ",pfw=" * join(tp.pf_dirichlet_walls, ";"))
+    tp.porosity_ev_cmax != 0.052 && (s *= ",pcm=" * string(tp.porosity_ev_cmax))
     return s
 end
 

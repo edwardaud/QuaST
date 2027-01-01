@@ -540,8 +540,18 @@
     else
         nothing
     end
+    ux_prev_ale_init = nothing
+    uz_prev_ale_init = nothing
+    if sq_prev_ale_init !== nothing &&
+       hasproperty(restart, :ux_prev_ale) && restart.ux_prev_ale !== nothing &&
+       hasproperty(restart, :uz_prev_ale) && restart.uz_prev_ale !== nothing
+        length(restart.ux_prev_ale) == sq.N && length(restart.uz_prev_ale) == sq.N ||
+            throw(ArgumentError("checkpoint ux_prev_ale/uz_prev_ale length does not match mesh N=$(sq.N)"))
+        ux_prev_ale_init = copy(restart.ux_prev_ale)
+        uz_prev_ale_init = copy(restart.uz_prev_ale)
+    end
     return _SimLoopState(
-        qt, p, ss, sq, sq_prev_ale_init, nothing, nothing, cur_geom_init, fs_geom_ref,
+        qt, p, ss, sq, sq_prev_ale_init, ux_prev_ale_init, uz_prev_ale_init, cur_geom_init, fs_geom_ref,
         theta, theta_prev, ux, uz, pv,
         Float64[], Float64[], Float64[],
         t, dt, dt_prev, step, cfg.pic_relax_init,

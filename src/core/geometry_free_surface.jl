@@ -333,12 +333,30 @@ geometry_name(::FreeSurfaceBox) = :FreeSurfaceBox
 # ALE steps), whereas `geometry_stamp` hashes the exact deformed surface profile
 # `(xs, top_h, bot_h)` so every metric, KOp, MG, and saddle cache tracks the
 # instantaneous free-surface shape with zero staleness.
+function _fs_knot_fingerprint(v::Vector{Float64})::UInt64
+    h = UInt64(0xcbf29ce484222325)
+    @inbounds for x in v
+        bits = reinterpret(UInt64, x == 0.0 ? 0.0 : x)
+        h = xor(h, bits) * UInt64(0x100000001b3)
+    end
+    return h
+end
+
 function geometry_identity(g::FreeSurfaceBox)
     base = string("FreeSurfaceBox(Lx=", _geom_number(g.Lx),
                   ",nx=", length(g.xs),
                   ",spline_bc=", String(g.spline_bc))
-    return g.seam === :periodic_x ? string(base, ",seam=:periodic_x)") :
-           string(base, ")")
+    g.seam === :periodic_x && (base = string(base, ",seam=:periodic_x"))
+    if !g.uniform
+        base = string(base, ",xs_hash=", string(_fs_knot_fingerprint(g.xs); base=16))
+    end
+    hf = g.harmonic
+    if hf !== nothing
+        base = string(base, ",ale=", String(hf.mode),
+                      ",sw=", _geom_number(hf.stiff_wall),
+                      ",ny_h=", length(hf.t_knots))
+    end
+    return string(base, ")")
 end
 
 @inline geometry_stamp(g::FreeSurfaceBox) = g.stamp

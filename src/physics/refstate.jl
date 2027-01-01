@@ -154,14 +154,19 @@ the top boundary `z = 1`, increasing downward in units of `rho0 * g * D` for
 `eos = :table` and `:murnaghan`/`:adams_williamson`, or `1 - z` for
 `eos = :analytic`).
 """
-@inline semquad_P_hydro(rs::SemRefState, z::Float64) =
-    rs.prof !== nothing ? _prof_p(rs.prof, z) : (1.0 - clamp(z, 0.0, 1.0))
+@inline function semquad_P_hydro(rs::SemRefState, z::Float64)
+    pf = rs.prof
+    pf === nothing && return 1.0 - clamp(z, 0.0, 1.0)
+    p = _prof_p(pf, z)
+    return pf.eos === :table ? p : p / pf.g
+end
 
-# central difference of a user-supplied rho_fun (the pre-EOS behaviour of the
-# anelastic mass form; kept bit for bit)
+# central difference of a user-supplied rho_fun (clamped to [0, 1] before
+# forming the stencil so out-of-range queries stay finite; bit-identical on [0, 1])
 @inline function _fd_drho(f::Function, y::Float64)
+    yc = clamp(y, 0.0, 1.0)
     hd = 1.0e-6
-    yp = min(y + hd, 1.0); ym = max(y - hd, 0.0)
+    yp = min(yc + hd, 1.0); ym = max(yc - hd, 0.0)
     (f(yp) - f(ym)) / (yp - ym)
 end
 

@@ -65,6 +65,19 @@ function _semquad_assemble_energy_block!(buf::SemQuadEnergyBuf,
     Ke = scr.Ke
     Ce = scr.Ce
     evalw = SemQuadEvalWork(n)
+    ux_mesh = cfg.ux_mesh
+    uz_mesh = cfg.uz_mesh
+    has_ale_x = ux_mesh !== nothing
+    has_ale_z = uz_mesh !== nothing
+    has_ale = has_ale_x || has_ale_z
+    adv_div_w = has_ale ?
+                (cfg.advection === :skew ? 0.5 :
+                 (cfg.advection === :conservative ? 1.0 : 0.0)) : 0.0
+    ale_div_u = has_ale && adv_div_w != 0.0
+    ux_ev_use = (has_ale_x && ev > 0.0 && ev_field === nothing) ?
+                (ux .- (ux_mesh::Vector{Float64})) : ux
+    uz_ev_use = (has_ale_z && ev > 0.0 && ev_field === nothing) ?
+                (uz .- (uz_mesh::Vector{Float64})) : uz
 
     for ileaf in lo:hi
         lf = leafvec[ileaf]
@@ -73,7 +86,7 @@ function _semquad_assemble_energy_block!(buf::SemQuadEnergyBuf,
         ids = sq.elem[lf]
         nu_ev = ev_field !== nothing ? ev_field[ileaf] :
                 (ev > 0.0 ?
-                 semquad_ev_nu(sq, pr, theta, theta_prev, ux, uz, dt, lf, evg;
+                 semquad_ev_nu(sq, pr, theta, theta_prev, ux_ev_use, uz_ev_use, dt, lf, evg;
                                ev=ev, ev_cmax=ev_cmax, ev_alpha=ev_alpha,
                                ev_timestep=ev_timestep, fd=fd_ev, d2tab=d2tab) : 0.0)
         ev_out !== nothing && (ev_out[ileaf] = nu_ev)
@@ -82,6 +95,7 @@ function _semquad_assemble_energy_block!(buf::SemQuadEnergyBuf,
             y = y0 + 0.5 * (fd.gl_x[qy] + 1.0) * hy
             w = 0.25 * hx * hy * fd.gl_w[qx] * fd.gl_w[qy]
             uxq = 0.0; uzq = 0.0
+            uxmq = 0.0; uzmq = 0.0
             for j in 1:n, i in 1:n
                 k = (j - 1) * n + i
                 phi[k] = fd.phi_v[i, qx] * fd.phi_v[j, qy]
@@ -89,6 +103,31 @@ function _semquad_assemble_energy_block!(buf::SemQuadEnergyBuf,
                 gz[k] = fd.phi_v[i, qx] * fd.dphi_v[j, qy] * (2.0 / hy)
                 uxq += ux[ids[k]] * phi[k]
                 uzq += uz[ids[k]] * phi[k]
+                has_ale_x && (uxmq += (ux_mesh::Vector{Float64})[ids[k]] * phi[k])
+                has_ale_z && (uzmq += (uz_mesh::Vector{Float64})[ids[k]] * phi[k])
+            end
+            ux_adv = has_ale_x ? (uxq - uxmq) : uxq
+            uz_adv = has_ale_z ? (uzq - uzmq) : uzq
+            div_eff = 0.0
+            if ale_div_u
+                duxdx_a = 0.0; duzdz_a = 0.0
+                for k in 1:nv
+                    duxdx_a += ux[ids[k]] * gx[k]
+                    duzdz_a += uz[ids[k]] * gz[k]
+                end
+                div_eff = duxdx_a + duzdz_a
+                if pr.refstate !== nothing && cfg.mass_form === :anelastic
+                    rs_a = pr.refstate::SemRefState
+                    div_eff += uzq * (semquad_drho_dz(rs_a, y) / semquad_rho(rs_a, y))
+                end
+                if pr.rho_multiplier !== nothing && cfg.mass_form === :anelastic
+                    rm_f = pr.rho_multiplier::Function
+                    rmv = Float64(rm_f(x, y))
+                    if rmv > 0.0
+                        drx_m, dry_m = _rho_grad_at(rm_f, sq.geom, x, y)
+                        div_eff += (uxq * drx_m + uzq * dry_m) / rmv
+                    end
+                end
             end
             # `rho_ref`/`eta_fun` are `Union{Nothing,Function}` fields of the
             # config struct.  A direct call joins the result type with `Any`
@@ -164,9 +203,16 @@ function _semquad_assemble_energy_block!(buf::SemQuadEnergyBuf,
                                         "the phase transitions"))
                 end
             end
-            src = latent_active ?
-                  -((1.0 + lat_cp) * rho) * uzq * semquad_base_gradient(pr, y) + lat_src :
-                  -rho * uzq * semquad_base_gradient(pr, y)
+            src = if !has_ale
+                latent_active ?
+                    -((1.0 + lat_cp) * rho) * uzq * semquad_base_gradient(pr, y) + lat_src :
+                    -rho * uzq * semquad_base_gradient(pr, y)
+            else
+                rho_cap = (1.0 + lat_cp) * rho
+                -rho_cap * (uz_adv * semquad_base_gradient(pr, y) +
+                            (ale_div_u ? adv_div_w * div_eff * Float64(semquad_base_T(pr, y)) : 0.0)) +
+                    lat_src
+            end
             if var_k
                 H_eff = var_H ? (H_fun::Function)(x, y)::Float64 :
                         pr.H * heating_scale
@@ -267,7 +313,8 @@ function _semquad_assemble_energy_block!(buf::SemQuadEnergyBuf,
                 pl = phi[l]
                 xl = gx[l]
                 zl = gz[l]
-                cx = uxq * xl + uzq * zl
+                cx = ux_adv * xl + uz_adv * zl
+                ale_div_u && (cx += adv_div_w * div_eff * pl)
                 @simd for k in 1:nv
                     pk = phi[k]
                     ck = cM * pk

@@ -183,6 +183,14 @@ function load_semquad_state(path::AbstractString)
         melt_depletion_prev = _optional_real_vector(f, "melt_depletion_prev", path)
         melt_depletion_prev === nothing || length(melt_depletion_prev) == ntheta ||
             throw(ArgumentError("checkpoint melt_depletion_prev field has $(length(melt_depletion_prev)) entries, the state has $ntheta"))
+        ux_prev_ale = _optional_real_vector(f, "ux_prev_ale", path)
+        uz_prev_ale = _optional_real_vector(f, "uz_prev_ale", path)
+        (ux_prev_ale === nothing) == (uz_prev_ale === nothing) ||
+            throw(ArgumentError("checkpoint $path has partial ux_prev_ale/uz_prev_ale datasets"))
+        ux_prev_ale === nothing || length(ux_prev_ale) == ntheta ||
+            throw(ArgumentError("checkpoint ux_prev_ale field has $(length(ux_prev_ale)) entries, the state has $ntheta"))
+        uz_prev_ale === nothing || length(uz_prev_ale) == ntheta ||
+            throw(ArgumentError("checkpoint uz_prev_ale field has $(length(uz_prev_ale)) entries, the state has $ntheta"))
         tracers = nothing
         if haskey(f, "tracer_x")
             tx = _require_real_vector(f, "tracer_x", path)
@@ -429,6 +437,8 @@ function load_semquad_state(path::AbstractString)
          tracers = tracers,
          free_surface = free_surface,
          free_surface_prev = free_surface_prev,
+         ux_prev_ale = ux_prev_ale,
+         uz_prev_ale = uz_prev_ale,
          dg_fields = dg_fields,
          comp_ev = comp_ev,
          comp_ev_prev = comp_ev_prev,

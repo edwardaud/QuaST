@@ -338,15 +338,16 @@ end
             dg_closed = false
         end
         if sq_next_ale !== nothing
-            rho_tr_next = rho_tr === nothing ? nothing :
-                          _driver_ala_rho_fun(pr_step, sq_next_ale.geom, cfg.mass_form)
+            # Use the step-fixed Eulerian ALA reference density `rho_tr`
+            # (matching Stokes continuity `div(rho_n u) = 0` and all 5 CG ALE
+            # solvers) so moving-mesh GCL (`C === 1` preserved) and within-step
+            # mass conservation both hold simultaneously (`V5-P1-23`).
             for f in st.dg_vec
                 advance_dg_field!(f, sq, qt, ux, uz, dt;
                                   cfl=cfg.dg_cfl, limit=cfg.dg_limit,
                                   closed_walls=dg_closed,
                                   sq_new=sq_next_ale,
                                   rho_fun=rho_tr,
-                                  rho_fun_new=rho_tr_next,
                                   nthreads=cfg.dg_threads)
             end
             dg_ale_done = true
@@ -465,6 +466,8 @@ end
                     uz_mesh=uzm_v_arg,
                     rho_fun=rho_tr,
                     sq_next=sq_vn_arg, sq_prev=sq_vp_arg,
+                    ux_prev=(k == 1 ? st.ux_prev_ale : ux),
+                    uz_prev=(k == 1 ? st.uz_prev_ale : uz),
                     sq_u=st.sq)
                 X_prev = X_cur
                 X_cur = X_next
@@ -531,14 +534,16 @@ end
 
 @noinline function _driver_amr_and_project!(
         cfg::_SimConfig, st::_SimLoopState, cur_geom::G,
-        tprof) where {G<:AbstractGeometry}
+        tprof; already_projected::Bool=false) where {G<:AbstractGeometry}
     if cfg.amr_every > 0 && st.step % cfg.amr_every == 0
         # Stage T3 (V2-P1-16): project advected tracers/DG onto the current
         # post-ALE `st.sq` and refresh `st.pr_step` BEFORE `_amr_step!` so the
         # AMR indicator sees the current-step composition/weakening fields and
         # never dereferences evicted pre-ALE geometry closures.
-        _driver_project_comp_fields!(cfg, st)
-        _driver_refresh_mm_pr!(cfg, st)
+        if !already_projected
+            _driver_project_comp_fields!(cfg, st)
+            _driver_refresh_mm_pr!(cfg, st)
+        end
         sq_pre_amr_all = st.sq
         sq_pre_amr = (st.dg_vec !== nothing || st.comp_ev_active || cfg.tp_active) ? st.sq : nothing
         amr = _amr_step!(st.ss, st.qt, st.theta, st.theta_prev;
@@ -710,7 +715,7 @@ end
         _driver_refresh_mm_pr!(cfg, st)
         return nothing
     end
-    _driver_project_comp_fields!(cfg, st)
+    already_projected || _driver_project_comp_fields!(cfg, st)
     return nothing
 end
 
@@ -732,6 +737,8 @@ end
                        tracers=st.swarm,
                        free_surface=fs_out,
                        free_surface_prev=fs_prev_out,
+                       ux_prev_ale=(fs_prev_out === nothing ? nothing : st.ux_prev_ale),
+                       uz_prev_ale=(fs_prev_out === nothing ? nothing : st.uz_prev_ale),
                        dg_fields=st.dg_vec,
                        comp_ev=(st.comp_ev_active ? st.comp_fields : nothing),
                        comp_ev_prev=st.comp_ev_prev,

@@ -89,12 +89,41 @@ const _RESTART_PHYSICS_KEYS = (
     # phase transitions, latent heat and reference-state physics
     "phases", "latent_L", "latent_mode",
     "refstate", "ref_Tsurf", "ref_alpha", "ref_cp", "ref_g", "ref_rho0",
-    "ref_nz", "ref_K0", "ref_K0prime",
+    "ref_nz", "ref_K0", "ref_K0prime", "ref_rho_fun", "ref_table",
+    # free-surface & multi-component physical parameters (`V5-P1-22`)
+    "fs_top", "fs_bot", "fs_gamma_top", "fs_gamma_bot", "fs_kappa_surf",
+    "fs_load_top", "fs_load_bot", "fs_surface_process",
+    "comp_B_fields", "deta_C_fields",
     # Stage W5 + X3: core cooling, partial melting, two-phase Darcy-Stokes & MaterialModel
     "core_cooling", "melting_model", "melting_scales", "two_phase", "material_model",
     # numerical terms that are physical-model coefficients of Params
     "supg", "div_penalty",
 )
+
+function _fs_load_marker(ld)
+    ld === nothing && return "none"
+    if ld isa WaterLoadModel
+        return string("water:", ld.gamma_water, ":", ld.y_sea)
+    end
+    return "custom"
+end
+
+function _fs_surface_process_marker(sp)
+    sp === nothing && return "none"
+    flds = fieldnames(typeof(sp))
+    return isempty(flds) ? string(nameof(typeof(sp))) :
+           string(nameof(typeof(sp)), ":", join((getfield(sp, f) for f in flds), ","))
+end
+
+function _opt_float_vec_marker(v::Union{Nothing,AbstractVector{<:Real}})
+    v === nothing && return "none"
+    return join((Float64(x) for x in v), ",")
+end
+
+function _opt_tuple2_marker(t::Union{Nothing,Tuple{Real,Real}})
+    t === nothing && return "none"
+    return string(Float64(t[1]), ":", Float64(t[2]))
+end
 
 """Is `k` a physics parameter value recorded in `_RESTART_PHYSICS_KEYS`?"""
 _restart_physics_key(k::AbstractString) = k in _RESTART_PHYSICS_KEYS
@@ -168,7 +197,45 @@ function _run_config(pr::Params;
                      melting_X_H2O::Float64=0.0,
                      melting_scales::Union{Nothing,MantleScales}=nothing,
                      material_model::Union{Nothing,MaterialModel}=nothing,
-                     two_phase::Union{Nothing,TwoPhaseModel}=nothing)
+                     two_phase::Union{Nothing,TwoPhaseModel}=nothing,
+                     dt_growth::Float64=1.5,
+                     pic_adapt::Bool=true,
+                     pic_relax_min::Float64=0.05,
+                     pic_eta_relax::Float64=1.0,
+                     pic_u_relax::Float64=1.0,
+                     pic_reject_clamp::Float64=0.0,
+                     pic_reject_res::Float64=Inf,
+                     pic_reject_max::Int=3,
+                     newton_geo_safety::Float64=0.9,
+                     fs_top::Bool=true,
+                     fs_bot::Bool=false,
+                     fs_theta::Float64=0.5,
+                     fs_gamma_top::Float64=0.0,
+                     fs_gamma_bot::Float64=0.0,
+                     fs_kappa_surf::Float64=0.0,
+                     fs_scheme::Symbol=:rk2,
+                     fs_load_top=nothing,
+                     fs_load_bot=nothing,
+                     fs_surface_process=nothing,
+                     comp_B_fields::Union{Nothing,Vector{Float64}}=nothing,
+                     deta_C_fields::Union{Nothing,Vector{Float64}}=nothing,
+                     tracer_scheme::Symbol=:rk2,
+                     tracer_projection::Symbol=:nodal,
+                     tracer_clamp::Union{Nothing,Tuple{Float64,Float64}}=nothing,
+                     tracer_min_per_leaf::Int=0,
+                     tracer_max_per_leaf::Int=0,
+                     tracer_substeps::Int=1,
+                     tracer_history_weak::Bool=false,
+                     tracer_history_stress::Bool=false,
+                     dg_cfl::Float64=0.5,
+                     dg_limit::Bool=true,
+                     comp_ev_c::Float64=0.5,
+                     comp_ev_cmax::Float64=0.052,
+                     comp_kappa::Float64=0.0,
+                     comp_ev_clamp::Union{Nothing,Tuple{Float64,Float64}}=nothing,
+                     grain_adv_scheme::Symbol=:bdf2,
+                     grain_ev::Float64=0.5,
+                     grain_kappa::Float64=0.0)
     run_config = Dict{String,Any}(
         "amr_every" => amr_every,
         "refine_frac" => refine_frac, "coarsen_frac" => coarsen_frac,
@@ -417,10 +484,18 @@ function _run_config(pr::Params;
         run_config["ref_cp"] = rs.cp
         run_config["ref_g"] = rs.g
         run_config["ref_rho0"] = rs.rho0
+        run_config["ref_rho_fun"] = rs.rho_fun === nothing ? "none" : "custom"
         if rs.prof !== nothing
             run_config["ref_nz"] = rs.prof.n
             run_config["ref_K0"] = rs.prof.K0
             run_config["ref_K0prime"] = rs.prof.K0prime
+            if rs.prof.table_meta !== nothing
+                tm = rs.prof.table_meta
+                run_config["ref_table"] = join(
+                    (string(k, "=", getproperty(tm, k)) for k in sort(collect(keys(tm)); by=String)), ",")
+            else
+                run_config["ref_table"] = "none"
+            end
         end
     end
     # The geometry/mapping layer is part of the trajectory: the same tree on
@@ -463,6 +538,55 @@ function _run_config(pr::Params;
         _material_model_config_str(material_model)
     run_config["two_phase"] = two_phase === nothing ? "none" :
         _two_phase_config_str(two_phase)
+    # Additional trajectory-affecting time-stepping, Picard/Newton, free-surface,
+    # and thermochemical/tracer/DG/grain controls (`V5-P1-22`).  Old checkpoints
+    # lack these keys and skip them cleanly in `_restart_guard`.
+    run_config["dt_growth"] = dt_growth
+    run_config["pic_adapt"] = pic_adapt
+    run_config["pic_relax_min"] = pic_relax_min
+    run_config["pic_eta_relax"] = pic_eta_relax
+    run_config["pic_u_relax"] = pic_u_relax
+    run_config["pic_reject_clamp"] = pic_reject_clamp
+    run_config["pic_reject_res"] = pic_reject_res
+    run_config["pic_reject_max"] = pic_reject_max
+    run_config["newton_geo_safety"] = newton_geo_safety
+    run_config["fs_top"] = fs_top
+    run_config["fs_bot"] = fs_bot
+    run_config["fs_theta"] = fs_theta
+    run_config["fs_gamma_top"] = fs_gamma_top
+    run_config["fs_gamma_bot"] = fs_gamma_bot
+    run_config["fs_kappa_surf"] = fs_kappa_surf
+    run_config["fs_scheme"] = fs_scheme
+    run_config["fs_load_top"] = _fs_load_marker(fs_load_top)
+    run_config["fs_load_bot"] = _fs_load_marker(fs_load_bot)
+    run_config["fs_surface_process"] = _fs_surface_process_marker(fs_surface_process)
+    fs_h_res = if geom isa FreeSurfaceBox && geom.harmonic !== nothing
+        length(geom.harmonic.t_knots)
+    elseif geom isa FreeSurfaceAnnulus && geom.harmonic !== nothing
+        length(geom.harmonic.s_knots)
+    else
+        0
+    end
+    run_config["fs_h_res"] = fs_h_res
+    run_config["comp_B_fields"] = _opt_float_vec_marker(comp_B_fields)
+    run_config["deta_C_fields"] = _opt_float_vec_marker(deta_C_fields)
+    run_config["tracer_scheme"] = tracer_scheme
+    run_config["tracer_projection"] = tracer_projection
+    run_config["tracer_clamp"] = _opt_tuple2_marker(tracer_clamp)
+    run_config["tracer_min_per_leaf"] = tracer_min_per_leaf
+    run_config["tracer_max_per_leaf"] = tracer_max_per_leaf
+    run_config["tracer_substeps"] = tracer_substeps
+    run_config["tracer_history_weak"] = tracer_history_weak
+    run_config["tracer_history_stress"] = tracer_history_stress
+    run_config["dg_cfl"] = dg_cfl
+    run_config["dg_limit"] = dg_limit
+    run_config["comp_ev_c"] = comp_ev_c
+    run_config["comp_ev_cmax"] = comp_ev_cmax
+    run_config["comp_kappa"] = comp_kappa
+    run_config["comp_ev_clamp"] = _opt_tuple2_marker(comp_ev_clamp)
+    run_config["grain_adv_scheme"] = grain_adv_scheme
+    run_config["grain_ev"] = grain_ev
+    run_config["grain_kappa"] = grain_kappa
     return run_config
 end
 

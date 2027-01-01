@@ -331,15 +331,19 @@ function amr_cycle_balanced!(qt::Quadtree, eta::Dict{NTuple{3,Int},Float64};
         cumw = 0.0
         for lf in cand
             cumw >= mark_target && break
-            push!(will_refine, lf)
+            lf in will_refine && continue
             if symmetry === :x
                 ml = _mirror_leaf(qt, lf)
-                ml != lf && push!(will_refine, ml)
-            end
-            cumw += eof(lf)
-            if symmetry === :x
-                ml = _mirror_leaf(qt, lf)
-                ml != lf && (cumw += eof(ml))
+                (ml == lf || (ml[1] < max_level && ml in qt.leaves)) || continue
+                push!(will_refine, lf)
+                cumw += eof(lf)
+                if ml != lf
+                    push!(will_refine, ml)
+                    cumw += eof(ml)
+                end
+            else
+                push!(will_refine, lf)
+                cumw += eof(lf)
             end
         end
     end

@@ -326,11 +326,12 @@ end
     (-_prof_lambda(pf, y) * _prof_T(pf, y))::Float64
 # d2T/dy2 = d/dy(-Lambda T) = Lambda^2 T - Lambda' T
 function _prof_d2T(pf::SemRefProfile, y::Float64)
-    Lam = _prof_lambda(pf, y)
+    yc = clamp(y, 0.0, 1.0)
+    Lam = _prof_lambda(pf, yc)
     eps = 1.0e-6
-    yp = min(y + eps, 1.0); ym = max(y - eps, 0.0)
+    yp = min(yc + eps, 1.0); ym = max(yc - eps, 0.0)
     dLam = (_prof_lambda(pf, yp) - _prof_lambda(pf, ym)) / (yp - ym)
-    return ((Lam * Lam - dLam) * _prof_T(pf, y))::Float64
+    return ((Lam * Lam - dLam) * _prof_T(pf, yc))::Float64
 end
 @inline _prof_rho(pf::SemRefProfile, y::Float64) =
     _prof_val(pf.rho, pf.drho, pf.n, y)

@@ -31,12 +31,12 @@ end
 """
     make_fedata(p::Int, q::Int; nq::Int=0) -> FEData
 
-Construct reference-element [`FEData`](@ref) for polynomial degrees `p >= 2`
-(velocity/temperature) and `q >= 1` (pressure) using `nq`-point Gauss–Legendre
-quadrature (defaults to `nq = p + 2`).
+Construct reference-element [`FEData`](@ref) for polynomial degrees `p >= 1`
+(velocity/temperature/pressure) and `q >= 1` (pressure) using `nq`-point
+Gauss–Legendre quadrature (defaults to `nq = p + 2`).
 """
 function make_fedata(p::Int, q::Int; nq::Int=0)
-    p >= 2 || throw(ArgumentError("p must be >= 2"))
+    p >= 1 || throw(ArgumentError("p must be >= 1"))
     q >= 1 || throw(ArgumentError("q must be >= 1"))
     nq == 0 && (nq = p + 2)
     gv = gll_rule(p)

@@ -152,25 +152,44 @@ On the box map the two methods agree to round-off (they are the same integral,
 """
 function _add_semquad_wall_flux!(F::Vector{Float64}, sq::SemQuad, qt::Quadtree,
                                  q::Float64, wall::Symbol)
-    wall in (:top, :bottom) || throw(ArgumentError("wall must be :top or :bottom"))
+    if wall === :side
+        _add_semquad_wall_flux!(F, sq, qt, q, :left)
+        _add_semquad_wall_flux!(F, sq, qt, q, :right)
+        return F
+    end
+    wall in (:top, :bottom, :left, :right) ||
+        throw(ArgumentError("wall must be :top, :bottom, :left, :right, or :side"))
     geom = sq.geom
     geom isa CartesianBox &&
         return _add_semquad_wall_flux_box!(F, sq, qt, q, wall)
     return _add_semquad_wall_flux_mapped!(F, geom, sq, q, wall)
 end
 
-# Historical box body, verbatim.
+# Historical box body for :top/:bottom (verbatim) + :left/:right (`V5-P1-09`).
 function _add_semquad_wall_flux_box!(F::Vector{Float64}, sq::SemQuad,
                                      qt::Quadtree, q::Float64, wall::Symbol)
-    wall in (:top, :bottom) || throw(ArgumentError("wall must be :top or :bottom"))
+    wall in (:top, :bottom, :left, :right) ||
+        throw(ArgumentError("wall must be :top, :bottom, :left, or :right"))
     n = sq.p + 1
-    for lf in sq.leaves
-        (wall === :top ? lf[3] == sq.ny0 * (1 << lf[1]) - 1 : lf[3] == 0) || continue
-        hx = leaf_hx(sq, lf[1])
-        ids = sq.elem[lf]
-        row = wall === :top ? n : 1
-        for i in 1:n
-            F[ids[(row - 1) * n + i]] += 0.5 * hx * sq.w[i] * q
+    if wall === :top || wall === :bottom
+        for lf in sq.leaves
+            (wall === :top ? lf[3] == sq.ny0 * (1 << lf[1]) - 1 : lf[3] == 0) || continue
+            hx = leaf_hx(sq, lf[1])
+            ids = sq.elem[lf]
+            row = wall === :top ? n : 1
+            for i in 1:n
+                F[ids[(row - 1) * n + i]] += 0.5 * hx * sq.w[i] * q
+            end
+        end
+    else
+        col = wall === :right ? n : 1
+        for lf in sq.leaves
+            (wall === :right ? lf[2] == sq.nx0 * (1 << lf[1]) - 1 : lf[2] == 0) || continue
+            hy = leaf_hy(sq, lf[1])
+            ids = sq.elem[lf]
+            for j in 1:n
+                F[ids[(j - 1) * n + col]] += 0.5 * hy * sq.w[j] * q
+            end
         end
     end
     return F
@@ -179,13 +198,26 @@ end
 function _add_semquad_wall_flux_mapped!(F::Vector{Float64}, g::AbstractGeometry,
                                         sq::SemQuad, q::Float64,
                                         wall::Symbol)
-    wall in (:top, :bottom) || throw(ArgumentError("wall must be :top or :bottom"))
+    wall in (:top, :bottom, :left, :right) ||
+        throw(ArgumentError("wall must be :top, :bottom, :left, or :right"))
     n = sq.p + 1
-    # Stage-0.5 audit defect D4: the wall is the geometry's own Nusselt side
-    # (`nu_wall_sides`, the same pair the Dirichlet branch uses), not the
-    # logical `y` rows.  On the box-in-height validation geometries that pair is
-    # `(:yminus,:yplus)`, so this body is the historical one there.
-    side = wall === :top ? nu_wall_sides(g)[2] : nu_wall_sides(g)[1]
+    # Stage-0.5 audit defect D4 + V5-P1-09: top/bottom follow `nu_wall_sides(g)`
+    # and left/right follow the complementary logical pair (skipping non-`:wall`
+    # sides such as `:symmetry` polar axes or `:periodic` seams).
+    sideb, sidet = nu_wall_sides(g)
+    sidel, sider = (sideb === :xminus || sidet === :xminus) ?
+                   (:yminus, :yplus) : (:xminus, :xplus)
+    side = wall === :top ? sidet :
+           wall === :bottom ? sideb :
+           wall === :left ? sidel : sider
+    is_wall_side = false
+    for b in boundaries(g)
+        if b.side === side
+            is_wall_side = (b.kind === :wall)
+            break
+        end
+    end
+    is_wall_side || return F
     fd = make_fedata(sq.p, sq.p)
     for lf in sq.leaves
         _on_logical_wall(lf, side, sq) || continue

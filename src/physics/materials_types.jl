@@ -239,6 +239,12 @@ struct MaterialModel
                 throw(ArgumentError("MaterialModel $lbl must be :arithmetic, " *
                                     ":harmonic or :geometric, got :$rule"))
         end
+        if H_averaging !== :arithmetic && any(s -> s.H < 0.0, materials)
+            throw(ArgumentError("MaterialModel H_averaging=:$(H_averaging) requires non-negative MaterialSpec.H"))
+        end
+        if B_averaging !== :arithmetic && any(s -> s.B < 0.0, materials)
+            throw(ArgumentError("MaterialModel B_averaging=:$(B_averaging) requires non-negative MaterialSpec.B"))
+        end
         table_interp in (:bilinear, :bicubic) ||
             throw(ArgumentError("MaterialModel table_interp must be :bilinear or :bicubic, got :$table_interp"))
         Psf = Float64(table_Psurf_Pa)
@@ -383,33 +389,44 @@ end
         eta_pl = tau_y / (2.0 * ed)
         if eta_pl < eta_v
             eta_d = spec.yield_damper
-            local eta_b::Float64, dF_dpl::Float64, dF_dv::Float64
+            local eta_b::Float64, dF_dpl::Float64, coef_vd::Float64, s_vd_use::Float64
             if eta_d > 0.0
                 if isfinite(eta_v) && eta_v > 0.0
-                    s_vd = eta_v + eta_d
-                    inv_D = eta_v / s_vd
+                    s_vd_use = eta_v + eta_d
+                    inv_D = eta_v / s_vd_use
                     eta_b = (eta_d + eta_pl) / (1.0 + eta_d / eta_v)
                     dF_dpl = inv_D
-                    dF_dv = (eta_d + eta_pl) * (eta_d / s_vd) / s_vd
+                    coef_vd = (eta_d + eta_pl) * (eta_d / s_vd_use)
                 elseif !isfinite(eta_v)
                     eta_b = eta_d + eta_pl
                     dF_dpl = 1.0
-                    dF_dv = 0.0
+                    coef_vd = 0.0
+                    s_vd_use = 1.0
                 else
                     eta_b = eta_v
                     dF_dpl = 0.0
-                    dF_dv = 0.0
+                    coef_vd = 0.0
+                    s_vd_use = 1.0
                 end
             else
                 eta_b = eta_pl
                 dF_dpl = 1.0
-                dF_dv = 0.0
+                coef_vd = 0.0
+                s_vd_use = 1.0
             end
             eta, dclip = _clip_spec_eta_with_deriv(eta_b, spec)
             dclip == 0.0 && return eta, 0.0, 0.0, 0.0, 0.0
-            dT = dF_dv != 0.0 ? (dF_dv * dTv) : 0.0
+            dT = if coef_vd == 0.0
+                0.0
+            elseif isfinite(dTv)
+                coef_vd * (dTv / s_vd_use)
+            elseif spec.visc_pr.eta_law !== :composite && spec.visc_pr.eta_law !== :tosi
+                coef_vd * (eta_v / s_vd_use) * _dlog_eta_dT_raw(T, h, spec.visc_pr)
+            else
+                0.0
+            end
             de_pl = edot > spec.yield_eps_min ? (-eta_pl / edot) : 0.0
-            de = dF_dpl * de_pl + (dF_dv != 0.0 ? (dF_dv * dev) : 0.0)
+            de = dF_dpl * de_pl + ((coef_vd != 0.0 && isfinite(dev)) ? (coef_vd * (dev / s_vd_use)) : 0.0)
             dp = dF_dpl * (dtau_dp / (2.0 * ed))
             dchi = dF_dpl * (dtau_dchi / (2.0 * ed))
             return dclip == 1.0 ? (eta, dT, de, dp, dchi) :

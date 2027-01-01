@@ -299,6 +299,7 @@ function semquad_mg_pressure_precond(ss::SemStokes, Cu, Cp, Bs, Bt, Kred,
                                      etav=nothing,
                                      deviatoric::Bool=false,
                                      kred_tag::UInt64=UInt64(0),
+                                     resolved_wall_bc::Union{Nothing,NTuple{4,Symbol}}=nothing,
                                      cache_ref::Union{Nothing,Base.RefValue{Union{Nothing,SemQuadPressureCache}}}=nothing)
     bfbt_d === :auto && (bfbt_d = :exact)
     bfbt_d in (:leaf, :exact, :matrix) ||
@@ -413,7 +414,8 @@ function semquad_mg_pressure_precond(ss::SemStokes, Cu, Cp, Bs, Bt, Kred,
                                                  bfbt_s1_minwork=bfbt_s1_minwork,
                                                  bfbt_s1_chunk=bfbt_s1_chunk,
                                                  nthreads=nthreads,
-                                                 applyK=applyK)
+                                                 applyK=applyK,
+                                                 resolved_wall_bc=resolved_wall_bc)
     if use_cache
         n = st === nothing ? 1 : st.builds + 1
         # Strip transient `applyK`/`Kred` closures from cached matrix-free BFBT
@@ -442,6 +444,96 @@ end
 Build the pressure-block approximate inverse selected by the resolved `pmode`:
 the uncached body of `semquad_mg_pressure_precond`.
 """
+# Open-boundary homogeneous Dirichlet BC on the pressure Laplacian for `:pcd`
+# and `:stiffness` (Elman–Silvester–Wathen §9.2.2; `V5-P1-13`): when an open
+# traction boundary removes the single-DOF pressure pin from `Cp`, the pure
+# Neumann Laplacian `Cp' * Ap * Cp` is singular (`Ap * 1 == 0`).  Pinning the
+# open-wall pressure DOFs symmetrically restores strict SPD invertibility with
+# exact physical scaling.
+function _semquad_open_pressure_dofs(sp::SemQuad,
+                                     resolved_wall_bc::NTuple{4,Symbol})
+    g = sp.geom
+    bs = boundaries(g)
+    n = sp.p + 1
+    mask = falses(sp.N)
+    any_open = false
+    for wi in 1:4
+        (bs[wi].kind === :wall && resolved_wall_bc[wi] === :open) || continue
+        side = bs[wi].side
+        for lf in sp.leaves
+            _on_logical_wall(lf, side, sp) || continue
+            ids = sp.elem[lf]
+            @inbounds for ii in 1:n
+                mask[_logical_wall_node(ids, n, side, ii)] = true
+                any_open = true
+            end
+        end
+    end
+    return any_open ? mask : nothing
+end
+
+function _apply_open_pressure_dirichlet!(A::SparseMatrixCSC{Float64,Int},
+                                         sp::SemQuad,
+                                         Cp::SparseMatrixCSC{Float64,Int},
+                                         resolved_wall_bc::Union{Nothing,NTuple{4,Symbol}})::Bool
+    resolved_wall_bc === nothing && return false
+    mask = _semquad_open_pressure_dofs(sp, resolved_wall_bc)
+    mask === nothing && return false
+    nred = size(Cp, 2)
+    is_open = falses(nred)
+    c_rows = rowvals(Cp)
+    c_vals = nonzeros(Cp)
+    any_red = false
+    @inbounds for j in 1:nred
+        for idx in nzrange(Cp, j)
+            if c_vals[idx] != 0.0 && mask[c_rows[idx]]
+                is_open[j] = true
+                any_red = true
+                break
+            end
+        end
+    end
+    any_red || return false
+    a_rows = rowvals(A)
+    a_vals = nonzeros(A)
+    @inbounds for j in 1:nred
+        oj = is_open[j]
+        for idx in nzrange(A, j)
+            r = a_rows[idx]
+            if r == j
+                if oj && a_vals[idx] <= 0.0
+                    a_vals[idx] = 1.0
+                end
+            elseif oj || is_open[r]
+                a_vals[idx] = 0.0
+            end
+        end
+    end
+    dropzeros!(A)
+    return true
+end
+
+function _pin_pressure_laplacian_dof!(A::SparseMatrixCSC{Float64,Int}, k::Int)
+    nred = size(A, 2)
+    (1 <= k <= nred) || return A
+    a_rows = rowvals(A)
+    a_vals = nonzeros(A)
+    @inbounds for j in 1:nred
+        for idx in nzrange(A, j)
+            r = a_rows[idx]
+            if r == j
+                if j == k && a_vals[idx] <= 0.0
+                    a_vals[idx] = 1.0
+                end
+            elseif r == k || j == k
+                a_vals[idx] = 0.0
+            end
+        end
+    end
+    dropzeros!(A)
+    return A
+end
+
 function _semquad_build_pressure_precond(ss::SemStokes, Cu, Cp, Bs, Bt, Kred,
                                          eta_fun::Function, pmode::Symbol,
                                          pscale::Float64, weight::Symbol;
@@ -454,7 +546,8 @@ function _semquad_build_pressure_precond(ss::SemStokes, Cu, Cp, Bs, Bt, Kred,
                                          bfbt_s1_minwork::Int=0,
                                          bfbt_s1_chunk::Int=0,
                                          nthreads::Int=1,
-                                         applyK::Union{Nothing,Function}=nothing)
+                                         applyK::Union{Nothing,Function}=nothing,
+                                         resolved_wall_bc::Union{Nothing,NTuple{4,Symbol}}=nothing)
     su = ss.su
     sp = ss.sp
     if sp isa SemDGP && (pmode === :stiffness || pmode === :pcd)
@@ -494,9 +587,16 @@ function _semquad_build_pressure_precond(ss::SemStokes, Cu, Cp, Bs, Bt, Kred,
         Mp = assemble_semquad_pressure_mass(sp)
         Ared = Cp' * Ap * Cp
         Ared = 0.5 * (Ared + sparse(transpose(Ared)))
+        _apply_open_pressure_dirichlet!(Ared, sp, Cp, resolved_wall_bc)
         Mred = Cp' * Mp * Cp
         Mred = 0.5 * (Mred + sparse(transpose(Mred)))
-        FA = cholesky(Symmetric(Ared))
+        FA = cholesky(Symmetric(Ared); check=false)
+        if !issuccess(FA) && resolved_wall_bc === nothing && size(Ared, 1) > 0
+            # Direct unpinned caller without `resolved_wall_bc`: pin one DOF to
+            # eliminate the pure-Neumann constant nullspace cleanly (`V5-P1-13`).
+            _pin_pressure_laplacian_dof!(Ared, 1)
+            FA = cholesky(Symmetric(Ared); check=false)
+        end
         issuccess(FA) ||
             throw(ArgumentError("PCD pressure Laplacian factorisation failed"))
         FM = cholesky(Symmetric(Mred))
@@ -618,7 +718,15 @@ function _semquad_build_pressure_precond(ss::SemStokes, Cu, Cp, Bs, Bt, Kred,
         Cp' * Mfull * Cp
     end
     Mred = 0.5 * (Mred + sparse(transpose(Mred)))
-    F = cholesky(Symmetric(Mred))
+    if pmode === :stiffness
+        _apply_open_pressure_dirichlet!(Mred, sp, Cp, resolved_wall_bc)
+    end
+    F = cholesky(Symmetric(Mred); check=false)
+    if !issuccess(F) && pmode === :stiffness && resolved_wall_bc === nothing &&
+       size(Mred, 1) > 0
+        _pin_pressure_laplacian_dof!(Mred, 1)
+        F = cholesky(Symmetric(Mred); check=false)
+    end
     issuccess(F) || throw(ArgumentError("pressure Schur preconditioner is not SPD"))
     return F, pscale
 end

@@ -187,10 +187,11 @@ SemQuadEnergyCfg(pr, ux, uz, theta, theta_lat, rho_heating, rho_cp, ev,
                               x::Float64, y::Float64)::Tuple{Float64,Float64}
     hd = 1.0e-7
     if g isa CartesianBox
-        xp = min(x + hd, g.Lx); xm = max(x - hd, 0.0)
-        yp = min(y + hd, 1.0); ym = max(y - hd, 0.0)
-        drx = (Float64(rho_fun(xp, y)) - Float64(rho_fun(xm, y))) / (xp - xm)
-        dry = (Float64(rho_fun(x, yp)) - Float64(rho_fun(x, ym))) / (yp - ym)
+        xc = clamp(x, 0.0, g.Lx); yc = clamp(y, 0.0, 1.0)
+        xp = min(xc + hd, g.Lx); xm = max(xc - hd, 0.0)
+        yp = min(yc + hd, 1.0); ym = max(yc - hd, 0.0)
+        drx = (Float64(rho_fun(xp, yc)) - Float64(rho_fun(xm, yc))) / (xp - xm)
+        dry = (Float64(rho_fun(xc, yp)) - Float64(rho_fun(xc, ym))) / (yp - ym)
         return (drx, dry)
     end
     inv_2h = 0.5 / hd

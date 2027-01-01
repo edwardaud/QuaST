@@ -70,6 +70,12 @@ function assemble_semquad_energy_latent_jvp(sq::SemQuad, qt::Quadtree,
                                                   mass_form=mass_form)
     th_rho = theta_n === nothing ? theta : theta_n
     has_rcp_fun = rho_cp_fun !== nothing
+    has_ale_x = ux_mesh !== nothing
+    has_ale_z = uz_mesh !== nothing
+    has_ale = has_ale_x || has_ale_z
+    adv_div_w = has_ale ? (advection === :skew ? 0.5 :
+                           (advection === :conservative ? 1.0 : 0.0)) : 0.0
+    ale_div_u = has_ale && adv_div_w != 0.0
     lcoef = semquad_latent_coefficients(pr, phases)
     per_phase = pr.latent_mode === :per_phase
     fd = make_fedata(sq.p, sq.p - 1)
@@ -95,7 +101,8 @@ function assemble_semquad_energy_latent_jvp(sq::SemQuad, qt::Quadtree,
             x = x0 + 0.5 * (fd.gl_x[qx] + 1.0) * hx
             y = y0 + 0.5 * (fd.gl_x[qy] + 1.0) * hy
             w = 0.25 * hx * hy * fd.gl_w[qx] * fd.gl_w[qy]
-            uxq = 0.0; uzq = 0.0; Tq = 0.0; Trq = 0.0; dthq = 0.0
+            uxq = 0.0; uzq = 0.0; uxmq = 0.0; uzmq = 0.0
+            Tq = 0.0; Trq = 0.0; dthq = 0.0
             for j in 1:n, i in 1:n
                 k = (j - 1) * n + i
                 phi[k] = fd.phi_v[i, qx] * fd.phi_v[j, qy]
@@ -104,9 +111,35 @@ function assemble_semquad_energy_latent_jvp(sq::SemQuad, qt::Quadtree,
                 gid = ids[k]
                 uxq += ux[gid] * phi[k]
                 uzq += uz[gid] * phi[k]
+                has_ale_x && (uxmq += (ux_mesh::Vector{Float64})[gid] * phi[k])
+                has_ale_z && (uzmq += (uz_mesh::Vector{Float64})[gid] * phi[k])
                 Tq += theta[gid] * phi[k]
                 Trq += th_rho[gid] * phi[k]
                 dthq += dtheta[gid] * phi[k]
+            end
+            ux_adv = has_ale_x ? (uxq - uxmq) : uxq
+            uz_adv = has_ale_z ? (uzq - uzmq) : uzq
+            div_eff = 0.0
+            if ale_div_u
+                duxdx_a = 0.0; duzdz_a = 0.0
+                for k in 1:nv
+                    gid = ids[k]
+                    duxdx_a += ux[gid] * gx[k]
+                    duzdz_a += uz[gid] * gz[k]
+                end
+                div_eff = duxdx_a + duzdz_a
+                if pr.refstate !== nothing && mass_form === :anelastic
+                    rs_a = pr.refstate::SemRefState
+                    div_eff += uzq * (semquad_drho_dz(rs_a, y) / semquad_rho(rs_a, y))
+                end
+                if pr.rho_multiplier !== nothing && mass_form === :anelastic
+                    rm_f = pr.rho_multiplier::Function
+                    rmv = Float64(rm_f(x, y))
+                    if rmv > 0.0
+                        drx_m, dry_m = _rho_grad_at(rm_f, sq.geom, x, y)
+                        div_eff += (uxq * drx_m + uzq * dry_m) / rmv
+                    end
+                end
             end
             Tb = semquad_base_T(pr, y)
             Tq += Tb
@@ -140,12 +173,14 @@ function assemble_semquad_energy_latent_jvp(sq::SemQuad, qt::Quadtree,
             ws = w * (cdir * gTT)
             cM = ws * rho
             dTb_dz = semquad_base_gradient(pr, y)
+            base_term = uz_adv * dTb_dz + (ale_div_u ? adv_div_w * div_eff * Tb : 0.0)
             for k in 1:nv
-                F[ids[k]] += (-(cdir * gzT) * uzq - (cdir * gTT) * rho * uzq * dTb_dz) * w * phi[k]
+                F[ids[k]] += (-(cdir * gzT) * uzq - (cdir * gTT) * rho * base_term) * w * phi[k]
             end
             for l in 1:nv
                 pl = phi[l]
-                cx = uxq * gx[l] + uzq * gz[l]
+                cx = ux_adv * gx[l] + uz_adv * gz[l]
+                ale_div_u && (cx += adv_div_w * div_eff * pl)
                 @simd for k in 1:nv
                     pk = phi[k]
                     ck = cM * pk
@@ -165,7 +200,7 @@ function assemble_semquad_energy_latent_jvp(sq::SemQuad, qt::Quadtree,
     end
     Md = sparse(IM, JM, VM, N, N)
     Cd = sparse(IC, JC, VC, N, N)
-    if advection === :skew || advection === :conservative
+    if !has_ale && (advection === :skew || advection === :conservative)
         bdy_w = advection === :conservative ? 1.0 : 0.5
         Cd = advection === :conservative ?
              SparseMatrixCSC{Float64,Int}(-Cd') :

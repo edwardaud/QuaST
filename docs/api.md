@@ -419,7 +419,7 @@ Supported for library extensions and verification; lower-level assembly, KOp, AM
 | `lagrange_values!` | function | Out-parameter form of `lagrange_values`: fills `L` and returns it. |
 | `leaf_box` | function | Physical `(x0, y0, hx, hy)` of a leaf. |
 | `legendre_with_derivs` | function | Return P_p(x), P'_p(x), P''_p(x) by the three-term recurrence. |
-| `make_fedata` | function | Construct reference-element `FEData` for polynomial degrees `p >= 2` (velocity/temperature) and `q >= 1` (pressure) using `nq`-point Gauss–Legendre quadrature (defaults to `nq =`… |
+| `make_fedata` | function | Construct reference-element `FEData` for polynomial degrees `p >= 1` (velocity/temperature/pressure) and `q >= 1` (pressure) using `nq`-point Gauss–Legendre quadrature (defaults… |
 | `mass_drho_fun` | function | Vertical reference-density derivative `y -> drho/dz` for the anelastic mass constraint when `pr.refstate` carries an integrated EOS `SemRefProfile` (using the exact ODE… |
 | `mass_rho_fun` | function | Density function for the TALA mass constraint, or nothing for div(u) = 0. |
 | `max_face_level_jump` | function | Check the 2:1 condition on every face; returns the worst level difference. |

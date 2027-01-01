@@ -369,12 +369,23 @@ function _semquad_bfbt_diag(su::SemQuad, Cu::SparseMatrixCSC{Float64,Int},
     elseif how === :exact
         _semquad_bfbt_diag_exact(su, Cu, wfun)
     elseif how === :leaf
-        Cux = Cu[1:nsu, :]
-        Cuz = Cu[(nsu + 1):(2 * nsu), :]
         dfull = zeros(Float64, nsu)
         _semquad_mass_diag!(dfull, su, wfun)
-        Vector{Float64}(transpose(Cux) * dfull) +
-            Vector{Float64}(transpose(Cuz) * dfull)
+        nfp = size(Cu, 2)
+        dl = zeros(Float64, nfp)
+        rows = rowvals(Cu)
+        vals = nonzeros(Cu)
+        @inbounds for j in 1:nfp
+            s = 0.0
+            for idx in nzrange(Cu, j)
+                r = rows[idx]
+                v = vals[idx]
+                ri = r <= nsu ? r : r - nsu
+                s += v * v * dfull[ri]
+            end
+            dl[j] = s
+        end
+        dl
     else
         throw(ArgumentError("_semquad_bfbt_diag: how must be :leaf, :exact or " *
                             ":matrix, got $(how)"))

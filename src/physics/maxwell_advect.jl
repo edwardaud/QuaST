@@ -14,6 +14,75 @@
 # so that the mass, advection, and EV stiffness matrices are assembled and factored
 # ONCE per step and reused across all three tensor components.
 
+# Cylindrical deviatoric tensor-Laplacian curvature matrix on `AxisymmetricShell`:
+#   (K_curv)_{kl} = int ((kappa + nu_ev) / R^2) phi_k phi_l dV  (R > pole_tol).
+function _assemble_maxwell_axisym_curv(sq_m::SemQuad, nu_ev::Vector{Float64},
+                                       fd::FEData; kappa::Float64=0.0)
+    g = sq_m.geom::AxisymmetricShell
+    N = sq_m.N
+    n = sq_m.p + 1
+    nv = n * n
+    r_pole = _axisym_pole_tol(g)
+    IKc = Int[]; JKc = Int[]; VKc = Float64[]
+    phi = zeros(Float64, nv)
+    Kce = zeros(Float64, nv, nv)
+    for (ileaf, lf) in enumerate(sq_m.leaves)
+        k_eff = kappa + nu_ev[ileaf]
+        k_eff == 0.0 && continue
+        ids = sq_m.elem[lf]
+        lm = leaf_metric(g, sq_m, lf, fd)
+        fill!(Kce, 0.0)
+        for qy in 1:fd.nq, qx in 1:fd.nq
+            xq, _ = quad_point(lm, sq_m, lf, fd, qx, qy)
+            xq <= r_pole && continue
+            w = quad_measure(lm, fd, qx, qy)
+            @inbounds for j in 1:n, i in 1:n
+                phi[(j - 1) * n + i] = fd.phi_v[i, qx] * fd.phi_v[j, qy]
+            end
+            cKc = w * k_eff / (xq * xq)
+            @inbounds for l in 1:nv
+                pl = phi[l]
+                for k in 1:nv
+                    Kce[k, l] += cKc * phi[k] * pl
+                end
+            end
+        end
+        for l in 1:nv, k in 1:nv
+            vkc = Kce[k, l]
+            vkc != 0.0 && (push!(IKc, ids[k]); push!(JKc, ids[l]); push!(VKc, vkc))
+        end
+    end
+    return sparse(IKc, JKc, VKc, N, N)
+end
+
+# Polar symmetry-axis homogeneous Dirichlet pin `tau_Rz(0, z) = 0` on `AxisymmetricShell`.
+function _maxwell_axisym_rz_fixed(sq_m::SemQuad)
+    g = sq_m.geom
+    n = sq_m.p + 1
+    fixed_rz = Dict{Int,Float64}()
+    for b in boundaries(g)
+        b.kind === :symmetry || continue
+        side = b.side
+        isx_s = (side === :xminus || side === :xplus)
+        for lf in sq_m.leaves
+            _on_logical_wall(lf, side, sq_m) || continue
+            ids_w = sq_m.elem[lf]
+            if isx_s
+                i_w = side === :xplus ? n : 1
+                for j_w in 1:n
+                    fixed_rz[ids_w[(j_w - 1) * n + i_w]] = 0.0
+                end
+            else
+                j_w = side === :yplus ? n : 1
+                for i_w in 1:n
+                    fixed_rz[ids_w[(j_w - 1) * n + i_w]] = 0.0
+                end
+            end
+        end
+    end
+    return fixed_rz
+end
+
 """
     solve_semquad_maxwell_advect(sq, qt, txx_n, tyy_n, txy_n, ux, uz, dt;
                                  txx_nm1=nothing, tyy_nm1=nothing, txy_nm1=nothing,
@@ -150,6 +219,54 @@ function solve_semquad_maxwell_advect(sq::SemQuad, qt::Quadtree,
         cons = semquad_constraints(sq_next, qt)
         u0, Cfree, _ = _affine_constraint(N, cons, Dict{Int,Float64}())
         KC = K_eff + Cmat
+        if sq_next.geom isa AxisymmetricShell
+            # Cylindrical deviatoric tensor-Laplacian curvature coupling and
+            # polar symmetry-axis BC `tau_Rz(0, z) = 0` on two-mesh ALE (`V5-P1-07`).
+            K_curv_next = _assemble_maxwell_axisym_curv(sq_next, nu_ev, fd; kappa=kappa)
+            fixed_rz = _maxwell_axisym_rz_fixed(sq_next)
+            u0_rz, Cfree_rz, _ = isempty(fixed_rz) ? (u0, Cfree, nothing) :
+                                 _affine_constraint(N, cons, fixed_rz)
+            if scheme === :cn
+                K_curv_cur = (sq.geom isa AxisymmetricShell) ?
+                             _assemble_maxwell_axisym_curv(sq, nu_ev, fd; kappa=kappa) :
+                             K_curv_next
+                A_zz = (1.0 / dt) * M_next + 0.5 * KC
+                B_zz = (1.0 / dt) * M_cur - 0.5 * KC
+                r_yy = B_zz * tyy_n
+                tyy_new = u0 + Cfree * (lu(Cfree' * A_zz * Cfree) \ (Cfree' * (r_yy - A_zz * u0)))
+
+                A_rr = A_zz + 2.0 * K_curv_next
+                r_xx = (B_zz - 2.0 * K_curv_cur) * txx_n -
+                       K_curv_next * tyy_new - K_curv_cur * tyy_n
+                txx_new = u0 + Cfree * (lu(Cfree' * A_rr * Cfree) \ (Cfree' * (r_xx - A_rr * u0)))
+
+                A_rz = A_zz + 0.5 * K_curv_next
+                r_xy = (B_zz - 0.5 * K_curv_cur) * txy_n
+                txy_new = size(Cfree_rz, 2) == 0 ? copy(u0_rz) :
+                          u0_rz + Cfree_rz * (lu(Cfree_rz' * A_rz * Cfree_rz) \
+                                              (Cfree_rz' * (r_xy - A_rz * u0_rz)))
+                return txx_new, tyy_new, txy_new
+            end
+            A_zz = (a_bdf / dt) * M_next + KC
+            if use_bdf2_2m
+                r_yy = (b_bdf / dt) * (M_cur * tyy_n) - (c_bdf / dt) * (M_prev * tyy_nm1)
+                r_xx_b = (b_bdf / dt) * (M_cur * txx_n) - (c_bdf / dt) * (M_prev * txx_nm1)
+                r_xy = (b_bdf / dt) * (M_cur * txy_n) - (c_bdf / dt) * (M_prev * txy_nm1)
+            else
+                r_yy = (1.0 / dt) * (M_cur * tyy_n)
+                r_xx_b = (1.0 / dt) * (M_cur * txx_n)
+                r_xy = (1.0 / dt) * (M_cur * txy_n)
+            end
+            tyy_new = u0 + Cfree * (lu(Cfree' * A_zz * Cfree) \ (Cfree' * (r_yy - A_zz * u0)))
+            A_rr = A_zz + 4.0 * K_curv_next
+            r_xx = r_xx_b - 2.0 * (K_curv_next * tyy_new)
+            txx_new = u0 + Cfree * (lu(Cfree' * A_rr * Cfree) \ (Cfree' * (r_xx - A_rr * u0)))
+            A_rz = A_zz + K_curv_next
+            txy_new = size(Cfree_rz, 2) == 0 ? copy(u0_rz) :
+                      u0_rz + Cfree_rz * (lu(Cfree_rz' * A_rz * Cfree_rz) \
+                                          (Cfree_rz' * (r_xy - A_rz * u0_rz)))
+            return txx_new, tyy_new, txy_new
+        end
         if scheme === :cn
             A = (1.0 / dt) * M_next + 0.5 * KC
             B = (1.0 / dt) * M_cur - 0.5 * KC
@@ -354,27 +471,7 @@ function solve_semquad_maxwell_advect(sq::SemQuad, qt::Quadtree,
     # The (tau_zz, tau_RR) pair is upper-triangular: solve tau_zz first and
     # substitute directly into tau_RR's RHS (exact monolithic solution!).
     K_curv = sparse(IKc, JKc, VKc, N, N)
-    fixed_rz = Dict{Int,Float64}()
-    for b in boundaries(g)
-        b.kind === :symmetry || continue
-        side = b.side
-        isx_s = (side === :xminus || side === :xplus)
-        for lf in sq.leaves
-            _on_logical_wall(lf, side, sq) || continue
-            ids_w = sq.elem[lf]
-            if isx_s
-                i_w = side === :xplus ? n : 1
-                for j_w in 1:n
-                    fixed_rz[ids_w[(j_w - 1) * n + i_w]] = 0.0
-                end
-            else
-                j_w = side === :yplus ? n : 1
-                for i_w in 1:n
-                    fixed_rz[ids_w[(j_w - 1) * n + i_w]] = 0.0
-                end
-            end
-        end
-    end
+    fixed_rz = _maxwell_axisym_rz_fixed(sq)
     u0_rz, Cfree_rz, _ = isempty(fixed_rz) ? (u0, Cfree, nothing) :
                          _affine_constraint(N, cons, fixed_rz)
 

@@ -138,9 +138,16 @@ function solve_semquad_energy(sq::SemQuad, qt::Quadtree, pr::Params,
     flux_bot !== nothing && pr.bot_thermal !== :fixed &&
         throw(ArgumentError("flux_bot keyword cannot be combined with " *
                             "Params.bot_thermal = :$(pr.bot_thermal)"))
+    if flux_side !== nothing
+        isfinite(flux_side) ||
+            throw(ArgumentError("flux_side must be finite (got $flux_side)"))
+        _geom_periodic(geom) &&
+            throw(ArgumentError("flux_side is not valid on periodic geometries " *
+                                "(there are no side walls)"))
+    end
     _semquad_energy_fixed!(fixed, sq, pr, flux_top, flux_bot, side_fixed)
     f_copied = false
-    if flux_top !== nothing || flux_bot !== nothing
+    if flux_top !== nothing || flux_bot !== nothing || flux_side !== nothing
         flux_top !== nothing && flux_bot !== nothing &&
             throw(ArgumentError("at least one wall must keep a Dirichlet condition; " *
                                 "two flux walls leave theta undetermined"))
@@ -148,6 +155,7 @@ function solve_semquad_energy(sq::SemQuad, qt::Quadtree, pr::Params,
         f_copied = true
         flux_top === nothing || _add_semquad_wall_flux!(F, sq, qt, flux_top, :top)
         flux_bot === nothing || _add_semquad_wall_flux!(F, sq, qt, flux_bot, :bottom)
+        flux_side === nothing || _add_semquad_wall_flux!(F, sq, qt, flux_side, :side)
     end
     if pr.top_thermal !== :fixed || pr.bot_thermal !== :fixed
         top_pinned = pr.top_thermal === :fixed ||
@@ -427,14 +435,22 @@ function _solve_semquad_energy_ale_two_mesh(
     flux_bot !== nothing && pr.bot_thermal !== :fixed &&
         throw(ArgumentError("flux_bot keyword cannot be combined with " *
                             "Params.bot_thermal = :$(pr.bot_thermal)"))
+    if flux_side !== nothing
+        isfinite(flux_side) ||
+            throw(ArgumentError("flux_side must be finite (got $flux_side)"))
+        _geom_periodic(sq_next.geom) &&
+            throw(ArgumentError("flux_side is not valid on periodic geometries " *
+                                "(there are no side walls)"))
+    end
     _semquad_energy_fixed!(fixed, sq_next, pr, flux_top, flux_bot, side_fixed)
     F = copy(F_zero_adv)
-    if flux_top !== nothing || flux_bot !== nothing
+    if flux_top !== nothing || flux_bot !== nothing || flux_side !== nothing
         flux_top !== nothing && flux_bot !== nothing &&
             throw(ArgumentError("at least one wall must keep a Dirichlet condition; " *
                                 "two flux walls leave theta undetermined"))
         flux_top === nothing || _add_semquad_wall_flux!(F, sq_next, qt, flux_top, :top)
         flux_bot === nothing || _add_semquad_wall_flux!(F, sq_next, qt, flux_bot, :bottom)
+        flux_side === nothing || _add_semquad_wall_flux!(F, sq_next, qt, flux_side, :side)
     end
     if pr.top_thermal !== :fixed || pr.bot_thermal !== :fixed
         top_pinned = pr.top_thermal === :fixed ||

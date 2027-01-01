@@ -125,11 +125,13 @@ end
             fd_h = make_fedata(sq_h.p, sq_h.p - 1)
             area_h = total_measure(geom_h, sq_h, fd_h)
             @test isapprox(hb_t.heating, pr_h.H * (hs_1 - 1.0) * area_h; rtol=1.0e-13)
-            # Also verify `rho_heating = true` scales by `hs`
+            # Also verify `rho_heating = true` includes BOTH `H*(hs - 1)` decay and `-T*H*hs` (`V5-P1-16`)
             pr_rh = Params(Ra=1.0e4, H=4.0, H_half_life=1.0, rho_heating=true, bc=:free, eta_law=:const)
             hb_rh0 = semquad_heat_budget(sq_h, qt_h, pr_rh, th_1; t=0.0)
             hb_rh1 = semquad_heat_budget(sq_h, qt_h, pr_rh, th_1; t=1.0)
-            @test isapprox(hb_rh1.heating, 0.5 * hb_rh0.heating; rtol=1.0e-14)
+            @test isapprox(hb_rh1.heating,
+                           0.5 * hb_rh0.heating + pr_rh.H * (hs_1 - 1.0) * area_h;
+                           rtol=1.0e-14)
         end
 
         # V4-P2-01: `semquad_gravity_geoid` rejects duplicate modes

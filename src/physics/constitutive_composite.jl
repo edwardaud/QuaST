@@ -357,7 +357,7 @@ end
             if inv_p > 0.0 && isfinite(alpha_p) && alpha_p > 0.0
                 num_T += (qeff_p / alpha_p) * inv_p
             end
-            deta_dT = -(raw * raw) * num_T / (Tnd * Tnd)
+            deta_dT = num_T == 0.0 ? 0.0 : -raw * ((raw * num_T) / (Tnd * Tnd))
         end
         deta_deps = 0.0
         if edot > pr.comp_eps_min
@@ -367,7 +367,7 @@ end
                 qp_inv = isfinite(alpha_p) ? (alpha_p > 0.0 ? (1.0 - 1.0 / alpha_p) : 0.0) : 1.0
                 num_e += qp_inv * inv_p
             end
-            deta_deps = -(raw * raw) * num_e / ed
+            deta_deps = num_e == 0.0 ? 0.0 : -raw * ((raw * num_e) / ed)
         end
         return raw, deta_dT, deta_deps
     end
@@ -380,13 +380,13 @@ end
         den > 0.0 || return raw, 0.0, 0.0
         deta_dT = 0.0
         if !(pr.comp_Tcut > 0.0 && T + pr.eta_T0 <= pr.comp_Tcut)
-            deta_dT = -raw * (st.ed_d * (pr.comp_Ed + pr.comp_Vd * depth) +
-                              st.ed_s * (pr.comp_Es + pr.comp_Vs * depth)) /
-                      (Tnd * Tnd * den)
+            num_iso = st.ed_d * (pr.comp_Ed + pr.comp_Vd * depth) +
+                      st.ed_s * (pr.comp_Es + pr.comp_Vs * depth)
+            deta_dT = num_iso == 0.0 ? 0.0 : -raw * (num_iso / (Tnd * Tnd * den))
         end
         deta_deps = 0.0
         if edot > pr.comp_eps_min
-            deta_deps = -(pr.comp_n - 1.0) * st.ed_s * raw / (edot * den)
+            deta_deps = st.ed_s == 0.0 ? 0.0 : -raw * (((pr.comp_n - 1.0) * st.ed_s) / (edot * den))
         end
         return raw, deta_dT, deta_deps
     end
@@ -402,14 +402,15 @@ end
     den = st.ed_d + pr.comp_n * st.ed_s + alpha_p * st.ed_p
     deta_dT = 0.0
     if !(pr.comp_Tcut > 0.0 && T + pr.eta_T0 <= pr.comp_Tcut) && den > 0.0
-        deta_dT = -raw * (st.ed_d * (pr.comp_Ed + pr.comp_Vd * depth) +
-                          st.ed_s * (pr.comp_Es + pr.comp_Vs * depth) +
-                          st.ed_p * qeff_p) / (Tnd * Tnd * den)
+        num_iso = st.ed_d * (pr.comp_Ed + pr.comp_Vd * depth) +
+                  st.ed_s * (pr.comp_Es + pr.comp_Vs * depth) +
+                  st.ed_p * qeff_p
+        deta_dT = num_iso == 0.0 ? 0.0 : -raw * (num_iso / (Tnd * Tnd * den))
     end
     deta_deps = 0.0
     if edot > pr.comp_eps_min && den > 0.0
-        deta_deps = -((pr.comp_n - 1.0) * st.ed_s + (alpha_p - 1.0) * st.ed_p) *
-                    raw / (edot * den)
+        num_e_iso = (pr.comp_n - 1.0) * st.ed_s + (alpha_p - 1.0) * st.ed_p
+        deta_deps = num_e_iso == 0.0 ? 0.0 : -raw * (num_e_iso / (edot * den))
     end
     return raw, deta_dT, deta_deps
 end

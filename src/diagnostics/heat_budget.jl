@@ -74,7 +74,7 @@ function semquad_heat_budget(sq::SemQuad, qt::Quadtree, pr::Params,
         return _semquad_heat_budget_mapped(g, sq, qt, pr, theta; phases=phases,
                                            ux=ux, uz=uz, eta_fun=eta_fun,
                                            dissipation_fun=dissipation_fun,
-                                           heating_scale=hs)
+                                           t=tf, heating_scale=hs)
     p = sq.p
     n = p + 1
     fd = make_fedata(p, p - 1)
@@ -82,6 +82,9 @@ function semquad_heat_budget(sq::SemQuad, qt::Quadtree, pr::Params,
     use_lat = semquad_latent_active(pr, phases)
     per_phase = pr.latent_mode === :per_phase
     lcoef = use_lat ? semquad_latent_coefficients(pr, phases) : Float64[]
+    H_base_box = pr.refstate === nothing ? pr.H : 0.0
+    var_H = pr.H_fun !== nothing
+    H_takes_t = var_H && applicable(pr.H_fun, 0.0, 0.0, 0.0)
     theta_int = 0.0
     latent_int = 0.0
     latent_src = 0.0
@@ -149,7 +152,8 @@ function semquad_heat_budget(sq::SemQuad, qt::Quadtree, pr::Params,
                 g = 0.0
                 gz_u = 0.0
                 gt_ug = 0.0
-                ugrad = latent_bal ? (uxq * dth_dx + uzq * dth_dy) : 0.0
+                ugrad_th = latent_bal ? (uxq * dth_dx + uzq * dth_dy) : 0.0
+                ugrad = latent_bal ? (ugrad_th + uzq * semquad_base_gradient(pr, y)) : 0.0
                 if per_phase
                     for i in eachindex(phases)
                         pt = phases[i]
@@ -178,10 +182,19 @@ function semquad_heat_budget(sq::SemQuad, qt::Quadtree, pr::Params,
                     latent_adv += w * gt_ug
                 end
             end
-            if pr.rho_heating
-                heating += w * (-T * pr.H * hs)
+            # Align all three heating-source branches with `energy_kernel_box.jl` (`V5-P1-16`):
+            # `H_fun`, `refstate + H`, and `heating_scale != 1`, plus independent `rho_heating`.
+            if var_H
+                Hv = (H_takes_t ? (pr.H_fun::Function)(x, y, tf) :
+                      (pr.H_fun::Function)(x, y))::Float64
+                heating += w * (Hv - H_base_box)
+            elseif pr.refstate !== nothing
+                pr.H != 0.0 && (heating += w * (pr.H * hs))
             elseif hs != 1.0 && pr.H != 0.0
                 heating += w * (pr.H * (hs - 1.0))
+            end
+            if pr.rho_heating
+                heating += w * (-T * pr.H * hs)
             end
             if pr.Di > 0.0 && (pr.heating_adiabatic || pr.heating_dissipation)
                 if pr.heating_adiabatic
@@ -262,6 +275,7 @@ function _semquad_heat_budget_mapped(g::AbstractGeometry, sq::SemQuad,
                                      uz::Union{Nothing,Vector{Float64}}=nothing,
                                      eta_fun::Union{Nothing,Function}=nothing,
                                      dissipation_fun::Union{Nothing,Function}=nothing,
+                                     t::Float64=0.0,
                                      heating_scale::Float64=1.0)
     p = sq.p
     n = p + 1
@@ -270,6 +284,9 @@ function _semquad_heat_budget_mapped(g::AbstractGeometry, sq::SemQuad,
     use_lat = semquad_latent_active(pr, phases)
     per_phase = pr.latent_mode === :per_phase
     lcoef = use_lat ? semquad_latent_coefficients(pr, phases) : Float64[]
+    H_base_m = pr.refstate === nothing ? pr.H : 0.0
+    var_H = pr.H_fun !== nothing
+    H_takes_t = var_H && applicable(pr.H_fun, 0.0, 0.0, 0.0)
     theta_int = 0.0
     latent_int = 0.0
     latent_src = 0.0
@@ -339,7 +356,8 @@ function _semquad_heat_budget_mapped(g::AbstractGeometry, sq::SemQuad,
                 gg = 0.0
                 gz_u = 0.0
                 gt_ug = 0.0
-                ugrad = latent_bal ? (uxq * dth_dx + uzq * dth_dy) : 0.0
+                ugrad_th = latent_bal ? (uxq * dth_dx + uzq * dth_dy) : 0.0
+                ugrad = latent_bal ? (ugrad_th + ugh * semquad_base_gradient(pr, g, x, y)) : 0.0
                 if per_phase
                     for i in eachindex(phases)
                         pt = phases[i]
@@ -366,10 +384,18 @@ function _semquad_heat_budget_mapped(g::AbstractGeometry, sq::SemQuad,
                     latent_adv += w * gt_ug
                 end
             end
-            if pr.rho_heating
-                heating += w * (-T * pr.H * heating_scale)
+            # Align all three heating-source branches with `energy_kernel_mapped.jl` (`V5-P1-16`).
+            if var_H
+                Hv = (H_takes_t ? (pr.H_fun::Function)(x, y, t) :
+                      (pr.H_fun::Function)(x, y))::Float64
+                heating += w * (Hv - H_base_m)
+            elseif pr.refstate !== nothing
+                pr.H != 0.0 && (heating += w * (pr.H * heating_scale))
             elseif heating_scale != 1.0 && pr.H != 0.0
                 heating += w * (pr.H * (heating_scale - 1.0))
+            end
+            if pr.rho_heating
+                heating += w * (-T * pr.H * heating_scale)
             end
             if pr.Di > 0.0 && (pr.heating_adiabatic || pr.heating_dissipation)
                 if pr.heating_adiabatic

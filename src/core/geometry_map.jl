@@ -200,12 +200,24 @@ end
 @inline function element_inverse(g::CartesianBox, lay, lf::NTuple{3,Int},
                                  x::Float64, y::Float64)
     lm = leaf_metric(g, lay, lf)
+    if g.seam === :periodic_x
+        xc = lm.x0 + 0.5 * lm.hx
+        x -= g.Lx * round((x - xc) / g.Lx)
+    end
     return (2.0 * (x - lm.x0) / lm.hx - 1.0,
             2.0 * (y - lm.y0) / lm.hy - 1.0)
 end
 @inline function element_inverse(g::AbstractGeometry, lay, lf::NTuple{3,Int},
                                  x::Float64, y::Float64)
     S, T = element_inverse(g, lay, x, y)
+    if _geom_periodic_x(g)
+        Sc = (lf[2] + 0.5) / leaf_nside_x(lay, lf[1])
+        S -= round(S - Sc)
+    end
+    if _geom_periodic_y(g)
+        Tc = (lf[3] + 0.5) / leaf_nside_y(lay, lf[1])
+        T -= round(T - Tc)
+    end
     return leaf_ref(lay, lf, S, T)
 end
 

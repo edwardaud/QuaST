@@ -557,7 +557,8 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
                                                  applyK=mfapplyK,
                                                  etav=eta_for_p,
                                                  deviatoric=deviatoric,
-                                                 kred_tag=kred_tag)
+                                                 kred_tag=kred_tag,
+                                                 resolved_wall_bc=resolved_wall_bc)
     end
     if assemble_only !== false
         return (K=K, B=Bref, Bc=Bc, Bm=Bm, Bmm=Bmm, Cu=Cu, Cp=Cp, u0=u0, p0=p0,

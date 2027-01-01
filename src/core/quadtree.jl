@@ -292,8 +292,8 @@ function coarsen!(qt::Quadtree, leaf::NTuple{3,Int})
     kids = ((l, 2px, 2py), (l, 2px, 2py + 1), (l, 2px + 1, 2py),
             (l, 2px + 1, 2py + 1))
     all(k -> k in qt.leaves, kids) || return false
+    _faces_drop_quartet!(qt, kids)
     for k in kids
-        _faces_drop_leaf!(qt, k)
         delete!(qt.leaves, k)
     end
     p = (l - 1, px, py)

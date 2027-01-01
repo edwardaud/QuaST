@@ -324,12 +324,22 @@ end
 geometry_name(::FreeSurfaceAnnulus) = :FreeSurfaceAnnulus
 
 function geometry_identity(g::FreeSurfaceAnnulus)
-    return string("FreeSurfaceAnnulus(R0=", _geom_number(g.R0),
+    base = string("FreeSurfaceAnnulus(R0=", _geom_number(g.R0),
                   ",R1=", _geom_number(g.R1),
                   ",Phi=", _geom_number(g.Φ),
                   ",seam=", String(g.seam),
                   ",nphi=", length(g.phis),
-                  ",spline_bc=", String(g.spline_bc), ")")
+                  ",spline_bc=", String(g.spline_bc))
+    if !g.uniform
+        base = string(base, ",phis_hash=", string(_fs_knot_fingerprint(g.phis); base=16))
+    end
+    hf = g.harmonic
+    if hf !== nothing
+        base = string(base, ",ale=", String(hf.mode),
+                      ",sw=", _geom_number(hf.stiff_wall),
+                      ",nr_h=", length(hf.s_knots))
+    end
+    return string(base, ")")
 end
 
 @inline geometry_stamp(g::FreeSurfaceAnnulus) = g.stamp

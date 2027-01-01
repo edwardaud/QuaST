@@ -176,33 +176,36 @@ end
     eta_pl = tau / (2.0 * ed)
     if eta_pl < eta_v
         eta_d = pr.yield_damper
-        local eta_b::Float64, dF_dpl::Float64, dF_dv::Float64
+        local eta_b::Float64, dF_dpl::Float64, coef_vd::Float64, s_vd_use::Float64
         if eta_d > 0.0
             if isfinite(eta_v) && eta_v > 0.0
-                s_vd = eta_v + eta_d
-                inv_D = eta_v / s_vd
+                s_vd_use = eta_v + eta_d
+                inv_D = eta_v / s_vd_use
                 eta_b = _damper_blend(eta_v, eta_pl, pr)
                 dF_dpl = inv_D
-                dF_dv = (eta_d + eta_pl) * (eta_d / s_vd) / s_vd
+                coef_vd = (eta_d + eta_pl) * (eta_d / s_vd_use)
             elseif !isfinite(eta_v)
                 eta_b = eta_d + eta_pl
                 dF_dpl = 1.0
-                dF_dv = 0.0
+                coef_vd = 0.0
+                s_vd_use = 1.0
             else
                 eta_b = eta_v
                 dF_dpl = 0.0
-                dF_dv = 0.0
+                coef_vd = 0.0
+                s_vd_use = 1.0
             end
         else
             eta_b = eta_pl
             dF_dpl = 1.0
-            dF_dv = 0.0
+            coef_vd = 0.0
+            s_vd_use = 1.0
         end
         eta, _, dclip = _clip_eta_with_deriv(eta_b, pr)
         dclip == 0.0 && return eta, 0.0, 0.0, 0.0, 0.0
-        dT = dF_dv != 0.0 ? (dF_dv * dTv) : 0.0
+        dT = (coef_vd != 0.0 && isfinite(dTv)) ? (coef_vd * (dTv / s_vd_use)) : 0.0
         de_pl = edot > pr.yield_eps_min ? (-eta_pl / edot) : 0.0
-        de = dF_dpl * de_pl + (dF_dv != 0.0 ? (dF_dv * dev) : 0.0)
+        de = dF_dpl * de_pl + ((coef_vd != 0.0 && isfinite(dev)) ? (coef_vd * (dev / s_vd_use)) : 0.0)
         dp = 0.0
         if branch === :tensile
             dp = dF_dpl / (2.0 * ed)
@@ -373,7 +376,7 @@ function semquad_dp_deta_T(T::Float64, y::Float64, edot::Float64, p::Float64,
                            chi::Float64, pr::Params; d_ratio::Float64=1.0)
     pr.eta_law === :composite &&
         return _composite_vp_eta_and_derivs(T, y, edot, p, chi, pr; d_ratio=d_ratio)[2]
-    eta_v = pr.eta_soft > 0.0 ? _eta_raw_at(T, y, pr) : eta_at(T, y, pr)[1]
+    eta_v, clipped_v = pr.eta_soft > 0.0 ? (_eta_raw_at(T, y, pr), false) : eta_at(T, y, pr)
     tau_y = semquad_yield_stress(p, y, chi, pr)
     eta_pl = tau_y / (2.0 * max(edot, pr.yield_eps_min))
     # plastic branch wins
@@ -381,15 +384,16 @@ function semquad_dp_deta_T(T::Float64, y::Float64, edot::Float64, p::Float64,
         eta_b = _damper_blend(eta_v, eta_pl, pr)
         _, _, dclip = _clip_eta_with_deriv(min(eta_v, eta_b), pr)
         dclip == 0.0 && return 0.0
-        # eta_b = (eta_d + eta_pl)/(1 + eta_d/eta_v): the denominator carries
-        # eta_v(T), so the damper gives the yielded branch a T dependence.
-        # In the cold overflow limit `eta_v = Inf`, `eta_b -> eta_d + eta_pl`
-        # has exact zero temperature derivative (`V4-P1-06`).
-        (pr.yield_damper > 0.0 && isfinite(eta_v)) || return 0.0
-        D = 1.0 + pr.yield_damper / eta_v
-        d_v_T = pr.eta_soft > 0.0 ? _deta_dT_raw_at(T, y, pr) : deta_dT_at(T, y, pr)
-        d_raw = (pr.yield_damper + eta_pl) * pr.yield_damper *
-                d_v_T / (eta_v^2 * D^2)
+        # Overflow-free factored Perzyna damper chain rule (`V5-P1-12`):
+        #   eta_b = (eta_d + eta_pl) * (eta_v / (eta_v + eta_d))
+        #   d(eta_b)/dT = (eta_d + eta_pl) * (eta_d / s_vd) * (eta_v / s_vd) * d(ln eta_v)/dT
+        # Avoids `eta_v^2` overflow and `(-Inf)/Inf = NaN` when `eta_v` is finite huge
+        # while `d_v_T` overflows, and stays exact `0.0` at `eta_v = Inf` or hard clips.
+        (pr.yield_damper > 0.0 && isfinite(eta_v) && eta_v > 0.0 && !clipped_v) || return 0.0
+        eta_d = pr.yield_damper
+        s_vd = eta_v + eta_d
+        dlog_T = _dlog_eta_dT_raw(T, y, pr)
+        d_raw = (eta_d + eta_pl) * (eta_d / s_vd) * (eta_v / s_vd) * dlog_T
         return dclip == 1.0 ? d_raw : d_raw * dclip
     end
     _, _, dclip = _clip_eta_with_deriv(min(eta_v, eta_pl), pr)

@@ -384,4 +384,6 @@ using QuaST
     include("t_g345_w3_diagnostics_rheology_amr_io.jl")
     # Campaign X, Stage X1: P0 transport boundary flux, latent base advection, adjoint/rheology/FGMRES/UB & EV=0 (G346)
     include("t_g346_x1_p0_transport_rheology_adjoint.jl")
+    # Campaign X, Stage X2: All 22 P1 conservation, AMR/geometry, rheology/EOS, ALE diagnostics & restart fixes (G347)
+    include("t_g347_x2_p1_conservation_ale_diag_restart.jl")
 end

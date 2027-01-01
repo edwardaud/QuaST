@@ -163,23 +163,55 @@ function _material_mix_eta_and_derivs(model::MaterialModel,
         end
         return s, dT, de, dp, dc
     elseif rule === :harmonic
-        s = 0.0; dT = 0.0; de = 0.0; dp = 0.0; dc = 0.0
+        # Overflow- and Inf-safe running-minimum rescaling (`V5-P1-10`):
+        #   1/eta = (1/e_ref) * sum w_i (e_ref/e_i),  d(eta) = (1/s_hat^2) * sum w_i (e_ref/e_i)^2 d(e_i)
+        # Rigid/overflowed lithologies (`ei == Inf`) contribute zero fluidity
+        # and zero derivative without forming `0 * Inf = NaN`.
+        e_ref = 0.0
+        s_hat = 0.0; dT_hat = 0.0; de_hat = 0.0; dp_hat = 0.0; dc_hat = 0.0
         @inbounds for i in eachindex(mats)
             wi = weights[i]
             wi == 0.0 && continue
             ei, dTi, dei, dpi, dci = _material_eta_and_derivs(
                 mats[i], T, h, edot, p, chi; d_ratio=d_ratio)
-            inv_e = 1.0 / ei
-            c = wi * inv_e * inv_e
-            s += wi * inv_e
-            dT += c * dTi
-            de += c * dei
-            dp += c * dpi
-            dc += c * dci
+            isnan(ei) && return NaN, NaN, NaN, NaN, NaN
+            isfinite(ei) || continue
+            ei <= 0.0 && return 0.0, 0.0, 0.0, 0.0, 0.0
+            if e_ref == 0.0
+                e_ref = ei
+            elseif ei < e_ref
+                f = ei / e_ref
+                f2 = f * f
+                s_hat *= f
+                dT_hat = (f2 == 0.0 || dT_hat == 0.0) ? 0.0 : dT_hat * f2
+                de_hat = (f2 == 0.0 || de_hat == 0.0) ? 0.0 : de_hat * f2
+                dp_hat = (f2 == 0.0 || dp_hat == 0.0) ? 0.0 : dp_hat * f2
+                dc_hat = (f2 == 0.0 || dc_hat == 0.0) ? 0.0 : dc_hat * f2
+                e_ref = ei
+            end
+            r = e_ref / ei
+            r2 = r * r
+            c = wi * r2
+            s_hat += wi * r
+            if c != 0.0
+                if isfinite(dTi)
+                    dT_hat += c * dTi
+                elseif mats[i].visc_pr.eta_law !== :composite &&
+                       mats[i].visc_pr.eta_law !== :tosi
+                    # Finite huge `ei` where `dTi = ei * dlog` overflowed:
+                    # `c * dTi = wi * r * (e_ref * dlog)` stays finite!
+                    dT_hat += wi * r * (e_ref * _dlog_eta_dT_raw(T, h, mats[i].visc_pr))
+                end
+                isfinite(dei) && (de_hat += c * dei)
+                isfinite(dpi) && (dp_hat += c * dpi)
+                isfinite(dci) && (dc_hat += c * dci)
+            end
         end
-        eta = 1.0 / s
-        e2 = eta * eta
-        return eta, e2 * dT, e2 * de, e2 * dp, e2 * dc
+        (e_ref == 0.0 || s_hat <= 0.0) && return Inf, 0.0, 0.0, 0.0, 0.0
+        inv_s = 1.0 / s_hat
+        eta = e_ref * inv_s
+        inv_s2 = inv_s * inv_s
+        return eta, inv_s2 * dT_hat, inv_s2 * de_hat, inv_s2 * dp_hat, inv_s2 * dc_hat
     else
         s = 0.0; dT = 0.0; de = 0.0; dp = 0.0; dc = 0.0
         @inbounds for i in eachindex(mats)
@@ -187,14 +219,22 @@ function _material_mix_eta_and_derivs(model::MaterialModel,
             wi == 0.0 && continue
             ei, dTi, dei, dpi, dci = _material_eta_and_derivs(
                 mats[i], T, h, edot, p, chi; d_ratio=d_ratio)
-            c = wi / ei
+            isnan(ei) && return NaN, NaN, NaN, NaN, NaN
+            isfinite(ei) || return Inf, 0.0, 0.0, 0.0, 0.0
+            ei <= 0.0 && return 0.0, 0.0, 0.0, 0.0, 0.0
             s += wi * log(ei)
-            dT += c * dTi
-            de += c * dei
-            dp += c * dpi
-            dc += c * dci
+            if isfinite(dTi)
+                dT += wi * (dTi / ei)
+            elseif mats[i].visc_pr.eta_law !== :composite &&
+                   mats[i].visc_pr.eta_law !== :tosi
+                dT += wi * _dlog_eta_dT_raw(T, h, mats[i].visc_pr)
+            end
+            isfinite(dei) && (de += wi * (dei / ei))
+            isfinite(dpi) && (dp += wi * (dpi / ei))
+            isfinite(dci) && (dc += wi * (dci / ei))
         end
         eta = exp(s)
+        isfinite(eta) || return Inf, 0.0, 0.0, 0.0, 0.0
         return eta, eta * dT, eta * de, eta * dp, eta * dc
     end
 end
@@ -313,11 +353,36 @@ Evaluate the averaged radiogenic internal heating rate `H` across `model`.
 """
 function material_mix_H(model::MaterialModel, weights::AbstractVector{Float64})
     mats = model.materials
-    s = 0.0
-    @inbounds for i in eachindex(mats)
-        s += weights[i] * mats[i].H
+    rule = model.H_averaging
+    if rule === :arithmetic
+        s = 0.0
+        @inbounds for i in eachindex(mats)
+            s += weights[i] * mats[i].H
+        end
+        return s
+    elseif rule === :harmonic
+        s = 0.0
+        @inbounds for i in eachindex(mats)
+            wi = weights[i]
+            wi == 0.0 && continue
+            vi = mats[i].H
+            vi < 0.0 && throw(ArgumentError("material_mix_H(:harmonic) requires non-negative H"))
+            vi == 0.0 && return 0.0
+            s += wi / vi
+        end
+        return s > 0.0 ? 1.0 / s : 0.0
+    else
+        s = 0.0
+        @inbounds for i in eachindex(mats)
+            wi = weights[i]
+            wi == 0.0 && continue
+            vi = mats[i].H
+            vi < 0.0 && throw(ArgumentError("material_mix_H(:geometric) requires non-negative H"))
+            vi == 0.0 && return 0.0
+            s += wi * log(vi)
+        end
+        return exp(s)
     end
-    return s
 end
 
 """
@@ -327,11 +392,36 @@ Evaluate the averaged compositional buoyancy ratio `B` across `model`.
 """
 function material_mix_B(model::MaterialModel, weights::AbstractVector{Float64})
     mats = model.materials
-    s = 0.0
-    @inbounds for i in eachindex(mats)
-        s += weights[i] * mats[i].B
+    rule = model.B_averaging
+    if rule === :arithmetic
+        s = 0.0
+        @inbounds for i in eachindex(mats)
+            s += weights[i] * mats[i].B
+        end
+        return s
+    elseif rule === :harmonic
+        s = 0.0
+        @inbounds for i in eachindex(mats)
+            wi = weights[i]
+            wi == 0.0 && continue
+            vi = mats[i].B
+            vi < 0.0 && throw(ArgumentError("material_mix_B(:harmonic) requires non-negative B"))
+            vi == 0.0 && return 0.0
+            s += wi / vi
+        end
+        return s > 0.0 ? 1.0 / s : 0.0
+    else
+        s = 0.0
+        @inbounds for i in eachindex(mats)
+            wi = weights[i]
+            wi == 0.0 && continue
+            vi = mats[i].B
+            vi < 0.0 && throw(ArgumentError("material_mix_B(:geometric) requires non-negative B"))
+            vi == 0.0 && return 0.0
+            s += wi * log(vi)
+        end
+        return exp(s)
     end
-    return s
 end
 
 """

@@ -299,7 +299,7 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
                 semquad_weakening_jvp(c.partsW, sq, qt, pr, du_e[1:N],
                                       du_e[(N + 1):(2N)], c.chi;
                                       advection=advection,
-                                      ux_mesh=dux_mw, uz_mesh=duz_mw)
+                                      dux_mesh=dux_mw, duz_mesh=duz_mw)
             end
         end
         # UPG-022 / V2-BUG-005: precompute the du=0 base-curvature offset once

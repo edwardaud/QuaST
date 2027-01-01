@@ -260,7 +260,7 @@ end
     dR = g.R1 - g.R0
     r_eff = g.R0 + dR * h
     lnr = _annulus_ln_ratio(g)
-    drop = (pr.Twall_bot - pr.Twall_top) - 0.25 * pr.H * (g.R1 * g.R1 - g.R0 * g.R0)
+    drop = 1.0 - 0.25 * pr.H * (g.R1 * g.R1 - g.R0 * g.R0)
     d1 = -drop / (r_eff * lnr) - 0.5 * pr.H * r_eff
     d2 = drop / (r_eff * r_eff * lnr) - 0.5 * pr.H
     return d2 * (dR * dR * gh2) + d1 * (dR * lap_h) + pr.H

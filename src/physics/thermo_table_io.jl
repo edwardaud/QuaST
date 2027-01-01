@@ -17,7 +17,7 @@ function _tt_pressure_scale(header::AbstractString)
 end
 
 function _tt_velocity_scale(header::AbstractString)
-    h = lowercase(header)
+    h = replace(lowercase(header), r"\s+" => "")
     if occursin("km/s", h) || occursin("km_s", h) || occursin("kms", h)
         return 1.0e3
     end
@@ -25,7 +25,7 @@ function _tt_velocity_scale(header::AbstractString)
 end
 
 function _tt_temp_offset(header::AbstractString)
-    h = lowercase(header)
+    h = replace(lowercase(header), r"\s+" => "")
     if occursin("(c)", h) || occursin("[c]", h) || occursin("degc", h) ||
        occursin(",c", h)
         return 273.15
@@ -37,6 +37,7 @@ end
 function _tt_classify_col(tok::AbstractString)
     h = lowercase(strip(tok))
     base = split(h, r"[\(\[\,\s]")[1]
+    base_j = replace(strip(split(h, r"[\(\[\,]")[1]), r"\s+" => "_")
     if base in ("t", "temp", "temperature") || startswith(h, "t(") || startswith(h, "t,")
         return :T
     elseif base in ("p", "pres", "pressure") || startswith(h, "p(") || startswith(h, "p,")
@@ -44,15 +45,19 @@ function _tt_classify_col(tok::AbstractString)
     elseif base in ("rho", "density") || startswith(h, "rho,") || startswith(h, "rho(")
         return :rho
     elseif base in ("alpha", "expansivity", "thermal_expansivity") ||
+           base_j in ("thermal_expansivity",) ||
            startswith(h, "alpha,") || startswith(h, "alpha(")
         return :alpha
     elseif base in ("cp", "c_p", "heat_capacity", "specific_heat") ||
+           base_j in ("heat_capacity", "specific_heat") ||
            startswith(h, "cp,") || startswith(h, "cp(")
         return :cp
     elseif base in ("vp", "v_p", "p_wave_velocity") ||
+           base_j in ("p_wave_velocity",) ||
            startswith(h, "vp,") || startswith(h, "vp(")
         return :vp
     elseif base in ("vs", "v_s", "s_wave_velocity") ||
+           base_j in ("s_wave_velocity",) ||
            startswith(h, "vs,") || startswith(h, "vs(")
         return :vs
     end
@@ -122,6 +127,109 @@ function _tt_split_tokens(line::AbstractString, is_csv::Bool)
     return toks
 end
 
+# Merge standalone parenthesized/bracketed unit tokens (e.g. `rho (kg/m3)`) or
+# trailing-comma unit pairs (e.g. `rho, kg/m3`) into the preceding header token (`V5-P1-21`).
+function _tt_merge_unit_tokens(toks::Vector{String})
+    out = String[]
+    for tok in toks
+        if !isempty(out) && ((startswith(tok, '(') && endswith(tok, ')')) ||
+                             (startswith(tok, '[') && endswith(tok, ']')))
+            out[end] = out[end] * " " * tok
+        elseif !isempty(out) && endswith(out[end], ',')
+            out[end] = out[end] * tok
+        else
+            push!(out, tok)
+        end
+    end
+    return out
+end
+
+# Split fixed-width Perple_X `werami` header lines on `>= 2` consecutive spaces
+# or tabs outside parentheses/brackets, preserving single internal spaces.
+function _tt_split_wide_tokens(line::AbstractString)
+    toks = String[]
+    buf = IOBuffer()
+    depth = 0
+    spaces = 0
+    in_tok = false
+    for c in line
+        if c == '(' || c == '['
+            if spaces > 0 && in_tok
+                write(buf, ' ')
+                spaces = 0
+            end
+            depth += 1
+            in_tok = true
+            write(buf, c)
+        elseif c == ')' || c == ']'
+            if spaces > 0 && in_tok
+                write(buf, ' ')
+                spaces = 0
+            end
+            depth = max(depth - 1, 0)
+            in_tok = true
+            write(buf, c)
+        elseif c == '\t' && depth == 0
+            if in_tok
+                push!(toks, strip(String(take!(buf))))
+                in_tok = false
+            end
+            spaces = 0
+        elseif c == ' ' && depth == 0
+            if in_tok
+                spaces += 1
+                if spaces >= 2
+                    push!(toks, strip(String(take!(buf))))
+                    in_tok = false
+                    spaces = 0
+                end
+            end
+        else
+            if spaces == 1 && in_tok
+                write(buf, ' ')
+            end
+            spaces = 0
+            in_tok = true
+            write(buf, c)
+        end
+    end
+    in_tok && push!(toks, strip(String(take!(buf))))
+    return toks
+end
+
+function _tt_parse_perplex_headers(line::AbstractString, ncol::Int,
+                                   path::AbstractString)
+    s = strip(line)
+    if occursin('\t', s)
+        # Tab-separated header line (split on one or more tabs outside parens)
+        toks = String[]
+        buf = IOBuffer()
+        depth = 0
+        for c in s
+            if c == '(' || c == '['
+                depth += 1; write(buf, c)
+            elseif c == ')' || c == ']'
+                depth = max(depth - 1, 0); write(buf, c)
+            elseif c == '\t' && depth == 0
+                t = strip(String(take!(buf)))
+                isempty(t) || push!(toks, t)
+            else
+                write(buf, c)
+            end
+        end
+        t = strip(String(take!(buf)))
+        isempty(t) || push!(toks, t)
+        length(toks) == ncol && return toks
+    end
+    merged = _tt_merge_unit_tokens(_tt_split_tokens(s, false))
+    length(merged) == ncol && return merged
+    wide = _tt_split_wide_tokens(s)
+    length(wide) == ncol && return wide
+    throw(ArgumentError(
+        "Perple_X .tab file $path declares $ncol columns on line 12, " *
+        "but line 13 parsed into $(length(merged)) headers: $(join(merged, ", "))"))
+end
+
 # ---------------------------------------------------------------------------
 # 3. Perple_X 13-line `.tab` parser
 # ---------------------------------------------------------------------------
@@ -155,9 +263,7 @@ function load_perplex_table(path::AbstractString)
     n2 = parse(Int, strip(lines[11]))
 
     ncol = parse(Int, strip(lines[12]))
-    col_names = split(strip(lines[13]))
-    length(col_names) >= ncol ||
-        throw(ArgumentError("Perple_X .tab file $path declares $ncol columns on line 12, but line 13 has $(length(col_names)) headers"))
+    col_names = _tt_parse_perplex_headers(lines[13], ncol, path)
 
     k1 = _tt_classify_col(v1_name)
     k2 = _tt_classify_col(v2_name)
@@ -265,6 +371,7 @@ function _load_tabular_thermo(path::AbstractString, fmt::Symbol)
 
     is_csv = _tt_has_top_level_comma(header_line)
     col_names = _tt_split_tokens(header_line, is_csv)
+    is_csv || (col_names = _tt_merge_unit_tokens(col_names))
     idx_T = 0; idx_P = 0; idx_rho = 0; idx_alpha = 0; idx_cp = 0; idx_vp = 0; idx_vs = 0
     T_off = 0.0; P_scale = 1.0; vp_scale = 1.0; vs_scale = 1.0
     for (ci, cn) in enumerate(col_names)

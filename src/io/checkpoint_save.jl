@@ -65,6 +65,8 @@ function save_semquad_state(path::AbstractString, qt::Quadtree,
                             tracers::Union{Nothing,TracerSwarm}=nothing,
                             free_surface::Union{Nothing,FreeSurfaceBox,FreeSurfaceAnnulus}=nothing,
                             free_surface_prev::Union{Nothing,FreeSurfaceBox,FreeSurfaceAnnulus}=nothing,
+                            ux_prev_ale::Union{Nothing,AbstractVector{<:Real}}=nothing,
+                            uz_prev_ale::Union{Nothing,AbstractVector{<:Real}}=nothing,
                             dg_fields::Union{Nothing,Vector{DGField}}=nothing,
                             comp_ev::Union{Nothing,Vector{Vector{Float64}}}=nothing,
                             comp_ev_prev::Union{Nothing,Vector{Vector{Float64}}}=nothing,
@@ -138,13 +140,16 @@ function save_semquad_state(path::AbstractString, qt::Quadtree,
     # The three Maxwell stress-history components (2b step 1) are optional and
     # live on the same scalar layout as `theta`; each is validated independently
     # (the driver passes all three or none).
+    (ux_prev_ale === nothing) == (uz_prev_ale === nothing) ||
+        throw(ArgumentError("checkpoint ux_prev_ale and uz_prev_ale must both be provided or both be nothing"))
     for (name, val) in (("txx", txx), ("tyy", tyy), ("txy", txy),
                         ("txx_prev", txx_prev), ("tyy_prev", tyy_prev),
                         ("txy_prev", txy_prev),
                         ("porosity", porosity), ("porosity_prev", porosity_prev),
                         ("volatile", volatile), ("volatile_prev", volatile_prev),
                         ("melt_depletion", melt_depletion),
-                        ("melt_depletion_prev", melt_depletion_prev))
+                        ("melt_depletion_prev", melt_depletion_prev),
+                        ("ux_prev_ale", ux_prev_ale), ("uz_prev_ale", uz_prev_ale))
         val === nothing && continue
         length(val) == ntheta ||
             throw(ArgumentError("$name field has " *
@@ -184,6 +189,8 @@ function save_semquad_state(path::AbstractString, qt::Quadtree,
         volatile_prev !== nothing && (f["volatile_prev"] = collect(Float64, volatile_prev))
         melt_depletion !== nothing && (f["melt_depletion"] = collect(Float64, melt_depletion))
         melt_depletion_prev !== nothing && (f["melt_depletion_prev"] = collect(Float64, melt_depletion_prev))
+        ux_prev_ale !== nothing && (f["ux_prev_ale"] = collect(Float64, ux_prev_ale))
+        uz_prev_ale !== nothing && (f["uz_prev_ale"] = collect(Float64, uz_prev_ale))
         if tracers !== nothing
             f["tracer_x"] = collect(Float64, tracers.x)
             f["tracer_y"] = collect(Float64, tracers.y)

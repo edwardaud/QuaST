@@ -787,11 +787,17 @@ end
             end
         end
 
+        pr_pre_ale = st.pr_step
         if cfg.fs_active
             _driver_commit_ale!(cfg, st, fs_geom_step;
                                 ss_next=ss_next_ale,
                                 dg_ale_done=dg_ale_done)
             cur_g = st.cur_geom::G
+            # Refresh composition & MaterialModel closures onto post-ALE `st.sq`
+            # so post-ALE wall-flux (`Nut`/`Nub`) and CMB-cooling queries stay
+            # strictly inside `cur_g` (`V5-P1-15`).
+            _driver_project_comp_fields!(cfg, st)
+            _driver_refresh_mm_pr!(cfg, st)
         end
 
         tp = cfg.profile_steps ? time_ns() : 0
@@ -799,6 +805,12 @@ end
         local eta_diag::Any = st.eta_for_energy
         local lat_diag::Any = st.lat_theta_used
         local diss_diag::Any = st.diss_for_energy
+        local sq_flow_diag::Any = cfg.fs_active ? st.sq_prev_ale : nothing
+        local pr_flow_diag::Any = cfg.fs_active ? pr_pre_ale : nothing
+        local uxm_diag::Any = cfg.fs_active ? ux_mesh_step : nothing
+        local uzm_diag::Any = cfg.fs_active ? uz_mesh_step : nothing
+        heat_scale_diag = isfinite(pr_pre_ale.H_half_life) ?
+                          exp(-log(2.0) * st.t / pr_pre_ale.H_half_life) : 1.0
         stepdiag = _step_diagnostics(st.sq, st.qt, st.pr_step, st.theta,
                                      st.theta_prev, theta_nm1_used,
                                      st.ux, st.uz, st.dt, st.dt_prev,
@@ -808,7 +820,12 @@ end
                                      extdiag=cfg.extdiag, nu_cbf=cfg.nu_cbf,
                                      lat_theta_used=lat_diag,
                                      nu_undefined=cfg.nu_undefined,
-                                     diss_for_energy=diss_diag)
+                                     diss_for_energy=diss_diag,
+                                     sq_flow=sq_flow_diag,
+                                     pr_flow=pr_flow_diag,
+                                     ux_mesh=uxm_diag,
+                                     uz_mesh=uzm_diag,
+                                     heating_scale=heat_scale_diag)
         Nut = stepdiag.Nut; Nub = stepdiag.Nub; Vr = stepdiag.Vr
         Ta = stepdiag.Ta; closure = stepdiag.closure
         push!(st.hist, stepdiag.row)
@@ -834,7 +851,7 @@ end
             st.avg_sv2 += Vr^2; st.avg_st2 += Ta^2
         end
 
-        _driver_amr_and_project!(cfg, st, cur_g, tprof)
+        _driver_amr_and_project!(cfg, st, cur_g, tprof; already_projected=cfg.fs_active)
         st.dt_prev = st.dt
 
         if cfg.callback !== nothing

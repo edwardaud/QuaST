@@ -285,13 +285,32 @@ function semquad_weakening_jvp(parts, sq::SemQuad, qt::Quadtree, pr::Params,
                                chi::Vector{Float64};
                                advection::Symbol=:galerkin,
                                ux_mesh::Union{Nothing,Vector{Float64}}=nothing,
-                               uz_mesh::Union{Nothing,Vector{Float64}}=nothing)
+                               uz_mesh::Union{Nothing,Vector{Float64}}=nothing,
+                               dux_mesh::Union{Nothing,Vector{Float64}}=nothing,
+                               duz_mesh::Union{Nothing,Vector{Float64}}=nothing)
+    ux_mesh === nothing || length(ux_mesh) == sq.N ||
+        throw(ArgumentError("semquad_weakening_jvp: ux_mesh length $(length(ux_mesh)) != $(sq.N)"))
+    uz_mesh === nothing || length(uz_mesh) == sq.N ||
+        throw(ArgumentError("semquad_weakening_jvp: uz_mesh length $(length(uz_mesh)) != $(sq.N)"))
+    dux_mesh === nothing || length(dux_mesh) == sq.N ||
+        throw(ArgumentError("semquad_weakening_jvp: dux_mesh length $(length(dux_mesh)) != $(sq.N)"))
+    duz_mesh === nothing || length(duz_mesh) == sq.N ||
+        throw(ArgumentError("semquad_weakening_jvp: duz_mesh length $(length(duz_mesh)) != $(sq.N)"))
+    # Linearized ALE directional derivative (`V5-P1-08`): a fixed background
+    # mesh velocity `(ux_mesh, uz_mesh)` is independent of `du` (so its
+    # directional derivative is zero, keeping `jvp(du=0) == 0` strictly linear
+    # while activating the ALE divergence branch), whereas coupled free-surface
+    # Newton supplies the linearized mesh-velocity perturbation `(dux_mesh, duz_mesh)`.
+    has_ale = (ux_mesh !== nothing || uz_mesh !== nothing ||
+               dux_mesh !== nothing || duz_mesh !== nothing)
+    uxm_jvp = dux_mesh !== nothing ? dux_mesh : (has_ale ? zeros(Float64, sq.N) : nothing)
+    uzm_jvp = duz_mesh !== nothing ? duz_mesh : (has_ale ? zeros(Float64, sq.N) : nothing)
     _, _, Cd, _ = assemble_semquad_energy(sq, qt, pr, dux, duz;
                                           advection=advection, theta=chi,
                                           rho_heating=false, rho_cp=false,
                                           heating_adiabatic=false,
                                           heating_dissipation=false,
-                                          ux_mesh=ux_mesh, uz_mesh=uz_mesh)
+                                          ux_mesh=uxm_jvp, uz_mesh=uzm_jvp)
     return parts.Cfree' * (Cd * chi)
 end
 

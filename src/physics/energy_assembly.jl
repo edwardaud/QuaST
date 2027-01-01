@@ -156,8 +156,7 @@ function assemble_semquad_energy(sq::SemQuad, qt::Quadtree, pr::Params,
                            heating_scale, k_fun, H_fun, uz_mesh,
                            rho_cp_fun, alpha_rho_fun, ux_mesh, dissipation_fun,
                            advection, mass_form)
-    has_ale_mapped = !(sq.geom isa CartesianBox) &&
-                     (ux_mesh !== nothing || uz_mesh !== nothing)
+    has_ale = (ux_mesh !== nothing || uz_mesh !== nothing)
     asm = if sq.geom isa CartesianBox
         # Box path: the historical body, reached by a *static* call (no
         # dispatch frame, 0 B extra; GEOM_DESIGN §5.8, the cut-2 lesson).
@@ -183,7 +182,7 @@ function assemble_semquad_energy(sq::SemQuad, qt::Quadtree, pr::Params,
     # assembled `C(u - u_mesh) + alpha_div * M_{div(u_phys)}` so `C*1 = 0`
     # holds identically for constant T (exact GCL); fixed-mesh runs keep the
     # historical post-transpose verbatim.
-    if !has_ale_mapped && (advection === :skew || advection === :conservative)
+    if !has_ale && (advection === :skew || advection === :conservative)
         bdy_w = advection === :conservative ? 1.0 : 0.5
         C = advection === :conservative ?
             SparseMatrixCSC{Float64,Int}(-C') :

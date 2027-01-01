@@ -119,6 +119,7 @@ its viscosity also depends on the strain rate.
                             "use deta_composite_at(T, edot, z, pr)"))
     if pr.eta_law === :expTz
         raw = exp(-pr.eta_b * T + pr.eta_c * (1.0 - z))
+        isfinite(raw) || return 0.0
         _, _, dclip = _clip_eta_with_deriv(raw, pr)
         dclip == 0.0 && return 0.0
         d_raw = -pr.eta_b * raw
@@ -126,16 +127,30 @@ its viscosity also depends on the strain rate.
     elseif pr.eta_law === :arrhenius
         raw = exp(pr.eta_E * (1.0 / (T + pr.eta_T0) -
                               1.0 / (1.0 + pr.eta_T0)))
+        isfinite(raw) || return 0.0
         _, _, dclip = _clip_eta_with_deriv(raw, pr)
         dclip == 0.0 && return 0.0
         d_raw = raw * (-pr.eta_E / (T + pr.eta_T0)^2)
         return dclip == 1.0 ? d_raw : d_raw * dclip
     elseif pr.eta_law === :expT
         raw = exp(-log(pr.deta_T) * T)
+        isfinite(raw) || return 0.0
         _, _, dclip = _clip_eta_with_deriv(raw, pr)
         dclip == 0.0 && return 0.0
         d_raw = -log(pr.deta_T) * raw
         return dclip == 1.0 ? d_raw : d_raw * dclip
+    end
+    return 0.0
+end
+
+# Exact overflow-free logarithmic temperature derivative d(ln eta_raw)/dT (`V5-P1-10`, `V5-P1-12`).
+@inline function _dlog_eta_dT_raw(T::Float64, z::Float64, pr::Params)::Float64
+    if pr.eta_law === :expTz
+        return -pr.eta_b
+    elseif pr.eta_law === :arrhenius
+        return -pr.eta_E / (T + pr.eta_T0)^2
+    elseif pr.eta_law === :expT
+        return -log(pr.deta_T)
     end
     return 0.0
 end

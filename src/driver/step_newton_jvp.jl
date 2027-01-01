@@ -986,7 +986,7 @@ function semquad_step_jvp(ctx, theta::Vector{Float64}, ufull::Vector{Float64},
             semquad_weakening_jvp(ctx.partsW, sq, ctx.qt, pr, du_e[1:N],
                                   du_e[(N + 1):(2N)], ctx.chi;
                                   advection=advection,
-                                  ux_mesh=dux_mw, uz_mesh=duz_mw)
+                                  dux_mesh=dux_mw, duz_mesh=duz_mw)
         end
         return vcat(yS, yC, yE, yW)
     end

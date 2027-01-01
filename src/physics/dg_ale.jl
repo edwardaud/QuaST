@@ -501,6 +501,9 @@ function _advance_dg_field_ale!(dg::DGField, sq_old::SemQuad, sq_new::SemQuad,
                                 rho_fun::Union{Nothing,Function}=nothing,
                                 rho_fun_new::Union{Nothing,Function}=nothing,
                                 nthreads::Int=1)
+    # Treat identical Eulerian density reference `rho_fun_new === rho_fun` as
+    # `nothing` so Eulerian `(w . grad rho) * dt` GCL holds identically (`V5-P1-23`).
+    rho_fun_new === rho_fun && (rho_fun_new = nothing)
     g0 = sq_old.geom
     g1 = sq_new.geom
     is_axisym = g0 isa AxisymmetricShell

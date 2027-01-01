@@ -246,48 +246,53 @@ function semquad_eval(sp::SemDGP, pv::AbstractVector{<:Real},
 end
 
 
-# Leaf-local L2 projection transfer for discontinuous pressure fields across AMR.
-function transfer_semquad(old::SemDGP, uold::Vector{Float64}, new::SemDGP;
-                          mode::Symbol=:l2, zero_walls::Bool=false,
-                          qt_new::Union{Nothing,Quadtree}=nothing)
-    length(uold) == old.N ||
-        throw(ArgumentError("uold has $(length(uold)) entries, old SemDGP has $(old.N)"))
-    geometry_identity(old.geom) == geometry_identity(new.geom) ||
-        throw(ArgumentError("transfer_semquad(SemDGP) requires matching geometries"))
-    q = new.p
-    nloc = new.nloc
-    fd = make_fedata(max(q + 1, 2), max(q, 1); nq=max(q + 2, 3))
-    g = new.geom
-    is_box = g isa CartesianBox
-    oldleaves = Set(old.leaves)
-    unew = Vector{Float64}(undef, new.N)
-    vals = Vector{Float64}(undef, nloc)
-    v_old = Vector{Float64}(undef, old.nloc)
-    Mloc = Matrix{Float64}(undef, nloc, nloc)
-    bloc = Vector{Float64}(undef, nloc)
-    @inbounds for li in 1:length(new.leaves)
-        lf = new.leaves[li]
-        xc, yc = new.centers[li]
-        sx, sy = new.scales[li]
-        inv_sx = 1.0 / sx; inv_sy = 1.0 / sy
-        fill!(Mloc, 0.0)
-        fill!(bloc, 0.0)
-        lm = is_box ? nothing : leaf_metric(g, new, lf, fd)
-        hx = is_box ? leaf_hx(new, lf[1]) : 0.0
-        hy = is_box ? leaf_hy(new, lf[1]) : 0.0
-        x0 = is_box ? lf[2] * hx : 0.0
-        y0 = is_box ? lf[3] * hy : 0.0
-        for qy in 1:fd.nq, qx in 1:fd.nq
+# Common-refinement L2 coarsening helper for discontinuous pressure (`V5-P1-01`).
+# Integrates both `Mloc` and `bloc` over every descendant leaf `lf_cur` in
+# `oldleaves` using `old`'s quadrature rule so that `1' * M_new * unew ==
+# 1' * M_old * uold` (exact mass conservation, eliminating the 4/9 seam-midpoint
+# loss on coarse odd-point GL rules) AND exact P_q reproduction hold to round-off
+# on both Cartesian boxes and curved geometries.
+@inline function _dgp_has_old_ancestor(lf::NTuple{3,Int},
+                                       oldleaves::Set{NTuple{3,Int}})
+    l, ix, iy = lf
+    for la in l:-1:0
+        sh = l - la
+        if (la, ix >> sh, iy >> sh) in oldleaves
+            return true
+        end
+    end
+    return false
+end
+
+function _transfer_dgp_coarsen_leaf!(Mloc::Matrix{Float64},
+                                     bloc::Vector{Float64},
+                                     lf_cur::NTuple{3,Int},
+                                     q::Int, nloc::Int,
+                                     xc::Float64, yc::Float64,
+                                     inv_sx::Float64, inv_sy::Float64,
+                                     old::SemDGP, uold::Vector{Float64},
+                                     oldleaves::Set{NTuple{3,Int}},
+                                     max_old_l::Int, fd_o::FEData,
+                                     is_box::Bool, g::AbstractGeometry,
+                                     vals::Vector{Float64},
+                                     v_old::Vector{Float64})::Bool
+    if lf_cur in oldleaves
+        li_o = old.leaf_index[lf_cur]
+        lm_o = is_box ? nothing : leaf_metric(g, old, lf_cur, fd_o)
+        hx_o = is_box ? leaf_hx(old, lf_cur[1]) : 0.0
+        hy_o = is_box ? leaf_hy(old, lf_cur[1]) : 0.0
+        x0_o = is_box ? lf_cur[2] * hx_o : 0.0
+        y0_o = is_box ? lf_cur[3] * hy_o : 0.0
+        @inbounds for qy in 1:fd_o.nq, qx in 1:fd_o.nq
             if is_box
-                x = x0 + 0.5 * (fd.gl_x[qx] + 1.0) * hx
-                y = y0 + 0.5 * (fd.gl_x[qy] + 1.0) * hy
-                w = 0.25 * hx * hy * fd.gl_w[qx] * fd.gl_w[qy]
+                x = x0_o + 0.5 * (fd_o.gl_x[qx] + 1.0) * hx_o
+                y = y0_o + 0.5 * (fd_o.gl_x[qy] + 1.0) * hy_o
+                w = 0.25 * hx_o * hy_o * fd_o.gl_w[qx] * fd_o.gl_w[qy]
             else
-                x, y = quad_point(lm::MappedLeafMetric, new, lf, fd, qx, qy)
-                w = quad_measure(lm::MappedLeafMetric, fd, qx, qy)
+                x, y = quad_point(lm_o::MappedLeafMetric, old, lf_cur, fd_o, qx, qy)
+                w = quad_measure(lm_o::MappedLeafMetric, fd_o, qx, qy)
             end
-            lf_old = _semquad_leaf_at(old, x, y, oldleaves)
-            uq = _dgp_eval_leaf(old, uold, old.leaf_index[lf_old], x, y, v_old)
+            uq = _dgp_eval_leaf(old, uold, li_o, x, y, v_old)
             _dgp_basis!(vals, q, (x - xc) * inv_sx, (y - yc) * inv_sy)
             for a in 1:nloc
                 wa = w * vals[a]
@@ -297,8 +302,135 @@ function transfer_semquad(old::SemDGP, uold::Vector{Float64}, new::SemDGP;
                 end
             end
         end
-        coef = cholesky(Symmetric(Mloc)) \ bloc
+        return true
+    end
+    l, ix, iy = lf_cur
+    l >= max_old_l && return false
+    c1 = _transfer_dgp_coarsen_leaf!(Mloc, bloc, (l + 1, 2ix,     2iy),
+                                     q, nloc, xc, yc, inv_sx, inv_sy,
+                                     old, uold, oldleaves, max_old_l, fd_o,
+                                     is_box, g, vals, v_old)
+    c1 || return false
+    c2 = _transfer_dgp_coarsen_leaf!(Mloc, bloc, (l + 1, 2ix + 1, 2iy),
+                                     q, nloc, xc, yc, inv_sx, inv_sy,
+                                     old, uold, oldleaves, max_old_l, fd_o,
+                                     is_box, g, vals, v_old)
+    c2 || return false
+    c3 = _transfer_dgp_coarsen_leaf!(Mloc, bloc, (l + 1, 2ix,     2iy + 1),
+                                     q, nloc, xc, yc, inv_sx, inv_sy,
+                                     old, uold, oldleaves, max_old_l, fd_o,
+                                     is_box, g, vals, v_old)
+    c3 || return false
+    return _transfer_dgp_coarsen_leaf!(Mloc, bloc, (l + 1, 2ix + 1, 2iy + 1),
+                                       q, nloc, xc, yc, inv_sx, inv_sy,
+                                       old, uold, oldleaves, max_old_l, fd_o,
+                                       is_box, g, vals, v_old)
+end
+
+# Leaf-local L2 projection transfer for discontinuous pressure fields across AMR.
+function transfer_semquad(old::SemDGP, uold::Vector{Float64}, new::SemDGP;
+                          mode::Symbol=:l2, zero_walls::Bool=false,
+                          qt_new::Union{Nothing,Quadtree}=nothing)
+    mode in (:nodal, :l2) ||
+        throw(ArgumentError("transfer_semquad(SemDGP): mode must be :l2 or :nodal, got :$mode"))
+    length(uold) == old.N ||
+        throw(ArgumentError("uold has $(length(uold)) entries, old SemDGP has $(old.N)"))
+    old.Lx == new.Lx ||
+        throw(ArgumentError("transfer_semquad(SemDGP) requires matching Lx"))
+    geometry_identity(old.geom) == geometry_identity(new.geom) ||
+        throw(ArgumentError("transfer_semquad(SemDGP) requires matching geometries"))
+    q = new.p
+    nloc = new.nloc
+    nq_eff = max(q + 2, old.p + 2, 3)
+    fd = make_fedata(max(q + 1, 2), max(q, 1); nq=nq_eff)
+    fd_o = old.p == q ? fd : make_fedata(max(old.p + 1, 2), max(old.p, 1); nq=nq_eff)
+    g = new.geom
+    is_box = g isa CartesianBox
+    oldleaves = Set(old.leaves)
+    same_base = (old.nx0 == new.nx0 && old.ny0 == new.ny0)
+    max_old_l = isempty(old.leaves) ? 0 : maximum(lf -> lf[1], old.leaves)
+    unew = Vector{Float64}(undef, new.N)
+    vals = Vector{Float64}(undef, nloc)
+    v_old = Vector{Float64}(undef, old.nloc)
+    Mloc = Matrix{Float64}(undef, nloc, nloc)
+    bloc = Vector{Float64}(undef, nloc)
+    @inbounds for li in 1:length(new.leaves)
+        lf = new.leaves[li]
         base = (li - 1) * nloc
+        # Unchanged leaf with same degree: exact copy.
+        if same_base && old.p == q && lf in oldleaves
+            base_o = (old.leaf_index[lf] - 1) * nloc
+            for m in 1:nloc
+                unew[base + m] = uold[base_o + m]
+            end
+            continue
+        end
+        xc, yc = new.centers[li]
+        sx, sy = new.scales[li]
+        inv_sx = 1.0 / sx; inv_sy = 1.0 / sy
+        fill!(Mloc, 0.0)
+        fill!(bloc, 0.0)
+        # Coarsened leaf on the same base grid: exact common-refinement integration
+        # over all fine descendant leaves in `oldleaves` (`V5-P1-01`).
+        done = false
+        if same_base && lf[1] < max_old_l && !_dgp_has_old_ancestor(lf, oldleaves)
+            done = _transfer_dgp_coarsen_leaf!(Mloc, bloc, lf, q, nloc,
+                                               xc, yc, inv_sx, inv_sy,
+                                               old, uold, oldleaves, max_old_l,
+                                               fd_o, is_box, g, vals, v_old)
+            if !done
+                fill!(Mloc, 0.0)
+                fill!(bloc, 0.0)
+            end
+        end
+        if !done
+            # Refined leaf (same base grid): find single ancestor directly by bit-shift.
+            anc_li = 0
+            if same_base
+                l, ix, iy = lf
+                for la in l:-1:0
+                    sh = l - la
+                    cand = (la, ix >> sh, iy >> sh)
+                    if cand in oldleaves
+                        anc_li = old.leaf_index[cand]
+                        break
+                    end
+                end
+            end
+            lm = is_box ? nothing : leaf_metric(g, new, lf, fd)
+            hx = is_box ? leaf_hx(new, lf[1]) : 0.0
+            hy = is_box ? leaf_hy(new, lf[1]) : 0.0
+            x0 = is_box ? lf[2] * hx : 0.0
+            y0 = is_box ? lf[3] * hy : 0.0
+            for qy in 1:fd.nq, qx in 1:fd.nq
+                if is_box
+                    x = x0 + 0.5 * (fd.gl_x[qx] + 1.0) * hx
+                    y = y0 + 0.5 * (fd.gl_x[qy] + 1.0) * hy
+                    w = 0.25 * hx * hy * fd.gl_w[qx] * fd.gl_w[qy]
+                else
+                    x, y = quad_point(lm::MappedLeafMetric, new, lf, fd, qx, qy)
+                    w = quad_measure(lm::MappedLeafMetric, fd, qx, qy)
+                end
+                li_o = if anc_li > 0
+                    anc_li
+                elseif is_box
+                    old.leaf_index[_semquad_leaf_at(old, x, y, oldleaves)]
+                else
+                    S, T = global_logical(new, lf, fd.gl_x[qx], fd.gl_x[qy])
+                    old.leaf_index[locate_leaf_logical(old, S, T, oldleaves)]
+                end
+                uq = _dgp_eval_leaf(old, uold, li_o, x, y, v_old)
+                _dgp_basis!(vals, q, (x - xc) * inv_sx, (y - yc) * inv_sy)
+                for a in 1:nloc
+                    wa = w * vals[a]
+                    bloc[a] += wa * uq
+                    for b in 1:nloc
+                        Mloc[a, b] += wa * vals[b]
+                    end
+                end
+            end
+        end
+        coef = cholesky(Symmetric(Mloc)) \ bloc
         for m in 1:nloc
             unew[base + m] = coef[m]
         end

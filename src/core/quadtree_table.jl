@@ -315,6 +315,46 @@ function _faces_drop_leaf!(qt::Quadtree, leaf::NTuple{3,Int})
     return nothing
 end
 
+# Drop all four siblings of a `coarsen!` quartet atomically while `qt.leaves`
+# is still complete, avoiding incomplete-tree holes that otherwise force
+# `_push_touch_node!` into an O(2^(maxlevel - l)) descent (`V5-P1-05`).
+function _faces_drop_quartet!(qt::Quadtree, kids::NTuple{4,NTuple{3,Int}})
+    tab = qt.faces.tab
+    tab.cur == Int32(0) && return nothing
+    id1 = get(tab.ids, kids[1], Int32(0))
+    id2 = get(tab.ids, kids[2], Int32(0))
+    id3 = get(tab.ids, kids[3], Int32(0))
+    id4 = get(tab.ids, kids[4], Int32(0))
+    if id1 == Int32(0) || id2 == Int32(0) || id3 == Int32(0) || id4 == Int32(0)
+        tab.cur = Int32(0)
+        return nothing
+    end
+    ids = (id1, id2, id3, id4)
+    # Phase 1: ensure all four siblings' face lists are up to date on the
+    # complete tree (before any sibling is removed from `tab.ids`).
+    for id in ids
+        tab.gen[id] == tab.cur || _table_recompute!(tab, qt, id)
+    end
+    # Phase 2: mark every face neighbor of all four siblings stale.
+    for id in ids
+        for d in 1:4
+            o, n = _face_slot(tab, id, d)
+            @inbounds for k in 0:(n - 1)
+                tab.gen[tab.pool[o + k]] = Int32(0)
+            end
+        end
+    end
+    # Phase 3: drop all four siblings in canonical order.
+    @inbounds for i in 1:4
+        id = ids[i]
+        tab.gen[id] = Int32(0)
+        tab.live[id] = false
+        delete!(tab.ids, kids[i])
+        push!(tab.freeids, id)
+    end
+    return nothing
+end
+
 """
     _faces_add_leaf!(qt, leaf)
 

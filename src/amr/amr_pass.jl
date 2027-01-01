@@ -262,33 +262,50 @@ function semquad_amr_passes!(ss::SemStokes, qt::Quadtree,
         if top_wall_level > 0
             if g isa CartesianBox
                 n = sq.p + 1
-                ds = Dict{NTuple{3,Int},Float64}()
+                ds_bot = Dict{NTuple{3,Int},Float64}()
+                ds_top = Dict{NTuple{3,Int},Float64}()
                 dmax_top = 0.0; dmax_bot = 0.0
                 for lf in qt.leaves
-                    (lf[3] == 0 || lf[3] == qt.ny0 * (1 << lf[1]) - 1) || continue
+                    on_bot = (lf[3] == 0)
+                    on_top = (lf[3] == qt.ny0 * (1 << lf[1]) - 1)
+                    (on_bot || on_top) || continue
                     ids = sq.elem[lf]
-                    h = leaf_hy(qt, lf[1])
-                    jf = lf[3] == 0 ? 1 : n
-                    d = 0.0
-                    for j in 1:n
-                        c = (2.0 / h) * sq.D[jf, j]
-                        for i in 1:n
-                            d = max(d, abs(c * theta[ids[(j - 1) * n + i]]))
+                    inv_h = 2.0 / leaf_hy(qt, lf[1])
+                    if on_bot
+                        d = 0.0
+                        @inbounds for i in 1:n
+                            s = 0.0
+                            for j in 1:n
+                                s += sq.D[1, j] * theta[ids[(j - 1) * n + i]]
+                            end
+                            gn = abs(inv_h * s)
+                            gn > d && (d = gn)
                         end
-                    end
-                    ds[lf] = d
-                    if lf[3] == 0
+                        ds_bot[lf] = d
                         dmax_bot = max(dmax_bot, d)
-                    else
+                    end
+                    if on_top
+                        d = 0.0
+                        @inbounds for i in 1:n
+                            s = 0.0
+                            for j in 1:n
+                                s += sq.D[n, j] * theta[ids[(j - 1) * n + i]]
+                            end
+                            gn = abs(inv_h * s)
+                            gn > d && (d = gn)
+                        end
+                        ds_top[lf] = d
                         dmax_top = max(dmax_top, d)
                     end
                 end
                 if dmax_top + dmax_bot > 0.0
                     target = 10.0 * maximum(values(eta))
-                    for (lf, d) in ds
-                        lf[1] < top_wall_level || continue
-                        dm = lf[3] == 0 ? dmax_bot : dmax_top
-                        d > top_wall_frac * dm && (eta[lf] = max(eta[lf], target))
+                    for (ds_side, dm) in ((ds_bot, dmax_bot), (ds_top, dmax_top))
+                        dm > 0.0 || continue
+                        for (lf, d) in ds_side
+                            lf[1] < top_wall_level || continue
+                            d > top_wall_frac * dm && (eta[lf] = max(eta[lf], target))
+                        end
                     end
                 end
             else

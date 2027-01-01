@@ -67,22 +67,36 @@ function _step_diagnostics(sq::SemQuad, qt::Quadtree, pr::Params,
                            eta_for_energy, W_last::Float64, U_last::Float64,
                            bal_last::Float64; extdiag::Bool, nu_cbf::Bool,
                            lat_theta_used, nu_undefined::Symbol=:refuse,
-                           diss_for_energy=nothing)
+                           diss_for_energy=nothing,
+                           sq_flow::Union{Nothing,SemQuad}=nothing,
+                           pr_flow::Union{Nothing,Params}=nothing,
+                           ux_mesh::Union{Nothing,Vector{Float64}}=nothing,
+                           uz_mesh::Union{Nothing,Vector{Float64}}=nothing,
+                           heating_scale::Union{Nothing,Float64}=nothing)
+    # On moving ALE steps (`V5-P1-15`), `Nut`/`Nub`/`Ta` belong on the post-ALE
+    # mesh `(sq, pr)` (matching `res.ss.su` and `t_g339`), whereas velocity
+    # (`ux, uz`), `eta_for_energy`, `diss_for_energy`, and the step's energy
+    # balance closures belong on the pre-ALE mesh `(sq_u, pr_u)` so closures
+    # are never evaluated outside their own domain.
+    sq_u = sq_flow === nothing ? sq : sq_flow
+    pr_u = pr_flow === nothing ? pr : pr_flow
+    g_u = sq_u.geom
+    hs = heating_scale !== nothing ? heating_scale :
+         (isfinite(pr_u.H_half_life) ? exp(-log(2.0) * t / pr_u.H_half_life) : 1.0)
     Nut, Nub = _nu_pair_or_nan(sq, qt, theta, pr, nu_undefined)
-    Vr = semquad_vrms(sq, qt, ux, uz)
+    Vr = semquad_vrms(sq_u, qt, ux, uz)
     Ta = semquad_mean_T(sq, qt, theta, pr)
-    g = sq.geom
     # CFL/hmin history (GEOM_DESIGN E15): the box keeps the historical
     # `minimum(leaf_hy)` bit for bit; a mapped geometry uses the physical extent
     # of each leaf along the height direction.
-    hmin_hist = if g isa CartesianBox
-        minimum(leaf_hy(sq, lf[1]) for lf in qt.leaves)
+    hmin_hist = if g_u isa CartesianBox
+        minimum(leaf_hy(sq_u, lf[1]) for lf in qt.leaves)
     else
-        minimum_leaf_height(g, qt)
+        minimum_leaf_height(g_u, qt)
     end
     umax_hist = maximum(hypot.(ux, uz))
-    div_max = semquad_max_divergence(sq, qt, ux, uz)
-    Ibase = semquad_base_advection_integral(sq, qt, pr, ux, uz)
+    div_max = semquad_max_divergence(sq_u, qt, ux, uz)
+    Ibase = semquad_base_advection_integral(sq_u, qt, pr_u, ux, uz)
     # `closure` / `closure_nolatent` are the **historical** columns and their
     # layout must stay byte-identical: on the box they are
     # `Nut - Nub - (H - Ibase)` (plus `latent_dgdt/A` when latent heat is on),
@@ -129,15 +143,16 @@ function _step_diagnostics(sq::SemQuad, qt::Quadtree, pr::Params,
     #   int L_i Gamma_T,i u.grad theta  (capacity's advective correction)
     # `latent_int` (the latent enthalpy) is NOT one of them: its time
     # derivative is the transient, not a steady source.
-    if g isa CartesianBox
-        A_box = _nusselt_area(sq, qt)
+    if g_u isa CartesianBox
+        A_box = _nusselt_area(sq_u, qt)
         Ibase_norm = A_box == 1.0 ? Ibase : (Ibase / A_box)
-        closure_nolatent = Nut - Nub - (pr.H - Ibase_norm)
+        closure_nolatent = Nut - Nub - (pr_u.H - Ibase_norm)
         closure = closure_nolatent
-        if semquad_latent_active(pr, phases)
-            lb = semquad_heat_budget(sq, qt, pr, theta; phases=phases,
+        if semquad_latent_active(pr_u, phases)
+            lb = semquad_heat_budget(sq_u, qt, pr_u, theta; phases=phases,
                                      ux=ux, uz=uz, eta_fun=eta_for_energy,
-                                     dissipation_fun=diss_for_energy)
+                                     dissipation_fun=diss_for_energy,
+                                     t=t, heating_scale=hs)
             # `latent_dgdt` is a Float64 here: the velocity is always supplied.
             # The Nusselt-unit normalisation is the box's `total_area(qt)` (bit
             # for bit); a mapped geometry uses the physical measure below.
@@ -148,13 +163,14 @@ function _step_diagnostics(sq::SemQuad, qt::Quadtree, pr::Params,
         # measure.  The heat budget already supplies the mapped net wall flux
         # and the mapped base-advection / latent terms (its own quadrature), so
         # the column cannot drift from the budget it claims to report.
-        lbm = semquad_heat_budget(sq, qt, pr, theta; phases=phases,
+        lbm = semquad_heat_budget(sq_u, qt, pr_u, theta; phases=phases,
                                   ux=ux, uz=uz, eta_fun=eta_for_energy,
-                                  dissipation_fun=diss_for_energy)
-        Aphys = total_measure(g, sq)
-        base_curv = (pr.refstate === nothing &&
-                     (g isa PolarAnnulus || g isa AxisymmetricShell)) ? 0.0 :
-                    _semquad_base_curvature_integral(g, sq, pr)
+                                  dissipation_fun=diss_for_energy,
+                                  t=t, heating_scale=hs)
+        Aphys = total_measure(g_u, sq_u)
+        base_curv = (pr_u.refstate === nothing &&
+                     (g_u isa PolarAnnulus || g_u isa AxisymmetricShell)) ? 0.0 :
+                    _semquad_base_curvature_integral(g_u, sq_u, pr_u)
         closure_nolatent = (lbm.base_adv - lbm.flux - base_curv) / Aphys
         closure = closure_nolatent
         lgd = lbm.latent_dgdt
@@ -168,23 +184,25 @@ function _step_diagnostics(sq::SemQuad, qt::Quadtree, pr::Params,
     # assembly, and every existing history row stays byte-identical.
     resid_A = NaN
     if extdiag
-        ex = semquad_exact_residual(sq, qt, pr, theta, theta_prev,
+        ex = semquad_exact_residual(sq_u, qt, pr_u, theta, theta_prev,
                                     theta_nm1_used, ux, uz, dt, dt_prev,
                                     step == 1, ev_field;
                                     advection=advection, phases=phases,
                                     latent_theta=lat_theta_used,
                                     eta_fun=eta_for_energy,
-                                    dissipation_fun=diss_for_energy)
+                                    dissipation_fun=diss_for_energy,
+                                    t=t, heating_scale=hs,
+                                    ux_mesh=ux_mesh, uz_mesh=uz_mesh)
         resid_A = ex.R_over_A
     end
-    usrms_surf, umax_surf = semquad_surface_velocity(sq, qt, ux, uz; wall=:top)
+    usrms_surf, umax_surf = semquad_surface_velocity(sq_u, qt, ux, uz; wall=:top)
     # W_last / U_last come from solve_flow!, where they are evaluated with the
     # same (theta, eta) pair as the Stokes solve; see the comment there.
     row = [t, dt, Nut, Nub, Vr, Ta, Float64(sq.N),
            Float64(length(qt.leaves)), div_max, hmin_hist, umax_hist,
            umax_hist * dt / hmin_hist, closure,
            usrms_surf, umax_surf, W_last, U_last, bal_last]
-    if semquad_latent_active(pr, phases)
+    if semquad_latent_active(pr_u, phases)
         # The latent-free definition, appended as column 19 only when the
         # latent term is active, so the default history stays 18 wide (the
         # same rule as the nu_cbf columns below) and every non-latent run
@@ -194,21 +212,25 @@ function _step_diagnostics(sq::SemQuad, qt::Quadtree, pr::Params,
     if nu_cbf
         # consistent boundary flux (see semquad_flux.jl): appended only when
         # requested, so the default history stays 18 wide
-        if nu_undefined === :nan && !_nu_pair_defined(sq.geom, pr)
+        if nu_undefined === :nan && !_nu_pair_defined(g_u, pr_u)
             ntc, nbc = NaN, NaN
         else
-            rho_ref_cbf = (pr.rho_ref_weight && pr.refstate !== nothing) ?
-                          (y -> semquad_rho(pr.refstate, y) * semquad_cp(pr.refstate, y)) : nothing
-            ntc, nbc = semquad_nu_cbf(sq, qt, pr, theta, ux, uz;
+            rho_ref_cbf = (pr_u.rho_ref_weight && pr_u.refstate !== nothing) ?
+                          (y -> semquad_rho(pr_u.refstate, y) * semquad_cp(pr_u.refstate, y)) : nothing
+            ntc, nbc = semquad_nu_cbf(sq_u, qt, pr_u, theta, ux, uz;
                                       advection=advection,
                                       ev_field=ev_field,
-                                      rho_heating=pr.rho_heating,
-                                      rho_cp=pr.rho_cp,
-                                      heating_adiabatic=pr.heating_adiabatic,
-                                      heating_dissipation=pr.heating_dissipation,
+                                      rho_heating=pr_u.rho_heating,
+                                      rho_cp=pr_u.rho_cp,
+                                      heating_adiabatic=pr_u.heating_adiabatic,
+                                      heating_dissipation=pr_u.heating_dissipation,
                                       eta_fun=eta_for_energy,
                                       dissipation_fun=diss_for_energy,
                                       rho_ref=rho_ref_cbf,
+                                      heating_scale=hs,
+                                      ux_mesh=ux_mesh,
+                                      uz_mesh=uz_mesh,
+                                      theta_lat=lat_theta_used,
                                       phases=phases)
         end
         push!(row, ntc)

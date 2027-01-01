@@ -40,8 +40,8 @@ function _toml_parse_geometry(tbl)
         end
         R0 = _toml_as_float(get(tbl, "R0", 1.22), "geometry.R0")
         R1 = _toml_as_float(get(tbl, "R1", 2.22), "geometry.R1")
-        Phi = _toml_as_float(get(tbl, "Phi", 0.5 * pi), "geometry.Phi")
         seam = _toml_as_symbol(get(tbl, "seam", "wall"), "geometry.seam")
+        Phi = _toml_as_float(get(tbl, "Phi", seam === :periodic ? 2.0 * pi : 0.5 * pi), "geometry.Phi")
         return PolarAnnulus(R0, R1, Phi; seam=seam)
     elseif gtype == "AxisymmetricShell"
         for bad in ("Lx", "A", "b", "a", "Phi", "seam", "xs", "phis", "top_h", "bot_h", "nx", "nphi", "spline_bc", "ale_smoothing", "ale_stiff_wall", "ny_h", "nr_h")
@@ -146,10 +146,28 @@ function _toml_parse_geometry(tbl)
     end
 end
 
+function _toml_default_mesh_cells(geom::AbstractGeometry, seam::Symbol)
+    if seam === :periodic
+        return (1, 2)
+    elseif seam === :periodic_x
+        if geom isa CartesianBox || geom isa FreeSurfaceBox
+            r = rationalize(Int, geom.Lx; tol=1.0e-12)
+            num, den = numerator(r), denominator(r)
+            if num >= 1 && den >= 1 && max(num, den) <= 64
+                k = cld(2, num)
+                return (k * num, k * den)
+            end
+        end
+        return (2, 1)
+    end
+    return (1, 1)
+end
+
 function _toml_parse_mesh(tbl, geom::AbstractGeometry)
     default_seam = _geom_tree_seam(geom)
     if tbl === nothing
-        return (p=2, pressure=:continuous, maxlevel=4, cells_x=1, cells_y=1,
+        def_cx, def_cy = _toml_default_mesh_cells(geom, default_seam)
+        return (p=2, pressure=:continuous, maxlevel=4, cells_x=def_cx, cells_y=def_cy,
                 uniform_level=0, seam=default_seam)
     end
     _toml_check_keys(tbl, _TOML_MESH_KEYS, "mesh")
@@ -160,16 +178,22 @@ function _toml_parse_mesh(tbl, geom::AbstractGeometry)
         "mesh.pressure must be \"continuous\" or \"discontinuous\" (got :$pressure)"))
     maxlevel = _toml_as_int(get(tbl, "maxlevel", 4), "mesh.maxlevel")
     maxlevel >= 0 || throw(ArgumentError("mesh.maxlevel must be >= 0 (got $maxlevel)"))
-    cells_x = _toml_as_int(get(tbl, "cells_x", 1), "mesh.cells_x")
-    cells_y = _toml_as_int(get(tbl, "cells_y", 1), "mesh.cells_y")
-    (cells_x >= 1 && cells_y >= 1) || throw(ArgumentError(
-        "mesh.cells_x and mesh.cells_y must be >= 1"))
-    uniform_level = _toml_as_int(get(tbl, "uniform_level", 0), "mesh.uniform_level")
-    (0 <= uniform_level <= maxlevel) || throw(ArgumentError(
-        "mesh.uniform_level ($uniform_level) must lie in 0:mesh.maxlevel ($maxlevel)"))
     seam = haskey(tbl, "seam") ? _toml_as_symbol(tbl["seam"], "mesh.seam") : default_seam
     seam in (:none, :periodic, :periodic_x) || throw(ArgumentError(
         "mesh.seam must be \"none\", \"periodic\", or \"periodic_x\" (got :$seam)"))
+    def_cx, def_cy = _toml_default_mesh_cells(geom, seam)
+    cells_x = _toml_as_int(get(tbl, "cells_x", def_cx), "mesh.cells_x")
+    cells_y = _toml_as_int(get(tbl, "cells_y", def_cy), "mesh.cells_y")
+    (cells_x >= 1 && cells_y >= 1) || throw(ArgumentError(
+        "mesh.cells_x and mesh.cells_y must be >= 1"))
+    if seam === :periodic && cells_y < 2
+        throw(ArgumentError("mesh.seam = \"periodic\" requires mesh.cells_y >= 2 (got $cells_y)"))
+    elseif seam === :periodic_x && cells_x < 2
+        throw(ArgumentError("mesh.seam = \"periodic_x\" requires mesh.cells_x >= 2 (got $cells_x)"))
+    end
+    uniform_level = _toml_as_int(get(tbl, "uniform_level", 0), "mesh.uniform_level")
+    (0 <= uniform_level <= maxlevel) || throw(ArgumentError(
+        "mesh.uniform_level ($uniform_level) must lie in 0:mesh.maxlevel ($maxlevel)"))
     return (p=p, pressure=pressure, maxlevel=maxlevel, cells_x=cells_x,
             cells_y=cells_y, uniform_level=uniform_level, seam=seam)
 end
