@@ -237,11 +237,11 @@ end
                 T = semquad_base_T(pr, y) + thq
                 # residual form: the equation is
                 #   theta_t + u.grad theta = lap(theta) - u_z dTbar/dz
-                #       - L[Gamma_T (theta_t + u.grad theta) + Gamma_z u_z]
+                #       - L[Gamma_T (theta_t + u.grad theta + u_z dTbar/dz) + Gamma_z u_z]
                 # so moving the bracket to the left gives +L(...)
                 s = pr.latent_L *
                     (phase_dgamma_dT(G194_PT, y, T) * (dq + uxq * thxq +
-                                                       uzq * thyq) +
+                                                       uzq * (thyq + semquad_base_gradient(pr, y))) +
                      phase_dgamma_dz(G194_PT, y, T) * uzq)
                 for j in 1:n, i in 1:n
                     k = (j - 1) * n + i

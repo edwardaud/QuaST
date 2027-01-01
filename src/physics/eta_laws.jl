@@ -269,7 +269,8 @@ function semquad_deta_dp(T::Float64, y::Float64, edot::Float64, p::Float64,
     _, _, dclip = _clip_eta_with_deriv(min(eta_v, eta_b), pr)
     dclip == 0.0 && return 0.0
     # the damper divides by D = 1 + eta_d/eta_v (eta_v does not depend on p)
-    d_raw = (dtau_dp / (2.0 * ed)) / (1.0 + pr.yield_damper / eta_v)
+    damp_den = pr.yield_damper > 0.0 ? (1.0 + pr.yield_damper / eta_v) : 1.0
+    d_raw = (dtau_dp / (2.0 * ed)) / damp_den
     return dclip == 1.0 ? d_raw : d_raw * dclip
 end
 
@@ -312,7 +313,8 @@ function semquad_deta_chi(T::Float64, y::Float64, edot::Float64, p::Float64,
     eta_b = _damper_blend(eta_v, eta_pl, pr)
     _, _, dclip = _clip_eta_with_deriv(min(eta_v, eta_b), pr)
     dclip == 0.0 && return 0.0
-    d_raw = (dtau_dchi / (2.0 * ed)) / (1.0 + pr.yield_damper / eta_v)
+    damp_den = pr.yield_damper > 0.0 ? (1.0 + pr.yield_damper / eta_v) : 1.0
+    d_raw = (dtau_dchi / (2.0 * ed)) / damp_den
     return dclip == 1.0 ? d_raw : d_raw * dclip
 end
 
@@ -350,7 +352,8 @@ function semquad_deta_dp_eps(T::Float64, y::Float64, edot::Float64, p::Float64,
     eta_b = _damper_blend(eta_v, eta_pl, pr)
     _, _, dclip = _clip_eta_with_deriv(min(eta_v, eta_b), pr)
     dclip == 0.0 && return 0.0
-    d_raw = (-eta_pl / edot) / (1.0 + pr.yield_damper / eta_v)
+    damp_den = pr.yield_damper > 0.0 ? (1.0 + pr.yield_damper / eta_v) : 1.0
+    d_raw = (-eta_pl / edot) / damp_den
     return dclip == 1.0 ? d_raw : d_raw * dclip
 end
 

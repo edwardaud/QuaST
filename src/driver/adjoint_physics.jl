@@ -22,6 +22,7 @@ function _semquad_adj_latent_implicit_T(sq::SemQuad, pr::Params,
                                         u_energy::Vector{Float64},
                                         w_adj::Vector{Float64},
                                         ca::Float64, cb::Float64, cc::Float64;
+                                        qt::Union{Nothing,Quadtree}=nothing,
                                         advection::Symbol=:galerkin,
                                         rho_cp_fun::Union{Nothing,Function}=nothing)
     N = sq.N
@@ -33,6 +34,10 @@ function _semquad_adj_latent_implicit_T(sq::SemQuad, pr::Params,
     fd = make_fedata(p, p - 1)
     g = sq.geom
     is_box = g isa CartesianBox
+    is_axisym = g isa AxisymmetricShell
+    weak_base = (pr.k_fun !== nothing) || _geom_weak_base(g)
+    nodal_weak_base = weak_base && (g isa FreeSurfaceAnnulus ||
+                                    (g isa FreeSurfaceBox && g.harmonic !== nothing))
     has_rcp_fun = rho_cp_fun !== nothing
     rho_cp_eff = pr.rho_cp || pr.rho_heating
     rho_ref = (pr.rho_ref_weight && pr.refstate !== nothing) ?
@@ -42,6 +47,7 @@ function _semquad_adj_latent_implicit_T(sq::SemQuad, pr::Params,
     phi = zeros(Float64, nv)
     gx = zeros(Float64, nv)
     gz = zeros(Float64, nv)
+    tb_loc = nodal_weak_base ? Vector{Float64}(undef, nv) : Float64[]
 
     for lf in sq.leaves
         ids = sq.elem[lf]
@@ -52,6 +58,12 @@ function _semquad_adj_latent_implicit_T(sq::SemQuad, pr::Params,
         else
             hx = 0.0; hy = 0.0; x0 = 0.0; y0 = 0.0
             lm = leaf_metric(g, sq, lf, fd)
+        end
+        if nodal_weak_base
+            @inbounds for k in 1:nv
+                xn, yn = sq.coords[ids[k]]
+                tb_loc[k] = semquad_base_T(pr, g, xn, yn)
+            end
         end
         for qy in 1:fd.nq, qx in 1:fd.nq
             if is_box
@@ -130,9 +142,86 @@ function _semquad_adj_latent_implicit_T(sq::SemQuad, pr::Params,
             end
             L_time_adv = wq * (ca * th_q - cb * thn_q + cc * thnm1_q) + adv_q
             ugh = is_box ? uzq : upward_velocity(g, x, y, uxq, uzq)
-            c = w * sc * (rho * gTT * L_time_adv + gzT * ugh * wq)
+            base_adv_q = if nodal_weak_base
+                dTbx = 0.0; dTby = 0.0
+                @inbounds for k in 1:nv
+                    tbk = tb_loc[k]
+                    dTbx += tbk * gx[k]
+                    dTby += tbk * gz[k]
+                end
+                uxq * dTbx + uzq * dTby
+            elseif is_box
+                uzq * semquad_base_gradient(pr, y)
+            else
+                ugh * semquad_base_gradient(pr, g, x, y)
+            end
+            c = w * sc * (rho * gTT * (L_time_adv + wq * base_adv_q) + gzT * ugh * wq)
             @inbounds for k in 1:nv
                 out[ids[k]] += c * phi[k]
+            end
+        end
+    end
+    if qt !== nothing && (advection === :skew || advection === :conservative)
+        bdy_w = advection === :conservative ? 1.0 : 0.5
+        bmask = _semquad_boundary_face_mask(qt, sq)
+        edge_ids = Vector{Int}(undef, n)
+        phi_1d = Vector{Float64}(undef, n)
+        @inbounds for (li, lf) in enumerate(sq.leaves)
+            b = 4 * (li - 1)
+            (bmask[b + 1] | bmask[b + 2] | bmask[b + 3] | bmask[b + 4]) != 0x00 || continue
+            ids = sq.elem[lf]
+            for s_i in 1:4
+                bmask[b + s_i] != 0x00 || continue
+                side = LOGICAL_SIDES[s_i]
+                for k in 1:n
+                    edge_ids[k] = ids[_logical_wall_local_idx(n, side, k)]
+                end
+                for q in 1:fd.nq
+                    xf, yf, jraw, nx, ny = _ale_cg_face_point(g, sq, lf, side, fd.gl_x[q])
+                    vx = 0.0; vz = 0.0; wq_b = 0.0; thq_b = 0.0; thnq_b = 0.0
+                    for k in 1:n
+                        pk = fd.phi_v[k, q]
+                        phi_1d[k] = pk
+                        gid = edge_ids[k]
+                        vx += u_energy[gid] * pk
+                        vz += u_energy[N + gid] * pk
+                        wq_b += w_adj[gid] * pk
+                        thq_b += theta[gid] * pk
+                        thnq_b += theta_n[gid] * pk
+                    end
+                    un = vx * nx + vz * ny
+                    abs(un) <= 1.0e-15 * hypot(vx, vz) && continue
+                    (wq_b == 0.0 || thq_b == 0.0) && continue
+                    h_b = is_box ? yf : height(g, xf, yf)
+                    Tb_b = is_box ? semquad_base_T(pr, yf) : semquad_base_T(pr, g, xf, yf)
+                    Tq_b = Tb_b + thq_b
+                    Trq_b = Tb_b + thnq_b
+                    rho_b = if has_rcp_fun
+                        (rho_cp_fun::Function)(xf, yf, Trq_b)::Float64
+                    elseif rho_cp_eff
+                        max(1.0 - Trq_b, 1.0e-6)
+                    else
+                        (rho_ref === nothing ? 1.0 : rho_ref(h_b))::Float64
+                    end
+                    gTT_b = 0.0
+                    if per_phase
+                        for i in eachindex(phases)
+                            gTT_b += lcoef[i] * phase_d2gamma_dT2(phases[i], h_b, Tq_b)
+                        end
+                        sc_b = 1.0
+                    else
+                        for pt in phases
+                            gTT_b += phase_d2gamma_dT2(pt, h_b, Tq_b)
+                        end
+                        sc_b = pr.latent_L
+                    end
+                    gTT_b == 0.0 && continue
+                    mw = is_axisym ? (2.0 * pi * max(xf, 0.0)) : 1.0
+                    cb_q = bdy_w * fd.gl_w[q] * jraw * mw * sc_b * rho_b * gTT_b * wq_b * thq_b * un
+                    for k in 1:n
+                        out[edge_ids[k]] += cb_q * phi_1d[k]
+                    end
+                end
             end
         end
     end
@@ -358,7 +447,7 @@ function _semquad_ev_nu_forward_jvp(sq::SemQuad, pr::Params,
                                     ev_alpha::Int=2, ev_timestep::Int=0)
     N = sq.N
     out = zeros(Float64, N)
-    ev > 0.0 || return out
+    (ev > 0.0 && ev_cmax > 0.0) || return out
     g = sq.geom
     is_box = g isa CartesianBox
     ev_weak_base = (pr.k_fun !== nothing) || (!is_box && _geom_weak_base(g))
@@ -508,7 +597,7 @@ function _semquad_adj_ev_T(sq::SemQuad, pr::Params,
     gu = zeros(Float64, 2 * N)
     gthn = zeros(Float64, N)
     gthnm1 = zeros(Float64, N)
-    ev > 0.0 || return (gu, gthn, gthnm1)
+    (ev > 0.0 && ev_cmax > 0.0) || return (gu, gthn, gthnm1)
 
     g = sq.geom
     is_box = g isa CartesianBox
@@ -869,6 +958,7 @@ function _semquad_adj_weak_u_T(sq::SemQuad, sp::Union{SemQuad,SemDGP},
                                pr::Params, theta::Vector{Float64},
                                u_e::Vector{Float64}, pfull::Vector{Float64},
                                chi::Vector{Float64}, w_chi::Vector{Float64};
+                               qt::Union{Nothing,Quadtree}=nothing,
                                advection::Symbol=:galerkin,
                                grain_d::Union{Nothing,Vector{Float64}}=nothing,
                                gauge_proj=nothing)
@@ -932,6 +1022,44 @@ function _semquad_adj_weak_u_T(sq::SemQuad, sp::Union{SemQuad,SemDGP},
                 gid = ids[k]; pk = phi[k]
                 gu[gid] += wcx * pk
                 gu[N + gid] += wcz * pk
+            end
+        end
+    end
+    if qt !== nothing && (advection === :skew || advection === :conservative)
+        bdy_w = advection === :conservative ? 1.0 : 0.5
+        bmask = _semquad_boundary_face_mask(qt, sq)
+        edge_ids = Vector{Int}(undef, n)
+        phi_1d = Vector{Float64}(undef, n)
+        @inbounds for (li, lf) in enumerate(sq.leaves)
+            b = 4 * (li - 1)
+            (bmask[b + 1] | bmask[b + 2] | bmask[b + 3] | bmask[b + 4]) != 0x00 || continue
+            ids = sq.elem[lf]
+            for s_i in 1:4
+                bmask[b + s_i] != 0x00 || continue
+                side = LOGICAL_SIDES[s_i]
+                for k in 1:n
+                    edge_ids[k] = ids[_logical_wall_local_idx(n, side, k)]
+                end
+                for q in 1:fd.nq
+                    xf, yf, jraw, nx, ny = _ale_cg_face_point(g, sq, lf, side, fd.gl_x[q])
+                    wq_b = 0.0; chiq_b = 0.0
+                    for k in 1:n
+                        pk = fd.phi_v[k, q]
+                        phi_1d[k] = pk
+                        gid = edge_ids[k]
+                        wq_b += w_chi[gid] * pk
+                        chiq_b += chi[gid] * pk
+                    end
+                    (wq_b == 0.0 || chiq_b == 0.0) && continue
+                    mw = is_axisym ? (2.0 * pi * max(xf, 0.0)) : 1.0
+                    cb_q = bdy_w * fd.gl_w[q] * jraw * mw * wq_b * chiq_b
+                    fx_b = cb_q * nx; fz_b = cb_q * ny
+                    for k in 1:n
+                        gid = edge_ids[k]; pk = phi_1d[k]
+                        gu[gid] += fx_b * pk
+                        gu[N + gid] += fz_b * pk
+                    end
+                end
             end
         end
     end
@@ -1288,7 +1416,7 @@ end
     a_ve = tr.a_ve
     tII = tr.tau_II
     ty = max(tau_y, 0.0)
-    yielding = isfinite(tau_y) && tII > ty && tII > 0.0
+    yielding = !isnan(tau_y) && !(isinf(tau_y) && tau_y > 0.0) && tII > ty && tII > 0.0
 
     g_beta = 0.0
     g_eta_ve = 0.0
@@ -1630,12 +1758,14 @@ function _semquad_adj_dissipation_fun_T(sq::SemQuad, pr::Params,
     return (gu_out, nothing, nothing, nothing)
 end
 
-# Exact analytical derivatives of `semquad_yield_stress(p * eta_ref, h, chi, pr)`
-# w.r.t. `(p_stokes, chi)` (returns `(tau_y, dty_dp_stokes, dty_dchi)`).
+# Exact analytical derivatives of `semquad_yield_stress(p_stokes * eta_ref, h, chi, pr) / eta_ref`
+# w.r.t. `(p_stokes, chi)` in Stokes (`eta_ref`-normalized) units (`V5-P0-03`).
 @inline function _yield_stress_and_derivs(p_stokes::Float64, h::Float64,
                                           chi::Float64, pr::Params)
+    inv_ref = 1.0 / pr.eta_ref
     p_sc = p_stokes * pr.eta_ref
-    ty, br = _semquad_yield_stress_and_branch(p_sc, h, chi, pr)
+    ty_raw, br = _semquad_yield_stress_and_branch(p_sc, h, chi, pr)
+    ty = isfinite(ty_raw) ? ty_raw * inv_ref : Inf
     if br === :taumax || br === :zero
         return (ty, 0.0, 0.0)
     end
@@ -1644,9 +1774,10 @@ end
     if br === :dp
         mu = semquad_yield_friction(h, pr)
         tau_raw = semquad_yield_cohesion(h, pr) * cos(pr.yield_phi) + p_sc * mu
-        return (ty, f_w * mu * pr.eta_ref, tau_raw * df_dchi)
+        dty_dchi = df_dchi == 0.0 ? 0.0 : (tau_raw * inv_ref) * df_dchi
+        return (ty, f_w * mu, dty_dchi)
     else # :tensile
-        return (ty, pr.eta_ref, pr.yield_tensile * df_dchi)
+        return (ty, 1.0, (pr.yield_tensile * inv_ref) * df_dchi)
     end
 end
 
@@ -1674,13 +1805,19 @@ function semquad_maxwell_vep_step_factories(ss::SemStokes, qt::Quadtree, pr::Par
     corot_load = pr.maxwell_corot_load
     use_exact = pr.maxwell_corotation === :exact
     has_diss = pr.Di > 0.0 && pr.heating_dissipation
-    emin = isfinite(pr.eta_min) ? pr.eta_min : -Inf
-    emax = isfinite(pr.eta_max) ? pr.eta_max : Inf
-    damper = pr.yield_damper
+    inv_ref = 1.0 / pr.eta_ref
+    emin = isfinite(pr.eta_min) ? pr.eta_min * inv_ref : -Inf
+    emax = isfinite(pr.eta_max) ? pr.eta_max * inv_ref : Inf
+    damper = pr.yield_damper * inv_ref
     txx_s = copy(txx_n); tyy_s = copy(tyy_n); txy_s = copy(txy_n)
     G_nodes = has_G_fun ? Float64[Float64(pr.G_fun(x, y)) for (x, y) in sq.coords] :
               fill(G_sc, N)
     pleaves = Set(sp.leaves)
+
+    @inline function _ty_stokes(pq_law::Float64, h::Float64, cv::Float64)::Float64
+        ty_raw = semquad_yield_stress(pq_law, h, cv, pr)
+        return isfinite(ty_raw) ? ty_raw * inv_ref : Inf
+    end
 
     @inline function _G_at(x::Float64, y::Float64)::Float64
         return has_G_fun ? Float64(pr.G_fun(x, y)) : G_sc
@@ -1911,7 +2048,7 @@ function semquad_maxwell_vep_step_factories(ss::SemStokes, qt::Quadtree, pr::Par
                 (t0_xx, t0_yy, t0_xy)
             pq = _semquad_eval_at(sp, pf_u, xf, yf, pleaves)
             cv = ch === nothing ? 0.0 : _semquad_eval_at(sq, ch, xf, yf, leaves)
-            ty = semquad_yield_stress(pq * pr.eta_ref, h, cv, pr)
+            ty = _ty_stokes(pq * pr.eta_ref, h, cv)
             v = _vep_return_map_vjp(eh_xx, eh_yy, exz, rxx, ryy, rxy,
                                     em, Gq, dt, ty, 1.0,
                                     0.0, 0.0, 0.0, 0.0, 0.0, 0.0;
@@ -1957,7 +2094,7 @@ function semquad_maxwell_vep_step_factories(ss::SemStokes, qt::Quadtree, pr::Par
             h = is_box ? y : height(g, x, y)
             pq = _semquad_eval_at(sp, pf_u, x, y, pleaves) * pr.eta_ref
             cv = ch === nothing ? 0.0 : ch[i]
-            ty_nodes[i] = semquad_yield_stress(pq, h, cv, pr)
+            ty_nodes[i] = _ty_stokes(pq, h, cv)
         end
         st_vep = vep_nodal_state(sq, uf[1:N], uf[(N + 1):(2 * N)],
                                  txx_s, tyy_s, txy_s, eta_n,
@@ -2098,7 +2235,7 @@ function semquad_maxwell_vep_step_factories(ss::SemStokes, qt::Quadtree, pr::Par
                 h = is_box ? y : height(g, x, y)
                 pq = _semquad_eval_at(sp, pf_u, x, y, pleaves) * pr.eta_ref
                 cv = ch === nothing ? 0.0 : _semquad_eval_at(sq, ch, x, y, leaves)
-                ty = semquad_yield_stress(pq, h, cv, pr)
+                ty = _ty_stokes(pq, h, cv)
                 return vep_dissipation(eh_xx, eh_yy, eh_xy, rxx, ryy, rxy,
                                        em, Gq, dt, ty; eta_damper=damper).phi_irr
             end
@@ -2344,7 +2481,7 @@ function semquad_maxwell_vep_step_factories(ss::SemStokes, qt::Quadtree, pr::Par
                 h = is_box ? y : height(g, x, y)
                 pq = _semquad_eval_at(sp, pf, x, y, pleaves) * pr.eta_ref
                 cv = ch === nothing ? 0.0 : ch[i]
-                ty_nodes[i] = semquad_yield_stress(pq, h, cv, pr)
+                ty_nodes[i] = _ty_stokes(pq, h, cv)
             end
             _advance_maxwell_stress_vep!(tx1, ty1, tz1, sq, ux, uz, dt, eta_n,
                                          has_G_fun ? G_nodes : G_sc, ty_nodes;
@@ -2529,7 +2666,7 @@ function semquad_maxwell_vep_step_factories(ss::SemStokes, qt::Quadtree, pr::Par
                     em = Float64(ef_m(x, y))
                     Gq = _G_at(x, y)
                     pq = _semquad_eval_at(sp, pf, x, y, pleaves) * pr.eta_ref
-                    ty = semquad_yield_stress(pq, h, chq, pr)
+                    ty = _ty_stokes(pq, h, chq)
                     vj = _vep_return_map_vjp(eh_xx, eh_yy, exz_u, rxx, ryy, rxy,
                                              em, Gq, dt, ty, sw,
                                              0.0, 0.0, 0.0, 0.0, 0.0, 0.0;
@@ -2657,7 +2794,7 @@ function semquad_maxwell_vep_step_factories(ss::SemStokes, qt::Quadtree, pr::Par
                                      maxwell_stress_corotate(t0_xx, t0_yy, t0_xy, wxy, dt)) :
                         (t0_xx, t0_yy, t0_xy)
                     pq = _semquad_eval_at(sp, pf, x, y, pleaves) * pr.eta_ref
-                    ty = semquad_yield_stress(pq, h, chq, pr)
+                    ty = _ty_stokes(pq, h, chq)
                     vj = _vep_return_map_vjp(eh_xx, eh_yy, exz_u, rxx, ryy, rxy,
                                              em, Gq, dt, ty, 1.0,
                                              0.0, 0.0, 0.0, 0.0, 0.0, 0.0;

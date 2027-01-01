@@ -236,6 +236,11 @@ end
         throw(ArgumentError("make_eta must return at least " *
                             "(eta_fun, deta_T_fun, deta_eps_fun)"))
     eta_fun = mk[1]; deta_T_fun = mk[2]; deta_eps_fun = mk[3]
+    if deta_T_fun === nothing && (pr.eta_law === :composite || pr.eta_law === :tosi)
+        throw(ArgumentError(
+            "Newton/adjoint residual context with strain-rate-dependent eta_law=:$(pr.eta_law) " *
+            "requires make_eta to return a non-nothing deta_T_fun"))
+    end
     dp_fun = length(mk) >= 4 ? mk[4] : nothing
     dchi_fun = length(mk) >= 5 ? mk[5] : nothing
     deta_u_corr_fun = length(mk) >= 6 ? mk[6] : nothing

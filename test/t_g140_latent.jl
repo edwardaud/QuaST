@@ -88,7 +88,8 @@ using Test, QuaST, LinearAlgebra
                 uzq += uzn[ids[k]] * fd.phi_v[i, qx] * fd.phi_v[j, qy]
             end
             T = semquad_base_T(prL, y) + th
-            s = -prL.latent_L * phase_dgamma_dz(pt, y, T) * uzq
+            s = -prL.latent_L * (phase_dgamma_dT(pt, y, T) * semquad_base_gradient(prL, y) +
+                                 phase_dgamma_dz(pt, y, T)) * uzq
             for j in 1:n, i in 1:n
                 k = (j - 1) * n + i
                 src[ids[k]] += w * s * fd.phi_v[i, qx] * fd.phi_v[j, qy]

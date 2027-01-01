@@ -92,25 +92,26 @@ FGMRESWork(n::Int, m::Int) = FGMRESWork(zeros(Float64, n, m + 1),
                 axpy!(-H[i, k], vi, w)
             end
             H[k+1, k] = norm(w)
-            if H[k+1, k] > 1e-14
+            hcol_norm = norm(view(H, 1:(k + 1), k))
+            if H[k+1, k] > 1.0e-14 * hcol_norm
                 @views @. V[:, k+1] = w / H[k+1, k]
             else
-                # Exact breakdown: `V[:, k+1]` is not a basis vector.  A fresh
-                # `zeros` workspace left the column zero; a reused one must be
-                # zeroed explicitly to keep the iterates identical.
+                # Exact or roundoff breakdown: `V[:, k+1]` is not a basis vector.
+                # Scale-invariant against `hcol_norm` (`V5-P0-06`).
+                H[k+1, k] = 0.0
                 @views fill!(V[:, k+1], 0.0)
             end
-            hcol_norm = norm(view(H, 1:(k + 1), k))
             for i in 1:k-1
                 t = cs_buf[i] * H[i, k] + sn_buf[i] * H[i+1, k]
                 H[i+1, k] = -sn_buf[i] * H[i, k] + cs_buf[i] * H[i+1, k]
                 H[i, k] = t
             end
             den = hypot(H[k, k], H[k+1, k])
-            if den <= 1.0e-14 * max(hcol_norm, 1.0)
+            if !(den > 1.0e-14 * hcol_norm)
                 # Degenerate/rank-deficient breakdown (`H[k, k]` & `H[k+1, k]` vanish
-                # up to roundoff): `H[1:k, 1:k]` is numerically singular, while
-                # `H[1:k-1, 1:k-1]` is nonsingular upper triangular (Saad 2003).
+                # up to roundoff relative to column norm): `H[1:k, 1:k]` is
+                # numerically singular, while `H[1:k-1, 1:k-1]` is nonsingular upper
+                # triangular (Saad 2003; scale-invariant `V5-P0-06`).
                 k_used = k - 1
                 true_rel_fresh = false
                 break
@@ -250,8 +251,11 @@ function gmres_restarted(applyA, b::Vector{Float64};
                 w .-= H[i, k] .* V[:, i]
             end
             H[k+1, k] = norm(w)
-            if H[k+1, k] > 1e-14
+            hcol_norm = norm(view(H, 1:(k + 1), k))
+            if H[k+1, k] > 1.0e-14 * hcol_norm
                 V[:, k+1] = w ./ H[k+1, k]
+            else
+                H[k+1, k] = 0.0
             end
             for i in 1:k-1
                 t = cs[i] * H[i, k] + sn[i] * H[i+1, k]
@@ -259,18 +263,8 @@ function gmres_restarted(applyA, b::Vector{Float64};
                 H[i, k] = t
             end
             den = hypot(H[k, k], H[k+1, k])
-            # G3: a lucky breakdown (both entries
-            # zero) made `cs = H[k,k]/den` a NaN that propagated into every
-            # later iterate; `fgmres_restarted` already guards this, the
-            # non-flexible version did not.  Measured trigger: a diagonal system
-            # with a cluster plus 5 tiny outliers returned rel = NaN before this
-            # line and 1e-1 after it.  A healthy solve never has den == 0, so
-            # nothing else changes.
-            if den == 0.0
-                # `H[1:k-1,1:k-1]` is still an upper triangular matrix with a
-                # nonzero diagonal (every earlier step had `den != 0`), so the
-                # correction is taken from the directions built so far instead
-                # of dividing by zero.
+            # G3 + V5-P0-06: scale-invariant degenerate/lucky breakdown guard.
+            if !(den > 1.0e-14 * hcol_norm)
                 k_used = k - 1
                 break
             end

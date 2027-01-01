@@ -128,6 +128,71 @@ end
     return xf, yf, jraw, nx, ny
 end
 
+# Shared exact open-boundary advection flux integral for non-ALE CG transport
+# solvers under `:conservative` (`bdy_w = 1.0`) and `:skew` (`bdy_w = 0.5`):
+#
+#   B_bdy[k, l] = bdy_w * int_{bdy} w_cap * phi_k * phi_l * (u . n) dS
+#
+# Completes integration by parts `int phi div(w u f) = -int w (u.grad phi) f +
+# int_{bdy} w phi (u.n) f` on open/outflow/extraction walls (`V4-P0-09`,
+# `V5-P0-01`).  Periodic seams have `bmask == 0` and closed walls satisfy
+# `|u.n| <= 1e-15 * |u|`, returning `nothing` so closed-wall solves stay
+# 0-ULP bitwise identical and strictly scale-invariant across arbitrary `|u|`.
+function _assemble_cg_advection_boundary_flux(
+        sq::SemQuad, qt::Quadtree,
+        ux::Vector{Float64}, uz::Vector{Float64},
+        fd::FEData, bdy_w::Float64;
+        rho_fun::Union{Nothing,Function}=nothing,
+        cap_fn::Union{Nothing,Function}=nothing)
+    g = sq.geom
+    is_axisym = g isa AxisymmetricShell
+    n = sq.p + 1
+    bmask = _semquad_boundary_face_mask(qt, sq)
+    IB = Int[]; JB = Int[]; VB = Float64[]
+    edge_ids = Vector{Int}(undef, n)
+    phi_1d = Vector{Float64}(undef, n)
+    @inbounds for (li, lf) in enumerate(sq.leaves)
+        b = 4 * (li - 1)
+        (bmask[b + 1] | bmask[b + 2] | bmask[b + 3] | bmask[b + 4]) != 0x00 || continue
+        ids = sq.elem[lf]
+        for s_i in 1:4
+            bmask[b + s_i] != 0x00 || continue
+            side = LOGICAL_SIDES[s_i]
+            for k in 1:n
+                edge_ids[k] = ids[_logical_wall_local_idx(n, side, k)]
+            end
+            for q in 1:fd.nq
+                xf, yf, jraw, nx, ny = _ale_cg_face_point(g, sq, lf, side, fd.gl_x[q])
+                vx = 0.0; vz = 0.0
+                for k in 1:n
+                    pk = fd.phi_v[k, q]
+                    phi_1d[k] = pk
+                    gid = edge_ids[k]
+                    vx += ux[gid] * pk
+                    vz += uz[gid] * pk
+                end
+                un = vx * nx + vz * ny
+                abs(un) <= 1.0e-15 * hypot(vx, vz) && continue
+                mw = is_axisym ? (2.0 * pi * max(xf, 0.0)) : 1.0
+                wq = bdy_w * fd.gl_w[q] * jraw * mw * un
+                rho_fun === nothing || (wq *= Float64(rho_fun(xf, yf)))
+                cap_fn === nothing || (wq *= Float64(cap_fn(li, lf, edge_ids, q, s_i, xf, yf, phi_1d)))
+                wq == 0.0 && continue
+                for l in 1:n
+                    gl = edge_ids[l]
+                    wpl = wq * phi_1d[l]
+                    for k in 1:n
+                        push!(IB, edge_ids[k])
+                        push!(JB, gl)
+                        push!(VB, wpl * phi_1d[k])
+                    end
+                end
+            end
+        end
+    end
+    return isempty(IB) ? nothing : sparse(IB, JB, VB, sq.N, sq.N)
+end
+
 # Assemble flat CSC triplets from per-chunk `(I_b, J_b, V_b)` vectors in exact
 # chunk order (0-ULP identical across thread counts).
 function _ale_cg_merge_sparse(Is::Vector{Vector{Int}},

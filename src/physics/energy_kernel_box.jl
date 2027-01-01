@@ -164,7 +164,9 @@ function _semquad_assemble_energy_block!(buf::SemQuadEnergyBuf,
                                         "the phase transitions"))
                 end
             end
-            src = -rho * uzq * semquad_base_gradient(pr, y) + lat_src
+            src = latent_active ?
+                  -((1.0 + lat_cp) * rho) * uzq * semquad_base_gradient(pr, y) + lat_src :
+                  -rho * uzq * semquad_base_gradient(pr, y)
             if var_k
                 H_eff = var_H ? (H_fun::Function)(x, y)::Float64 :
                         pr.H * heating_scale

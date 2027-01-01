@@ -444,8 +444,7 @@ function _revolve_step_param_sens(ss::SemStokes, qt::Quadtree, pr::Params,
                        dot(mu_tau[3], sp_t[3] .- sm_t[3]))
     end
     if param === :H && make_eta_for_pr === nothing && !is_ve &&
-       (adj.ctx.deta_T_fun !== nothing ||
-        !(pr.eta_law in (:const, :tosi, :composite)))
+       (adj.ctx.deta_T_fun !== nothing || pr.eta_law !== :const)
         u_e = hasproperty(adj.ctx, :u_energy) ? adj.ctx.u_energy : uf
         val += _semquad_adj_eta_dH(ss.su, ss.q, pr, pr_p, pr_m, dm,
                                    uf, u_e, adj.lambda_u, adj.lambda_theta,
@@ -855,7 +854,7 @@ function solve_semquad_adjoint_revolve(ss::SemStokes, qt::Quadtree, pr::Params,
             g_lag_n = _semquad_adj_energy_thn_T(
                 sq, pr_n, cur.theta, prev_th_n, prev_th_nm1, ctx.u_energy, adj.lambda_theta,
                 ctx.parts.ca, ctx.parts.cb, ctx.parts.cc;
-                advection=advection,
+                qt=qt, advection=advection,
                 phases=phases, latent_implicit=ctx.latent_implicit,
                 rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
                 heating_scale=hs_n)

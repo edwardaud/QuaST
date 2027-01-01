@@ -159,6 +159,7 @@ function semquad_ev_nu(g::AbstractGeometry, sq::SemQuad, pr::Params,
                        ev_timestep::Int=0,
                        fd::Union{Nothing,FEData}=nothing,
                        d2tab::Union{Nothing,Vector{Vector{Float64}}}=nothing)
+    (ev <= 0.0 || ev_cmax <= 0.0) && return 0.0
     fd_used = fd === nothing ? make_fedata(sq.p, sq.p) : fd
     lm = leaf_metric(g, sq, lf, fd_used)
     # physical element area |element| = int detJ; the mapped element length is
@@ -219,8 +220,9 @@ function semquad_ev_field(g::AbstractGeometry, sq::SemQuad, qt::Quadtree,
                           dt::Float64=1.0e-2, ev::Float64=0.0,
                           ev_cmax::Float64=0.052, ev_alpha::Int=2,
                           ev_timestep::Int=10)
-    evg = semquad_ev_globals(g, sq, qt, pr, theta, theta, ux, uz, 0.0)
     out = zeros(Float64, length(sq.leaves))
+    (ev <= 0.0 || ev_cmax <= 0.0) && return out
+    evg = semquad_ev_globals(g, sq, qt, pr, theta, theta, ux, uz, 0.0)
     fd_ev = make_fedata(sq.p, sq.p)
     d2tab = [lagrange_d2(gll_rule_cached(sq.p), fd_ev.gl_x[k])[3]
              for k in 1:fd_ev.nq]

@@ -229,6 +229,7 @@ function _semquad_assemble_energy_block_mapped!(buf::SemQuadEnergyBuf,
             end
             dTb_x = 0.0; dTb_y = 0.0
             src::Float64 = 0.0
+            rho_cap = latent_active ? ((1.0 + lat_cp) * rho) : rho
             if nodal_weak_base
                 Tb_q = 0.0
                 @inbounds for k in 1:nv
@@ -237,12 +238,12 @@ function _semquad_assemble_energy_block_mapped!(buf::SemQuadEnergyBuf,
                     dTb_y += tbk * gz[k]
                     ale_div_u && (Tb_q += tbk * phi[k])
                 end
-                src = -rho * (ux_adv * dTb_x + uz_adv * dTb_y +
-                              (ale_div_u ? adv_div_w * div_eff * Tb_q : 0.0)) + lat_src
+                src = -rho_cap * (ux_adv * dTb_x + uz_adv * dTb_y +
+                                  (ale_div_u ? adv_div_w * div_eff * Tb_q : 0.0)) + lat_src
             else
                 Tb_q = ale_div_u ? Float64(semquad_base_T(pr, g, x, y)) : 0.0
-                src = -rho * (ugh_adv * Float64(semquad_base_gradient(pr, g, x, y)) +
-                              (ale_div_u ? adv_div_w * div_eff * Tb_q : 0.0)) + lat_src
+                src = -rho_cap * (ugh_adv * Float64(semquad_base_gradient(pr, g, x, y)) +
+                                  (ale_div_u ? adv_div_w * div_eff * Tb_q : 0.0)) + lat_src
             end
             if weak_base
                 H_eff = var_H ? (H_fun::Function)(x, y)::Float64 :

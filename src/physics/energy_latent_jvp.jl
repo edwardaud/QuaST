@@ -139,8 +139,9 @@ function assemble_semquad_energy_latent_jvp(sq::SemQuad, qt::Quadtree,
             end
             ws = w * (cdir * gTT)
             cM = ws * rho
+            dTb_dz = semquad_base_gradient(pr, y)
             for k in 1:nv
-                F[ids[k]] += (-(cdir * gzT) * uzq) * w * phi[k]
+                F[ids[k]] += (-(cdir * gzT) * uzq - (cdir * gTT) * rho * uzq * dTb_dz) * w * phi[k]
             end
             for l in 1:nv
                 pl = phi[l]
@@ -164,10 +165,45 @@ function assemble_semquad_energy_latent_jvp(sq::SemQuad, qt::Quadtree,
     end
     Md = sparse(IM, JM, VM, N, N)
     Cd = sparse(IC, JC, VC, N, N)
-    if advection === :skew
-        Cd = 0.5 * (Cd - Cd')
-    elseif advection === :conservative
-        Cd = -Cd'
+    if advection === :skew || advection === :conservative
+        bdy_w = advection === :conservative ? 1.0 : 0.5
+        Cd = advection === :conservative ?
+             SparseMatrixCSC{Float64,Int}(-Cd') :
+             SparseMatrixCSC{Float64,Int}(0.5 * (Cd - Cd'))
+        cap_fn_dj = (li, lf, edge_ids, q, s_i, xf, yf, phi_1d) -> begin
+            thq = 0.0; thrq = 0.0; dthq_b = 0.0
+            @inbounds for k in eachindex(edge_ids)
+                gid = edge_ids[k]; pk = phi_1d[k]
+                thq += theta[gid] * pk
+                thrq += th_rho[gid] * pk
+                dthq_b += dtheta[gid] * pk
+            end
+            Tb = semquad_base_T(pr, yf)
+            Tq_b = Tb + thq; Trq_b = Tb + thrq
+            rho_b = if has_rcp_fun
+                (rho_cp_fun::Function)(xf, yf, Trq_b)::Float64
+            elseif rho_heating || rho_cp
+                max(1.0 - Trq_b, 1.0e-6)
+            else
+                (rho_ref === nothing ? 1.0 : rho_ref(yf))::Float64
+            end
+            gTT_b = 0.0
+            if per_phase
+                @inbounds for i in eachindex(phases)
+                    gTT_b += lcoef[i] * phase_d2gamma_dT2(phases[i], yf, Tq_b)
+                end
+                cdir_b = dthq_b
+            else
+                @inbounds for pt in phases
+                    gTT_b += phase_d2gamma_dT2(pt, yf, Tq_b)
+                end
+                cdir_b = pr.latent_L * dthq_b
+            end
+            return (cdir_b * gTT_b) * rho_b
+        end
+        dB_bdy = _assemble_cg_advection_boundary_flux(
+            sq, qt, ux, uz, fd, bdy_w; cap_fn=cap_fn_dj)
+        dB_bdy === nothing || (Cd = Cd + dB_bdy)
     end
     return (Md, Cd, F)
 end
@@ -211,6 +247,9 @@ function assemble_semquad_energy_latent_jvp(g::AbstractGeometry, sq::SemQuad,
     has_ale = has_ale_x || has_ale_z
     adv_div_w = advection === :skew ? 0.5 : (advection === :conservative ? 1.0 : 0.0)
     ale_div_u = has_ale && adv_div_w != 0.0
+    weak_base = (pr.k_fun !== nothing) || _geom_weak_base(g)
+    nodal_weak_base = weak_base && (g isa FreeSurfaceAnnulus ||
+                                    (g isa FreeSurfaceBox && g.harmonic !== nothing))
     fd = make_fedata(sq.p, sq.p - 1)
     IM = Int[]; JM = Int[]; VM = Float64[]
     sizehint!(IM, nv * nv * length(sq.leaves))
@@ -224,11 +263,18 @@ function assemble_semquad_energy_latent_jvp(g::AbstractGeometry, sq::SemQuad,
     phi = zeros(Float64, nv)
     gx = zeros(Float64, nv)
     gz = zeros(Float64, nv)
+    tb_loc = nodal_weak_base ? Vector{Float64}(undef, nv) : Float64[]
     Me = zeros(Float64, nv, nv)
     Ce = zeros(Float64, nv, nv)
     for lf in sq.leaves
         ids = sq.elem[lf]
         lm = leaf_metric(g, sq, lf, fd)
+        if nodal_weak_base
+            @inbounds for k in 1:nv
+                xn, yn = sq.coords[ids[k]]
+                tb_loc[k] = semquad_base_T(pr, g, xn, yn)
+            end
+        end
         for qy in 1:fd.nq, qx in 1:fd.nq
             x, y = quad_point(lm, sq, lf, fd, qx, qy)
             w = quad_measure(lm, fd, qx, qy)
@@ -299,8 +345,22 @@ function assemble_semquad_energy_latent_jvp(g::AbstractGeometry, sq::SemQuad,
             end
             ws = w * (cdir * gTT)
             cM = ws * rho
+            base_adv_q = if nodal_weak_base
+                dTbx = 0.0; dTby = 0.0; Tb_q = 0.0
+                @inbounds for k in 1:nv
+                    tbk = tb_loc[k]
+                    dTbx += tbk * gx[k]
+                    dTby += tbk * gz[k]
+                    ale_div_u && (Tb_q += tbk * phi[k])
+                end
+                ux_adv * dTbx + uz_adv * dTby + (ale_div_u ? adv_div_w * div_eff * Tb_q : 0.0)
+            else
+                ugh_adv = upward_velocity(g, x, y, ux_adv, uz_adv)
+                ugh_adv * Float64(semquad_base_gradient(pr, g, x, y)) +
+                (ale_div_u ? adv_div_w * div_eff * Tb : 0.0)
+            end
             for k in 1:nv
-                F[ids[k]] += (-(cdir * gzT) * ugh) * w * phi[k]
+                F[ids[k]] += (-(cdir * gzT) * ugh - (cdir * gTT) * rho * base_adv_q) * w * phi[k]
             end
             for l in 1:nv
                 pl = phi[l]
@@ -325,12 +385,46 @@ function assemble_semquad_energy_latent_jvp(g::AbstractGeometry, sq::SemQuad,
     end
     Md = sparse(IM, JM, VM, N, N)
     Cd = sparse(IC, JC, VC, N, N)
-    if !has_ale
-        if advection === :skew
-            Cd = 0.5 * (Cd - Cd')
-        elseif advection === :conservative
-            Cd = -Cd'
+    if !has_ale && (advection === :skew || advection === :conservative)
+        bdy_w = advection === :conservative ? 1.0 : 0.5
+        Cd = advection === :conservative ?
+             SparseMatrixCSC{Float64,Int}(-Cd') :
+             SparseMatrixCSC{Float64,Int}(0.5 * (Cd - Cd'))
+        cap_fn_djm = (li, lf, edge_ids, q, s_i, xf, yf, phi_1d) -> begin
+            h_b = height(g, xf, yf)
+            thq = 0.0; thrq = 0.0; dthq_b = 0.0
+            @inbounds for k in eachindex(edge_ids)
+                gid = edge_ids[k]; pk = phi_1d[k]
+                thq += theta[gid] * pk
+                thrq += th_rho[gid] * pk
+                dthq_b += dtheta[gid] * pk
+            end
+            Tb_b = semquad_base_T(pr, g, xf, yf)
+            Tq_b = Tb_b + thq; Trq_b = Tb_b + thrq
+            rho_b = if has_rcp_fun
+                (rho_cp_fun::Function)(xf, yf, Trq_b)::Float64
+            elseif rho_heating || rho_cp
+                max(1.0 - Trq_b, 1.0e-6)
+            else
+                (rho_ref === nothing ? 1.0 : rho_ref(h_b))::Float64
+            end
+            gTT_b = 0.0
+            if per_phase
+                @inbounds for i in eachindex(phases)
+                    gTT_b += lcoef[i] * phase_d2gamma_dT2(phases[i], h_b, Tq_b)
+                end
+                cdir_b = dthq_b
+            else
+                @inbounds for pt in phases
+                    gTT_b += phase_d2gamma_dT2(pt, h_b, Tq_b)
+                end
+                cdir_b = pr.latent_L * dthq_b
+            end
+            return (cdir_b * gTT_b) * rho_b
         end
+        dB_bdy = _assemble_cg_advection_boundary_flux(
+            sq, qt, ux, uz, fd, bdy_w; cap_fn=cap_fn_djm)
+        dB_bdy === nothing || (Cd = Cd + dB_bdy)
     end
     return (Md, Cd, F)
 end

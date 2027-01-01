@@ -613,6 +613,12 @@ function solve_semquad_composition_ev(sq::SemQuad, qt::Quadtree,
         g, sq, fd, lm_tab, idx, phi_tab, dxi_tab, deta_tab,
         nu_ev, kappa, ux, uz, ux_eff, uz_eff, c_rhs_src,
         ca, advection, has_ale, ale_div_u, adv_div_w, rho_fun, nt)
+    if !has_ale && (advection === :conservative || advection === :skew)
+        bdy_w = advection === :conservative ? 1.0 : 0.5
+        B_bdy = _assemble_cg_advection_boundary_flux(
+            sq, qt, ux_eff, uz_eff, fd, bdy_w; rho_fun=rho_fun)
+        B_bdy === nothing || (A = A + B_bdy)
+    end
 
     cons = semquad_constraints(sq, qt)
     if isempty(cons)

@@ -231,6 +231,7 @@ function _semquad_adj_energy_u_T(sq::SemQuad, pr::Params,
                                  theta_n::Vector{Float64},
                                  ufull::Vector{Float64},
                                  w_adj::Vector{Float64};
+                                 qt::Union{Nothing,Quadtree}=nothing,
                                  advection::Symbol=:galerkin,
                                  eta_fun::Union{Nothing,Function}=nothing,
                                  deta_T_fun::Union{Nothing,Function}=nothing,
@@ -270,9 +271,7 @@ function _semquad_adj_energy_u_T(sq::SemQuad, pr::Params,
     u_s = u_stokes === nothing ? ufull : u_stokes
     same_u = (u_s === ufull)
     split_eps = (do_diss && deta_eps_fun !== nothing && gauge_proj !== nothing)
-    need_default_dT = (deta_T_fun === nothing &&
-                       pr.eta_law !== :const && pr.eta_law !== :tosi &&
-                       pr.eta_law !== :composite)
+    need_default_dT = (deta_T_fun === nothing && pr.eta_law !== :const)
     need_p = (do_diss && dp_fun !== nothing && pfull !== nothing && sp !== nothing)
     need_chi = (do_diss && dchi_fun !== nothing)
     is_dgp = need_p && (sp isa SemDGP)
@@ -412,8 +411,8 @@ function _semquad_adj_energy_u_T(sq::SemQuad, pr::Params,
                 fx_u = c_half * (wq * dthx - th_q * dwx)
                 fz_u = c_half * (wq * dthz - th_q * dwz)
             end
-            # Minus base-state advection -F_base(du) contribution to gu:
-            #   F_base = -int rho * (du . grad Tbar) * phi dV  ->  -F_base adds +rho * w_adj * grad Tbar
+            # Minus base-state advection -F_base(du) contribution to gu (`V5-P0-02`):
+            #   F_base = -int (1+lat_cp)*rho * (du . grad Tbar) * phi dV
             if wq != 0.0
                 if nodal_weak_base
                     dTbx = 0.0; dTby = 0.0
@@ -422,16 +421,16 @@ function _semquad_adj_energy_u_T(sq::SemQuad, pr::Params,
                         dTbx += tbk * gx[k]
                         dTby += tbk * gz[k]
                     end
-                    fx_u += (rho * wq * w) * dTbx
-                    fz_u += (rho * wq * w) * dTby
+                    fx_u += (c_adv_m * wq) * dTbx
+                    fz_u += (c_adv_m * wq) * dTby
                 elseif is_box
                     dTb_dz = semquad_base_gradient(pr, y)
-                    fz_u += (rho * wq * w) * dTb_dz
+                    fz_u += (c_adv_m * wq) * dTb_dz
                 else
                     dTb_dh = semquad_base_gradient(pr, g, x, y)
                     ghx, ghy = grad_height(g, x, y)
-                    fx_u += (rho * wq * w) * dTb_dh * ghx
-                    fz_u += (rho * wq * w) * dTb_dh * ghy
+                    fx_u += (c_adv_m * wq) * dTb_dh * ghx
+                    fz_u += (c_adv_m * wq) * dTb_dh * ghy
                 end
                 # Latent advective source: F_lat = -sum Li Gamma_z * ugh -> -F_lat adds +lat_z_coef * ugh
                 if lat_z_coef != 0.0
@@ -570,6 +569,64 @@ function _semquad_adj_energy_u_T(sq::SemQuad, pr::Params,
             end
         end
     end
+    if qt !== nothing && (advection === :skew || advection === :conservative)
+        bdy_w = advection === :conservative ? 1.0 : 0.5
+        bmask = _semquad_boundary_face_mask(qt, sq)
+        edge_ids = Vector{Int}(undef, n)
+        phi_1d = Vector{Float64}(undef, n)
+        @inbounds for (li, lf) in enumerate(sq.leaves)
+            b = 4 * (li - 1)
+            (bmask[b + 1] | bmask[b + 2] | bmask[b + 3] | bmask[b + 4]) != 0x00 || continue
+            ids = sq.elem[lf]
+            for s_i in 1:4
+                bmask[b + s_i] != 0x00 || continue
+                side = LOGICAL_SIDES[s_i]
+                for k in 1:n
+                    edge_ids[k] = ids[_logical_wall_local_idx(n, side, k)]
+                end
+                for q in 1:fd.nq
+                    xf, yf, jraw, nx, ny = _ale_cg_face_point(g, sq, lf, side, fd.gl_x[q])
+                    wq_b = 0.0; thq_b = 0.0; thnq_b = 0.0
+                    for k in 1:n
+                        pk = fd.phi_v[k, q]
+                        phi_1d[k] = pk
+                        gid = edge_ids[k]
+                        wq_b += w_adj[gid] * pk
+                        thq_b += theta[gid] * pk
+                        thnq_b += theta_n[gid] * pk
+                    end
+                    (wq_b == 0.0 || thq_b == 0.0) && continue
+                    h_b = is_box ? yf : height(g, xf, yf)
+                    Tb_b = is_box ? semquad_base_T(pr, yf) : semquad_base_T(pr, g, xf, yf)
+                    Tq_b = Tb_b + thnq_b
+                    rho_b = if has_rcp_fun
+                        Float64(rho_cp_fun(xf, yf, Tq_b))
+                    elseif rho_cp_eff
+                        max(1.0 - Tq_b, 1.0e-6)
+                    elseif rho_ref !== nothing
+                        Float64(rho_ref(h_b))
+                    else
+                        1.0
+                    end
+                    lat_cp_b = 0.0
+                    if lat_active
+                        Tl_b = Tb_b + (latent_implicit ? thq_b : thnq_b)
+                        for i in eachindex(phases)
+                            lat_cp_b += lcoef[i] * phase_dgamma_dT(phases[i], h_b, Tl_b)
+                        end
+                    end
+                    mw = is_axisym ? (2.0 * pi * max(xf, 0.0)) : 1.0
+                    cb_q = bdy_w * fd.gl_w[q] * jraw * mw * (1.0 + lat_cp_b) * rho_b * wq_b * thq_b
+                    fx_b = cb_q * nx; fz_b = cb_q * ny
+                    for k in 1:n
+                        gid = edge_ids[k]; pk = phi_1d[k]
+                        gu[gid] += fx_b * pk
+                        gu[N + gid] += fz_b * pk
+                    end
+                end
+            end
+        end
+    end
     gu_out = gauge_proj === nothing ? gu : _semquad_apply_gauge_proj_T(gauge_proj, gu)
     if gu_s !== nothing
         gu_out .+= gu_s
@@ -609,6 +666,11 @@ end
 # Guard against silent `_semquad_default_deta_T` fallback missing frozen
 # composition (`deta_C != 1`) or grain-size (`grain_m > 0`) viscosity factors.
 function _validate_adjoint_deta_T(pr::Params, deta_T_fun)
+    if deta_T_fun === nothing && (pr.eta_law === :composite || pr.eta_law === :tosi)
+        throw(ArgumentError(
+            "discrete adjoint with strain-rate-dependent eta_law=:$(pr.eta_law) " *
+            "requires make_eta to return a non-nothing deta_T_fun"))
+    end
     if (pr.deta_C != 1.0 || grain_active(pr)) && deta_T_fun === nothing &&
        pr.eta_law !== :const
         throw(ArgumentError(
@@ -735,7 +797,7 @@ function semquad_adjoint_jtvp(ctx, theta::Vector{Float64},
     end
     gu_E, gth_diss, gp_diss, gchi_diss = _semquad_adj_energy_u_T(
         sq, pr, theta, ctx.theta_n, u_e, w_th;
-        advection=adv_ctx,
+        qt=ctx.qt, advection=adv_ctx,
         eta_fun=ctx.eta_fun, deta_T_fun=ctx.deta_T_fun,
         deta_eps_fun=ctx.deta_eps_fun,
         dp_fun=ctx.dp_fun,
@@ -795,7 +857,7 @@ function semquad_adjoint_jtvp(ctx, theta::Vector{Float64},
         g_lat = _semquad_adj_latent_implicit_T(
             sq, pr, ctx.phases, theta, ctx.theta_n, ctx.theta_nm1,
             u_e, w_th, ctx.parts.ca, ctx.parts.cb, ctx.parts.cc;
-            advection=adv_ctx, rho_cp_fun=rho_cp_fun)
+            qt=ctx.qt, advection=adv_ctx, rho_cp_fun=rho_cp_fun)
         yth .+= Cfree' * g_lat
     end
 
@@ -854,7 +916,7 @@ function semquad_adjoint_jtvp(ctx, theta::Vector{Float64},
         g_lag = _semquad_adj_energy_thn_T(
             sq, pr, theta, ctx.theta_n, ctx.theta_nm1, u_e, w_th,
             ctx.parts.ca, ctx.parts.cb, ctx.parts.cc;
-            advection=adv_ctx,
+            qt=ctx.qt, advection=adv_ctx,
             phases=ctx.phases, latent_implicit=ctx.latent_implicit,
             rho_cp_fun=rho_cp_fun,
             alpha_rho_fun=alpha_rho_fun, heating_scale=hs_ctx)
@@ -870,7 +932,7 @@ function semquad_adjoint_jtvp(ctx, theta::Vector{Float64},
         Cfree_W = ctx.partsW.Cfree
         gu_W = _semquad_adj_weak_u_T(
             sq, sp_ctx, pr, theta, u_e, pfull_ctx, chi_ctx, w_chi::Vector{Float64};
-            advection=adv_ctx,
+            qt=ctx.qt, advection=adv_ctx,
             grain_d=(hasproperty(ctx, :grain_d) ? ctx.grain_d : nothing),
             gauge_proj=gp_ctx)
         yu .+= Cu' * gu_W

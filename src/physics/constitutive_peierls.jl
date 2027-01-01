@@ -107,13 +107,21 @@ end
                 alpha = q_over_T * pP * qP * rp * (qP == 1.0 ? 1.0 : om^(qP - 1.0))
                 return alpha, QP * bar
             end
-            # Overflow- and cancellation-free evaluation as delta -> 0+:
-            #   f(delta) = 1 / (-expm1(-delta)),  delta / expm1(delta) -> 1 - delta/2
-            d_base = q_over_T * pP * qP * rp * (qP == 1.0 ? 1.0 : om^(qP - 1.0))
-            alpha = delta > 1.0e-12 ? (d_base / (-expm1(-delta))) :
-                    (pP * (1.0 + 0.5 * delta))
+            # Overflow- and cancellation-free evaluation for all delta > 0 and r in (0, 1):
+            #   alpha_P = C(r) * F(delta),
+            #   C(r) = p q r^p (1 - r^p)^(q-1) / (1 - (1 - r^p)^q),
+            #   F(delta) = delta / (1 - exp(-delta)) = delta + delta / expm1(delta).
+            # Factoring C(r) and F(delta) stays exact even when E_P -> 0 at finite r (`V5-P0-05`).
             ratio = delta > 1.0e-8 ? (delta / expm1(delta)) :
                     (1.0 - 0.5 * delta + (delta * delta) / 12.0)
+            F_delta = delta + ratio
+            C_r = if qP * rp > 1.0e-8 && one_m_bar > 0.0
+                pP * qP * rp * (qP == 1.0 ? 1.0 : om^(qP - 1.0)) / one_m_bar
+            else
+                pP * (1.0 - 0.5 * (qP - 1.0) * rp +
+                      ((qP - 1.0) * (qP - 5.0) / 12.0) * rp * rp)
+            end
+            alpha = C_r * F_delta
             return alpha, QP * bar - Tnd * ratio
         else
             ratio = q_over_T > 36.0 ? 0.0 :
@@ -156,13 +164,43 @@ end
             tau = sigP
             return tau, tau / (2.0 * ed), Inf, 0.0
         end
-        # Overflow- and cancellation-free Delta = log(1 + (ed / A_P) * exp(q_over_T))
-        # in (0, q_over_T):  bar = 1 - Delta / q_over_T in (0, 1).
-        u = log(ed / AP) + q_over_T
-        delta = u > 0.0 ? (u + log1p(exp(-u))) : log1p(exp(u))
-        df = delta / q_over_T
-        rp = -expm1(log1p(-df) / qP)
+        # Overflow- and cancellation-free inversion of
+        #   exp(-q_over_T * bar) = ed / A_P + exp(-q_over_T),  bar = (1 - r^p)^q in (0, 1).
+        # Upper half (ed >= 0.5 * ed_max): rem = (ed_max - ed)/AP < 0.5, so
+        #   bar = -log1p(-rem) / q_over_T avoids 1-ULP DomainError & cancellation near ed_max (`V5-P0-05`).
+        # Lower half (ed < 0.5 * ed_max): compute log_s = log(ed/AP + exp(-q_over_T))
+        #   and delta = log(1 + (ed/AP) * exp(q_over_T)) without overflow; use
+        #   bar = -log_s / q_over_T when bar < 0.5 and 1 - bar = delta / q_over_T
+        #   when bar >= 0.5, keeping full ~52-53 bit precision across all (q_over_T, ed).
+        rp = if ed >= 0.5 * ed_max
+            rem = (ed_max - ed) / AP
+            bar = clamp(-log1p(-rem) / q_over_T, nextfloat(0.0), prevfloat(1.0))
+            -expm1(log(bar) / qP)
+        else
+            a = log(ed / AP)
+            b = -q_over_T
+            if a >= b
+                log_s = a + log1p(exp(b - a))
+                bar = -log_s / q_over_T
+                if bar < 0.5
+                    bar = clamp(bar, nextfloat(0.0), prevfloat(1.0))
+                    -expm1(log(bar) / qP)
+                else
+                    delta = (a - b) + log1p(exp(b - a))
+                    df = min(delta / q_over_T, prevfloat(1.0))
+                    -expm1(log1p(-df) / qP)
+                end
+            else
+                delta = log1p(exp(a - b))
+                df = min(delta / q_over_T, prevfloat(1.0))
+                -expm1(log1p(-df) / qP)
+            end
+        end
         r = rp^(1.0 / pP)
+        if r >= 1.0
+            tau = sigP
+            return tau, tau / (2.0 * ed), Inf, 0.0
+        end
         tau = sigP * r
         alpha, qeff = _peierls_log_derivs(r, Tnd, QP, pr)
         return tau, tau / (2.0 * ed), alpha, qeff

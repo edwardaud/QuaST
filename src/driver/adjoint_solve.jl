@@ -160,6 +160,7 @@ function _semquad_adj_energy_thn_T(sq::SemQuad, pr::Params,
                                    u_energy::Vector{Float64},
                                    w_adj::Vector{Float64},
                                    ca::Float64, cb::Float64, cc::Float64;
+                                   qt::Union{Nothing,Quadtree}=nothing,
                                    advection::Symbol=:galerkin,
                                    phases::Vector{PhaseTransition}=PhaseTransition[],
                                    latent_implicit::Bool=false,
@@ -181,6 +182,7 @@ function _semquad_adj_energy_thn_T(sq::SemQuad, pr::Params,
     fd = make_fedata(p, p - 1)
     g = sq.geom
     is_box = g isa CartesianBox
+    is_axisym = g isa AxisymmetricShell
     weak_base = (pr.k_fun !== nothing) || _geom_weak_base(g)
     nodal_weak_base = weak_base && (g isa FreeSurfaceAnnulus ||
                                     (g isa FreeSurfaceBox && g.harmonic !== nothing))
@@ -296,7 +298,7 @@ function _semquad_adj_energy_thn_T(sq::SemQuad, pr::Params,
             end
             L_time_adv = wq * (ca * th_q - cb * thn_q + cc * thnm1_q) + adv_q
             dL_dT = 0.0
-            if drho_dT != 0.0
+            if drho_dT != 0.0 || dlat_cp_dT != 0.0
                 r_base = if nodal_weak_base
                     dTbx = 0.0; dTby = 0.0
                     @inbounds for k in 1:nv
@@ -310,10 +312,12 @@ function _semquad_adj_energy_thn_T(sq::SemQuad, pr::Params,
                 else
                     ugh * semquad_base_gradient(pr, g, x, y)
                 end
-                dL_dT += drho_dT * ((1.0 + lat_cp) * L_time_adv + r_base * wq)
+                L_tot = L_time_adv + r_base * wq
+                drho_dT != 0.0 && (dL_dT += drho_dT * (1.0 + lat_cp) * L_tot)
+                dlat_cp_dT != 0.0 && (dL_dT += dlat_cp_dT * rho * L_tot)
             end
-            if dlat_cp_dT != 0.0 || dlat_z_dT != 0.0
-                dL_dT += dlat_cp_dT * rho * L_time_adv + dlat_z_dT * ugh * wq
+            if dlat_z_dT != 0.0
+                dL_dT += dlat_z_dT * ugh * wq
             end
             if pr.rho_heating
                 dL_dT += pr.H * heating_scale * wq
@@ -355,6 +359,75 @@ function _semquad_adj_energy_thn_T(sq::SemQuad, pr::Params,
             c = -dL_dT * w
             @inbounds for k in 1:nv
                 out[ids[k]] += c * phi[k]
+            end
+        end
+    end
+    if qt !== nothing && (advection === :skew || advection === :conservative) &&
+       (has_rcp_fun || rho_cp_eff || (lat_active && !latent_implicit))
+        bdy_w = advection === :conservative ? 1.0 : 0.5
+        bmask = _semquad_boundary_face_mask(qt, sq)
+        edge_ids = Vector{Int}(undef, n)
+        phi_1d = Vector{Float64}(undef, n)
+        @inbounds for (li, lf) in enumerate(sq.leaves)
+            b = 4 * (li - 1)
+            (bmask[b + 1] | bmask[b + 2] | bmask[b + 3] | bmask[b + 4]) != 0x00 || continue
+            ids = sq.elem[lf]
+            for s_i in 1:4
+                bmask[b + s_i] != 0x00 || continue
+                side = LOGICAL_SIDES[s_i]
+                for k in 1:n
+                    edge_ids[k] = ids[_logical_wall_local_idx(n, side, k)]
+                end
+                for q in 1:fd.nq
+                    xf, yf, jraw, nx, ny = _ale_cg_face_point(g, sq, lf, side, fd.gl_x[q])
+                    vx = 0.0; vz = 0.0; wq_b = 0.0; thq_b = 0.0; thnq_b = 0.0
+                    for k in 1:n
+                        pk = fd.phi_v[k, q]
+                        phi_1d[k] = pk
+                        gid = edge_ids[k]
+                        vx += u_energy[gid] * pk
+                        vz += u_energy[N + gid] * pk
+                        wq_b += w_adj[gid] * pk
+                        thq_b += theta[gid] * pk
+                        thnq_b += theta_n[gid] * pk
+                    end
+                    un = vx * nx + vz * ny
+                    abs(un) <= 1.0e-15 * hypot(vx, vz) && continue
+                    (wq_b == 0.0 || thq_b == 0.0) && continue
+                    h_b = is_box ? yf : height(g, xf, yf)
+                    Tb_b = is_box ? semquad_base_T(pr, yf) : semquad_base_T(pr, g, xf, yf)
+                    Tq_b = Tb_b + thnq_b
+                    rho_b = 1.0; drho_b = 0.0
+                    if has_rcp_fun
+                        rho_b = Float64(rho_cp_fun(xf, yf, Tq_b))
+                        drho_b = (Float64(rho_cp_fun(xf, yf, Tq_b + hT)) -
+                                  Float64(rho_cp_fun(xf, yf, Tq_b - hT))) * inv_2hT
+                    elseif rho_cp_eff
+                        rho_b = max(1.0 - Tq_b, 1.0e-6)
+                        drho_b = Tq_b < 1.0 - 1.0e-6 ? -1.0 : 0.0
+                    elseif rho_ref !== nothing
+                        rho_b = Float64(rho_ref(h_b))
+                    end
+                    lat_cp_b = 0.0; dlat_cp_b = 0.0
+                    if lat_active
+                        Tl_b = Tb_b + (latent_implicit ? thq_b : thnq_b)
+                        for i in eachindex(phases)
+                            Li = lcoef[i]; pt = phases[i]
+                            lat_cp_b += Li * phase_dgamma_dT(pt, h_b, Tl_b)
+                            if !latent_implicit
+                                dlat_cp_b += Li * (phase_dgamma_dT(pt, h_b, Tq_b + hT) -
+                                                   phase_dgamma_dT(pt, h_b, Tq_b - hT)) * inv_2hT
+                            end
+                        end
+                    end
+                    dcap_b = drho_b * (1.0 + lat_cp_b) + dlat_cp_b * rho_b
+                    dcap_b == 0.0 && continue
+                    mw = is_axisym ? (2.0 * pi * max(xf, 0.0)) : 1.0
+                    cb_q = -dcap_b * bdy_w * wq_b * thq_b * un * fd.gl_w[q] * jraw * mw
+                    for k in 1:n
+                        out[edge_ids[k]] += cb_q * phi_1d[k]
+                    end
+                end
             end
         end
     end
@@ -826,7 +899,7 @@ end
             else
                 gu_E_use, _, gp_diss, _ = _semquad_adj_energy_u_T(
                     sq, pr, theta, ctx.theta_n, u_e, ws.w_th;
-                    advection=adv_ctx,
+                    qt=ctx.qt, advection=adv_ctx,
                     eta_fun=ctx.eta_fun, deta_T_fun=ctx.deta_T_fun,
                     deta_eps_fun=ctx.deta_eps_fun,
                     dp_fun=ctx.dp_fun, dchi_fun=dchi_ctx,
@@ -845,7 +918,7 @@ end
                 mul!(ws.w_chi, ctx.partsW.Cfree, ws.z_chi)
                 gu_W = _semquad_adj_weak_u_T(
                     sq, ctx.sp, pr, theta, u_e, ctx.pfull, ctx.chi, ws.w_chi;
-                    advection=adv_ctx, grain_d=gd_ctx, gauge_proj=gp_ctx)
+                    qt=ctx.qt, advection=adv_ctx, grain_d=gd_ctx, gauge_proj=gp_ctx)
                 if gu_E_use === ws.gu_E
                     ws.gu_E .+= gu_W
                 else
@@ -903,7 +976,7 @@ end
             z[(nf + nfp + 1):(nf + nfp + nt)] = zth
             gu_E, _, gp_diss, _ = _semquad_adj_energy_u_T(
                 sq, pr, theta, ctx.theta_n, u_e, Cfree * zth;
-                advection=adv_ctx,
+                qt=ctx.qt, advection=adv_ctx,
                 eta_fun=ctx.eta_fun, deta_T_fun=ctx.deta_T_fun,
                 deta_eps_fun=ctx.deta_eps_fun,
                 dp_fun=ctx.dp_fun, dchi_fun=dchi_ctx,
@@ -919,7 +992,7 @@ end
                 gu_W = _semquad_adj_weak_u_T(
                     sq, ctx.sp, pr, theta, u_e, ctx.pfull, ctx.chi,
                     ctx.partsW.Cfree * zchi;
-                    advection=adv_ctx, grain_d=gd_ctx, gauge_proj=gp_ctx)
+                    qt=ctx.qt, advection=adv_ctx, grain_d=gd_ctx, gauge_proj=gp_ctx)
                 gu_E = gu_E .+ gu_W
             end
             rhs_p_adj = gp_diss === nothing ? -b[(nf + 1):(nf + nfp)] :
@@ -1184,7 +1257,7 @@ function solve_semquad_adjoint_transient(ss::SemStokes, qt::Quadtree, pr::Params
         g_lag_n = _semquad_adj_energy_thn_T(
             sq, pr_n, st.theta, th_n, th_nm1, ctx.u_energy, adj.lambda_theta,
             ctx.parts.ca, ctx.parts.cb, ctx.parts.cc;
-            advection=advection,
+            qt=qt, advection=advection,
             phases=phases, latent_implicit=ctx.latent_implicit,
             rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
             heating_scale=hs_n)

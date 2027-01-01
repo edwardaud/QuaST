@@ -183,12 +183,58 @@ function assemble_semquad_energy(sq::SemQuad, qt::Quadtree, pr::Params,
     # assembled `C(u - u_mesh) + alpha_div * M_{div(u_phys)}` so `C*1 = 0`
     # holds identically for constant T (exact GCL); fixed-mesh runs keep the
     # historical post-transpose verbatim.
-    if !has_ale_mapped
-        if advection === :skew
-            C = 0.5 * (C - C')
-        elseif advection === :conservative
-            C = -C'
-        end
+    if !has_ale_mapped && (advection === :skew || advection === :conservative)
+        bdy_w = advection === :conservative ? 1.0 : 0.5
+        C = advection === :conservative ?
+            SparseMatrixCSC{Float64,Int}(-C') :
+            SparseMatrixCSC{Float64,Int}(0.5 * (C - C'))
+        g = sq.geom
+        is_box = g isa CartesianBox
+        lat_active = semquad_latent_active(pr, phases)
+        lcoef = lat_active ? semquad_latent_coefficients(pr, phases) : Float64[]
+        has_rcp_fun = rho_cp_fun !== nothing
+        need_T_bdy = rho_heating || rho_cp || has_rcp_fun || lat_active
+        cap_fn_e = (rho_ref === nothing && !need_T_bdy) ? nothing :
+            ((li, lf, edge_ids, q, s_i, xf, yf, phi_1d) -> begin
+                h = is_box ? yf : height(g, xf, yf)
+                rho_q = rho_ref === nothing ? 1.0 : Float64(rho_ref(h))
+                if need_T_bdy
+                    thq = 0.0
+                    if theta !== nothing
+                        thv = theta::Vector{Float64}
+                        @inbounds for k in eachindex(edge_ids)
+                            thq += thv[edge_ids[k]] * phi_1d[k]
+                        end
+                    end
+                    Tb = is_box ? semquad_base_T(pr, yf) : semquad_base_T(pr, g, xf, yf)
+                    Tq = Tb + thq
+                    if has_rcp_fun
+                        rho_q = Float64((rho_cp_fun::Function)(xf, yf, Tq))
+                    elseif rho_heating || rho_cp
+                        rho_q = max(1.0 - Tq, 1.0e-6)
+                    end
+                    if lat_active
+                        Tl = Tq
+                        if theta_lat !== nothing && theta_lat !== theta
+                            thlq = 0.0
+                            thlv = theta_lat::Vector{Float64}
+                            @inbounds for k in eachindex(edge_ids)
+                                thlq += thlv[edge_ids[k]] * phi_1d[k]
+                            end
+                            Tl = Tb + thlq
+                        end
+                        lat_cp = 0.0
+                        @inbounds for i in eachindex(phases)
+                            lat_cp += lcoef[i] * phase_dgamma_dT(phases[i], h, Tl)
+                        end
+                        rho_q *= (1.0 + lat_cp)
+                    end
+                end
+                return rho_q
+            end)
+        B_bdy = _assemble_cg_advection_boundary_flux(
+            sq, qt, ux, uz, fd, bdy_w; cap_fn=cap_fn_e)
+        B_bdy === nothing || (C = C + B_bdy)
     end
     return M, K, C, F
 end

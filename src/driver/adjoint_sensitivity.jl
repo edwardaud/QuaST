@@ -19,9 +19,13 @@ function _semquad_adj_eta_dH(sq::SemQuad, q::Int, pr::Params,
     is_box = g isa CartesianBox
     is_axisym = g isa AxisymmetricShell
     has_diss = pr.Di > 0.0 && pr.heating_dissipation
+    if deta_T_fun === nothing && (pr.eta_law === :tosi || pr.eta_law === :composite)
+        throw(ArgumentError(
+            "_semquad_adj_eta_dH cannot evaluate temperature derivative for " *
+            "strain-rate-dependent eta_law=:$(pr.eta_law); make_eta must return a non-nothing deta_T_fun"))
+    end
     use_default_dT = (deta_T_fun === nothing && theta !== nothing &&
-                      pr.eta_law !== :const && pr.eta_law !== :tosi &&
-                      pr.eta_law !== :composite)
+                      pr.eta_law !== :const)
     (deta_T_fun === nothing && !use_default_dT) && return 0.0
     c_di = has_diss ? (pr.Di / pr.Ra) : 0.0
     inv_2dm = 0.5 / dm
@@ -395,8 +399,7 @@ function semquad_sensitivity_gradient(ss::SemStokes, qt::Quadtree, pr::Params,
                              dot(mt[3], sp_t[3] .- sm_t[3]))
         end
         if param === :H && make_eta_for_pr === nothing && !is_ve_n &&
-           (adj.ctx.deta_T_fun !== nothing ||
-            !(pr.eta_law in (:const, :tosi, :composite)))
+           (adj.ctx.deta_T_fun !== nothing || pr.eta_law !== :const)
             u_e = hasproperty(adj.ctx, :u_energy) ? adj.ctx.u_energy : uf
             total += _semquad_adj_eta_dH(sq, ss.q, pr_n, pr_p, pr_m, dm,
                                          uf, u_e, adj.lambda_u, adj.lambda_theta,

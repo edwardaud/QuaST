@@ -137,9 +137,7 @@ function _semquad_energy_dissipation_jvp(sq::SemQuad, pr::Params,
     same_u = (u_s === ufull)
     same_du = (du_s === du)
     need_default_dT = (deta_T_fun === nothing && dth !== nothing &&
-                       theta !== nothing &&
-                       pr.eta_law !== :const && pr.eta_law !== :tosi &&
-                       pr.eta_law !== :composite)
+                       theta !== nothing && pr.eta_law !== :const)
     diss_takes_ephi = is_axisym && dissipation_fun !== nothing &&
                       applicable(dissipation_fun, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
     need_p = (dp_fun !== nothing && dp !== nothing && pfull !== nothing &&
@@ -617,7 +615,8 @@ end
 function semquad_step_jvp(ctx, theta::Vector{Float64}, ufull::Vector{Float64},
                           x::Vector{Float64}, Mv; N::Int,
                           sq::SemQuad, q::Int, pr::Params,
-                          advection::Symbol=:galerkin, ev::Float64=0.0,
+                          advection::Symbol=(hasproperty(ctx, :advection) ? ctx.advection : :galerkin),
+                          ev::Float64=0.0,
                           ev_cmax::Float64=0.052, ev_alpha::Int=2,
                           ev_timestep::Int=0,
                           Kred::Union{Nothing,Any}=nothing,

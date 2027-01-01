@@ -81,7 +81,7 @@ end
     tau_raw = semquad_yield_cohesion(y, pr) * cos(pr.yield_phi) +
               p * semquad_yield_friction(y, pr)
     f_w = weak_active(pr) ? semquad_weak_factor(chi, pr) : 1.0
-    tau_dp = weak_active(pr) ? (tau_raw * f_w) : tau_raw
+    tau_dp = (weak_active(pr) && isfinite(tau_raw)) ? (tau_raw * f_w) : tau_raw
     if !isfinite(pr.yield_tensile)
         if tau_dp < pr.yield_taumax
             return tau_dp, :dp

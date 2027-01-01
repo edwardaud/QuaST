@@ -161,16 +161,21 @@ g280_seed(x, y) = 0.05 * sinpi(y) * cospi(2.0 * x / G280_LX) +
         @test res.history[k][8] == 2560         # leaves (pre-cycle row at k=10)
         @test res.history[k][7] == 10853        # N
     end
-    # second AMR cycle (end of step 10): 16 refined -> 2608 leaves / N 11069
+    # second AMR cycle (end of step 10): re-anchored in Campaign X Stage X1
+    # after fixing V5-P0-02 (missing `(1 + lat_cp)` apparent heat capacity on
+    # base-state advection `-rho * u_z * dTbar/dz`; this card runs
+    # `latent_mode = :per_phase, latent_L = 0.11`, shifting step-10 Vrms by
+    # 3.2e-5 from 6808.272 to 6808.055 and moving 1 borderline leaf across the
+    # Dörfler threshold: 16 -> 17 refined, 2608 -> 2611 leaves, N 11069 -> 11083).
     @test length(cycles) == 2
     @test cycles[2].step == 10
-    @test cycles[2].refined == 16
-    @test cycles[2].leaves == 2608
-    @test cycles[2].N == 11069
+    @test cycles[2].refined == 17
+    @test cycles[2].leaves == 2611
+    @test cycles[2].N == 11083
     # the returned tree is the post-second-cycle one; the last history row is the
     # pre-cycle state (the driver pushes the row before the AMR block)
-    @test length(res.qt.leaves) == 2608
-    @test res.ss.su.N == 11069
+    @test length(res.qt.leaves) == 2611
+    @test res.ss.su.N == 11083
     # scalars of the step-10 history row.  Nu bounds are a regression pin; the
     # Vrms bound is tight enough to fail on the historical arm (2.44e-5 away)
     # while surviving the measured MG thread-count drift (4.4e-7).
@@ -179,9 +184,9 @@ g280_seed(x, y) = 0.05 * sinpi(y) * cospi(2.0 * x / G280_LX) +
             lastrow[8], lastrow[7], lastrow[3], lastrow[4], lastrow[5])
     @printf("G280 cycles: %s\n", [(c.step, c.refined, c.leaves, c.N)
                                   for c in cycles[1:2]])
-    @test lastrow[3] ≈ 5.999881326 rtol = 1.0e-6
-    @test lastrow[4] ≈ -4.029590902 rtol = 1.0e-6
-    @test lastrow[5] ≈ 6.808272e+03 rtol = 5.0e-6
+    @test lastrow[3] ≈ 5.999879931 rtol = 1.0e-6
+    @test lastrow[4] ≈ -4.029590713 rtol = 1.0e-6
+    @test lastrow[5] ≈ 6.808055e+03 rtol = 5.0e-6
     @test maximum(abs, res.theta) < 1.0
     @test all(isfinite, res.theta)
     @test all(isfinite, res.pv)

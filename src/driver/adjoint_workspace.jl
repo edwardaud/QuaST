@@ -230,6 +230,10 @@ struct _AdjEnergyUTable{G<:AbstractGeometry}
     th_q::Vector{Float64}
     bx::Vector{Float64}
     bz::Vector{Float64}
+    bdy_edge_ids::Matrix{Int}
+    bdy_phi1d::Matrix{Float64}
+    bdy_wx::Matrix{Float64}
+    bdy_wz::Matrix{Float64}
 end
 
 function _build_adj_energy_u_table(g::G, sq::SemQuad, pr::Params,
@@ -238,7 +242,8 @@ function _build_adj_energy_u_table(g::G, sq::SemQuad, pr::Params,
                                    phases::Vector{PhaseTransition},
                                    latent_implicit::Bool,
                                    rho_cp_fun::R, alpha_rho_fun::A,
-                                   nthreads::Int) where {G<:AbstractGeometry,R,A}
+                                   nthreads::Int;
+                                   qt::Union{Nothing,Quadtree}=nothing) where {G<:AbstractGeometry,R,A}
     p = sq.p
     n = p + 1
     nv = n * n
@@ -358,21 +363,22 @@ function _build_adj_energy_u_table(g::G, sq::SemQuad, pr::Params,
                             lat_z_coef += Li * phase_dgamma_dz(pt, h, Tl)
                         end
                     end
-                    c_adv_m[qidx] = (1.0 + lat_cp) * rho * w
+                    c_adv_q = (1.0 + lat_cp) * rho * w
+                    c_adv_m[qidx] = c_adv_q
                     dthx[qidx] = gthx
                     dthz[qidx] = gthz
                     th_q[qidx] = th_v
                     bx_q = 0.0; bz_q = 0.0
                     if nodal_weak_base
-                        bx_q += (rho * w) * dTbx
-                        bz_q += (rho * w) * dTby
+                        bx_q += c_adv_q * dTbx
+                        bz_q += c_adv_q * dTby
                     elseif is_box
-                        bz_q += (rho * w) * semquad_base_gradient(pr, y)
+                        bz_q += c_adv_q * semquad_base_gradient(pr, y)
                     else
                         dTb_dh = semquad_base_gradient(pr, g, x, y)
                         ghx, ghy = grad_height(g, x, y)
-                        bx_q += (rho * w) * dTb_dh * ghx
-                        bz_q += (rho * w) * dTb_dh * ghy
+                        bx_q += c_adv_q * dTb_dh * ghx
+                        bz_q += c_adv_q * dTb_dh * ghy
                     end
                     if lat_z_coef != 0.0
                         if is_box
@@ -403,8 +409,78 @@ function _build_adj_energy_u_table(g::G, sq::SemQuad, pr::Params,
             end
         end
     end
+    bdy_edge_ids = Matrix{Int}(undef, 0, 0)
+    bdy_phi1d = Matrix{Float64}(undef, 0, 0)
+    bdy_wx = Matrix{Float64}(undef, 0, 0)
+    bdy_wz = Matrix{Float64}(undef, 0, 0)
+    if qt !== nothing && (advection === :skew || advection === :conservative)
+        bdy_w = advection === :conservative ? 1.0 : 0.5
+        is_axisym = g isa AxisymmetricShell
+        bmask = _semquad_boundary_face_mask(qt, sq)
+        n_bf = 0
+        @inbounds for i in eachindex(bmask)
+            bmask[i] != 0x00 && (n_bf += 1)
+        end
+        if n_bf > 0
+            bdy_edge_ids = Matrix{Int}(undef, n, n_bf)
+            bdy_phi1d = Matrix{Float64}(undef, n, nq)
+            @inbounds for q in 1:nq, k in 1:n
+                bdy_phi1d[k, q] = fd.phi_v[k, q]
+            end
+            bdy_wx = Matrix{Float64}(undef, nq, n_bf)
+            bdy_wz = Matrix{Float64}(undef, nq, n_bf)
+            bf = 0
+            @inbounds for (li, lf) in enumerate(sq.leaves)
+                b = 4 * (li - 1)
+                (bmask[b + 1] | bmask[b + 2] | bmask[b + 3] | bmask[b + 4]) != 0x00 || continue
+                ids = sq.elem[lf]
+                for s_i in 1:4
+                    bmask[b + s_i] != 0x00 || continue
+                    bf += 1
+                    side = LOGICAL_SIDES[s_i]
+                    for k in 1:n
+                        bdy_edge_ids[k, bf] = ids[_logical_wall_local_idx(n, side, k)]
+                    end
+                    for q in 1:nq
+                        xf, yf, jraw, nx, ny = _ale_cg_face_point(g, sq, lf, side, fd.gl_x[q])
+                        thq_b = 0.0; thnq_b = 0.0
+                        for k in 1:n
+                            pk = bdy_phi1d[k, q]
+                            gid = bdy_edge_ids[k, bf]
+                            thq_b += theta[gid] * pk
+                            thnq_b += theta_n[gid] * pk
+                        end
+                        h_b = is_box ? yf : height(g, xf, yf)
+                        Tb_b = is_box ? semquad_base_T(pr, yf) : semquad_base_T(pr, g, xf, yf)
+                        Tq_b = Tb_b + thnq_b
+                        rho_b = if has_rcp_fun
+                            Float64(rho_cp_fun(xf, yf, Tq_b))
+                        elseif rho_cp_eff
+                            max(1.0 - Tq_b, 1.0e-6)
+                        elseif rho_ref !== nothing
+                            Float64(rho_ref(h_b))
+                        else
+                            1.0
+                        end
+                        lat_cp_b = 0.0
+                        if lat_active
+                            Tl_b = Tb_b + (latent_implicit ? thq_b : thnq_b)
+                            for i in eachindex(phases)
+                                lat_cp_b += lcoef[i] * phase_dgamma_dT(phases[i], h_b, Tl_b)
+                            end
+                        end
+                        mw = is_axisym ? (2.0 * pi * max(xf, 0.0)) : 1.0
+                        cb_q = bdy_w * fd.gl_w[q] * jraw * mw * (1.0 + lat_cp_b) * rho_b * thq_b
+                        bdy_wx[q, bf] = cb_q * nx
+                        bdy_wz[q, bf] = cb_q * ny
+                    end
+                end
+            end
+        end
+    end
     return _AdjEnergyUTable{G}(g, advection, nq, nl, phi_tab, dxi_tab, deta_tab,
-                               lm_tab, idx, c_adv_m, dthx, dthz, th_q, bx, bz)
+                               lm_tab, idx, c_adv_m, dthx, dthz, th_q, bx, bz,
+                               bdy_edge_ids, bdy_phi1d, bdy_wx, bdy_wz)
 end
 
 function _semquad_adj_energy_u_T!(gu::Vector{Float64}, tab::_AdjEnergyUTable{G},
@@ -504,6 +580,31 @@ function _semquad_adj_energy_u_T!(gu::Vector{Float64}, tab::_AdjEnergyUTable{G},
             gu[N + gid] += el_z[k, li]
         end
     end
+    n_bf = size(tab.bdy_edge_ids, 2)
+    if n_bf > 0
+        n1 = size(tab.bdy_edge_ids, 1)
+        b_ids = tab.bdy_edge_ids
+        b_phi = tab.bdy_phi1d
+        b_wx = tab.bdy_wx
+        b_wz = tab.bdy_wz
+        @inbounds for bf in 1:n_bf
+            for q in 1:nq
+                wq_b = 0.0
+                for k in 1:n1
+                    wq_b += w_adj[b_ids[k, bf]] * b_phi[k, q]
+                end
+                wq_b == 0.0 && continue
+                fx_b = wq_b * b_wx[q, bf]
+                fz_b = wq_b * b_wz[q, bf]
+                for k in 1:n1
+                    gid = b_ids[k, bf]
+                    pk = b_phi[k, q]
+                    gu[gid] += fx_b * pk
+                    gu[N + gid] += fz_b * pk
+                end
+            end
+        end
+    end
     if gauge_proj !== nothing
         # Apply P_gauge' in place with zero allocations (matches `_semquad_apply_gauge_proj_T`)
         gz = gauge_proj.z::Vector{Float64}
@@ -564,7 +665,7 @@ function _build_adjoint_workspace(@nospecialize(ctx), ss::SemStokes, pr::Params,
     eu_tab = do_diss ? nothing :
              _build_adj_energy_u_table(sq.geom, sq, pr, theta, ctx.theta_n,
                                        adv_ctx, ctx.phases, ctx.latent_implicit,
-                                       rho_cp_fun, alpha_rho_fun, nt_par)
+                                       rho_cp_fun, alpha_rho_fun, nt_par; qt=ctx.qt)
     return _AdjointSolveWorkspace(
         nt_par, ku_tab, eu_tab,
         zeros(Float64, ntot), zeros(Float64, ntot),
@@ -640,7 +741,7 @@ function _semquad_adjoint_jtvp_ws!(ws::_AdjointSolveWorkspace, @nospecialize(ctx
     else
         gu_E_v, gth_diss, gp_diss, gchi_diss = _semquad_adj_energy_u_T(
             sq, pr, theta, ctx.theta_n, u_e, ws.w_th;
-            advection=adv_ctx,
+            qt=ctx.qt, advection=adv_ctx,
             eta_fun=ctx.eta_fun, deta_T_fun=ctx.deta_T_fun,
             deta_eps_fun=ctx.deta_eps_fun,
             dp_fun=ctx.dp_fun,
@@ -713,7 +814,7 @@ function _semquad_adjoint_jtvp_ws!(ws::_AdjointSolveWorkspace, @nospecialize(ctx
         g_lat = _semquad_adj_latent_implicit_T(
             sq, pr, ctx.phases, theta, ctx.theta_n, ctx.theta_nm1,
             u_e, ws.w_th, ctx.parts.ca, ctx.parts.cb, ctx.parts.cc;
-            advection=adv_ctx, rho_cp_fun=rho_cp_fun)
+            qt=ctx.qt, advection=adv_ctx, rho_cp_fun=rho_cp_fun)
         mul!(yth, transpose(Cfree), g_lat, 1.0, 1.0)
     end
     if ev_ctx > 0.0
@@ -765,7 +866,7 @@ function _semquad_adjoint_jtvp_ws!(ws::_AdjointSolveWorkspace, @nospecialize(ctx
         g_lag = _semquad_adj_energy_thn_T(
             sq, pr, theta, ctx.theta_n, ctx.theta_nm1, u_e, ws.w_th,
             ctx.parts.ca, ctx.parts.cb, ctx.parts.cc;
-            advection=adv_ctx,
+            qt=ctx.qt, advection=adv_ctx,
             phases=ctx.phases, latent_implicit=ctx.latent_implicit,
             rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
             heating_scale=hs_ctx)
@@ -783,7 +884,7 @@ function _semquad_adjoint_jtvp_ws!(ws::_AdjointSolveWorkspace, @nospecialize(ctx
         mul!(ws.w_chi, Cfree_W, lchi)
         gu_W = _semquad_adj_weak_u_T(
             sq, sp_ctx, pr, theta, u_e, pfull_ctx, chi_ctx, ws.w_chi;
-            advection=adv_ctx,
+            qt=ctx.qt, advection=adv_ctx,
             grain_d=(hasproperty(ctx, :grain_d) ? ctx.grain_d : nothing),
             gauge_proj=gp_ctx)
         mul!(yu, transpose(Cu), gu_W, 1.0, 1.0)

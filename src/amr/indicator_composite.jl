@@ -65,17 +65,43 @@ function semquad_plastic_indicator(sq::SemQuad, qt::Quadtree;
     has_vel = ux !== nothing && uz !== nothing
     has_mm_y = material_model !== nothing && _model_has_yield(material_model)
     has_pr_y = pr !== nothing && yield_active(pr)
-    if (has_mm_y || has_pr_y) && has_vel && theta !== nothing &&
+    if (has_mm_y || has_pr_y) && pr !== nothing && has_vel && theta !== nothing &&
        pv !== nothing && sp !== nothing
+        length(theta) == sq.N ||
+            throw(ArgumentError("semquad_plastic_indicator: theta length ($(length(theta))) != sq.N ($(sq.N))"))
+        length(ux) == sq.N && length(uz) == sq.N ||
+            throw(ArgumentError("semquad_plastic_indicator: ux/uz length must equal sq.N ($(sq.N))"))
+        length(pv) == sp.N ||
+            throw(ArgumentError("semquad_plastic_indicator: pv length ($(length(pv))) != sp.N ($(sp.N))"))
+        chi === nothing || length(chi) == sq.N ||
+            throw(ArgumentError("semquad_plastic_indicator: chi length ($(length(chi))) != sq.N ($(sq.N))"))
+        edot === nothing || length(edot) == sq.N ||
+            throw(ArgumentError("semquad_plastic_indicator: edot length ($(length(edot))) != sq.N ($(sq.N))"))
+        cf_list = if comp_fields === nothing
+            nothing
+        elseif comp_fields isa AbstractVector{<:Real}
+            (Vector{Float64}(comp_fields),)
+        else
+            comp_fields
+        end
+        if cf_list !== nothing
+            for cf in cf_list
+                length(cf) == sq.N ||
+                    throw(ArgumentError("semquad_plastic_indicator: comp_fields entry length ($(length(cf))) != sq.N ($(sq.N))"))
+            end
+        end
         g = sq.geom
         n = sq.p + 1
         fd = make_fedata(sq.p, max(sq.p - 1, 1))
         ed_fld = edot === nothing ? semquad_strain_rate_field(sq, ux, uz) : edot
         lvs = Set(sq.leaves)
         nmat = has_mm_y ? length(material_model.materials) : 0
-        wbuf = has_mm_y ? Vector{Float64}(undef, nmat) : Float64[]
-        cbuf = (has_mm_y && comp_fields !== nothing) ?
-               Vector{Float64}(undef, length(comp_fields)) : Float64[]
+        wbuf = has_mm_y ? zeros(Float64, nmat) : Float64[]
+        if has_mm_y && cf_list === nothing && nmat >= 1
+            wbuf[1] = 1.0
+        end
+        cbuf = (has_mm_y && cf_list !== nothing) ?
+               Vector{Float64}(undef, length(cf_list)) : Float64[]
         for lf in sq.leaves
             ids = sq.elem[lf]
             lm = g isa CartesianBox ? nothing : leaf_metric(g, sq, lf, fd)
@@ -104,15 +130,14 @@ function semquad_plastic_indicator(sq::SemQuad, qt::Quadtree;
                     edq += ed_fld[gid] * ph
                     chi === nothing || (chq += chi[gid] * ph)
                 end
+                edq = max(edq, 0.0)
                 Tq = (g isa CartesianBox ? semquad_base_T(pr, h) :
                       semquad_base_T(pr, g, x, y)) + thq
                 pq = _semquad_eval_at(sp, pv, x, y, lvs) * pr.eta_ref
                 epl = if has_mm_y
-                    if comp_fields === nothing
-                        wbuf[1] = 1.0
-                    else
+                    if cf_list !== nothing
                         @inbounds for m in eachindex(cbuf)
-                            cbuf[m] = _semquad_eval_at(sq, comp_fields[m], x, y, lvs)
+                            cbuf[m] = _semquad_eval_at(sq, cf_list[m], x, y, lvs)
                         end
                         material_weights!(wbuf, cbuf, nmat)
                     end
@@ -251,12 +276,12 @@ function semquad_composite_indicator(sq::SemQuad, qt::Quadtree;
     function _add_norm!(sub::Dict{NTuple{3,Int},Float64}, wk::Float64)
         tot = 0.0
         for v in values(sub)
-            tot += max(v, 0.0)
+            isfinite(v) && v > 0.0 && (tot += v)
         end
-        tot > 0.0 || return
+        (isfinite(tot) && tot > 0.0) || return
         scale = wk / tot
         for (lf, v) in sub
-            v > 0.0 && (eta[lf] = get(eta, lf, 0.0) + scale * v)
+            (isfinite(v) && v > 0.0) && (eta[lf] = get(eta, lf, 0.0) + scale * v)
         end
     end
     for (k, v) in pairs(weights)

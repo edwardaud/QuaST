@@ -300,12 +300,14 @@ function solve_semquad_maxwell_advect(sq::SemQuad, qt::Quadtree,
     M = sparse(IM, JM, VM, N, N)
     K = sparse(IK, JK, VK, N, N)
     Cmat = sparse(IC, JC, VC, N, N)
-    if !has_ale
-        if advection === :skew
-            Cmat = 0.5 * (Cmat - Cmat')
-        elseif advection === :conservative
-            Cmat = -Cmat'
-        end
+    if !has_ale && (advection === :skew || advection === :conservative)
+        bdy_w = advection === :conservative ? 1.0 : 0.5
+        Cmat = advection === :conservative ?
+               SparseMatrixCSC{Float64,Int}(-Cmat') :
+               SparseMatrixCSC{Float64,Int}(0.5 * (Cmat - Cmat'))
+        B_bdy = _assemble_cg_advection_boundary_flux(
+            sq, qt, ux_eff, uz_eff, fd, bdy_w; rho_fun=rho_fun)
+        B_bdy === nothing || (Cmat = Cmat + B_bdy)
     end
 
     cons = semquad_constraints(sq, qt)

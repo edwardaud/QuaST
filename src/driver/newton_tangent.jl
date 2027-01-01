@@ -12,7 +12,11 @@
 @inline function _semquad_default_deta_T(g::AbstractGeometry, pr::Params,
                                          x::Float64, y::Float64, h::Float64,
                                          thq::Float64)::Float64
-    (pr.eta_law === :const || pr.eta_law === :tosi || pr.eta_law === :composite) && return 0.0
+    pr.eta_law === :const && return 0.0
+    (pr.eta_law === :tosi || pr.eta_law === :composite) &&
+        throw(ArgumentError(
+            "_semquad_default_deta_T cannot evaluate temperature derivative for " *
+            "strain-rate-dependent eta_law=:$(pr.eta_law); make_eta must return a non-nothing deta_T_fun"))
     T = (g isa CartesianBox ? semquad_base_T(pr, y) : semquad_base_T(pr, g, x, y)) + thq
     d = deta_dT_at(T, h, pr)
     pr.eta_multiplier === nothing || (d *= Float64(pr.eta_multiplier(x, y)))

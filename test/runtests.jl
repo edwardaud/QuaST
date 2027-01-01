@@ -382,4 +382,6 @@ using QuaST
     include("t_g344_w2_adjoint_vep_sensitivity.jl")
     # Campaign W, Stage W3: Diagnostics, two-phase BCs/restart, rheology/GLL, AMR & IO closure (G345)
     include("t_g345_w3_diagnostics_rheology_amr_io.jl")
+    # Campaign X, Stage X1: P0 transport boundary flux, latent base advection, adjoint/rheology/FGMRES/UB & EV=0 (G346)
+    include("t_g346_x1_p0_transport_rheology_adjoint.jl")
 end

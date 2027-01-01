@@ -317,53 +317,9 @@ function _tp_assemble_transport(sq::SemQuad, qt::Quadtree,
             Cmat = advection === :conservative ?
                    SparseMatrixCSC{Float64,Int}(-Cmat') :
                    SparseMatrixCSC{Float64,Int}(0.5 * (Cmat - Cmat'))
-            # Exact boundary flux `bdy_w * int_{bdy} rho * phi_k * phi_l * (u . n) dS`
-            # completing integration by parts for open/outflow/extraction walls (`V4-P0-09`);
-            # identically zero on closed walls (`u . n == 0`), preserving bitwise closed-wall behavior.
-            bmask = _semquad_boundary_face_mask(qt, sq)
-            IB = Int[]; JB = Int[]; VB = Float64[]
-            edge_ids = Vector{Int}(undef, n)
-            phi_1d = Vector{Float64}(undef, n)
-            @inbounds for (li, lf) in enumerate(sq.leaves)
-                b = 4 * (li - 1)
-                (bmask[b + 1] | bmask[b + 2] | bmask[b + 3] | bmask[b + 4]) != 0x00 || continue
-                ids = sq.elem[lf]
-                for s_i in 1:4
-                    bmask[b + s_i] != 0x00 || continue
-                    side = LOGICAL_SIDES[s_i]
-                    for k in 1:n
-                        edge_ids[k] = ids[_logical_wall_local_idx(n, side, k)]
-                    end
-                    for q in 1:fd.nq
-                        xf, yf, jraw, nx, ny = _ale_cg_face_point(g, sq, lf, side, fd.gl_x[q])
-                        vx = 0.0; vz = 0.0
-                        for k in 1:n
-                            pk = fd.phi_v[k, q]
-                            phi_1d[k] = pk
-                            gid = edge_ids[k]
-                            vx += ux_eff[gid] * pk
-                            vz += uz_eff[gid] * pk
-                        end
-                        un = vx * nx + vz * ny
-                        abs(un) <= 1.0e-16 && continue
-                        mw = is_axisym ? (2.0 * pi * xf) : 1.0
-                        wq = bdy_w * fd.gl_w[q] * jraw * mw * un
-                        if rho_fun !== nothing
-                            wq *= Float64(rho_fun(xf, yf))
-                        end
-                        for l in 1:n
-                            gl = edge_ids[l]
-                            wpl = wq * phi_1d[l]
-                            for k in 1:n
-                                push!(IB, edge_ids[k])
-                                push!(JB, gl)
-                                push!(VB, wpl * phi_1d[k])
-                            end
-                        end
-                    end
-                end
-            end
-            isempty(IB) || (Cmat = Cmat + sparse(IB, JB, VB, N, N))
+            B_bdy = _assemble_cg_advection_boundary_flux(
+                sq, qt, ux_eff, uz_eff, fd, bdy_w; rho_fun=rho_fun)
+            B_bdy === nothing || (Cmat = Cmat + B_bdy)
         end
     end
     return M, K, Cmat, rhs_src

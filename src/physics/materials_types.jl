@@ -309,11 +309,13 @@ end
     f_w = _spec_weak_active(spec) ?
           (1.0 - (1.0 - spec.weak_f) * clamp(chi, 0.0, 1.0)) : 1.0
     if isfinite(spec.yield_tensile)
-        tau_dp = f_w * (c_d * cos(spec.yield_phi) + p * mu_d)
+        tau_raw_dp = c_d * cos(spec.yield_phi) + p * mu_d
+        tau_dp = isfinite(tau_raw_dp) ? (f_w * tau_raw_dp) : tau_raw_dp
         tau_tens = max(p + f_w * spec.yield_tensile, 0.0)
         return min(max(tau_dp, 0.0), tau_tens, spec.yield_taumax)
     end
-    tau = f_w * (c_d * cos(spec.yield_phi) + max(p, 0.0) * mu_d)
+    tau_raw = c_d * cos(spec.yield_phi) + max(p, 0.0) * mu_d
+    tau = isfinite(tau_raw) ? (f_w * tau_raw) : tau_raw
     return min(max(tau, 0.0), spec.yield_taumax)
 end
 
@@ -336,7 +338,7 @@ end
     df_dchi = (has_wk && 0.0 < chi && chi < 1.0) ? -(1.0 - spec.weak_f) : 0.0
     if isfinite(spec.yield_tensile)
         tau_dp_raw = c_d * cos(spec.yield_phi) + p * mu_d
-        tau_dp = f_w * tau_dp_raw
+        tau_dp = isfinite(tau_dp_raw) ? (f_w * tau_dp_raw) : tau_dp_raw
         tau_tens = p + f_w * spec.yield_tensile
         if tau_dp <= 0.0 || tau_tens <= 0.0
             return 0.0, 0.0, 0.0
@@ -344,18 +346,18 @@ end
         if spec.yield_taumax <= tau_dp && spec.yield_taumax <= tau_tens
             return spec.yield_taumax, 0.0, 0.0
         elseif tau_tens <= tau_dp
-            return tau_tens, 1.0, df_dchi * spec.yield_tensile
+            return tau_tens, 1.0, df_dchi == 0.0 ? 0.0 : df_dchi * spec.yield_tensile
         else
-            return tau_dp, f_w * mu_d, df_dchi * tau_dp_raw
+            return tau_dp, f_w * mu_d, df_dchi == 0.0 ? 0.0 : df_dchi * tau_dp_raw
         end
     end
     p_pos = p > 0.0 ? p : 0.0
     tau_raw = c_d * cos(spec.yield_phi) + p_pos * mu_d
-    tau = f_w * tau_raw
+    tau = isfinite(tau_raw) ? (f_w * tau_raw) : tau_raw
     tau <= 0.0 && return 0.0, 0.0, 0.0
     tau >= spec.yield_taumax && return spec.yield_taumax, 0.0, 0.0
     dtau_dp = p > 0.0 ? (f_w * mu_d) : 0.0
-    return tau, dtau_dp, df_dchi * tau_raw
+    return tau, dtau_dp, df_dchi == 0.0 ? 0.0 : df_dchi * tau_raw
 end
 
 @inline function _spec_viscous_eta_and_derivs(T::Float64, h::Float64,

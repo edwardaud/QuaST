@@ -46,6 +46,7 @@ with in-plane components `(txx, tyy, txy)` and implied out-of-plane component
 """
 @inline function vep_stress_invariant(txx::Float64, tyy::Float64, txy::Float64)
     q = txx * txx + tyy * tyy + txx * tyy + txy * txy
+    isnan(q) && return NaN
     return q > 0.0 ? sqrt(q) : 0.0
 end
 
@@ -66,6 +67,10 @@ returns the purely viscous limit (`eta_ve = eta_v`, `a_ve = 0.0`).
                                   tau_xx::Float64, tau_yy::Float64,
                                   tau_xy::Float64,
                                   eta_v::Float64, G::Float64, dt::Float64)
+    if isnan(eta_v) || isnan(G) || isnan(dt)
+        return (tau_xx=NaN, tau_yy=NaN, tau_xy=NaN,
+                tau_II=NaN, eta_ve=NaN, a_ve=NaN)
+    end
     if G > 0.0 && isfinite(G)
         Gdt = G * dt
         eta_ve = 1.0 / (1.0 / eta_v + 1.0 / Gdt)
@@ -118,8 +123,14 @@ clamped to `eta_min` so the global Stokes operator stays SPD and well-conditione
     eta_ve = tr.eta_ve
     a_ve = tr.a_ve
     tII = tr.tau_II
+    if isnan(tau_y) || isnan(tII) || isnan(eta_ve) || isnan(eta_damper)
+        return (eta_vep=NaN, beta=NaN,
+                tau_xx=NaN, tau_yy=NaN, tau_xy=NaN,
+                el_xx=NaN, el_yy=NaN, el_xy=NaN,
+                edot_pl=NaN, yielding=false, tau_II_tr=tII)
+    end
     ty = max(tau_y, 0.0)
-    if !isfinite(tau_y) || tII <= ty || tII == 0.0
+    if (isinf(tau_y) && tau_y > 0.0) || tII <= ty || tII == 0.0
         eta_out = clamp(eta_ve, eta_min, eta_max)
         return (eta_vep=eta_out, beta=1.0,
                 tau_xx=tr.tau_xx, tau_yy=tr.tau_yy, tau_xy=tr.tau_xy,
@@ -187,8 +198,8 @@ Returns `(phi_irr, phi_visc, phi_pl, dW_el, p_mech, tau_II, yielding)`.
     tyy1 = rm.tau_yy
     txy1 = rm.tau_xy
     tII_sq = txx1 * txx1 + tyy1 * tyy1 + txx1 * tyy1 + txy1 * txy1
-    tII = tII_sq > 0.0 ? sqrt(tII_sq) : 0.0
-    phi_visc = (eta_v > 0.0 && isfinite(eta_v)) ? (tII_sq / eta_v) : 0.0
+    tII = isnan(tII_sq) ? NaN : (tII_sq > 0.0 ? sqrt(tII_sq) : 0.0)
+    phi_visc = isnan(tII_sq) ? NaN : ((eta_v > 0.0 && isfinite(eta_v)) ? (tII_sq / eta_v) : 0.0)
     phi_pl = 2.0 * tII * rm.edot_pl
     phi_irr = phi_visc + phi_pl
     # 3-D plane-strain double contraction A : B with A_zz = -(A_xx + A_yy):

@@ -150,6 +150,7 @@ function semquad_ev_nu(sq::SemQuad, pr::Params,
                        ev_timestep::Int=0,
                        fd::Union{Nothing,FEData}=nothing,
                        d2tab::Union{Nothing,Vector{Vector{Float64}}}=nothing)
+    (ev <= 0.0 || ev_cmax <= 0.0) && return 0.0
     # element length for the entropy-viscosity scale: the geometric mean of the
     # two extents (exactly h on square leaves, since h*h is a power of two)
     h = sqrt(leaf_hx(sq, lf[1]) * leaf_hy(sq, lf[1]))
@@ -201,8 +202,9 @@ function semquad_ev_field(sq::SemQuad, qt::Quadtree, pr::Params,
         return semquad_ev_field(geom, sq, qt, pr, theta, ux, uz;
                                 dt=dt, ev=ev, ev_cmax=ev_cmax,
                                 ev_alpha=ev_alpha, ev_timestep=ev_timestep)
-    evg = semquad_ev_globals(sq, qt, pr, theta, theta, ux, uz, 0.0)
     out = zeros(Float64, length(sq.leaves))
+    (ev <= 0.0 || ev_cmax <= 0.0) && return out
+    evg = semquad_ev_globals(sq, qt, pr, theta, theta, ux, uz, 0.0)
     fd_ev = make_fedata(sq.p, sq.p)
     d2tab = [lagrange_d2(gll_rule_cached(sq.p), fd_ev.gl_x[k])[3]
              for k in 1:fd_ev.nq]
