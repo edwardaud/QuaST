@@ -58,6 +58,8 @@ function semquad_level_stats(g::AbstractGeometry, qt::Quadtree;
     hist = Dict{Int,Int}()
     wall_max = 0
     interior_max = 0
+    h_span = _geom_height_span(g)
+    inv_h_span = 1.0 / h_span
     for lf in qt.leaves
         l = lf[1]
         hist[l] = get(hist, l, 0) + 1
@@ -65,7 +67,7 @@ function semquad_level_stats(g::AbstractGeometry, qt::Quadtree;
         hhi = -Inf
         for (xi, eta) in ((-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0))
             x, y = element_map(g, qt, lf, xi, eta)
-            h = height(g, x, y)
+            h = h_span == 1.0 ? height(g, x, y) : height(g, x, y) * inv_h_span
             hlo = min(hlo, h)
             hhi = max(hhi, h)
         end

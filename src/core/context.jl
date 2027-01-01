@@ -334,6 +334,30 @@ function reset_solver_context!(ctx::SolverContext=current_context())
     ctx.fgmres_work[] = nothing
     ctx.fgmres_outer_work[] = nothing
     ctx.saddle_work[] = nothing
+    lb = ctx.local_balance
+    empty!(lb.queue)
+    fill!(lb.queued, false)
+    lb.head = 1
+    empty!(lb.nbs)
+    empty!(lb.parents)
+    lb.ntests = 0
+    lb.nsplits = 0
+    lb.unsplittable = 0
+    lb.capped = false
+
+    # Reset one-shot warning flags and AMR diagnostic Refs (`V5-P2-13`)
+    ctx.asm_no_threads_warned[] = false
+    ctx.asm_clamp_warned[] = false
+    ctx.mg_no_threads_warned[] = false
+    ctx.mg_clamp_warned[] = false
+    ctx.auto_serial_warned[] = false
+    ctx.last_amr_stats[] = _RUN_DIAGNOSTICS_INITIAL.amr_stats
+    ctx.last_budget_pass[] = (merged=0, scans=0, guard=0, reached=true,
+                              capped=false, splits=0, tests=0,
+                              local_capped=false, entry_21=true,
+                              unsplittable=0)
+    ctx.last_amr_balanced[] = _RUN_DIAGNOSTICS_INITIAL.amr_balanced
+    ctx.last_mirror_close[] = (refined=0, ok=true, rounds=0, capped=false)
 
     ctx.step_profile[] = nothing
     ctx.pic_diag[] = nothing

@@ -55,6 +55,20 @@ function save_toml_card(path::AbstractString, pr::Params;
         any(_is_opaque_closure, pr.wall_tn) && push!(bad, "wall_tn")
         pr.refstate !== nothing && pr.refstate.rho_fun !== nothing &&
             push!(bad, "refstate.rho_fun")
+        if pr.refstate !== nothing && pr.refstate.prof !== nothing &&
+           pr.refstate.prof.eos !== :table
+            pf = pr.refstate.prof
+            a0 = pr.refstate.alpha
+            c0 = pr.refstate.cp
+            if any(y -> abs(Float64(pf.alpha_fun(y)) - a0) > 1.0e-14 * max(abs(a0), 1.0),
+                   (0.0, 0.25, 0.5, 0.75, 1.0))
+                push!(bad, "refstate.alpha_fun")
+            end
+            if any(y -> abs(Float64(pf.cp_fun(y)) - c0) > 1.0e-14 * max(abs(c0), 1.0),
+                   (0.0, 0.25, 0.5, 0.75, 1.0))
+                push!(bad, "refstate.cp_fun")
+            end
+        end
         isempty(bad) || throw(ArgumentError(
             "save_toml_card cannot serialize Julia closure field(s): " *
             "$(join(bad, ", ")). Pass ignore_closures=true to omit them explicitly."))

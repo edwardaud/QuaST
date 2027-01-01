@@ -231,6 +231,8 @@ function export_vtu_dg(path::AbstractString, sq::SemQuad,
 
     pt_vectors = Pair{String,Matrix{Float64}}[]
     for (name, mat_cg) in vec_cont
+        !(name in dg_names) || throw(ArgumentError(
+            "export_vtu_dg: vector field name \"$name\" collides with a DGField name"))
         mat_dg = Matrix{Float64}(undef, 3, N_dg)
         @inbounds for (li, lf) in enumerate(sq.leaves)
             ids = sq.elem[lf]

@@ -13,6 +13,10 @@
 
 @inline leaf_nside_x(lay, l::Int) = lay.nx0 * (1 << l)
 @inline leaf_nside_y(lay, l::Int) = lay.ny0 * (1 << l)
+# Radial/vertical span of `height(g, x, y)` so standalone diagnostics normalize
+# thick shells (`R1 - R0 != 1`) to `[0, 1]` while leaving unit-thickness shells
+# 0-ULP unchanged (`V5-P2-01`).
+@inline _geom_height_span(::AbstractGeometry) = 1.0
 
 """
     global_logical(lay, lf, xi, eta) -> (S, T)

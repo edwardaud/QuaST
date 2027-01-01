@@ -159,10 +159,11 @@ end
 """
     phases_from_checkpoint(cfg, attrs) -> Vector{PhaseTransition}
 
-The phase list from `run_config["phases"]` (`z0,width,slope,Tref,drho,B` per
-transition, `;`-separated) with the `:per_phase` latent coefficients taken from
-the `latent410`/`latent660` attributes — the values the run actually used, not a
-recomputation from a scale set.
+The phase list from `run_config["phases"]` (either legacy 6-field
+`z0,width,slope,Tref,drho,B` or current 7-field
+`z0,width,slope,Tref,drho,B,latent` per transition, `;`-separated).  When a
+legacy 6-field entry is loaded with `latent_mode = :per_phase`, the latent
+coefficients are taken from the `latent410`/`latent660` attributes.
 """
 function phases_from_checkpoint(cfg, attrs)
     s = cfg_str(cfg, "phases", "none")
@@ -170,15 +171,20 @@ function phases_from_checkpoint(cfg, attrs)
     mode = cfg_sym(cfg, "latent_mode", :global)
     out = PhaseTransition[]
     for (i, chunk) in enumerate(split(s, ';'))
-        v = parse.(Float64, split(chunk, ','))
-        length(v) == 6 ||
+        toks = split(chunk, ',')
+        (length(toks) == 6 || length(toks) == 7) ||
             throw(ArgumentError("cannot parse the checkpoint phase list: $s"))
-        lat = nothing
-        if mode === :per_phase
+        v = parse.(Float64, toks[1:6])
+        lat = if length(toks) == 7
+            t7 = strip(toks[7])
+            t7 == "nothing" ? nothing : parse(Float64, t7)
+        elseif mode === :per_phase
             key = i == 1 ? "latent410" : i == 2 ? "latent660" : ""
-            lat = (haskey(attrs, key) ? Float64(attrs[key]) :
-                   throw(ArgumentError("checkpoint has latent_mode=:per_phase " *
-                                       "but no $key attribute")))
+            haskey(attrs, key) ? Float64(attrs[key]) :
+                throw(ArgumentError("checkpoint has latent_mode=:per_phase " *
+                                    "but no $key attribute"))
+        else
+            nothing
         end
         push!(out, PhaseTransition(v..., lat))
     end

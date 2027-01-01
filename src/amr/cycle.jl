@@ -378,6 +378,9 @@ function amr_cycle_balanced!(qt::Quadtree, eta::Dict{NTuple{3,Int},Float64};
             all(k -> k in qt.leaves, kids) || continue
             any(k -> k in protect, kids) && continue
             all(k -> k[1] > lmin(k), kids) || continue
+            if cool !== nothing
+                any(k -> haskey(cool.no_coarsen, k), kids) && continue
+            end
             m = maximum(eof, kids)
             m <= tau_h || continue
             if symmetry === :x
@@ -387,6 +390,9 @@ function amr_cycle_balanced!(qt::Quadtree, eta::Dict{NTuple{3,Int},Float64};
                     mk = [(ml[1], mbx + dx, mby + dy) for dy in 0:1, dx in 0:1]
                     all(k -> k in qt.leaves && !(k in protect) &&
                              k[1] > lmin(k), mk) || continue
+                    if cool !== nothing
+                        any(k -> haskey(cool.no_coarsen, k), mk) && continue
+                    end
                     maximum(eof, mk) <= tau_h || continue
                 end
             end
@@ -407,16 +413,19 @@ function amr_cycle_balanced!(qt::Quadtree, eta::Dict{NTuple{3,Int},Float64};
     note_merged(lf) = begin
         p = (lf[1] - 1, lf[2] >> 1, lf[3] >> 1)
         push!(mergedp, p)
-        cool === nothing && return nothing
-        cool.no_refine[p] = hysteresis_cycles
+        if cool !== nothing
+            cool.no_refine[p] = hysteresis_cycles
+        end
         if symmetry === :x
-            # `_coarsen_pair!` merges the mirror quartet too: its parent has to
-            # be cooled as well, or the mirror half of the pair is re-refined on
-            # the next cycle (measured: 12 of 20 merged parents, G210).
+            # `_coarsen_pair!` merges the mirror quartet too: always record its
+            # parent in `mergedp` (even when `cool === nothing`, `V5-P2-02`) and
+            # cool it when hysteresis is active (G210).
             pm = _mirror_leaf(qt, p)
             if pm != p
-                cool.no_refine[pm] = hysteresis_cycles
                 push!(mergedp, pm)
+                if cool !== nothing
+                    cool.no_refine[pm] = hysteresis_cycles
+                end
             end
         end
         return nothing

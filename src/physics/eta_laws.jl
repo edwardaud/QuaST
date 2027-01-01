@@ -391,9 +391,19 @@ function semquad_dp_deta_T(T::Float64, y::Float64, edot::Float64, p::Float64,
         # while `d_v_T` overflows, and stays exact `0.0` at `eta_v = Inf` or hard clips.
         (pr.yield_damper > 0.0 && isfinite(eta_v) && eta_v > 0.0 && !clipped_v) || return 0.0
         eta_d = pr.yield_damper
-        s_vd = eta_v + eta_d
-        dlog_T = _dlog_eta_dT_raw(T, y, pr)
-        d_raw = (eta_d + eta_pl) * (eta_d / s_vd) * (eta_v / s_vd) * dlog_T
+        d_raw = if eta_v <= 1.0e150
+            d_v_T = pr.eta_soft > 0.0 ? _deta_dT_raw_at(T, y, pr) : deta_dT_at(T, y, pr)
+            if isfinite(d_v_T)
+                D = 1.0 + eta_d / eta_v
+                (eta_d + eta_pl) * eta_d * d_v_T / (eta_v^2 * D^2)
+            else
+                s_vd = eta_v + eta_d
+                (eta_d + eta_pl) * (eta_d / s_vd) * (eta_v / s_vd) * _dlog_eta_dT_raw(T, y, pr)
+            end
+        else
+            s_vd = eta_v + eta_d
+            (eta_d + eta_pl) * (eta_d / s_vd) * (eta_v / s_vd) * _dlog_eta_dT_raw(T, y, pr)
+        end
         return dclip == 1.0 ? d_raw : d_raw * dclip
     end
     _, _, dclip = _clip_eta_with_deriv(min(eta_v, eta_pl), pr)

@@ -119,9 +119,22 @@ instead of allocating two `n`-vectors per evaluation.
     # denominator by `h / b_k` (`h = x - x_k`) eliminates all `1/h` and `1/h^2`
     # cancellation for `|h| < 1e-3` (including exact hits `h == 0`), while
     # preserving bitwise-identical historical arithmetic at all GL nodes.
+    k_near = 0
+    d_near = 1.0e-3
+    h_near = 0.0
     @inbounds for k in 1:n
-        h = x - nodes[k]
-        if abs(h) < 1.0e-3
+        hk = x - nodes[k]
+        ak = abs(hk)
+        if ak < d_near
+            d_near = ak
+            k_near = k
+            h_near = hk
+        end
+    end
+    if k_near != 0
+        k = k_near
+        h = h_near
+        @inbounds begin
             bk = bary[k]
             s0 = 0.0
             s1 = 0.0
@@ -144,8 +157,8 @@ instead of allocating two `n`-vectors per evaluation.
                 L[j] = h * g_j
                 dL[j] = g_j * (f1 - h / dx)
             end
-            return L, dL
         end
+        return L, dL
     end
     t = 0.0
     dt = 0.0
@@ -205,9 +218,22 @@ zero vector there), so the buffer is cleared first.
     n = rule.p + 1
     nodes = rule.nodes
     bary = rule.bary
+    k_near = 0
+    d_near = 1.0e-3
+    h_near = 0.0
     @inbounds for k in 1:n
-        h = x - nodes[k]
-        if abs(h) < 1.0e-3
+        hk = x - nodes[k]
+        ak = abs(hk)
+        if ak < d_near
+            d_near = ak
+            k_near = k
+            h_near = hk
+        end
+    end
+    if k_near != 0
+        k = k_near
+        h = h_near
+        @inbounds begin
             bk = bary[k]
             s0 = 0.0
             s1 = 0.0
@@ -244,8 +270,8 @@ zero vector there), so the buffer is cleared first.
                 dL[j] = g0 * f1 + g1 * f0
                 d2[j] = g0 * f2 + 2.0 * g1 * f1 + g2 * f0
             end
-            return L, dL, d2
         end
+        return L, dL, d2
     end
     S = 0.0
     Sp = 0.0
@@ -329,9 +355,22 @@ fresh zero vector with a single 1).
     n = rule.p + 1
     nodes = rule.nodes
     bary = rule.bary
+    k_near = 0
+    d_near = 1.0e-3
+    h_near = 0.0
     @inbounds for k in 1:n
-        h = x - nodes[k]
-        if abs(h) < 1.0e-3
+        hk = x - nodes[k]
+        ak = abs(hk)
+        if ak < d_near
+            d_near = ak
+            k_near = k
+            h_near = hk
+        end
+    end
+    if k_near != 0
+        k = k_near
+        h = h_near
+        @inbounds begin
             bk = bary[k]
             s0 = 0.0
             for j in 1:n
@@ -344,8 +383,8 @@ fresh zero vector with a single 1).
                 j == k && continue
                 L[j] = h * (((bary[j] / bk) / (x - nodes[j])) * invD)
             end
-            return L
         end
+        return L
     end
     t = 0.0
     @inbounds for j in 1:n
@@ -407,11 +446,20 @@ end
 @inline function _lagrange_values_tuple(::Val{N}, rule::GLLRule, x::Float64) where {N}
     nodes = rule.nodes
     bary = rule.bary
+    k_near = 0
+    d_near = 1.0e-3
+    h_near = 0.0
     @inbounds for k in 1:N
-        h = x - nodes[k]
-        if abs(h) < 1.0e-3
-            return _lagrange_values_tuple_near(Val(N), nodes, bary, x, k, h)
+        hk = x - nodes[k]
+        ak = abs(hk)
+        if ak < d_near
+            d_near = ak
+            k_near = k
+            h_near = hk
         end
+    end
+    if k_near != 0
+        return _lagrange_values_tuple_near(Val(N), nodes, bary, x, k_near, h_near)
     end
     t = 0.0
     @inbounds for j in 1:N
@@ -424,11 +472,20 @@ end
 @inline function _lagrange_eval_tuple(::Val{N}, rule::GLLRule, x::Float64) where {N}
     nodes = rule.nodes
     bary = rule.bary
+    k_near = 0
+    d_near = 1.0e-3
+    h_near = 0.0
     @inbounds for k in 1:N
-        h = x - nodes[k]
-        if abs(h) < 1.0e-3
-            return _lagrange_eval_tuple_near(Val(N), nodes, bary, x, k, h)
+        hk = x - nodes[k]
+        ak = abs(hk)
+        if ak < d_near
+            d_near = ak
+            k_near = k
+            h_near = hk
         end
+    end
+    if k_near != 0
+        return _lagrange_eval_tuple_near(Val(N), nodes, bary, x, k_near, h_near)
     end
     t = 0.0
     dt = 0.0

@@ -44,7 +44,17 @@ function semquad_seismic_velocities(sq::SemQuad, pr::Params,
         sc.T_surf
     end
     use_dyn_p = pv !== nothing && sp !== nothing
+    if (pv !== nothing) != (sp !== nothing)
+        throw(ArgumentError(
+            "semquad_seismic_velocities: pv and sp must both be provided or both nothing"))
+    end
+    if use_dyn_p
+        length(pv) == sp.N || throw(ArgumentError(
+            "semquad_seismic_velocities: pv length ($(length(pv))) != sp.N ($(sp.N))"))
+    end
     lvs = use_dyn_p ? Set(sp.leaves) : Set{NTuple{3,Int}}()
+    h_span = _geom_height_span(g)
+    inv_h_span = 1.0 / h_span
 
     h_vec = Vector{Float64}(undef, N)
     T_K = Vector{Float64}(undef, N)
@@ -57,11 +67,14 @@ function semquad_seismic_velocities(sq::SemQuad, pr::Params,
 
     @inbounds for gid in 1:N
         x, y = sq.coords[gid]
-        h = g isa CartesianBox ? y : height(g, x, y)
+        h = g isa CartesianBox ? y :
+            (h_span == 1.0 ? height(g, x, y) : height(g, x, y) * inv_h_span)
         h_c = clamp(h, 0.0, 1.0)
         h_vec[gid] = h_c
-        T_nd = (g isa CartesianBox ? semquad_base_T(pr, h_c) :
-                semquad_base_T(pr, g, x, y)) + theta[gid]
+        T_base = rs !== nothing ? semquad_Tad(rs, h_c) :
+                 (g isa CartesianBox ? semquad_base_T(pr, h_c) :
+                  semquad_base_T(pr, g, x, y))
+        T_nd = T_base + theta[gid]
         Tk = if rs !== nothing && rs.Tsurf > 0.0 && Tsurf_K === nothing
             T_nd * sc.dT
         else
@@ -81,28 +94,32 @@ function semquad_seismic_velocities(sq::SemQuad, pr::Params,
         vs[gid] = ev.vs
     end
 
-    # Compute 1-D depth-binned horizontal/radial averages on `z in [0, 1]`.
+    # Compute 1-D depth-binned horizontal/radial averages on `z in [0, 1]`
+    # with decoupled `vp`/`vs` finite filters (`V5-P2-12`: melt/liquid regions
+    # where `vs` is NaN still retain valid `vp_mean` and `dvp_pct`).
     z_bins = collect(range(0.0, 1.0; length=nbins))
     vp_sum = zeros(Float64, nbins)
     vs_sum = zeros(Float64, nbins)
-    cnt = zeros(Int, nbins)
+    cnt_vp = zeros(Int, nbins)
+    cnt_vs = zeros(Int, nbins)
     @inbounds for gid in 1:N
         bi = clamp(round(Int, h_vec[gid] * (nbins - 1)) + 1, 1, nbins)
-        if isfinite(vp[gid]) && isfinite(vs[gid])
+        if isfinite(vp[gid])
             vp_sum[bi] += vp[gid]
+            cnt_vp[bi] += 1
+        end
+        if isfinite(vs[gid])
             vs_sum[bi] += vs[gid]
-            cnt[bi] += 1
+            cnt_vs[bi] += 1
         end
     end
     vp_mean = fill(NaN, nbins)
     vs_mean = fill(NaN, nbins)
     @inbounds for b in 1:nbins
-        if cnt[b] > 0
-            vp_mean[b] = vp_sum[b] / cnt[b]
-            vs_mean[b] = vs_sum[b] / cnt[b]
-        end
+        cnt_vp[b] > 0 && (vp_mean[b] = vp_sum[b] / cnt_vp[b])
+        cnt_vs[b] > 0 && (vs_mean[b] = vs_sum[b] / cnt_vs[b])
     end
-    # Fill any empty bins by nearest non-empty neighbor so profile is continuous.
+    # Fill any empty bins independently by nearest non-empty neighbor.
     for b in 1:nbins
         if !isfinite(vp_mean[b])
             best = 0; bestd = nbins + 1
@@ -111,10 +128,16 @@ function semquad_seismic_velocities(sq::SemQuad, pr::Params,
                     best = k; bestd = abs(k - b)
                 end
             end
-            if best > 0
-                vp_mean[b] = vp_mean[best]
-                vs_mean[b] = vs_mean[best]
+            best > 0 && (vp_mean[b] = vp_mean[best])
+        end
+        if !isfinite(vs_mean[b])
+            best = 0; bestd = nbins + 1
+            for k in 1:nbins
+                if isfinite(vs_mean[k]) && abs(k - b) < bestd
+                    best = k; bestd = abs(k - b)
+                end
             end
+            best > 0 && (vs_mean[b] = vs_mean[best])
         end
     end
 
@@ -182,7 +205,18 @@ function semquad_seismic_velocities(sq::SemQuad, pr::Params,
     g = sq.geom
     p_dyn_scale = sc.eta0 * sc.kappa / (sc.D * sc.D)
     use_dyn_p = pv !== nothing && sp !== nothing
+    if (pv !== nothing) != (sp !== nothing)
+        throw(ArgumentError(
+            "semquad_seismic_velocities: pv and sp must both be provided or both nothing"))
+    end
+    if use_dyn_p
+        length(pv) == sp.N || throw(ArgumentError(
+            "semquad_seismic_velocities: pv length ($(length(pv))) != sp.N ($(sp.N))"))
+    end
     lvs = use_dyn_p ? Set(sp.leaves) : Set{NTuple{3,Int}}()
+    h_span = _geom_height_span(g)
+    inv_h_span = 1.0 / h_span
+    rs_mm = pr.refstate
 
     h_vec = Vector{Float64}(undef, N)
     T_K = Vector{Float64}(undef, N)
@@ -197,11 +231,14 @@ function semquad_seismic_velocities(sq::SemQuad, pr::Params,
 
     @inbounds for gid in 1:N
         x, y = sq.coords[gid]
-        h = g isa CartesianBox ? y : height(g, x, y)
+        h = g isa CartesianBox ? y :
+            (h_span == 1.0 ? height(g, x, y) : height(g, x, y) * inv_h_span)
         h_c = clamp(h, 0.0, 1.0)
         h_vec[gid] = h_c
-        T_nd = (g isa CartesianBox ? semquad_base_T(pr, h_c) :
-                semquad_base_T(pr, g, x, y)) + theta[gid]
+        T_base = rs_mm !== nothing ? semquad_Tad(rs_mm, h_c) :
+                 (g isa CartesianBox ? semquad_base_T(pr, h_c) :
+                  semquad_base_T(pr, g, x, y))
+        T_nd = T_base + theta[gid]
         Tk, Pp_hyd = _mm_thermo_TP(pr, model, T_nd, h_c)
         P_dyn = use_dyn_p ? _semquad_eval_at(sp, pv, x, y, lvs) * p_dyn_scale : 0.0
         Pp = max(Pp_hyd + P_dyn, 0.0)
@@ -226,22 +263,24 @@ function semquad_seismic_velocities(sq::SemQuad, pr::Params,
     z_bins = collect(range(0.0, 1.0; length=nbins))
     vp_sum = zeros(Float64, nbins)
     vs_sum = zeros(Float64, nbins)
-    cnt = zeros(Int, nbins)
+    cnt_vp = zeros(Int, nbins)
+    cnt_vs = zeros(Int, nbins)
     @inbounds for gid in 1:N
         bi = clamp(round(Int, h_vec[gid] * (nbins - 1)) + 1, 1, nbins)
-        if isfinite(vp[gid]) && isfinite(vs[gid])
+        if isfinite(vp[gid])
             vp_sum[bi] += vp[gid]
+            cnt_vp[bi] += 1
+        end
+        if isfinite(vs[gid])
             vs_sum[bi] += vs[gid]
-            cnt[bi] += 1
+            cnt_vs[bi] += 1
         end
     end
     vp_mean = fill(NaN, nbins)
     vs_mean = fill(NaN, nbins)
     @inbounds for b in 1:nbins
-        if cnt[b] > 0
-            vp_mean[b] = vp_sum[b] / cnt[b]
-            vs_mean[b] = vs_sum[b] / cnt[b]
-        end
+        cnt_vp[b] > 0 && (vp_mean[b] = vp_sum[b] / cnt_vp[b])
+        cnt_vs[b] > 0 && (vs_mean[b] = vs_sum[b] / cnt_vs[b])
     end
     for b in 1:nbins
         if !isfinite(vp_mean[b])
@@ -251,10 +290,16 @@ function semquad_seismic_velocities(sq::SemQuad, pr::Params,
                     best = k; bestd = abs(k - b)
                 end
             end
-            if best > 0
-                vp_mean[b] = vp_mean[best]
-                vs_mean[b] = vs_mean[best]
+            best > 0 && (vp_mean[b] = vp_mean[best])
+        end
+        if !isfinite(vs_mean[b])
+            best = 0; bestd = nbins + 1
+            for k in 1:nbins
+                if isfinite(vs_mean[k]) && abs(k - b) < bestd
+                    best = k; bestd = abs(k - b)
+                end
             end
+            best > 0 && (vs_mean[b] = vs_mean[best])
         end
     end
     dvp_pct = fill(NaN, N)

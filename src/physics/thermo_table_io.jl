@@ -474,5 +474,14 @@ function load_thermo_table(path::AbstractString; format::Symbol=:auto)
        tryparse(Int, strip(lines[12])) !== nothing
         return load_perplex_table(path)
     end
-    return _load_tabular_thermo(path, occursin(',', join(lines[1:min(5, end)], '\n')) ? :csv : :hefesto)
+    # Skip leading comment/blank lines and ignore commas inside parenthesized/
+    # bracketed units (`V5-P2-10`) when distinguishing CSV vs whitespace HeFESTo.
+    is_csv = false
+    for ln in lines
+        s = strip(ln)
+        (isempty(s) || startswith(s, '#') || startswith(s, '%')) && continue
+        is_csv = _tt_has_top_level_comma(s)
+        break
+    end
+    return _load_tabular_thermo(path, is_csv ? :csv : :hefesto)
 end

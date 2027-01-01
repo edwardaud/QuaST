@@ -386,4 +386,6 @@ using QuaST
     include("t_g346_x1_p0_transport_rheology_adjoint.jl")
     # Campaign X, Stage X2: All 22 P1 conservation, AMR/geometry, rheology/EOS, ALE diagnostics & restart fixes (G347)
     include("t_g347_x2_p1_conservation_ale_diag_restart.jl")
+    # Campaign X, Stage X3: All 14 P2 contracts, AMR/GLL/strain/Poisson/MaterialSpec, VTK/PVD/CLI, TOML/expr/seismic/context & docs (G348)
+    include("t_g348_x3_p2_contracts_cli_hygiene.jl")
 end

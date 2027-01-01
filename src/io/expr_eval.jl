@@ -113,8 +113,12 @@ struct MathExpr3 <: AbstractMathExpr
     root::Int32
 end
 
-Base.:(==)(a::MathExpr2, b::MathExpr2) = a.source == b.source
-Base.:(==)(a::MathExpr3, b::MathExpr3) = a.source == b.source
+Base.:(==)(a::MathExpr2, b::MathExpr2) =
+    a.source == b.source && a.root == b.root && a.nodes == b.nodes
+Base.:(==)(a::MathExpr3, b::MathExpr3) =
+    a.source == b.source && a.root == b.root && a.nodes == b.nodes
+Base.hash(e::MathExpr2, h::UInt) = hash((e.source, e.root, e.nodes), h)
+Base.hash(e::MathExpr3, h::UInt) = hash((e.source, e.root, e.nodes), h)
 Base.show(io::IO, e::MathExpr2) = print(io, "MathExpr2(\"", e.source, "\")")
 Base.show(io::IO, e::MathExpr3) = print(io, "MathExpr3(\"", e.source, "\")")
 
@@ -203,7 +207,9 @@ function _eval_node(nodes::Vector{_ExprNode}, idx::Int32,
     elseif op == _OP_DIV
         return _eval_node(nodes, nd.a, x, y, t) / _eval_node(nodes, nd.b, x, y, t)
     elseif op == _OP_POW
-        return _eval_node(nodes, nd.a, x, y, t)^_eval_node(nodes, nd.b, x, y, t)
+        av = _eval_node(nodes, nd.a, x, y, t)
+        bv = _eval_node(nodes, nd.b, x, y, t)
+        return (av < 0.0 && isfinite(bv) && !isinteger(bv)) ? NaN : av^bv
     elseif op == _OP_NEG
         return -_eval_node(nodes, nd.a, x, y, t)
     elseif op == _OP_NOT
@@ -236,9 +242,11 @@ function _eval_node(nodes::Vector{_ExprNode}, idx::Int32,
     elseif op == _OP_TAN
         return tan(_eval_node(nodes, nd.a, x, y, t))
     elseif op == _OP_ASIN
-        return asin(_eval_node(nodes, nd.a, x, y, t))
+        v = _eval_node(nodes, nd.a, x, y, t)
+        return abs(v) <= 1.0 ? asin(v) : (abs(v) <= 1.0 + 1.0e-12 ? asin(clamp(v, -1.0, 1.0)) : NaN)
     elseif op == _OP_ACOS
-        return acos(_eval_node(nodes, nd.a, x, y, t))
+        v = _eval_node(nodes, nd.a, x, y, t)
+        return abs(v) <= 1.0 ? acos(v) : (abs(v) <= 1.0 + 1.0e-12 ? acos(clamp(v, -1.0, 1.0)) : NaN)
     elseif op == _OP_ATAN
         return atan(_eval_node(nodes, nd.a, x, y, t))
     elseif op == _OP_SINH
@@ -250,9 +258,11 @@ function _eval_node(nodes::Vector{_ExprNode}, idx::Int32,
     elseif op == _OP_EXP
         return exp(_eval_node(nodes, nd.a, x, y, t))
     elseif op == _OP_LOG
-        return log(_eval_node(nodes, nd.a, x, y, t))
+        v = _eval_node(nodes, nd.a, x, y, t)
+        return v >= 0.0 ? log(v) : NaN
     elseif op == _OP_LOG10
-        return log10(_eval_node(nodes, nd.a, x, y, t))
+        v = _eval_node(nodes, nd.a, x, y, t)
+        return v >= 0.0 ? log10(v) : NaN
     elseif op == _OP_SQRT
         v = _eval_node(nodes, nd.a, x, y, t)
         return v >= 0.0 ? sqrt(v) : (v >= -1.0e-12 ? 0.0 : NaN)

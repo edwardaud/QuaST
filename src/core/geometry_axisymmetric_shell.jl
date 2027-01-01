@@ -178,6 +178,7 @@ end
 # --- physical height, depth, gravity, 3-D revolution measure ----------------
 
 @inline height(g::AxisymmetricShell, x::Float64, y::Float64) = hypot(x, y) - g.R0
+@inline _geom_height_span(g::AxisymmetricShell) = g.R1 - g.R0
 @inline depth(g::AxisymmetricShell, x::Float64, y::Float64) = 1.0 - height(g, x, y)
 @inline function grad_height(g::AxisymmetricShell, x::Float64, y::Float64)
     r = hypot(x, y)

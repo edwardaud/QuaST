@@ -355,10 +355,13 @@ function _collect_export_fields(sq::SemQuad, leaf_of_cell::Vector{Int},
         throw(ArgumentError("`sp` was supplied without `p_field`"))
     end
 
+    pt_scalar_names = Set{String}(first(p) for p in pt_scalars)
     pt_vectors = Pair{String,Matrix{Float64}}[]
     raw_vectors = _normalize_named_collection(vectors, "vectors")
     for (name, pair) in raw_vectors
         isempty(name) && throw(ArgumentError("vector field name must be non-empty"))
+        !(name in pt_scalar_names) || throw(ArgumentError(
+            "point vector field \"$name\" collides with a point scalar field of the same name"))
         (pair isa Tuple && length(pair) == 2 &&
          pair[1] isa AbstractVector{<:Real} && pair[2] isa AbstractVector{<:Real}) ||
             throw(ArgumentError(

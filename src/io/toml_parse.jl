@@ -513,8 +513,8 @@ function parse_toml_card(text::AbstractString; base_dir::AbstractString="")
     refstate !== nothing && (pkw[:refstate] = refstate)
     fs_tbl_pre = _toml_get_table(raw, "free_surface")
     if (geom isa FreeSurfaceBox || geom isa FreeSurfaceAnnulus) && fs_tbl_pre !== nothing
-        fs_top_on = Bool(get(fs_tbl_pre, "fs_top", true))
-        fs_bot_on = Bool(get(fs_tbl_pre, "fs_bot", false))
+        fs_top_on = _toml_as_bool(get(fs_tbl_pre, "fs_top", true), "free_surface.fs_top")
+        fs_bot_on = _toml_as_bool(get(fs_tbl_pre, "fs_bot", false), "free_surface.fs_bot")
         if fs_top_on && fs_bot_on
             pkw[:allow_open_pair] = true
         end

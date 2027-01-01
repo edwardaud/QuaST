@@ -236,11 +236,12 @@ function _cmd_export(args::Vector{String})
         end
     end
     vdict = Dict("u" => (st.ux, st.uz))
-    if endswith(lowercase(out_path), ".vtu")
+    stem = if endswith(lowercase(out_path), ".vtu")
         export_vtu(out_path, sq; fields=fdict, vectors=vdict,
                    cell_fields=cdict, p_field=st.pv, sp=sp,
                    mode=mode, encoding=encoding)
         println("EXPORTED VTU: ", out_path)
+        out_path[1:(end - 4)]
     elseif endswith(lowercase(out_path), ".xdmf")
         h5_out = replace(out_path, r"\.xdmf$"i => ".h5")
         if abspath(h5_out) == abspath(h5_in)
@@ -250,8 +251,28 @@ function _cmd_export(args::Vector{String})
         export_xdmf(h5_out, out_path, sq; fields=fdict, vectors=vdict,
                     cell_fields=cdict, p_field=st.pv, sp=sp, mode=mode, t=st.t)
         println("EXPORTED XDMF: ", out_path, " (", h5_out, ")")
+        out_path[1:(end - 5)]
     else
         error("unsupported export target: $out_path (expected .vtu or .xdmf)")
+    end
+    # Export discontinuous DG fields & Lagrangian PIC tracers as companion VTK files (`V5-P2-08`)
+    if hasproperty(st, :dg_fields) && st.dg_fields !== nothing && !isempty(st.dg_fields)
+        dg_out = stem * "_dg.vtu"
+        dg_names = Set(f.name for f in st.dg_fields)
+        fdict_dg = Dict(k => v for (k, v) in fdict if !(k in dg_names))
+        vdict_dg = Dict(k => v for (k, v) in vdict if !(k in dg_names))
+        p_dg = ("p" in dg_names) ? nothing : st.pv
+        sp_dg = ("p" in dg_names) ? nothing : sp
+        export_vtu_dg(dg_out, sq, st.dg_fields;
+                      fields=fdict_dg, vectors=vdict_dg,
+                      cell_fields=cdict, p_field=p_dg, sp=sp_dg,
+                      mode=mode, encoding=encoding)
+        println("EXPORTED DG VTU: ", dg_out)
+    end
+    if hasproperty(st, :tracers) && st.tracers !== nothing
+        tr_out = stem * "_tracers.vtp"
+        export_vtp_tracers(tr_out, st.tracers; encoding=encoding)
+        println("EXPORTED TRACERS VTP: ", tr_out)
     end
     return 0
 end

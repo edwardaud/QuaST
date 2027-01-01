@@ -31,19 +31,29 @@ function _pack_tracer_export(swarm::TracerSwarm, caller::String;
     end
     comp_arrs = Tuple{String,Vector{Float64}}[]
     sizehint!(comp_arrs, nf)
+    seen_names = Set{String}()
     for k in 1:nf
         nm = String(swarm.names[k])
         isempty(nm) && throw(ArgumentError("$caller: compositional field name at $k is empty"))
+        !(nm in seen_names) || throw(ArgumentError(
+            "$caller: duplicate compositional field name \"$nm\""))
+        push!(seen_names, nm)
         arr = Float64.(vec(swarm.C[k, :]))
         all(isfinite, arr) || throw(ArgumentError(
             "$caller: compositional field \"$nm\" contains non-finite values"))
         push!(comp_arrs, (nm, arr))
+    end
+    if include_leaf_level
+        !("leaf_level" in seen_names) || throw(ArgumentError(
+            "$caller: compositional field name \"leaf_level\" collides with exported leaf_level"))
     end
     lvls = include_leaf_level ? Int32[Int32(lf[1]) for lf in swarm.leaf] : nothing
     chi_arr = nothing
     stress_arrs = nothing
     if include_history
         if swarm.chi !== nothing
+            !("chi" in seen_names) || throw(ArgumentError(
+                "$caller: compositional field name \"chi\" collides with exported particle chi"))
             length(swarm.chi) == np || throw(ArgumentError(
                 "$caller: swarm.chi length ($(length(swarm.chi))) != $np"))
             chi_arr = Float64.(swarm.chi)
@@ -52,6 +62,10 @@ function _pack_tracer_export(swarm::TracerSwarm, caller::String;
         end
         has_any_s = swarm.txx !== nothing || swarm.tyy !== nothing || swarm.txy !== nothing
         if has_any_s
+            for rnm in ("txx", "tyy", "txy", "tau_II")
+                !(rnm in seen_names) || throw(ArgumentError(
+                    "$caller: compositional field name \"$rnm\" collides with exported particle stress \"$rnm\""))
+            end
             (swarm.txx !== nothing && swarm.tyy !== nothing && swarm.txy !== nothing) ||
                 throw(ArgumentError("$caller: swarm stress history must have all of txx, tyy, txy"))
             (length(swarm.txx) == np && length(swarm.tyy) == np && length(swarm.txy) == np) ||
@@ -381,25 +395,38 @@ non-empty.
 Returns `String(path)`.
 """
 function export_pvd(path::AbstractString, entries::AbstractVector)
+    # Validate and serialize all entries in memory before touching disk (`V5-P2-07`),
+    # then write atomically via a same-directory temp file so invalid input or I/O
+    # failure never leaves a truncated XML file behind.
+    buf = IOBuffer()
+    println(buf, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
+    println(buf, "<VTKFile type=\"Collection\" version=\"0.1\" byte_order=\"LittleEndian\">")
+    println(buf, "  <Collection>")
+    for entry in entries
+        (entry isa Tuple && length(entry) == 2) || throw(ArgumentError(
+            "export_pvd entries must be (timestep, filepath) 2-tuples"))
+        t_val = Float64(entry[1])
+        fpath = String(entry[2])
+        isfinite(t_val) || throw(ArgumentError("export_pvd timestep must be finite (got $t_val)"))
+        isempty(fpath) && throw(ArgumentError("export_pvd filepath must be non-empty"))
+        fpath_posix = replace(fpath, '\\' => '/')
+        println(buf, "    <DataSet timestep=\"", t_val, "\" group=\"\" part=\"0\" file=\"",
+                _xml_escape(fpath_posix), "\"/>")
+    end
+    println(buf, "  </Collection>")
+    println(buf, "</VTKFile>")
+    xml_bytes = take!(buf)
     dir = dirname(abspath(path))
     isdir(dir) || mkpath(dir)
-    open(path, "w") do io
-        println(io, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
-        println(io, "<VTKFile type=\"Collection\" version=\"0.1\" byte_order=\"LittleEndian\">")
-        println(io, "  <Collection>")
-        for entry in entries
-            (entry isa Tuple && length(entry) == 2) || throw(ArgumentError(
-                "export_pvd entries must be (timestep, filepath) 2-tuples"))
-            t_val = Float64(entry[1])
-            fpath = String(entry[2])
-            isfinite(t_val) || throw(ArgumentError("export_pvd timestep must be finite (got $t_val)"))
-            isempty(fpath) && throw(ArgumentError("export_pvd filepath must be non-empty"))
-            fpath_posix = replace(fpath, '\\' => '/')
-            println(io, "    <DataSet timestep=\"", t_val, "\" group=\"\" part=\"0\" file=\"",
-                    _xml_escape(fpath_posix), "\"/>")
-        end
-        println(io, "  </Collection>")
-        println(io, "</VTKFile>")
+    tmp_path, tmp_io = mktemp(dir)
+    try
+        write(tmp_io, xml_bytes)
+        close(tmp_io)
+        mv(tmp_path, path; force=true)
+    catch
+        try; close(tmp_io); catch; end
+        isfile(tmp_path) && rm(tmp_path; force=true)
+        rethrow()
     end
     return String(path)
 end

@@ -357,7 +357,13 @@ end
             if inv_p > 0.0 && isfinite(alpha_p) && alpha_p > 0.0
                 num_T += (qeff_p / alpha_p) * inv_p
             end
-            deta_dT = num_T == 0.0 ? 0.0 : -raw * ((raw * num_T) / (Tnd * Tnd))
+            deta_dT = if num_T == 0.0
+                0.0
+            elseif raw <= 1.0e150
+                -(raw * raw) * num_T / (Tnd * Tnd)
+            else
+                -raw * ((raw * num_T) / (Tnd * Tnd))
+            end
         end
         deta_deps = 0.0
         if edot > pr.comp_eps_min
@@ -367,7 +373,13 @@ end
                 qp_inv = isfinite(alpha_p) ? (alpha_p > 0.0 ? (1.0 - 1.0 / alpha_p) : 0.0) : 1.0
                 num_e += qp_inv * inv_p
             end
-            deta_deps = num_e == 0.0 ? 0.0 : -raw * ((raw * num_e) / ed)
+            deta_deps = if num_e == 0.0
+                0.0
+            elseif raw <= 1.0e150
+                -(raw * raw) * num_e / ed
+            else
+                -raw * ((raw * num_e) / ed)
+            end
         end
         return raw, deta_dT, deta_deps
     end

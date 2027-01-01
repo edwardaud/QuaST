@@ -137,12 +137,19 @@ function run_toml_card(card_or_path::Union{AbstractString,NamedTuple};
         kw[:callback] = pp.callback
     end
 
-    # Explicit overrides
+    # Explicit overrides (compose user `:callback` with declarative postprocess
+    # callback rather than silently overwriting it, `V5-P2-09`).
     maxsteps !== nothing && (kw[:maxsteps] = Int(maxsteps))
     tstop !== nothing && (kw[:tstop] = Float64(tstop))
     verbose !== nothing && (kw[:verbose] = verbose)
     for (k, v) in pairs(overrides)
-        kw[k] = v
+        if k === :callback && pp !== nothing && v !== nothing
+            pp_cb = pp.callback
+            user_cb = v
+            kw[:callback] = st -> (pp_cb(st); user_cb(st))
+        elseif !(k === :callback && pp !== nothing && v === nothing)
+            kw[k] = v
+        end
     end
 
     res = run_semquad_simulation(qt, pr, theta0; kw...)

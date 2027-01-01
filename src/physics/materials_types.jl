@@ -122,9 +122,13 @@ function MaterialSpec(; name::AbstractString="mantle",
         throw(ArgumentError("MaterialSpec shear_modulus must be >= 0, got $shear_modulus"))
     (isfinite(eta_soft) && eta_soft >= 0.0) ||
         throw(ArgumentError("MaterialSpec eta_soft must be finite and >= 0, got $eta_soft"))
+    (isfinite(eta_const) && Float64(eta_const) > 0.0) ||
+        throw(ArgumentError("MaterialSpec eta_const must be finite and > 0, got $eta_const"))
     emin_f = Float64(eta_min); emax_f = Float64(eta_max)
-    (!isnan(emin_f) && !isnan(emax_f) && emin_f <= emax_f) ||
-        throw(ArgumentError("MaterialSpec requires eta_min <= eta_max (got eta_min=$eta_min, eta_max=$eta_max)"))
+    (!isnan(emin_f) && !isnan(emax_f) &&
+     (emin_f == -Inf || (isfinite(emin_f) && emin_f > 0.0)) &&
+     emax_f > 0.0 && emin_f <= emax_f) ||
+        throw(ArgumentError("MaterialSpec requires eta_min == -Inf or finite > 0, eta_max > 0, and eta_min <= eta_max (got eta_min=$eta_min, eta_max=$eta_max)"))
     (yield_c > 0.0 || yield_c == Inf) ||
         throw(ArgumentError("MaterialSpec yield_c must be > 0 or Inf, got $yield_c"))
     (0.0 <= yield_phi < 0.5 * pi) ||

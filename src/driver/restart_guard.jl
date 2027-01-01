@@ -143,16 +143,6 @@ function _restart_guard(qt::Quadtree, p::Int, theta0::Vector{Float64},
                     push!(mism, "stokes_scaling: checkpoint=none (key absent), " *
                                 "current=$cur")
             end
-            # Older checkpoints predate discontinuous pressure (`SemDGP`) and
-            # were written with `pressure = :continuous`; absent therefore means
-            # `continuous` and must refuse a `:discontinuous` resume.
-            if !haskey(restart.config, "pressure")
-                cur = config_value_string(get(run_config, "pressure",
-                                              "continuous"))
-                cur == "continuous" ||
-                    push!(mism, "pressure: checkpoint=continuous (key absent), " *
-                                "current=$cur")
-            end
             # The geometry key postdates the old checkpoints, which were all
             # written by the box (stage 0's only production geometry).  Absent
             # therefore means `CartesianBox`; a mapped geometry must not resume
@@ -161,9 +151,24 @@ function _restart_guard(qt::Quadtree, p::Int, theta0::Vector{Float64},
             # `restart_physics` modes: the protocol only covers parameter values
             # of the physics, not a different discrete setup or another physical
             # domain.
-            isempty(mism) ||
+            if !isempty(mism)
+                shown_mism = (restart_physics === :refuse && !isempty(physics_mism)) ?
+                             vcat(mism, physics_mism) : mism
                 throw(ArgumentError("restart configuration mismatch in " *
-                                    "$(restart_from):\n  " * join(mism, "\n  ")))
+                                    "$(restart_from):\n  " * join(shown_mism, "\n  ")))
+            end
+        end
+        # Older checkpoints (including empty-config raw `save_semquad_state`
+        # files, `V5-P2-13`) predate discontinuous pressure (`SemDGP`) and were
+        # written with `pressure = :continuous`; absent therefore means
+        # `continuous` and must refuse a `:discontinuous` resume.
+        if !haskey(restart.config, "pressure")
+            cur = config_value_string(get(run_config, "pressure",
+                                          "continuous"))
+            cur == "continuous" ||
+                throw(ArgumentError("restart configuration mismatch in " *
+                    "$(restart_from):\n  pressure: checkpoint=continuous " *
+                    "(key absent), current=$cur"))
         end
         # A physics-parameter difference: decide with the explicit protocol.
         # `:refuse` (the default) asks the user to state that the continuation

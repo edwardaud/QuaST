@@ -293,6 +293,8 @@ function semquad_free_surface_indicator(sq::SemQuad, qt::Quadtree;
     fd = make_fedata(sq.p, max(sq.p - 1, 1))
     is_fs_box = geom isa FreeSurfaceBox
     is_fs_ann = geom isa FreeSurfaceAnnulus
+    h_span = _geom_height_span(geom)
+    inv_h_span = 1.0 / h_span
     for lf in sq.leaves
         lm = geom isa CartesianBox ? nothing : leaf_metric(geom, sq, lf, fd)
         hx = geom isa CartesianBox ? leaf_hx(sq, lf[1]) : 0.0
@@ -309,7 +311,7 @@ function semquad_free_surface_indicator(sq::SemQuad, qt::Quadtree;
             else
                 x, y = quad_point(lm, sq, lf, fd, qx, qy)
                 w = quad_measure(lm, fd, qx, qy)
-                h = height(geom, x, y)
+                h = h_span == 1.0 ? height(geom, x, y) : height(geom, x, y) * inv_h_span
             end
             s_val = 0.0
             if top

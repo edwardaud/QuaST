@@ -44,8 +44,8 @@ function assemble_semquad_poisson(sq::SemQuad, qt::Quadtree, f::Function, uD::Fu
             has_no_face_neighbor(qt, lf, dir) || continue
             if dir === :xminus || dir === :xplus
                 iF = dir === :xminus ? 1 : n
-                sig = sigma_C * (p + 1)^2 / hx
-                c = (2.0 / hx) .* sq.D[iF, :]
+                sig = kappa * sigma_C * (p + 1)^2 / hx
+                c = (2.0 * kappa / hx) .* sq.D[iF, :]
                 s = dir === :xplus ? -1.0 : 1.0
                 for j in 1:n
                     wf = 0.5 * hy * sq.w[j]
@@ -63,8 +63,8 @@ function assemble_semquad_poisson(sq::SemQuad, qt::Quadtree, f::Function, uD::Fu
                 end
             else
                 jF = dir === :yminus ? 1 : n
-                sig = sigma_C * (p + 1)^2 / hy
-                c = (2.0 / hy) .* sq.D[jF, :]
+                sig = kappa * sigma_C * (p + 1)^2 / hy
+                c = (2.0 * kappa / hy) .* sq.D[jF, :]
                 s = dir === :yplus ? -1.0 : 1.0
                 for i in 1:n
                     wf = 0.5 * hx * sq.w[i]

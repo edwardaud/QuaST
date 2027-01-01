@@ -38,14 +38,15 @@ function semquad_strain_rate_field(sq::SemQuad, ux::Vector{Float64},
     return _semquad_strain_rate_field(sq.geom, sq, ux, uz)
 end
 
-# Historical box body, verbatim: do not rewrite it.
+# Box body: uses per-axis `leaf_hx` / `leaf_hy` (`V5-P2-03`; 0-ULP identical to
+# single-`h` on square-leaf meshes where `hx == hy`).
 function _semquad_strain_rate_field(::CartesianBox, sq::SemQuad,
                                     ux::Vector{Float64}, uz::Vector{Float64})
     n = sq.p + 1
     out = zeros(Float64, sq.N)
     for lf in sq.leaves
-        h = leaf_hy(sq, lf[1])
-        f = 2.0 / h
+        fx = 2.0 / leaf_hx(sq, lf[1])
+        fy = 2.0 / leaf_hy(sq, lf[1])
         ids = sq.elem[lf]
         for j in 1:n, i in 1:n
             dux_dx = 0.0; dux_dy = 0.0; duz_dx = 0.0; duz_dy = 0.0
@@ -55,9 +56,9 @@ function _semquad_strain_rate_field(::CartesianBox, sq::SemQuad,
                 duz_dx += sq.D[i, a] * uz[ids[(j - 1) * n + a]]
                 duz_dy += sq.D[j, a] * uz[ids[(a - 1) * n + i]]
             end
-            exx = dux_dx * f
-            ezz = duz_dy * f
-            exz = 0.5 * (dux_dy * f + duz_dx * f)
+            exx = dux_dx * fx
+            ezz = duz_dy * fy
+            exz = 0.5 * (dux_dy * fy + duz_dx * fx)
             out[ids[(j - 1) * n + i]] = sqrt(0.5 * (exx^2 + ezz^2 + 2.0 * exz^2))
         end
     end

@@ -228,6 +228,7 @@ function _coarsen_plan(qt::Quadtree, eta::Dict{NTuple{3,Int},Float64},
     per = symmetry === :x ? 6 : 3
     target = max(1, cld(need, per))
     limit = min(n, target + 8)
+    freed = 0
     while true
         rounds += 1
         changed = true
@@ -251,8 +252,18 @@ function _coarsen_plan(qt::Quadtree, eta::Dict{NTuple{3,Int},Float64},
                 push!(granted, p)
                 if symmetry === :x
                     ml = _mirror_leaf(qt, lf)
-                    ml != lf && push!(granted, _pq(ml))
+                    pm = _pq(ml)
+                    if pm != p
+                        push!(granted, pm)
+                        freed += 6
+                    else
+                        # Self-mirrored centerline quartet (odd `cells_x`): one
+                        # quartet frees 3 leaves, not 6 (`V5-P2-02`).
+                        freed += 3
+                    end
                     push!(plan_idx::Vector{Int}, j)
+                else
+                    freed += 3
                 end
                 push!(plan, lf)
                 changed = true
@@ -263,7 +274,7 @@ function _coarsen_plan(qt::Quadtree, eta::Dict{NTuple{3,Int},Float64},
             end
         end
         capped && break
-        per * length(plan) >= need && break
+        freed >= need && break
         limit >= n && break
         if rounds >= MAX_PLAN_ROUNDS
             capped = true
