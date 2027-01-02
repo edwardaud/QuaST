@@ -270,6 +270,7 @@ function _cmd_export(args::Vector{String})
         println("EXPORTED DG VTU: ", dg_out)
     end
     if hasproperty(st, :tracers) && st.tracers !== nothing
+        relocate_tracers!(st.tracers, sq)
         tr_out = stem * "_tracers.vtp"
         export_vtp_tracers(tr_out, st.tracers; encoding=encoding)
         println("EXPORTED TRACERS VTP: ", tr_out)

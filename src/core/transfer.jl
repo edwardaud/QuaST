@@ -50,11 +50,16 @@ function transfer_semquad(old::SemQuad, uold::Vector{Float64}, new::SemQuad;
                                      zero_walls=zero_walls, qt_new=qt_new)
     end
     # A mapped transfer is a transfer on one physical domain: two different maps
-    # (including box vs mapped) would move every node and every measure.
+    # (including box vs mapped, or deformed free-surface snapshots with distinct
+    # `geometry_stamp`) would move every node and every measure (`V6-P1-03`).
     geometry_identity(old.geom) == geometry_identity(new.geom) ||
         throw(ArgumentError("transfer_semquad needs the same geometry on both " *
                             "meshes (old=$(geometry_identity(old.geom)), " *
                             "new=$(geometry_identity(new.geom)))"))
+    geometry_stamp(old.geom) == geometry_stamp(new.geom) ||
+        throw(ArgumentError("transfer_semquad needs identical geometry deformation " *
+                            "stamps on both meshes (old stamp=$(geometry_stamp(old.geom)), " *
+                            "new stamp=$(geometry_stamp(new.geom)))"))
     return _transfer_semquad_mapped(new.geom, old, uold, new; mode=mode,
                                     zero_walls=zero_walls, qt_new=qt_new)
 end
@@ -257,6 +262,24 @@ function _transfer_semquad_box(old::SemQuad, uold::Vector{Float64},
                 unew[gid] = _semquad_eval_at!(w, old, uold, x, y, oldleaves)
             end
         end
+        if zero_walls
+            @inbounds for gid in 1:new.N
+                y = new.coords[gid][2]
+                if y <= 1.0e-14 || y >= 1.0 - 1.0e-14
+                    unew[gid] = 0.0
+                end
+            end
+        end
+        if qt_new !== nothing
+            cons = semquad_constraints(new, qt_new)
+            @inbounds for (c, (ms, ws)) in cons
+                s = 0.0
+                for k in eachindex(ms)
+                    s += ws[k] * unew[ms[k]]
+                end
+                unew[c] = s
+            end
+        end
         return unew
     end
 
@@ -332,6 +355,27 @@ function _transfer_semquad_mapped(g::AbstractGeometry, old::SemQuad,
                 lfo = locate_leaf_logical(old, S, T, oldleaves)
                 xio, etao = leaf_ref(old, lfo, S, T)
                 unew[gid] = _semquad_eval_ref!(w, old, uold, xio, etao, lfo)
+            end
+        end
+        if zero_walls
+            h_span = _geom_height_span(g)
+            tol_w = 1.0e-12 * max(h_span, 1.0)
+            @inbounds for gid in 1:new.N
+                x, y = new.coords[gid]
+                h = height(g, x, y)
+                if !(tol_w < h < h_span - tol_w)
+                    unew[gid] = 0.0
+                end
+            end
+        end
+        if qt_new !== nothing
+            cons = semquad_constraints(new, qt_new)
+            @inbounds for (c, (ms, ws)) in cons
+                s = 0.0
+                for k in eachindex(ms)
+                    s += ws[k] * unew[ms[k]]
+                end
+                unew[c] = s
             end
         end
         return unew

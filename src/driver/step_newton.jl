@@ -242,6 +242,7 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
         proj_changed = true
     elseif u_for_proj !== ufull
         ufull = u_for_proj
+        proj_changed = true
     end
     pf_proj = c.sys.p0 + c.sys.Cp * pfull[c.sys.pfree]
     p_scale = max(maximum(abs, pfull), maximum(abs, c.sys.p0), 1.0)

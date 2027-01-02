@@ -243,7 +243,8 @@ function _eos_profile_table(tbl::ThermoTable, scale;
              table_format = tbl.format,
              Tsurf_K = Tsurf_K,
              Psurf_Pa = Psurf_Pa,
-             table_interp = interp)
+             table_interp = interp,
+             scale = scale)
     return SemRefProfile(n, z, T, dT_vec, rho, drho_vec, p, dp_vec,
                          af, cf, :table, Di, 0.0, 0.0, tmeta)
 end

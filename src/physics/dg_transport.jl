@@ -439,6 +439,15 @@ zero normal compositional flux across impenetrable domain boundaries (avoiding
 spurious `O(h^{p+1})` leakage on curved boundaries such as `PolarAnnulus` CMB/
 surface walls); set `closed_walls = false` (or pass `inflow_fun`) for open-
 boundary inflow/outflow domains.
+
+On moving ALE meshes (`sq_new !== nothing`), fixed-profile anelastic (ALA) runs
+solving `div(rho u) = 0` (`partial_t rho = 0`) should omit `rho_fun_new` (or
+pass an identical Eulerian `rho_fun_new`) so exact discrete GCL (`C == 1`) and
+mass conservation both hold to machine precision. Passing a genuinely
+time-varying `rho_fun_new(x, y) != rho_fun(x, y)` solves the strictly
+conservative law `partial_t(rho C) + div(rho u C) = 0` (exact global mass
+`int rho_1 C_1 dV == int rho_0 C_0 dV` and exact `C == 1` whenever
+`partial_t rho + div(rho u) == 0`).
 """
 function advance_dg_field!(dg::DGField, sq::SemQuad, qt::Quadtree,
                            ux::Vector{Float64}, uz::Vector{Float64},

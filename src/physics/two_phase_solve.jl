@@ -107,7 +107,7 @@ function solve_semquad_darcy_compaction(sq::SemQuad, qt::Quadtree,
     A_tot = A_D + M_xi
     nf = size(Cfree, 2)
     p_c = if nf == 0
-        zeros(Float64, N)
+        copy(u0)
     else
         Ar = Cfree' * A_tot * Cfree
         br = Cfree' * (rhs - A_tot * u0)
@@ -301,10 +301,12 @@ end
         Bm_f = semquad_stokes_B(ss_f, qt)
         if so.mass_rho !== nothing && so.mass_form === :anelastic
             mrho = so.mass_rho::Function
+            h_max_tp = _geom_height_span(ss_f.su.geom)
             drho = so.mass_drho === nothing ? (y -> begin
                 hd = 1.0e-6
-                yp = min(y + hd, 1.0); ym = max(y - hd, 0.0)
-                (mrho(yp) - mrho(ym)) / (yp - ym)
+                yp = min(y + hd, h_max_tp); ym = max(y - hd, 0.0)
+                yp > ym ? (mrho(yp) - mrho(ym)) / (yp - ym) :
+                          (mrho(y + hd) - mrho(y - hd)) / (2.0 * hd)
             end) : so.mass_drho
             Bc_f = semquad_stokes_B(ss_f, qt; rho_fun=mrho, drho_fun=drho,
                                     rho_mult=so.mass_rho_mult)
@@ -535,6 +537,12 @@ end
                 why = "two-phase MG relres=$relres > auto_fallback_tol=$(so.auto_fallback_tol)"
             end
         catch err
+            if err isa InterruptException || err isa ArgumentError ||
+               err isa MethodError || err isa BoundsError ||
+               err isa DomainError || err isa OutOfMemoryError ||
+               err isa StackOverflowError
+                rethrow()
+            end
             why = "two-phase MG threw $(typeof(err)): $(sprint(showerror, err))"
         end
         if !ok

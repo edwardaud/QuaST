@@ -73,7 +73,14 @@ function _step_diagnostics(sq::SemQuad, qt::Quadtree, pr::Params,
                            pr_flow::Union{Nothing,Params}=nothing,
                            ux_mesh::Union{Nothing,Vector{Float64}}=nothing,
                            uz_mesh::Union{Nothing,Vector{Float64}}=nothing,
-                           heating_scale::Union{Nothing,Float64}=nothing)
+                           heating_scale::Union{Nothing,Float64}=nothing,
+                           rho_cp_fun::Union{Nothing,Function}=nothing,
+                           alpha_rho_fun::Union{Nothing,Function}=nothing,
+                           mass_form::Symbol=:anelastic,
+                           sq_next_ale::Union{Nothing,SemQuad}=nothing,
+                           sq_prev_ale::Union{Nothing,SemQuad}=nothing,
+                           ux_prev_ale::Union{Nothing,Vector{Float64}}=nothing,
+                           uz_prev_ale::Union{Nothing,Vector{Float64}}=nothing)
     # On moving ALE steps (`V5-P1-15`), `Nut`/`Nub`/`Ta` belong on the post-ALE
     # mesh `(sq, pr)` (matching `res.ss.su` and `t_g339`), whereas velocity
     # (`ux, uz`), `eta_for_energy`, `diss_for_energy`, and the step's energy
@@ -153,7 +160,9 @@ function _step_diagnostics(sq::SemQuad, qt::Quadtree, pr::Params,
             lb = semquad_heat_budget(sq_u, qt, pr_u, theta; phases=phases,
                                      ux=ux, uz=uz, eta_fun=eta_for_energy,
                                      dissipation_fun=diss_for_energy,
-                                     t=t, heating_scale=hs)
+                                     t=t, heating_scale=hs,
+                                     rho_cp_fun=rho_cp_fun,
+                                     alpha_rho_fun=alpha_rho_fun)
             # `latent_dgdt` is a Float64 here: the velocity is always supplied.
             # The Nusselt-unit normalisation is the box's `total_area(qt)` (bit
             # for bit); a mapped geometry uses the physical measure below.
@@ -167,7 +176,9 @@ function _step_diagnostics(sq::SemQuad, qt::Quadtree, pr::Params,
         lbm = semquad_heat_budget(sq_u, qt, pr_u, theta; phases=phases,
                                   ux=ux, uz=uz, eta_fun=eta_for_energy,
                                   dissipation_fun=diss_for_energy,
-                                  t=t, heating_scale=hs)
+                                  t=t, heating_scale=hs,
+                                  rho_cp_fun=rho_cp_fun,
+                                  alpha_rho_fun=alpha_rho_fun)
         Aphys = total_measure(g_u, sq_u)
         weak_base_m = (pr_u.k_fun !== nothing) || _geom_weak_base(g_u)
         if weak_base_m
@@ -198,7 +209,14 @@ function _step_diagnostics(sq::SemQuad, qt::Quadtree, pr::Params,
                                     eta_fun=eta_for_energy,
                                     dissipation_fun=diss_for_energy,
                                     t=t, heating_scale=hs,
-                                    ux_mesh=ux_mesh, uz_mesh=uz_mesh)
+                                    ux_mesh=ux_mesh, uz_mesh=uz_mesh,
+                                    rho_cp_fun=rho_cp_fun,
+                                    alpha_rho_fun=alpha_rho_fun,
+                                    mass_form=mass_form,
+                                    sq_next=sq_next_ale,
+                                    sq_prev=sq_prev_ale,
+                                    ux_prev=ux_prev_ale,
+                                    uz_prev=uz_prev_ale)
         resid_A = ex.R_over_A
     end
     usrms_surf, umax_surf = semquad_surface_velocity(sq_u, qt, ux, uz; wall=:top)

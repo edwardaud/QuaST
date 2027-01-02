@@ -288,10 +288,16 @@ function amr_cycle_balanced!(qt::Quadtree, eta::Dict{NTuple{3,Int},Float64};
     cap_mass = 0.0
 
     # --- (c') the refinement demand (Dörfler from above) --------------------
+    # Clamp the refinable ceiling to the tree's hard `qt.maxlevel` so leaves at
+    # `qt.maxlevel` are never put into `cand` and never trigger phantom budget
+    # pre-coarsening for unsplittable cells (`V6-P1-02`), while preserving the
+    # `G295`/`G296` contract that `cap_aware` only fires for an explicit
+    # binding `max_level <= qt.maxlevel`.
+    ref_max_level = min(max_level, qt.maxlevel)
     cand = NTuple{3,Int}[]
     want = 0
     for lf in desc
-        lf[1] < max_level || continue
+        lf[1] < ref_max_level || continue
         eof(lf) >= tau_r || break        # descending: the rest is below tau_r
         (cool !== nothing && haskey(cool.no_refine, lf)) && continue
         push!(cand, lf)
@@ -334,7 +340,7 @@ function amr_cycle_balanced!(qt::Quadtree, eta::Dict{NTuple{3,Int},Float64};
             lf in will_refine && continue
             if symmetry === :x
                 ml = _mirror_leaf(qt, lf)
-                (ml == lf || (ml[1] < max_level && ml in qt.leaves)) || continue
+                (ml == lf || (ml[1] < ref_max_level && ml in qt.leaves)) || continue
                 push!(will_refine, lf)
                 cumw += eof(lf)
                 if ml != lf
@@ -467,7 +473,7 @@ function amr_cycle_balanced!(qt::Quadtree, eta::Dict{NTuple{3,Int},Float64};
     for lf in cand
         cum >= target && break
         lf in qt.leaves || continue
-        lf[1] < max_level || continue
+        lf[1] < ref_max_level || continue
         (cool !== nothing && haskey(cool.no_refine, lf)) && continue
         while length(qt.leaves) + per > max_leaves
             progressed = false
@@ -503,7 +509,7 @@ function amr_cycle_balanced!(qt::Quadtree, eta::Dict{NTuple{3,Int},Float64};
             end
         end
         limited && break
-        n = _refine_pair!(qt, lf, max_level, symmetry)
+        n = _refine_pair!(qt, lf, ref_max_level, symmetry)
         n == 0 && continue
         nr += n
         cum += eof(lf)
@@ -532,7 +538,7 @@ function amr_cycle_balanced!(qt::Quadtree, eta::Dict{NTuple{3,Int},Float64};
     mirror_rounds = 0
     mirror_ok = true
     if symmetry === :x
-        _, mirror_ok = mirror_close!(qt; max_level=max_level)
+        _, mirror_ok = mirror_close!(qt; max_level=ref_max_level)
         mirror_rounds = current_context().last_mirror_close[].rounds
         balance_ok = balance!(qt; symmetry=:x) && balance_ok
     end

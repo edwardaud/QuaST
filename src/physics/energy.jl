@@ -41,6 +41,7 @@ function solve_semquad_energy(sq::SemQuad, qt::Quadtree, pr::Params,
                               heating_scale::Float64=1.0,
                               ev::Float64=0.0, ev_cmax::Float64=0.052,
                               ev_alpha::Int=2, ev_timestep::Int=0,
+                              ev_field::Union{Nothing,Vector{Float64}}=nothing,
                               ev_out::Union{Nothing,Vector{Float64}}=nothing,
                               eta_fun::Union{Nothing,Function}=nothing,
                               flux_top::Union{Nothing,Float64}=nothing,
@@ -72,7 +73,7 @@ function solve_semquad_energy(sq::SemQuad, qt::Quadtree, pr::Params,
             dt, dt_prev, firststep;
             advection=advection, heating_scale=heating_scale,
             ev=ev, ev_cmax=ev_cmax, ev_alpha=ev_alpha,
-            ev_timestep=ev_timestep, ev_out=ev_out,
+            ev_timestep=ev_timestep, ev_field=ev_field, ev_out=ev_out,
             eta_fun=eta_fun, flux_top=flux_top, flux_side=flux_side,
             flux_bot=flux_bot, phases=phases, latent_theta=latent_theta,
             k_fun=k_fun, H_fun=H_fun, ux_mesh=ux_mesh, uz_mesh=uz_mesh,
@@ -119,7 +120,7 @@ function solve_semquad_energy(sq::SemQuad, qt::Quadtree, pr::Params,
                                          ev_alpha=ev_alpha,
                                          ev_timestep=ev_timestep,
                                          evg=evg, theta_prev=theta_nm1,
-                                         dt=dt_prev, ev_out=ev_out_used,
+                                         dt=dt_prev, ev_field=ev_field, ev_out=ev_out_used,
                                          heating_scale=heating_scale,
                                          k_fun=k_fun, H_fun=H_fun,
                                          ux_mesh=ux_mesh, uz_mesh=uz_mesh,
@@ -269,7 +270,8 @@ function _solve_semquad_energy_ale_two_mesh(
         dt::Float64, dt_prev::Float64, firststep::Bool;
         advection::Symbol, heating_scale::Float64,
         ev::Float64, ev_cmax::Float64, ev_alpha::Int, ev_timestep::Int,
-        ev_out::Union{Nothing,Vector{Float64}},
+        ev_field::Union{Nothing,Vector{Float64}}=nothing,
+        ev_out::Union{Nothing,Vector{Float64}}=nothing,
         eta_fun::Union{Nothing,Function},
         flux_top::Union{Nothing,Float64},
         flux_side::Union{Nothing,Float64},
@@ -316,8 +318,8 @@ function _solve_semquad_energy_ale_two_mesh(
     if return_parts && ev > 0.0 && ev_out_used === nothing
         ev_out_used = zeros(Float64, length(sq.leaves))
     end
-    ev_field_pre = nothing
-    if ev > 0.0
+    ev_field_pre = ev_field
+    if ev_field_pre === nothing && ev > 0.0
         inv_dt = 1.0 / dt
         ux_m = ux_mesh !== nothing ? ux_mesh :
                Float64[(sq_next.coords[i][1] - sq.coords[i][1]) * inv_dt for i in 1:N]

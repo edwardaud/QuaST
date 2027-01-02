@@ -288,17 +288,17 @@ function _ev_globals_trace(sq::SemQuad, pr::Params,
     for (li, lf) in enumerate(sq.leaves)
         ids = sq.elem[lf]
         if is_box
-            h = leaf_hy(sq, lf[1])
-            y0 = lf[3] * h
+            hx = leaf_hx(sq, lf[1]); hy = leaf_hy(sq, lf[1])
+            y0 = lf[3] * hy
             lm = nothing
         else
-            h = 0.0; y0 = 0.0
+            hx = 0.0; hy = 0.0; y0 = 0.0
             lm = leaf_metric(g, sq, lf, fd_ev)
         end
         @inbounds for qy in 1:fd_ev.nq, qx in 1:fd_ev.nq
             if is_box
-                y = y0 + 0.5 * (fd_ev.gl_x[qy] + 1.0) * h
-                w = 0.25 * h * h * fd_ev.gl_w[qx] * fd_ev.gl_w[qy]
+                y = y0 + 0.5 * (fd_ev.gl_x[qy] + 1.0) * hy
+                w = 0.25 * hx * hy * fd_ev.gl_w[qx] * fd_ev.gl_w[qy]
                 tb = Tbar(y, pr.H)
             else
                 x, y = quad_point(lm, sq, lf, fd_ev, qx, qy)
@@ -349,11 +349,14 @@ function _ev_cell_stats_trace(sq::SemQuad, pr::Params,
     ids = sq.elem[lf]
     n = sq.p + 1
     if is_box
-        h = leaf_hy(sq, lf[1])
-        y0 = lf[3] * h
+        hx = leaf_hx(sq, lf[1]); hy = leaf_hy(sq, lf[1])
+        y0 = lf[3] * hy
+        inv_2hx = 2.0 / hx; inv_2hy = 2.0 / hy
+        inv_2hx2 = inv_2hx * inv_2hx; inv_2hy2 = inv_2hy * inv_2hy
         lm = nothing; mc = nothing
     else
-        h = 0.0; y0 = 0.0
+        hx = 0.0; hy = 0.0; y0 = 0.0
+        inv_2hx = 0.0; inv_2hy = 0.0; inv_2hx2 = 0.0; inv_2hy2 = 0.0
         lm = leaf_metric(g, sq, lf, fd_ev)
         mc = map_curvature(g, sq, lf, fd_ev)
     end
@@ -365,7 +368,7 @@ function _ev_cell_stats_trace(sq::SemQuad, pr::Params,
         d2x = d2tab[qx]; d2y = d2tab[qy]
         if is_box
             x = 0.0
-            y = y0 + 0.5 * (fd_ev.gl_x[qy] + 1.0) * h
+            y = y0 + 0.5 * (fd_ev.gl_x[qy] + 1.0) * hy
             tb = Tbar(y, pr.H)
             dTb = dTbar(y, pr.H)
             lapT = 0.0
@@ -387,10 +390,10 @@ function _ev_cell_stats_trace(sq::SemQuad, pr::Params,
             gid = ids[k]
             b = fd_ev.phi_v[i, qx] * fd_ev.phi_v[j, qy]
             if is_box
-                gx = fd_ev.dphi_v[i, qx] * fd_ev.phi_v[j, qy] * (2.0 / h)
-                gz = fd_ev.phi_v[i, qx] * fd_ev.dphi_v[j, qy] * (2.0 / h)
-                lphi = d2x[i] * fd_ev.phi_v[j, qy] * (2.0 / h)^2 +
-                       fd_ev.phi_v[i, qx] * d2y[j] * (2.0 / h)^2
+                gx = fd_ev.dphi_v[i, qx] * fd_ev.phi_v[j, qy] * inv_2hx
+                gz = fd_ev.phi_v[i, qx] * fd_ev.dphi_v[j, qy] * inv_2hy
+                lphi = d2x[i] * fd_ev.phi_v[j, qy] * inv_2hx2 +
+                       fd_ev.phi_v[i, qx] * d2y[j] * inv_2hy2
             else
                 gx, gz = basis_grad(lm, fd_ev, qx, qy, i, j)
                 lphi = lap_phi(mc, fd_ev, d2tab, qx, qy, i, j)
@@ -737,7 +740,10 @@ function _semquad_adj_ev_T(sq::SemQuad, pr::Params,
                     uxq += ux[gid] * b
                     uzq += uz[gid] * b
                 end
-                h_box = is_box ? leaf_hy(sq, lf[1]) : 0.0
+                hx_box = is_box ? leaf_hx(sq, lf[1]) : 0.0
+                hy_box = is_box ? leaf_hy(sq, lf[1]) : 0.0
+                inv_2hx_b = is_box ? (2.0 / hx_box) : 0.0
+                inv_2hy_b = is_box ? (2.0 / hy_box) : 0.0
                 d2x = d2tab[qx]; d2y = d2tab[qy]
                 c_ux = g_res * (cs.gthx_R + cs.upx_R * cs.dTb_R)
                 c_uz = g_res * (cs.gthz_R + cs.upz_R * cs.dTb_R)
@@ -746,10 +752,10 @@ function _semquad_adj_ev_T(sq::SemQuad, pr::Params,
                     gid = ids[(j - 1) * n + i]
                     b = fd_ev.phi_v[i, qx] * fd_ev.phi_v[j, qy]
                     if is_box
-                        gxk = fd_ev.dphi_v[i, qx] * fd_ev.phi_v[j, qy] * (2.0 / h_box)
-                        gzk = fd_ev.phi_v[i, qx] * fd_ev.dphi_v[j, qy] * (2.0 / h_box)
-                        lphi = d2x[i] * fd_ev.phi_v[j, qy] * (2.0 / h_box)^2 +
-                               fd_ev.phi_v[i, qx] * d2y[j] * (2.0 / h_box)^2
+                        gxk = fd_ev.dphi_v[i, qx] * fd_ev.phi_v[j, qy] * inv_2hx_b
+                        gzk = fd_ev.phi_v[i, qx] * fd_ev.dphi_v[j, qy] * inv_2hy_b
+                        lphi = d2x[i] * fd_ev.phi_v[j, qy] * (inv_2hx_b * inv_2hx_b) +
+                               fd_ev.phi_v[i, qx] * d2y[j] * (inv_2hy_b * inv_2hy_b)
                     else
                         gxk, gzk = basis_grad(cs.lm, fd_ev, qx, qy, i, j)
                         lphi = lap_phi(cs.mc, fd_ev, d2tab, qx, qy, i, j)
@@ -773,17 +779,17 @@ function _semquad_adj_ev_T(sq::SemQuad, pr::Params,
         for (li, lf) in enumerate(sq.leaves)
             ids = sq.elem[lf]
             if is_box
-                h = leaf_hy(sq, lf[1])
-                y0 = lf[3] * h
+                hx = leaf_hx(sq, lf[1]); hy = leaf_hy(sq, lf[1])
+                y0 = lf[3] * hy
                 lm = nothing
             else
-                h = 0.0; y0 = 0.0
+                hx = 0.0; hy = 0.0; y0 = 0.0
                 lm = leaf_metric(g, sq, lf, fd_ev)
             end
             @inbounds for qy in 1:fd_ev.nq, qx in 1:fd_ev.nq
                 if is_box
-                    y = y0 + 0.5 * (fd_ev.gl_x[qy] + 1.0) * h
-                    w = 0.25 * h * h * fd_ev.gl_w[qx] * fd_ev.gl_w[qy]
+                    y = y0 + 0.5 * (fd_ev.gl_x[qy] + 1.0) * hy
+                    w = 0.25 * hx * hy * fd_ev.gl_w[qx] * fd_ev.gl_w[qy]
                     tb = Tbar(y, pr.H)
                 else
                     x, y = quad_point(lm, sq, lf, fd_ev, qx, qy)
@@ -1127,7 +1133,7 @@ function _semquad_adj_weak_u_T(sq::SemQuad, sp::Union{SemQuad,SemDGP},
                 dr = use_gd ? clamp(gdq, pr.grain_min, pr.grain_max) * inv_d0 : 1.0
                 eta_v = pr.eta_law === :composite ?
                         _composite_raw_eta(Tq, ed, h, pr; d_ratio=dr) :
-                        eta_at(Tq, h, pr)[1]
+                        (pr.eta_soft > 0.0 ? _eta_raw_at(Tq, h, pr) : eta_at(Tq, h, pr)[1])
                 tau_y = semquad_yield_stress(pq, h, chiq, pr)
                 eta_pl = tau_y / (2.0 * max(ed, pr.yield_eps_min))
                 eta_pl < eta_v || continue

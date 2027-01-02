@@ -33,13 +33,12 @@ function semquad_ev_globals(sq::SemQuad, qt::Quadtree, pr::Params,
     fd = make_fedata(sq.p, sq.p)
     eint = 0.0; area = 0.0; emin = Inf; emax = -Inf
     for lf in sq.leaves
-        h = leaf_hy(sq, lf[1])
-        x0 = lf[2] * h; y0 = lf[3] * h
+        hx = leaf_hx(sq, lf[1]); hy = leaf_hy(sq, lf[1])
+        x0 = lf[2] * hx; y0 = lf[3] * hy
         ids = sq.elem[lf]
         n = sq.p + 1
         for qy in 1:fd.nq, qx in 1:fd.nq
-            x = x0 + 0.5 * (fd.gl_x[qx] + 1.0) * h
-            y = y0 + 0.5 * (fd.gl_x[qy] + 1.0) * h
+            y = y0 + 0.5 * (fd.gl_x[qy] + 1.0) * hy
             thn = 0.0; thp = 0.0
             for j in 1:n, i in 1:n
                 b = fd.phi_v[i, qx] * fd.phi_v[j, qy]
@@ -51,7 +50,7 @@ function semquad_ev_globals(sq::SemQuad, qt::Quadtree, pr::Params,
             end
             Tmid = Tbar(y, pr.H) + 0.5 * (thn + thp)
             e = (Tmid - avgT)^2
-            w = 0.25 * h * h * fd.gl_w[qx] * fd.gl_w[qy]
+            w = 0.25 * hx * hy * fd.gl_w[qx] * fd.gl_w[qy]
             eint += w * e; area += w
             emin = min(emin, e); emax = max(emax, e)
         end
@@ -70,8 +69,10 @@ function semquad_ev_cell_stats(sq::SemQuad, pr::Params,
                                evg::SEMEVGlobals; alpha::Int=2,
                                fd::Union{Nothing,FEData}=nothing,
                                d2tab::Union{Nothing,Vector{Vector{Float64}}}=nothing)
-    h = leaf_hy(sq, lf[1])
-    x0 = lf[2] * h; y0 = lf[3] * h
+    hx = leaf_hx(sq, lf[1]); hy = leaf_hy(sq, lf[1])
+    y0 = lf[3] * hy
+    inv_2hx = 2.0 / hx; inv_2hy = 2.0 / hy
+    inv_2hx2 = inv_2hx * inv_2hx; inv_2hy2 = inv_2hy * inv_2hy
     ids = sq.elem[lf]
     n = sq.p + 1
     # `fd` and `d2tab` depend only on `(p, nq)`: the energy assembler builds
@@ -99,7 +100,7 @@ function semquad_ev_cell_stats(sq::SemQuad, pr::Params,
         d2tab
     end
     for qy in 1:fd_used.nq, qx in 1:fd_used.nq
-        y = y0 + 0.5 * (fd_used.gl_x[qy] + 1.0) * h
+        y = y0 + 0.5 * (fd_used.gl_x[qy] + 1.0) * hy
         d2x = d2tab_used[qx]
         d2y = d2tab_used[qy]
         uxq = 0.0; uzq = 0.0
@@ -109,23 +110,23 @@ function semquad_ev_cell_stats(sq::SemQuad, pr::Params,
         for j in 1:n, i in 1:n
             k = (j - 1) * n + i
             b = fd_used.phi_v[i, qx] * fd_used.phi_v[j, qy]
-            gx = fd_used.dphi_v[i, qx] * fd_used.phi_v[j, qy] * (2.0 / h)
-            gz = fd_used.phi_v[i, qx] * fd_used.dphi_v[j, qy] * (2.0 / h)
+            gx = fd_used.dphi_v[i, qx] * fd_used.phi_v[j, qy] * inv_2hx
+            gz = fd_used.phi_v[i, qx] * fd_used.dphi_v[j, qy] * inv_2hy
             uxq += ux[ids[k]] * b
             uzq += uz[ids[k]] * b
             thn += theta[ids[k]] * b
             gthx += theta[ids[k]] * gx
             gthz += theta[ids[k]] * gz
             lapth += theta[ids[k]] *
-                     (d2x[i] * fd_used.phi_v[j, qy] * (2.0 / h)^2 +
-                      fd_used.phi_v[i, qx] * d2y[j] * (2.0 / h)^2)
+                     (d2x[i] * fd_used.phi_v[j, qy] * inv_2hx2 +
+                      fd_used.phi_v[i, qx] * d2y[j] * inv_2hy2)
             if theta_prev !== nothing
                 thp += theta_prev[ids[k]] * b
                 gthxp += theta_prev[ids[k]] * gx
                 gthzp += theta_prev[ids[k]] * gz
                 lapp += theta_prev[ids[k]] *
-                        (d2x[i] * fd_used.phi_v[j, qy] * (2.0 / h)^2 +
-                         fd_used.phi_v[i, qx] * d2y[j] * (2.0 / h)^2)
+                        (d2x[i] * fd_used.phi_v[j, qy] * inv_2hx2 +
+                         fd_used.phi_v[i, qx] * d2y[j] * inv_2hy2)
             end
         end
         Tmid = Tbar(y, pr.H) + 0.5 * (thn + thp)

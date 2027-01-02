@@ -505,9 +505,32 @@ function _advance_dg_field_ale!(dg::DGField, sq_old::SemQuad, sq_new::SemQuad,
         throw(ArgumentError("advance_dg_field!: dt must be finite and > 0 (got $dt)"))
     isfinite(cfl) && cfl > 0.0 ||
         throw(ArgumentError("advance_dg_field!: cfl must be positive (got $cfl)"))
-    # Treat identical Eulerian density reference `rho_fun_new === rho_fun` as
-    # `nothing` so Eulerian `(w . grad rho) * dt` GCL holds identically (`V5-P1-23`).
-    rho_fun_new === rho_fun && (rho_fun_new = nothing)
+    if rho_fun === nothing && rho_fun_new !== nothing
+        throw(ArgumentError("advance_dg_field!: rho_fun_new requires rho_fun !== nothing"))
+    end
+    # Treat identical Eulerian density references (same object OR distinct
+    # closures returning identical values at fixed physical `(x, y)` points) as
+    # `rho_fun_new = nothing` so the exact Eulerian `(w . grad rho) * dt` GCL
+    # path runs to machine precision even for nonlinear `rho(x, y)` (`V6-P1-15`).
+    if rho_fun !== nothing && rho_fun_new !== nothing
+        if rho_fun_new === rho_fun
+            rho_fun_new = nothing
+        else
+            same_eul = true
+            n_chk = min(sq_old.N, 32)
+            step_c = max(1, fld(sq_old.N, n_chk))
+            for idx_c in 1:step_c:sq_old.N
+                xc, yc = sq_old.coords[idx_c]
+                r0c = Float64(rho_fun(xc, yc))
+                r1c = Float64(rho_fun_new(xc, yc))
+                if abs(r1c - r0c) > 1.0e-13 * max(abs(r0c), 1.0)
+                    same_eul = false
+                    break
+                end
+            end
+            same_eul && (rho_fun_new = nothing)
+        end
+    end
     g0 = sq_old.geom
     g1 = sq_new.geom
     (g0 isa AxisymmetricShell) == (g1 isa AxisymmetricShell) ||

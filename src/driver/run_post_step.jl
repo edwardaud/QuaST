@@ -436,6 +436,26 @@ end
             dt_sub = dt / nsub
             use_sub_v = (sq_next_ale !== nothing && !(sq.geom isa CartesianBox) &&
                          !(sq_next_ale.geom isa CartesianBox))
+            # Compute current-step effective equilibrium volatile velocity
+            # `u_eff = (phi*u_f + (1 - phi)*D*u_s) / (phi + (1 - phi)*D)` so
+            # two-mesh ALE BDF2 uses `u_eff_prev` rather than solid `u_s` (`V6-P1-16`).
+            phi_v = st.porosity::Vector{Float64}
+            uxf_v = st.ux_f::Vector{Float64}
+            uzf_v = st.uz_f::Vector{Float64}
+            Df_v = tp_m.volatile_D
+            N_v = sq.N
+            ux_veff = Vector{Float64}(undef, N_v)
+            uz_veff = Vector{Float64}(undef, N_v)
+            @inbounds for i in 1:N_v
+                ph = clamp(phi_v[i], 0.0, 1.0)
+                wm = ph
+                ws = (1.0 - ph) * Df_v
+                inv_d = 1.0 / (wm + ws)
+                ux_veff[i] = (wm * uxf_v[i] + ws * ux[i]) * inv_d
+                uz_veff[i] = (wm * uzf_v[i] + ws * uz[i]) * inv_d
+            end
+            ux_veff_prev = st.ux_vol_prev_ale !== nothing ? st.ux_vol_prev_ale : ux_veff
+            uz_veff_prev = st.uz_vol_prev_ale !== nothing ? st.uz_vol_prev_ale : uz_veff
             sq_vc = sq
             sq_vp = st.sq_prev_ale
             tmp_vstamps = UInt64[]
@@ -455,10 +475,10 @@ end
                 local sq_vn_arg::Any = sq_vn
                 local sq_vp_arg::Any = sq_vp
                 X_next = solve_semquad_volatile_step(
-                    sq_vc, qt, X_cur, X_prev, st.porosity::Vector{Float64},
-                    ux, uz, st.ux_f::Vector{Float64}, st.uz_f::Vector{Float64},
+                    sq_vc, qt, X_cur, X_prev, phi_v,
+                    ux, uz, uxf_v, uzf_v,
                     dt_sub, dt_p_k, (st.step == 0 && k == 1);
-                    D_part=tp_m.volatile_D, scheme=tp_m.porosity_scheme,
+                    D_part=Df_v, scheme=tp_m.porosity_scheme,
                     ev=tp_m.volatile_ev, ev_cmax=tp_m.porosity_ev_cmax,
                     kappa=tp_m.volatile_kappa,
                     advection=tp_m.porosity_advection,
@@ -466,8 +486,8 @@ end
                     uz_mesh=uzm_v_arg,
                     rho_fun=rho_tr,
                     sq_next=sq_vn_arg, sq_prev=sq_vp_arg,
-                    ux_prev=(k == 1 ? st.ux_prev_ale : ux),
-                    uz_prev=(k == 1 ? st.uz_prev_ale : uz),
+                    ux_prev=(k == 1 ? ux_veff_prev : ux_veff),
+                    uz_prev=(k == 1 ? uz_veff_prev : uz_veff),
                     sq_u=st.sq)
                 X_prev = X_cur
                 X_cur = X_next
@@ -479,6 +499,8 @@ end
             for stmp in tmp_vstamps
                 evict_geometry_cache!(stmp; ctx=cfg.run_ctx)
             end
+            st.ux_vol_prev_ale = ux_veff
+            st.uz_vol_prev_ale = uz_veff
             st.volatile_prev = X_old
             st.volatile = X_cur
         end
@@ -601,6 +623,8 @@ end
             st.sq_prev_ale = nothing
             st.ux_prev_ale = nothing
             st.uz_prev_ale = nothing
+            st.ux_vol_prev_ale = nothing
+            st.uz_vol_prev_ale = nothing
         end
         if !cfg.zero_walls_theta
             sq_n = st.sq

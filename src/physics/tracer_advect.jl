@@ -66,6 +66,21 @@ end
     return (xc, clamp(y, ylo, yhi))
 end
 
+@inline function _wrap_clamp_particle(g::AxisymmetricShell, sq::SemQuad,
+                                      x::Float64, y::Float64)
+    # Cylindrical radius R = x >= 0 across the impermeable polar axis (`V6-P1-11a`).
+    R = x < 0.0 ? 0.0 : x
+    r = hypot(R, y)
+    r_c = clamp(r, g.R0, g.R1)
+    phi = r > 0.0 ? atan(y, R) : 0.0
+    phi_c = clamp(phi, g.phi_min, g.phi_max)
+    if x >= 0.0 && r_c == r && phi_c == phi
+        return (x, y)
+    end
+    sp, cp = sincos(phi_c)
+    return (max(r_c * cp, 0.0), r_c * sp)
+end
+
 @inline function _wrap_clamp_particle(g::AbstractGeometry, sq::SemQuad,
                                       x::Float64, y::Float64)
     S, T = element_inverse(g, sq, x, y)
@@ -555,6 +570,12 @@ function control_tracer_population!(swarm::TracerSwarm, sq::SemQuad;
                             cvec[m] = _semquad_eval_at_leaf!(eval_w, sq,
                                                              fallback_fields[m],
                                                              xn, yn, lf)
+                        end
+                        # Preserve global particle volume sum(w) by splitting
+                        # nearest surviving donor's weight (`V6-P1-11b`).
+                        if best_k > 0
+                            donor_k = best_k
+                            donor_kids[best_k] += 1
                         end
                     elseif best_k > 0
                         donor_k = best_k

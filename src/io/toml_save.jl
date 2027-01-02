@@ -141,9 +141,15 @@ function save_toml_card(path::AbstractString, pr::Params;
     end
     root["geometry"] = gd
 
-    # [scales]
+    # [scales] (also recover MantleScales from `eos = :table` refstate when
+    # `scales` was not passed explicitly; `V6-P1-20c`).
+    ref_scale = (pr.refstate !== nothing && pr.refstate.prof !== nothing &&
+                 pr.refstate.prof.table_meta !== nothing &&
+                 hasproperty(pr.refstate.prof.table_meta, :scale)) ?
+                pr.refstate.prof.table_meta.scale : nothing
     eff_scales = scales !== nothing ? scales :
-                 (material_model !== nothing ? material_model.scale : nothing)
+                 (material_model !== nothing && material_model.scale !== nothing ?
+                  material_model.scale : ref_scale)
     if eff_scales !== nothing
         sd = Dict{String,Any}(
             "D" => eff_scales.D, "rho0" => eff_scales.rho0,

@@ -329,11 +329,14 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
     Bm = Bref
     Bc = Bref
     if mass_rho !== nothing && mass_form === :anelastic
-        # derivative of the density profile at the quadrature points
+        # derivative of the density profile at the quadrature points (`V6-P1-07`:
+        # use the geometry's physical height span rather than hardcoded 1.0).
+        h_max_rho = _geom_height_span(ss.su.geom)
         drho = mass_drho === nothing ? (y -> begin
             hd = 1.0e-6
-            yp = min(y + hd, 1.0); ym = max(y - hd, 0.0)
-            (mass_rho(yp) - mass_rho(ym)) / (yp - ym)
+            yp = min(y + hd, h_max_rho); ym = max(y - hd, 0.0)
+            yp > ym ? (mass_rho(yp) - mass_rho(ym)) / (yp - ym) :
+                      (mass_rho(y + hd) - mass_rho(y - hd)) / (2.0 * hd)
         end) : mass_drho
         Bc = semquad_stokes_B(ss, qt; rho_fun=mass_rho, drho_fun=drho,
                               rho_mult=mass_rho_mult)

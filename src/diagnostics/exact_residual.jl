@@ -33,16 +33,29 @@ function _semquad_weighted_base_advection_integral(
         theta_n::Vector{Float64}, theta_lat::Vector{Float64},
         phases::Vector{PhaseTransition}, rho_ref::Union{Nothing,Function},
         ux_mesh::Union{Nothing,Vector{Float64}},
-        uz_mesh::Union{Nothing,Vector{Float64}})
+        uz_mesh::Union{Nothing,Vector{Float64}};
+        advection::Symbol=:skew,
+        mass_form::Symbol=:anelastic,
+        rho_cp_fun::Union{Nothing,Function}=nothing)
     g = sq.geom
     is_box = g isa CartesianBox
     n = sq.p + 1
     fd = make_fedata(sq.p, sq.p - 1)
     use_lat = semquad_latent_active(pr, phases)
     lcoef = use_lat ? semquad_latent_coefficients(pr, phases) : Float64[]
-    need_rho_T = pr.rho_heating || pr.rho_cp
+    need_rho_T = pr.rho_heating || pr.rho_cp || rho_cp_fun !== nothing
+    has_rcp_fun = rho_cp_fun !== nothing
     has_xm = ux_mesh !== nothing
     has_zm = uz_mesh !== nothing
+    has_ale = has_xm || has_zm
+    ale_div_u = has_ale && (advection === :conservative || advection === :skew)
+    adv_div_w = advection === :conservative ? 1.0 : 0.5
+    weak_base = (pr.k_fun !== nothing) || (!is_box && _geom_weak_base(g))
+    nodal_weak_base = weak_base && !is_box &&
+                      (g isa FreeSurfaceAnnulus ||
+                       (g isa FreeSurfaceBox && g.harmonic !== nothing))
+    nv = n * n
+    tb_loc = nodal_weak_base ? Vector{Float64}(undef, nv) : Float64[]
     total_base = 0.0
     total_lat = 0.0
     for lf in sq.leaves
@@ -52,6 +65,12 @@ function _semquad_weighted_base_advection_integral(
         hy = is_box ? leaf_hy(sq, lf[1]) : 0.0
         x0 = is_box ? lf[2] * hx : 0.0
         y0 = is_box ? lf[3] * hy : 0.0
+        if nodal_weak_base
+            @inbounds for k in 1:nv
+                ptk = sq.coords[ids[k]]
+                tb_loc[k] = Float64(semquad_base_T(pr, g, ptk[1], ptk[2]))
+            end
+        end
         for qy in 1:fd.nq, qx in 1:fd.nq
             if is_box
                 x = x0 + 0.5 * (fd.gl_x[qx] + 1.0) * hx
@@ -65,20 +84,44 @@ function _semquad_weighted_base_advection_integral(
             end
             uxq = 0.0; uzq = 0.0; uxmq = 0.0; uzmq = 0.0
             thn_q = 0.0; thl_q = 0.0
+            duxdx = 0.0; duzdz = 0.0
+            dTb_x = 0.0; dTb_y = 0.0; Tb_nod = 0.0
             @inbounds for j in 1:n, i in 1:n
+                k = (j - 1) * n + i
                 b = fd.phi_v[i, qx] * fd.phi_v[j, qy]
-                gid = ids[(j - 1) * n + i]
+                gid = ids[k]
                 uxq += b * ux[gid]
                 uzq += b * uz[gid]
                 has_xm && (uxmq += b * (ux_mesh::Vector{Float64})[gid])
                 has_zm && (uzmq += b * (uz_mesh::Vector{Float64})[gid])
                 need_rho_T && (thn_q += b * theta_n[gid])
                 use_lat && (thl_q += b * theta_lat[gid])
+                if ale_div_u || nodal_weak_base
+                    if is_box
+                        gx = fd.dphi_v[i, qx] * fd.phi_v[j, qy] * (2.0 / hx)
+                        gz = fd.phi_v[i, qx] * fd.dphi_v[j, qy] * (2.0 / hy)
+                    else
+                        gx, gz = basis_grad(lm::MappedLeafMetric, fd, qx, qy, i, j)
+                    end
+                    if ale_div_u
+                        duxdx += ux[gid] * gx
+                        duzdz += uz[gid] * gz
+                    end
+                    if nodal_weak_base
+                        tbk = tb_loc[k]
+                        dTb_x += tbk * gx
+                        dTb_y += tbk * gz
+                        ale_div_u && (Tb_nod += tbk * b)
+                    end
+                end
             end
             ux_adv = has_xm ? (uxq - uxmq) : uxq
             uz_adv = has_zm ? (uzq - uzmq) : uzq
-            Tb = is_box ? semquad_base_T(pr, y) : semquad_base_T(pr, g, x, y)
-            rho = if need_rho_T
+            Tb = nodal_weak_base ? Tb_nod :
+                 Float64(is_box ? semquad_base_T(pr, y) : semquad_base_T(pr, g, x, y))
+            rho = if has_rcp_fun
+                Float64((rho_cp_fun::Function)(x, y, Tb + thn_q))
+            elseif pr.rho_heating || pr.rho_cp
                 max(1.0 - (Tb + thn_q), 1.0e-6)
             else
                 (rho_ref === nothing ? 1.0 : Float64(rho_ref(h)))
@@ -94,12 +137,32 @@ function _semquad_weighted_base_advection_integral(
                     lat_z_u += Li * phase_dgamma_dz(phases[i], h, Tl) * ugh
                 end
             end
+            div_eff = 0.0
+            if ale_div_u
+                div_eff = duxdx + duzdz + (g isa AxisymmetricShell ? (uxq / x) : 0.0)
+                if pr.refstate !== nothing && mass_form === :anelastic
+                    rs_a = pr.refstate::SemRefState
+                    ugh_d = is_box ? uzq : upward_velocity(g, x, y, uxq, uzq)
+                    div_eff += ugh_d * (Float64(semquad_drho_dz(rs_a, h)) / Float64(semquad_rho(rs_a, h)))
+                end
+                if pr.rho_multiplier !== nothing && mass_form === :anelastic
+                    rmf = pr.rho_multiplier::Function
+                    rmv = Float64(rmf(x, y))
+                    if rmv > 0.0
+                        drx_m, dry_m = _rho_grad_at(rmf, g, x, y)
+                        div_eff += (uxq * Float64(drx_m) + uzq * Float64(dry_m)) / rmv
+                    end
+                end
+            end
             u_dot_gT = if is_box
                 uz_adv * semquad_base_gradient(pr, y)
+            elseif nodal_weak_base
+                ux_adv * dTb_x + uz_adv * dTb_y
             else
                 ghx, ghy = grad_height(g, x, y)
                 (ux_adv * ghx + uz_adv * ghy) * semquad_base_gradient(pr, g, x, y)
             end
+            ale_div_u && (u_dot_gT += adv_div_w * div_eff * Tb)
             total_base += w * ((1.0 + lat_cp) * rho) * u_dot_gT
             use_lat && (total_lat += w * (rho * lat_z_u))
         end
@@ -156,7 +219,14 @@ function semquad_exact_residual(sq::SemQuad, qt::Quadtree, pr::Params,
                                 t::Real=0.0,
                                 heating_scale::Union{Nothing,Real}=nothing,
                                 ux_mesh::Union{Nothing,Vector{Float64}}=nothing,
-                                uz_mesh::Union{Nothing,Vector{Float64}}=nothing)
+                                uz_mesh::Union{Nothing,Vector{Float64}}=nothing,
+                                rho_cp_fun::Union{Nothing,Function}=nothing,
+                                alpha_rho_fun::Union{Nothing,Function}=nothing,
+                                mass_form::Symbol=:anelastic,
+                                sq_next::Union{Nothing,SemQuad}=nothing,
+                                sq_prev::Union{Nothing,SemQuad}=nothing,
+                                ux_prev::Union{Nothing,Vector{Float64}}=nothing,
+                                uz_prev::Union{Nothing,Vector{Float64}}=nothing)
     tf = Float64(t)
     isfinite(tf) || throw(ArgumentError("semquad_exact_residual: t must be finite (got $t)"))
     hs = if heating_scale !== nothing
@@ -167,6 +237,53 @@ function semquad_exact_residual(sq::SemQuad, qt::Quadtree, pr::Params,
         exp(-log(2.0) * tf / pr.H_half_life)
     else
         1.0
+    end
+    # Bind 3-arg `H_fun(x, y, t)` (e.g. `MathExpr3`) at `tf` before passing to
+    # `assemble_semquad_energy` / `solve_semquad_energy` (`V6-P1-19a`).
+    H_eff_fun = if pr.H_fun === nothing
+        nothing
+    elseif applicable(pr.H_fun, 0.0, 0.0, 0.0)
+        hf3 = pr.H_fun::Function
+        (x, y) -> hf3(x, y, tf)
+    else
+        pr.H_fun
+    end
+    # Two-mesh conservative ALE path (`V6-P1-19b`): rebuild the exact two-mesh
+    # operator `A_E * theta - rhs` on `(sq, sq_next, sq_prev)` so `rhs == F_CBF`
+    # holds identically and `R/A` reflects the true `O(h)` pointwise boundary defect.
+    if sq_next !== nothing && !(sq.geom isa CartesianBox) && !(sq_next.geom isa CartesianBox)
+        parts = solve_semquad_energy(sq, qt, pr, theta_n, theta_nm1, ux, uz,
+                                     dt, dt_prev, firststep;
+                                     advection=advection, heating_scale=hs,
+                                     ev=0.0, ev_field=ev_field,
+                                     eta_fun=eta_fun, phases=phases,
+                                     latent_theta=latent_theta,
+                                     H_fun=H_eff_fun,
+                                     ux_mesh=ux_mesh, uz_mesh=uz_mesh,
+                                     rho_cp_fun=rho_cp_fun,
+                                     alpha_rho_fun=alpha_rho_fun,
+                                     dissipation_fun=dissipation_fun,
+                                     mass_form=mass_form,
+                                     return_parts=true,
+                                     sq_next=sq_next, sq_prev=sq_prev,
+                                     ux_prev=ux_prev, uz_prev=uz_prev)
+        rhs = sum(parts.A * theta .- parts.rhs)
+        bud = semquad_heat_budget(sq_next, qt, pr, theta; phases=phases,
+                                  ux=ux, uz=uz, eta_fun=eta_fun,
+                                  dissipation_fun=dissipation_fun,
+                                  t=tf, heating_scale=hs,
+                                  rho_cp_fun=rho_cp_fun,
+                                  alpha_rho_fun=alpha_rho_fun)
+        sumC = sum(parts.C * theta)
+        Tbar_next = _ale_eval_base_T(sq_next.geom, pr, sq_next)
+        Ibase = sum(parts.C * Tbar_next)
+        dHdt = rhs - sumC - Ibase + sum(parts.F)
+        latent_src = 0.0
+        R = bud.flux - rhs
+        A = total_measure(sq_next.geom, sq_next)
+        return (R=R, R_over_A=R / A, flux=bud.flux,
+                dHdt=dHdt, sumC=sumC, Ibase=Ibase, latent_src=latent_src,
+                rhs=rhs, area=A)
     end
     rho_ref = (pr.rho_ref_weight && pr.refstate !== nothing) ?
               (y -> semquad_rho(pr.refstate, y) * semquad_cp(pr.refstate, y)) : nothing
@@ -183,8 +300,12 @@ function semquad_exact_residual(sq::SemQuad, qt::Quadtree, pr::Params,
                                          dissipation_fun=dissipation_fun,
                                          rho_ref=rho_ref,
                                          heating_scale=hs,
+                                         H_fun=H_eff_fun,
                                          ux_mesh=ux_mesh,
                                          uz_mesh=uz_mesh,
+                                         rho_cp_fun=rho_cp_fun,
+                                         alpha_rho_fun=alpha_rho_fun,
+                                         mass_form=mass_form,
                                          ev=0.0, ev_field=ev_field)
     # The BDF2 mass coefficients of the step that produced `theta` (the first
     # step is backward Euler, cc == 0).
@@ -200,7 +321,9 @@ function semquad_exact_residual(sq::SemQuad, qt::Quadtree, pr::Params,
     sumC = sum(C * theta)
     bud = semquad_heat_budget(sq, qt, pr, theta; phases=phases, ux=ux, uz=uz,
                               eta_fun=eta_fun, dissipation_fun=dissipation_fun,
-                              t=tf, heating_scale=hs)
+                              t=tf, heating_scale=hs,
+                              rho_cp_fun=rho_cp_fun,
+                              alpha_rho_fun=alpha_rho_fun)
     g = sq.geom
     weak_base = (pr.k_fun !== nothing) || _geom_weak_base(g)
     # `assemble_semquad_energy` evaluates `rho_heating`, `heating_adiabatic`,
@@ -215,18 +338,22 @@ function semquad_exact_residual(sq::SemQuad, qt::Quadtree, pr::Params,
         semquad_heat_budget(sq, qt, pr, theta_n; phases=PhaseTransition[],
                             ux=ux, uz=uz, eta_fun=eta_fun,
                             dissipation_fun=dissipation_fun,
-                            t=tf, heating_scale=hs).heating
+                            t=tf, heating_scale=hs,
+                            rho_cp_fun=rho_cp_fun,
+                            alpha_rho_fun=alpha_rho_fun).heating
     else
         0.0
     end
     use_lat = semquad_latent_active(pr, phases)
     th_lat_use = latent_theta === nothing ? theta_n : latent_theta
     need_w_ibase = pr.rho_heating || pr.rho_cp || rho_ref !== nothing ||
-                   use_lat || ux_mesh !== nothing || uz_mesh !== nothing
+                   rho_cp_fun !== nothing || use_lat ||
+                   ux_mesh !== nothing || uz_mesh !== nothing
     if need_w_ibase
         Ibase, latent_src = _semquad_weighted_base_advection_integral(
             sq, pr, ux, uz, theta_n, th_lat_use, phases, rho_ref,
-            ux_mesh, uz_mesh)
+            ux_mesh, uz_mesh; advection=advection, mass_form=mass_form,
+            rho_cp_fun=rho_cp_fun)
     else
         Ibase = semquad_base_advection_integral(sq, qt, pr, ux, uz)
         latent_src = 0.0

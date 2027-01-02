@@ -3,7 +3,8 @@
 # discrete-adjoint inversion drivers with Tikhonov (L^2) and Sobolev (H^1)
 # regularization.
 
-# Strong Wolfe zoom phase (Nocedal & Wright Alg. 3.6).
+# Strong Wolfe zoom phase (Nocedal & Wright Alg. 3.6) with safeguarded quadratic
+# interpolation and strict `a_lo > 0` Armijo acceptance (`V6-P1-17`).
 function _wolfe_zoom(f_and_g::Function, x::Vector{Float64}, d::Vector{Float64},
                      f0::Float64, dg0::Float64,
                      a_lo::Float64, f_lo::Float64, dg_lo::Float64,
@@ -11,8 +12,20 @@ function _wolfe_zoom(f_and_g::Function, x::Vector{Float64}, d::Vector{Float64},
                      c1::Float64, c2::Float64, max_zoom::Int)
     xt = similar(x)
     for _ in 1:max_zoom
-        # Safeguarded cubic / bisection interpolation
+        # Safeguarded quadratic interpolation when f_hi is finite; bisection otherwise.
         aj = 0.5 * (a_lo + a_hi)
+        if isfinite(f_hi) && isfinite(f_lo) && isfinite(dg_lo)
+            da = a_hi - a_lo
+            denom = 2.0 * (f_hi - f_lo - dg_lo * da)
+            if isfinite(denom) && denom != 0.0
+                a_q = a_lo - (dg_lo * da * da) / denom
+                lo_s = min(a_lo, a_hi) + 0.05 * abs(da)
+                hi_s = max(a_lo, a_hi) - 0.05 * abs(da)
+                if isfinite(a_q) && lo_s < a_q < hi_s
+                    aj = a_q
+                end
+            end
+        end
         @. xt = x + aj * d
         fj, gj = f_and_g(xt)
         valid_j = isfinite(fj) && all(isfinite, gj)
@@ -22,7 +35,7 @@ function _wolfe_zoom(f_and_g::Function, x::Vector{Float64}, d::Vector{Float64},
             f_hi = fj
         else
             if abs(dgj) <= -c2 * dg0
-                return (alpha=aj, x=copy(xt), f=fj, g=gj, ok=true)
+                return (alpha=aj, x=copy(xt), f=fj, g=gj, ok=true, a_hi=a_hi)
             end
             if dgj * (a_hi - a_lo) >= 0.0
                 a_hi = a_lo
@@ -34,10 +47,13 @@ function _wolfe_zoom(f_and_g::Function, x::Vector{Float64}, d::Vector{Float64},
         end
         abs(a_hi - a_lo) <= 1.0e-14 * max(1.0, abs(a_lo)) && break
     end
-    @. xt = x + a_lo * d
-    fl, gl = f_and_g(xt)
-    return (alpha=a_lo, x=copy(xt), f=fl, g=gl,
-            ok=(isfinite(fl) && all(isfinite, gl) && fl <= f0))
+    if a_lo > 0.0
+        @. xt = x + a_lo * d
+        fl, gl = f_and_g(xt)
+        ok_l = isfinite(fl) && all(isfinite, gl) && fl <= f0 + c1 * a_lo * dg0
+        return (alpha=a_lo, x=copy(xt), f=fl, g=gl, ok=ok_l, a_hi=a_hi)
+    end
+    return (alpha=0.0, x=copy(x), f=f0, g=zeros(Float64, length(x)), ok=false, a_hi=a_hi)
 end
 
 # Strong Wolfe line search (Nocedal & Wright Alg. 3.5) with Armijo fallback.
@@ -54,6 +70,7 @@ function _strong_wolfe_ls(f_and_g::Function, x::Vector{Float64},
     dg_prev = dg0
     a_cur = alpha0
     a_hi_inf = Inf
+    a_bt_cap = alpha0
     xt = similar(x)
     evals = 0
     for _ in 1:max_evals
@@ -70,8 +87,12 @@ function _strong_wolfe_ls(f_and_g::Function, x::Vector{Float64},
         if f_cur > f0 + c1 * a_cur * dg0 || (a_prev > 0.0 && f_cur >= f_prev)
             zm = _wolfe_zoom(f_and_g, x, d, f0, dg0,
                              a_prev, f_prev, dg_prev, a_cur, f_cur,
-                             c1, c2, 10)
-            return (alpha=zm.alpha, x=zm.x, f=zm.f, g=zm.g, ok=zm.ok, evals=evals + 1)
+                             c1, c2, 20)
+            if zm.ok
+                return (alpha=zm.alpha, x=zm.x, f=zm.f, g=zm.g, ok=true, evals=evals + 1)
+            end
+            a_bt_cap = min(a_bt_cap, zm.a_hi > 0.0 ? zm.a_hi : a_cur)
+            break
         end
         if abs(dg_cur) <= -c2 * dg0
             return (alpha=a_cur, x=copy(xt), f=f_cur, g=g_cur, ok=true, evals=evals)
@@ -79,8 +100,12 @@ function _strong_wolfe_ls(f_and_g::Function, x::Vector{Float64},
         if dg_cur >= 0.0
             zm = _wolfe_zoom(f_and_g, x, d, f0, dg0,
                              a_cur, f_cur, dg_cur, a_prev, f_prev,
-                             c1, c2, 10)
-            return (alpha=zm.alpha, x=zm.x, f=zm.f, g=zm.g, ok=zm.ok, evals=evals + 1)
+                             c1, c2, 20)
+            if zm.ok
+                return (alpha=zm.alpha, x=zm.x, f=zm.f, g=zm.g, ok=true, evals=evals + 1)
+            end
+            a_bt_cap = min(a_bt_cap, a_cur)
+            break
         end
         a_prev = a_cur
         f_prev = f_cur
@@ -95,10 +120,10 @@ function _strong_wolfe_ls(f_and_g::Function, x::Vector{Float64},
         @. xt = x + a_prev * d
         return (alpha=a_prev, x=copy(xt), f=f_prev, g=g_prev, ok=true, evals=evals)
     end
-    # Armijo backtracking safeguard if curvature not met within max_evals
-    a_bt = min(alpha0, a_cur)
-    for _ in 1:12
-        a_bt <= 0.0 && break
+    # Armijo backtracking safeguard (reaches ~1e-12 for stiff Hessians; `V6-P1-17`)
+    a_bt = min(alpha0, a_cur, a_bt_cap)
+    for _ in 1:40
+        a_bt <= 1.0e-16 && break
         @. xt = x + a_bt * d
         f_bt, g_bt = f_and_g(xt)
         evals += 1
@@ -413,7 +438,12 @@ function invert_semquad_initial_condition(ss::SemStokes, qt::Quadtree, pr::Param
                 rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
                 K_extra=K_extra)
         catch err
-            err isa InterruptException && rethrow()
+            if err isa InterruptException || err isa ArgumentError ||
+               err isa MethodError || err isa BoundsError ||
+               err isa DomainError || err isa OutOfMemoryError ||
+               err isa StackOverflowError
+                rethrow()
+            end
             return (Inf, zeros(Float64, length(x)))
         end
         fs = rev.final_state
@@ -616,9 +646,9 @@ function invert_semquad_parameters(ss::SemStokes, qt::Quadtree, pr::Params,
         mb_x = make_buoy_for_pr === nothing ? make_buoy : make_buoy_for_pr(pr_x)
         phi_acc = Ref(0.0)
         dPhi_step = (n, st) -> begin
-            pn, gu, gp, gth = target_fn(n, st)
-            phi_acc[] += Float64(pn)
-            return (gu, gp, gth)
+            res_t = target_fn(n, st)
+            phi_acc[] += Float64(res_t[1])
+            return res_t[2:end]
         end
         rev = try
             solve_semquad_adjoint_revolve(
@@ -639,7 +669,12 @@ function invert_semquad_parameters(ss::SemStokes, qt::Quadtree, pr::Params,
                 rho_cp_fun=rho_cp_fun, alpha_rho_fun=alpha_rho_fun,
                 K_extra=K_extra)
         catch err
-            err isa InterruptException && rethrow()
+            if err isa InterruptException || err isa ArgumentError ||
+               err isa MethodError || err isa BoundsError ||
+               err isa DomainError || err isa OutOfMemoryError ||
+               err isa StackOverflowError
+                rethrow()
+            end
             return (Inf, zeros(Float64, length(xv)))
         end
         g = Float64[Float64(rev.sens[p_sym]) for p_sym in params_list]

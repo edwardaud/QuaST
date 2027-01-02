@@ -390,4 +390,6 @@ using QuaST
     include("t_g348_x3_p2_contracts_cli_hygiene.jl")
     # Campaign Y, Stage Y1: All 10 Round-6 P0 fixes — DG-ALE guards, MG coarsest sparse, extreme VEP/Tosi, latent*rho, solitary wave, ALE weak JVP, CMB flux, Eulerian melting, energy budget/residual (G349)
     include("t_g349_y1_p0_safety_mg_rheology_budget.jl")
+    # Campaign Y, Stage Y2: All 21 Round-6 P1 fixes — AMR/transfer/indicator, Newton gauge/thick-shell/dual-open/two-phase, tracers/entrainment/ThermoTable/EV/DG-ALE, volatile/Wolfe/adjoint, diagnostics/TOML/checkpoint (G350)
+    include("t_g350_y2_p1_amr_solver_transport_adjoint_io.jl")
 end

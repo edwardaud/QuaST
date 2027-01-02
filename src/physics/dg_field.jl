@@ -416,20 +416,35 @@ function dg_entrainment(dg::DGField, sq::SemQuad; y_above::Float64=0.2)
         end
         return abs(den) > 1.0e-30 ? num / den : 0.0
     end
-    M = _dg_leaf_masses(sq, dg.leaves)
-    rule = gll_rule_cached(dg.p)
+    # Use interior Gauss-Legendre quadrature on CartesianBox (matching the
+    # mapped branch and `semquad_entrainment`) so conforming horizontal faces
+    # aligned with `y == y_above` never drop boundary GLL weights (`V6-P1-12b`).
+    fd = make_fedata(dg.p, dg.p)
+    nq = fd.nq
     num = 0.0
     den = 0.0
     @inbounds for li in eachindex(dg.leaves)
         lf = dg.leaves[li]
-        for j in 1:n
-            eta = rule.nodes[j]
-            for i in 1:n
-                k = (j - 1) * n + i
-                m_val = M[k, li] * dg.vals[k, li]
-                den += m_val
-                _, y = element_map(g, sq, lf, rule.nodes[i], eta)
-                y > y_above && (num += m_val)
+        hx = leaf_hx(sq, lf[1])
+        hy = leaf_hy(sq, lf[1])
+        y0 = lf[3] * hy
+        for qy in 1:nq
+            y = y0 + 0.5 * (fd.gl_x[qy] + 1.0) * hy
+            wy = 0.25 * hx * hy * fd.gl_w[qy]
+            above = y > y_above
+            for qx in 1:nq
+                w = wy * fd.gl_w[qx]
+                cq = 0.0
+                for j in 1:n
+                    py = fd.phi_v[j, qy]
+                    off = (j - 1) * n
+                    for i in 1:n
+                        cq += dg.vals[off + i, li] * fd.phi_v[i, qx] * py
+                    end
+                end
+                mc = w * cq
+                den += mc
+                above && (num += mc)
             end
         end
     end

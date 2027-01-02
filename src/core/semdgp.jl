@@ -339,6 +339,9 @@ function transfer_semquad(old::SemDGP, uold::Vector{Float64}, new::SemDGP;
         throw(ArgumentError("transfer_semquad(SemDGP) requires matching Lx"))
     geometry_identity(old.geom) == geometry_identity(new.geom) ||
         throw(ArgumentError("transfer_semquad(SemDGP) requires matching geometries"))
+    geometry_stamp(old.geom) == geometry_stamp(new.geom) ||
+        throw(ArgumentError("transfer_semquad(SemDGP) requires matching geometry deformation stamps " *
+                            "(old=$(geometry_stamp(old.geom)), new=$(geometry_stamp(new.geom)))"))
     q = new.p
     nloc = new.nloc
     nq_eff = max(q + 2, old.p + 2, 3)

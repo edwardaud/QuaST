@@ -178,6 +178,12 @@ function _semquad_rigid_mode_gram(ss::SemStokes, fixed::Dict{Int,Float64})
         G[2, 1] += m2 * m1; G[2, 2] += m2 * m2; G[2, 3] += m2 * m3
         G[3, 1] += m3 * m1; G[3, 2] += m3 * m2; G[3, 3] += m3 * m3
     end
+    # On horizontally periodic boxes (`seam === :periodic_x`), rigid rotation
+    # `(-y, x)` violates x-periodicity (`u_z(Lx, y) - u_z(0, y) = Lx != 0`), so
+    # it is never an admissible null mode of the periodic velocity space (`V6-P1-08b`).
+    if _geom_periodic_x(su.geom)
+        G[3, 3] += (su.Lx * su.Lx) * Float64(max(length(fixed), 1))
+    end
     return G
 end
 

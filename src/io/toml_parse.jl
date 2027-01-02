@@ -379,20 +379,23 @@ function _toml_parse_value(ks::String, v, section::String)
         end
         return String[String(x) for x in v]
     elseif ks in _TOML_SYMBOL_KEYS
-        return _toml_as_symbol(v, "$section.$ks")
-    elseif v isa Bool
-        return v
-    elseif v isa Integer
-        if section in ("driver", "amr", "tracers", "dg_fields", "comp_ev", "free_surface") &&
-           !(ks in _TOML_INT_KEYS)
-            return Float64(v)
+        sym = _toml_as_symbol(v, "$section.$ks")
+        if haskey(_TOML_ENUM_ALLOWED, ks)
+            allowed = _TOML_ENUM_ALLOWED[ks]
+            sym in allowed || throw(ArgumentError(
+                "invalid value :$sym for TOML key \"$section.$ks\" " *
+                "(allowed: $(join(string.(allowed), ", ")))"))
         end
-        return Int(v)
-    elseif v isa Real
-        return Float64(v)
+        return sym
+    elseif ks in _TOML_BOOL_KEYS
+        return _toml_as_bool(v, "$section.$ks")
+    elseif ks in _TOML_INT_KEYS
+        if ks == "mg_threads" && v isa AbstractString && strip(String(v)) == "auto"
+            return :auto
+        end
+        return _toml_as_int(v, "$section.$ks")
     else
-        throw(ArgumentError(
-            "unsupported value type $(typeof(v)) for TOML key \"$section.$ks\""))
+        return _toml_as_float(v, "$section.$ks")
     end
 end
 
@@ -527,11 +530,19 @@ function parse_toml_card(text::AbstractString; base_dir::AbstractString="")
     if drv_tbl !== nothing
         _toml_check_keys(drv_tbl, _TOML_DRIVER_KEYS, "driver")
         msh_tbl_chk = _toml_get_table(raw, "mesh")
-        if haskey(drv_tbl, "pressure") && msh_tbl_chk !== nothing && haskey(msh_tbl_chk, "pressure")
+        if haskey(drv_tbl, "pressure")
             dp = _toml_as_symbol(drv_tbl["pressure"], "driver.pressure")
-            mp = _toml_as_symbol(msh_tbl_chk["pressure"], "mesh.pressure")
-            dp === mp || throw(ArgumentError(
-                "conflicting pressure settings: mesh.pressure = :$mp vs driver.pressure = :$dp"))
+            dp in (:continuous, :discontinuous) || throw(ArgumentError(
+                "driver.pressure must be \"continuous\" or \"discontinuous\" (got :$dp)"))
+            if msh_tbl_chk !== nothing && haskey(msh_tbl_chk, "pressure")
+                mp = _toml_as_symbol(msh_tbl_chk["pressure"], "mesh.pressure")
+                dp === mp || throw(ArgumentError(
+                    "conflicting pressure settings: mesh.pressure = :$mp vs driver.pressure = :$dp"))
+            else
+                # Synchronize omitted `mesh.pressure` with explicit `driver.pressure`
+                # so `save_toml_card -> load_toml_card` round-trips cleanly (`V6-P1-20a`).
+                mesh = merge(mesh, (pressure=dp,))
+            end
         end
         for k in sort(collect(keys(drv_tbl)))
             ks = String(k)

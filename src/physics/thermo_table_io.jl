@@ -27,7 +27,7 @@ end
 function _tt_temp_offset(header::AbstractString)
     h = replace(lowercase(header), r"\s+" => "")
     if occursin("(c)", h) || occursin("[c]", h) || occursin("degc", h) ||
-       occursin(",c", h)
+       occursin(",c", h) || occursin("°c", h) || occursin("celsius", h)
         return 273.15
     end
     return 0.0  # K
@@ -143,6 +143,42 @@ function _tt_merge_unit_tokens(toks::Vector{String})
     end
     return out
 end
+
+# Merge well-known multi-word whitespace header tokens (e.g. `thermal expansivity (1/K)`,
+# `heat capacity (J/kg/K)`, `specific heat (J/kg/K)`, `p wave velocity (m/s)`) (`V6-P1-13`).
+function _tt_merge_multiword_tokens(toks::Vector{String})
+    out = String[]
+    i = 1
+    nt = length(toks)
+    while i <= nt
+        t1 = lowercase(toks[i])
+        if i + 1 <= nt
+            t2 = lowercase(toks[i + 1])
+            b2 = split(t2, r"[\(\[\,\s]")[1]
+            if (t1 == "thermal" && b2 == "expansivity") ||
+               (t1 == "heat" && b2 == "capacity") ||
+               (t1 == "specific" && b2 == "heat")
+                push!(out, toks[i] * " " * toks[i + 1])
+                i += 2
+                continue
+            end
+        end
+        if i + 2 <= nt
+            t2 = lowercase(toks[i + 1])
+            b3 = split(lowercase(toks[i + 2]), r"[\(\[\,\s]")[1]
+            if (t1 in ("p", "s") && t2 == "wave" && b3 == "velocity")
+                push!(out, toks[i] * " " * toks[i + 1] * " " * toks[i + 2])
+                i += 3
+                continue
+            end
+        end
+        push!(out, toks[i])
+        i += 1
+    end
+    return out
+end
+
+@inline _tt_is_comment(s::AbstractString) = startswith(s, '#') || startswith(s, '%')
 
 # Split fixed-width Perple_X `werami` header lines on `>= 2` consecutive spaces
 # or tabs outside parentheses/brackets, preserving single internal spaces.
@@ -347,11 +383,13 @@ function _load_tabular_thermo(path::AbstractString, fmt::Symbol)
     for (idx, raw) in enumerate(lines)
         s = strip(raw)
         isempty(s) && continue
-        if startswith(s, '#')
-            # Commented header line (common in BurnMan/HeFESTo ASCII exports):
-            cand = strip(lstrip(s, '#'))
-            if occursin("rho", lowercase(cand)) &&
-               (occursin("cp", lowercase(cand)) || occursin("alpha", lowercase(cand)))
+        if _tt_is_comment(s)
+            # Commented header line (common in BurnMan/HeFESTo/MATLAB ASCII exports):
+            cand = strip(lstrip(c -> c == '#' || c == '%', s))
+            clow = lowercase(cand)
+            if (occursin("rho", clow) || occursin("density", clow)) &&
+               (occursin("cp", clow) || occursin("heat", clow) ||
+                occursin("alpha", clow) || occursin("expansivity", clow))
                 header_line = cand
                 header_idx = idx
             end
@@ -369,9 +407,29 @@ function _load_tabular_thermo(path::AbstractString, fmt::Symbol)
     !isempty(header_line) ||
         throw(ArgumentError("Thermodynamic table $path has no recognizable column header (need T, P, rho, alpha, cp)"))
 
-    is_csv = _tt_has_top_level_comma(header_line)
-    col_names = _tt_split_tokens(header_line, is_csv)
-    is_csv || (col_names = _tt_merge_unit_tokens(col_names))
+    # Detect delimiter from the first numeric data row when present (so
+    # whitespace tables whose header uses comma-units like `T,K  P,GPa` are not
+    # misclassified as CSV; `V6-P1-13`).
+    first_data = ""
+    for raw in @view(lines[(header_idx + 1):end])
+        s = strip(raw)
+        (isempty(s) || _tt_is_comment(s)) && continue
+        first_data = s
+        break
+    end
+    is_csv = isempty(first_data) ? _tt_has_top_level_comma(header_line) :
+             _tt_has_top_level_comma(first_data)
+    col_names = if is_csv
+        _tt_split_tokens(header_line, true)
+    else
+        ncol_data = isempty(first_data) ? 0 : length(_tt_split_tokens(first_data, false))
+        wide = _tt_split_wide_tokens(header_line)
+        if ncol_data > 0 && length(wide) == ncol_data
+            wide
+        else
+            _tt_merge_multiword_tokens(_tt_merge_unit_tokens(_tt_split_tokens(header_line, false)))
+        end
+    end
     idx_T = 0; idx_P = 0; idx_rho = 0; idx_alpha = 0; idx_cp = 0; idx_vp = 0; idx_vs = 0
     T_off = 0.0; P_scale = 1.0; vp_scale = 1.0; vs_scale = 1.0
     for (ci, cn) in enumerate(col_names)
@@ -401,7 +459,7 @@ function _load_tabular_thermo(path::AbstractString, fmt::Symbol)
     for raw in @view(lines[(header_idx + 1):end])
         s = strip(raw)
         isempty(s) && continue
-        startswith(s, '#') && continue
+        _tt_is_comment(s) && continue
         toks = _tt_split_tokens(s, is_csv)
         length(toks) >= max(idx_T, idx_P, idx_rho, idx_alpha, idx_cp, idx_vp, idx_vs) ||
             throw(ArgumentError("Thermodynamic table $path has a truncated row: $s"))

@@ -49,6 +49,10 @@ with in-plane components `(txx, tyy, txy)` and implied out-of-plane component
     s = max(abs(txx), abs(tyy), abs(txy))
     s == 0.0 && return 0.0
     isinf(s) && return Inf
+    if s >= 1.0e-100 && s <= 1.0e100
+        q = txx * txx + tyy * tyy + txx * tyy + txy * txy
+        return q > 0.0 ? sqrt(q) : 0.0
+    end
     x = txx / s; y = tyy / s; xy = txy / s
     return s * sqrt(x * x + y * y + x * y + xy * xy)
 end
@@ -300,6 +304,26 @@ clamped to `eta_min` so the global Stokes operator stays SPD and well-conditione
                 edot_pl=edot_pl, yielding=true, tau_II_tr=Inf)
     end
     # Standard finite `eta_ve` and finite `tII > ty` branch (overflow-free across Float64).
+    if eta_ve <= 1.0e150 && eta_damper <= 1.0e150 && tII <= 1.0e150 && ty <= 1.0e150 &&
+       (eta_ve + eta_damper) >= 1.0e-150 && tII >= 1.0e-150
+        denom = (eta_ve + eta_damper) * tII
+        beta = (eta_ve * ty + eta_damper * tII) / denom
+        eta_raw = beta * eta_ve
+        eta_out = clamp(eta_raw, eta_min, eta_max)
+        if eta_out <= 0.0 && eta_ve > 0.0
+            eta_out = min(1.0e-12 * eta_ve, eta_max)
+        end
+        edot_pl = (tII - ty) / (2.0 * (eta_ve + eta_damper))
+        el_fac = beta * a_ve
+        return (eta_vep=eta_out, beta=beta,
+                tau_xx=beta * tr.tau_xx,
+                tau_yy=beta * tr.tau_yy,
+                tau_xy=beta * tr.tau_xy,
+                el_xx=a_ve == 0.0 ? 0.0 : el_fac * tau_xx,
+                el_yy=a_ve == 0.0 ? 0.0 : el_fac * tau_yy,
+                el_xy=a_ve == 0.0 ? 0.0 : el_fac * tau_xy,
+                edot_pl=edot_pl, yielding=true, tau_II_tr=tII)
+    end
     r_y = ty / tII
     beta = w_v * r_y + w_d
     eta_pl = (tII >= 1.0 && eta_ve >= ty) ? ((eta_ve / tII) * ty) : (r_y * eta_ve)

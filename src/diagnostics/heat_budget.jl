@@ -57,7 +57,9 @@ function semquad_heat_budget(sq::SemQuad, qt::Quadtree, pr::Params,
                              eta_fun::Union{Nothing,Function}=nothing,
                              dissipation_fun::Union{Nothing,Function}=nothing,
                              t::Real=0.0,
-                             heating_scale::Union{Nothing,Real}=nothing)
+                             heating_scale::Union{Nothing,Real}=nothing,
+                             rho_cp_fun::Union{Nothing,Function}=nothing,
+                             alpha_rho_fun::Union{Nothing,Function}=nothing)
     tf = Float64(t)
     isfinite(tf) || throw(ArgumentError("semquad_heat_budget: t must be finite (got $t)"))
     hs = if heating_scale !== nothing
@@ -74,7 +76,9 @@ function semquad_heat_budget(sq::SemQuad, qt::Quadtree, pr::Params,
         return _semquad_heat_budget_mapped(g, sq, qt, pr, theta; phases=phases,
                                            ux=ux, uz=uz, eta_fun=eta_fun,
                                            dissipation_fun=dissipation_fun,
-                                           t=tf, heating_scale=hs)
+                                           t=tf, heating_scale=hs,
+                                           rho_cp_fun=rho_cp_fun,
+                                           alpha_rho_fun=alpha_rho_fun)
     p = sq.p
     n = p + 1
     fd = make_fedata(p, p - 1)
@@ -104,10 +108,9 @@ function semquad_heat_budget(sq::SemQuad, qt::Quadtree, pr::Params,
     need_u && (ux === nothing || uz === nothing) &&
         throw(ArgumentError("semquad_heat_budget needs ux and uz for the " *
                             "adiabatic / viscous heating / base advection"))
-    if pr.heating_dissipation && eta_fun === nothing && dissipation_fun === nothing
-        throw(ArgumentError("semquad_heat_budget needs eta_fun (or dissipation_fun) when " *
-                            "heating_dissipation is on"))
-    end
+    # Align `heating_dissipation = true` with `eta_fun === nothing` to match
+    # `assemble_semquad_energy` (defaults to unit viscosity `eta_q = 1.0`, `V6-P1-19c`).
+    has_ar_fun = alpha_rho_fun !== nothing
     diss_takes_ephi = (g isa AxisymmetricShell) && dissipation_fun !== nothing &&
                       applicable(dissipation_fun, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
     for lf in sq.leaves
@@ -205,10 +208,15 @@ function semquad_heat_budget(sq::SemQuad, qt::Quadtree, pr::Params,
             end
             if pr.Di > 0.0 && (pr.heating_adiabatic || pr.heating_dissipation)
                 if pr.heating_adiabatic
-                    rho_ad = (pr.refstate === nothing ? 1.0 :
-                              semquad_rho(pr.refstate, y) *
-                              semquad_alpha(pr.refstate, y))::Float64
-                    heating += w * (-pr.Di * rho_ad * T * uzq)
+                    if has_ar_fun
+                        ar_ad = (alpha_rho_fun::Function)(x, y, T)::Float64
+                        heating += w * (-pr.Di * ar_ad * T * uzq)
+                    else
+                        rho_ad = (pr.refstate === nothing ? 1.0 :
+                                  semquad_rho(pr.refstate, y) *
+                                  semquad_alpha(pr.refstate, y))::Float64
+                        heating += w * (-pr.Di * rho_ad * T * uzq)
+                    end
                 end
                 if pr.heating_dissipation
                     if dissipation_fun === nothing
@@ -225,7 +233,8 @@ function semquad_heat_budget(sq::SemQuad, qt::Quadtree, pr::Params,
                                 eed -= (1.0 / 3.0) * (dux_dx + duz_dy)^2
                             end
                         end
-                        heating += w * (pr.Di / pr.Ra) * 2.0 * eta_fun(x, y) * eed
+                        eta_q = (eta_fun === nothing ? 1.0 : eta_fun(x, y))::Float64
+                        heating += w * (pr.Di / pr.Ra) * 2.0 * eta_q * eed
                     else
                         heating += w * (pr.Di / pr.Ra) *
                                    (dissipation_fun(x, y, dux_dx, dux_dy, duz_dx, duz_dy)::Float64)
@@ -351,7 +360,9 @@ function _semquad_heat_budget_mapped(g::AbstractGeometry, sq::SemQuad,
                                      eta_fun::Union{Nothing,Function}=nothing,
                                      dissipation_fun::Union{Nothing,Function}=nothing,
                                      t::Float64=0.0,
-                                     heating_scale::Float64=1.0)
+                                     heating_scale::Float64=1.0,
+                                     rho_cp_fun::Union{Nothing,Function}=nothing,
+                                     alpha_rho_fun::Union{Nothing,Function}=nothing)
     p = sq.p
     n = p + 1
     fd = make_fedata(p, p - 1)
@@ -376,10 +387,7 @@ function _semquad_heat_budget_mapped(g::AbstractGeometry, sq::SemQuad,
     need_u && (ux === nothing || uz === nothing) &&
         throw(ArgumentError("semquad_heat_budget needs ux and uz for the " *
                             "adiabatic / viscous heating / base advection"))
-    if pr.heating_dissipation && eta_fun === nothing && dissipation_fun === nothing
-        throw(ArgumentError("semquad_heat_budget needs eta_fun (or dissipation_fun) when " *
-                            "heating_dissipation is on"))
-    end
+    has_ar_fun = alpha_rho_fun !== nothing
     diss_takes_ephi = (g isa AxisymmetricShell) && dissipation_fun !== nothing &&
                       applicable(dissipation_fun, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
     for lf in sq.leaves
@@ -480,10 +488,15 @@ function _semquad_heat_budget_mapped(g::AbstractGeometry, sq::SemQuad,
             end
             if pr.Di > 0.0 && (pr.heating_adiabatic || pr.heating_dissipation)
                 if pr.heating_adiabatic
-                    rho_ad = (pr.refstate === nothing ? 1.0 :
-                              semquad_rho(pr.refstate, h) *
-                              semquad_alpha(pr.refstate, h))::Float64
-                    heating += w * (-pr.Di * rho_ad * T * ugh)
+                    if has_ar_fun
+                        ar_ad = (alpha_rho_fun::Function)(x, y, T)::Float64
+                        heating += w * (-pr.Di * ar_ad * T * ugh)
+                    else
+                        rho_ad = (pr.refstate === nothing ? 1.0 :
+                                  semquad_rho(pr.refstate, h) *
+                                  semquad_alpha(pr.refstate, h))::Float64
+                        heating += w * (-pr.Di * rho_ad * T * ugh)
+                    end
                 end
                 if pr.heating_dissipation
                     if dissipation_fun === nothing
@@ -500,7 +513,8 @@ function _semquad_heat_budget_mapped(g::AbstractGeometry, sq::SemQuad,
                                 eed -= (1.0 / 3.0) * (dux_dx + duz_dy)^2
                             end
                         end
-                        heating += w * (pr.Di / pr.Ra) * 2.0 * eta_fun(x, y) * eed
+                        eta_q = (eta_fun === nothing ? 1.0 : eta_fun(x, y))::Float64
+                        heating += w * (pr.Di / pr.Ra) * 2.0 * eta_q * eed
                     else
                         phi_q = if diss_takes_ephi
                             ephi = x > 1.0e-12 ? (uxq / x) : dux_dx

@@ -625,8 +625,13 @@ function semquad_entrainment(sq::SemQuad, qt::Quadtree, C_field::Vector{Float64}
             ent += w * cq
         end
     end
-    layer_vol = if g isa PolarAnnulus || g isa FreeSurfaceAnnulus
+    layer_vol = if g isa PolarAnnulus
         0.5 * g.Φ * ((g.R0 + layer_height)^2 - g.R0^2)
+    elseif g isa FreeSurfaceAnnulus
+        # `height(g::FreeSurfaceAnnulus, x, y)` is normalized in `[0, 1]`
+        # (`(r - R0)/(R1 - R0)`), so scale `layer_height` by `dR = R1 - R0` (`V6-P1-12a`).
+        dR = g.R1 - g.R0
+        0.5 * g.Φ * ((g.R0 + layer_height * dR)^2 - g.R0^2)
     elseif g isa AxisymmetricShell
         (2.0 * pi / 3.0) * (sin(g.phi_max) - sin(g.phi_min)) *
             ((g.R0 + layer_height)^3 - g.R0^3)

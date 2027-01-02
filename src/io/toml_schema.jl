@@ -180,6 +180,49 @@ const _TOML_INT_KEYS = Set([
     "tracer_substeps",
 ])
 
+# Keys expecting strictly `Bool` values across physics/driver/amr/free_surface/
+# tracers/dg_fields (`V6-P1-20b`: prevent `Int` / `Float64` / `Bool` cross-coercion).
+const _TOML_BOOL_KEYS = Set([
+    "heating_adiabatic", "heating_dissipation", "rho_heating", "rho_cp",
+    "rho_ref_weight", "compress_p", "deviatoric", "maxwell_corot_load",
+    "pic_adapt", "pic_reject", "pic_diag", "nu_cbf", "extdiag",
+    "corotation_guard", "regime_report", "steady_vrms", "verbose",
+    "amr_coarsen_gate", "amr_cap_aware", "zero_side_eta",
+    "fs_top", "fs_bot",
+    "track_chi", "track_stress", "tracer_history_weak", "tracer_history_stress",
+    "dg_limit",
+])
+
+# Allowed Symbol values for driver / AMR / tracer / free-surface enum keys (`V6-P1-20b`).
+const _TOML_ENUM_ALLOWED = Dict{String,Tuple{Vararg{Symbol}}}(
+    "pressure"          => (:continuous, :discontinuous),
+    "linear"            => (:auto, :direct, :mg, :schur_cg, :lagged),
+    "stokes_scaling"    => (:none, :equilibrated),
+    "schur_precond"     => (:none, :mass),
+    "mg_operator"       => (:matrixfree, :sparse),
+    "mg_vel_solver"     => (:vcycle, :cg, :gmres),
+    "mg_smoother"       => (:auto, :jacobi, :sgs, :vanka),
+    "mg_smoothing"      => (:auto, :uniform, :taper),
+    "pic_mode"          => (:picard, :anderson, :newton),
+    "advection"         => (:galerkin, :skew, :conservative),
+    "mass_form"         => (:anelastic, :boussinesq),
+    "latent_scheme"     => (:implicit, :lagged),
+    "maxwell_advection" => (:none, :cn, :be, :bdf2),
+    "nu_undefined"      => (:refuse, :nan),
+    "annulus_ic"        => (:none, :firedrake, :aspect),
+    "restart_physics"   => (:refuse, :allow),
+    "grain_adv_scheme"  => (:cn, :be, :bdf2),
+    "symmetry"          => (:none, :x),
+    "transfer_mode"     => (:nodal, :l2),
+    "amr_indicator"     => (:theta, :velocity, :both, :composite),
+    "hotspot_mode"      => (:theta, :anomaly),
+    "placement"         => (:jittered, :regular),
+    "tracer_scheme"     => (:rk2, :rk4),
+    "tracer_projection" => (:lumped, :cell_average),
+    "fs_scheme"         => (:kinematic, :semi_implicit, :euler),
+    "fs_ale_smoothing"  => (:linear, :laplace, :weighted_laplace),
+)
+
 const _TOML_INITIAL_CONDITION_KEYS = Set([
     "theta_expr", "T_expr", "porosity_expr", "volatile_expr",
     "grain_d0_expr", "tracer_exprs", "dg_exprs", "comp_ev_exprs",

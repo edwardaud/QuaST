@@ -482,12 +482,53 @@ function semquad_amr_passes!(ss::SemStokes, qt::Quadtree,
             mirror_close!(qt; max_level=max_level)
             balance!(qt; symmetry=:x)
         end
+        # Rebuild `protect_cap` on the post-refinement leaf set so wall rows and
+        # any wall-strip leaves up to `wall_min_level` cannot be coarsened below
+        # `wall_min_level` by the hard leaf budget (`V6-P1-01`).
+        protect_cap = Set{NTuple{3,Int}}()
+        if g isa CartesianBox
+            for lf in qt.leaves
+                if lf[3] == 0 || lf[3] == qt.ny0 * (1 << lf[1]) - 1 ||
+                   (wall_min_level > 0 && lf[1] <= wall_min_level &&
+                    _amr_in_wall_strip(g, qt, lf, wall_strip))
+                    push!(protect_cap, lf)
+                end
+            end
+        else
+            for lf in qt.leaves
+                if _amr_wall_leaf(g, qt, lf) ||
+                   (wall_min_level > 0 && lf[1] <= wall_min_level &&
+                    _amr_in_wall_strip(g, qt, lf, wall_strip))
+                    push!(protect_cap, lf)
+                end
+            end
+        end
+        symmetry === :x && (protect_cap = _mirror_protect(qt, protect_cap))
         eta_cap = copy(eta)
         for lf in qt.leaves
-            get!(eta_cap, lf, 0.0)
+            if !haskey(eta_cap, lf)
+                # Inherit deepest ancestor indicator (scaled by 1/4 per level)
+                # rather than 0.0 so newly refined leaves are not immediately
+                # targeted first by `semquad_enforce_leaf_budget!` (`V6-P1-01`).
+                l_cur, ix_cur, iy_cur = lf
+                val_inh = 0.0
+                scale_inh = 1.0
+                while l_cur > 0
+                    l_cur -= 1
+                    ix_cur >>= 1
+                    iy_cur >>= 1
+                    scale_inh *= 0.25
+                    anc = (l_cur, ix_cur, iy_cur)
+                    if haskey(eta, anc)
+                        val_inh = eta[anc] * scale_inh
+                        break
+                    end
+                end
+                eta_cap[lf] = val_inh
+            end
         end
         merged, budget_ok = semquad_enforce_leaf_budget!(
-            qt, eta_cap; max_leaves=max_leaves, protect=protect, symmetry=symmetry)
+            qt, eta_cap; max_leaves=max_leaves, protect=protect_cap, symmetry=symmetry)
         merged_total += merged
         merged > 0 && @debug "AMR budget: merged $merged quartets -> $(length(qt.leaves)) leaves"
         budget_ok || @warn "leaf budget not reachable: $(length(qt.leaves)) leaves > max_leaves=$max_leaves (all remaining quartets are protected or unbalanced)"

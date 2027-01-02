@@ -787,6 +787,16 @@ end
         end
 
         pr_pre_ale = st.pr_step
+        local rcp_diag::Any = nothing
+        local ar_diag::Any = nothing
+        if cfg.has_mm_table
+            rcp_diag, ar_diag = _make_mm_thermo_energy(
+                cfg.material_model::MaterialModel, st.sq, st.comp_fields,
+                cfg.mm_nmat, pr_pre_ale, cur_g, Set(st.sq.leaves))
+        end
+        local sq_prev_prev_ale::Any = cfg.fs_active ? st.sq_prev_ale : nothing
+        local ux_prev_prev_ale::Any = cfg.fs_active ? st.ux_prev_ale : nothing
+        local uz_prev_prev_ale::Any = cfg.fs_active ? st.uz_prev_ale : nothing
         if cfg.fs_active
             _driver_commit_ale!(cfg, st, fs_geom_step;
                                 ss_next=ss_next_ale,
@@ -808,6 +818,7 @@ end
         local pr_flow_diag::Any = cfg.fs_active ? pr_pre_ale : nothing
         local uxm_diag::Any = cfg.fs_active ? ux_mesh_step : nothing
         local uzm_diag::Any = cfg.fs_active ? uz_mesh_step : nothing
+        local sq_next_diag::Any = (cfg.fs_active && !(cur_g isa CartesianBox)) ? st.sq : nothing
         heat_scale_diag = isfinite(pr_pre_ale.H_half_life) ?
                           exp(-log(2.0) * st.t / pr_pre_ale.H_half_life) : 1.0
         stepdiag = _step_diagnostics(st.sq, st.qt, st.pr_step, st.theta,
@@ -824,7 +835,14 @@ end
                                      pr_flow=pr_flow_diag,
                                      ux_mesh=uxm_diag,
                                      uz_mesh=uzm_diag,
-                                     heating_scale=heat_scale_diag)
+                                     heating_scale=heat_scale_diag,
+                                     rho_cp_fun=rcp_diag,
+                                     alpha_rho_fun=ar_diag,
+                                     mass_form=cfg.mass_form,
+                                     sq_next_ale=sq_next_diag,
+                                     sq_prev_ale=sq_prev_prev_ale,
+                                     ux_prev_ale=ux_prev_prev_ale,
+                                     uz_prev_ale=uz_prev_prev_ale)
         Nut = stepdiag.Nut; Nub = stepdiag.Nub; Vr = stepdiag.Vr
         Ta = stepdiag.Ta; closure = stepdiag.closure
         push!(st.hist, stepdiag.row)

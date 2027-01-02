@@ -255,8 +255,10 @@ function _semquad_stokes_B(g::AbstractGeometry, ss, qt::Quadtree;
                 drho_dx = dr * ghx
                 drho_dy = dr * ghy
             elseif rho_mult !== nothing && rho_fun !== nothing
-                hp = min(h + hd, 1.0); hm = max(h - hd, 0.0)
-                dr = (rho_fun(hp) - rho_fun(hm)) / (hp - hm)
+                h_max_b = _geom_height_span(g)
+                hp = min(h + hd, h_max_b); hm = max(h - hd, 0.0)
+                dr = hp > hm ? (rho_fun(hp) - rho_fun(hm)) / (hp - hm) :
+                               (rho_fun(h + hd) - rho_fun(h - hd)) / (2.0 * hd)
                 ghx, ghy = grad_height(g, x, y)
                 drho_dx = dr * ghx
                 drho_dy = dr * ghy

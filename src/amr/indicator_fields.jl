@@ -83,10 +83,14 @@ function _semquad_interior_field_indicator(sq::SemQuad, qt::Quadtree,
             eta[lf] += h2 * acc
         else
             lm = leaf_metric(g, sq, lf, fd)
+            is_ax = g isa AxisymmetricShell
             area = 0.0
             for qy in 1:fd.nq, qx in 1:fd.nq
                 w = quad_measure(lm, fd, qx, qy)
-                area += w
+                # `h_K^2` is the 2-D meridional cell area; on AxisymmetricShell
+                # `quad_measure` already folds `2*pi*R`, so strip it to avoid
+                # squaring the azimuthal factor (`V6-P1-04`).
+                area += is_ax ? (w / max(2.0 * pi * lm.xq[(qy - 1) * fd.nq + qx], 1.0e-300)) : w
                 gx = 0.0; gy = 0.0
                 @inbounds for j in 1:n, i in 1:n
                     uk = u[ids[(j - 1) * n + i]]
@@ -214,10 +218,11 @@ function _accumulate_dg_indicator!(eta::Dict{NTuple{3,Int},Float64},
             eta[lf] += (hx * hy) * acc
         else
             lm = leaf_metric(g, sq, lf, fd)
+            is_ax = g isa AxisymmetricShell
             area = 0.0
             for qy in 1:fd.nq, qx in 1:fd.nq
                 w = quad_measure(lm, fd, qx, qy)
-                area += w
+                area += is_ax ? (w / max(2.0 * pi * lm.xq[(qy - 1) * fd.nq + qx], 1.0e-300)) : w
                 gx = 0.0; gy = 0.0
                 @inbounds for j in 1:n, i in 1:n
                     ck = f.vals[(j - 1) * n + i, li]

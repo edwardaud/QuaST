@@ -434,7 +434,14 @@ function load_semquad_state(path::AbstractString)
          txx_prev = txx_prev,
          tyy_prev = tyy_prev,
          txy_prev = txy_prev,
-         tracers = tracers,
+         tracers = begin
+             if tracers !== nothing
+                 g_tr = _checkpoint_geom_from_config(cfg, qt, free_surface)
+                 sq_tr = make_semquad(qt, p_val; geom=g_tr)
+                 relocate_tracers!(tracers, sq_tr)
+             end
+             tracers
+         end,
          free_surface = free_surface,
          free_surface_prev = free_surface_prev,
          ux_prev_ale = ux_prev_ale,
@@ -457,4 +464,53 @@ function load_semquad_state(path::AbstractString)
          velocity_stale = vstale,
          format_version = fmt_ver)
     end
+end
+
+# Reconstruct geometry from checkpoint `free_surface` or `config["geometry"]`
+# so `load_semquad_state` can relocate restored tracers onto the saved AMR tree (`V6-P1-21`).
+function _checkpoint_geom_from_config(cfg::Dict{String,String}, qt::Quadtree,
+                                      free_surface)
+    free_surface !== nothing && return free_surface
+    gstr = strip(get(cfg, "geometry", ""))
+    isempty(gstr) && return CartesianBox(qt)
+    m = match(r"^([A-Za-z0-9_]+)\((.*)\)$", gstr)
+    m === nothing && return CartesianBox(qt)
+    kind = String(m.captures[1])
+    kv = Dict{String,String}()
+    for tok in split(m.captures[2], ',')
+        t = strip(tok)
+        isempty(t) && continue
+        idx = findfirst('=', t)
+        idx === nothing && continue
+        kv[strip(t[1:(idx - 1)])] = strip(t[(idx + 1):end])
+    end
+    parse_sym = s -> begin
+        sv = strip(s)
+        startswith(sv, ":") ? Symbol(sv[2:end]) : Symbol(sv)
+    end
+    try
+        if kind == "CartesianBox"
+            Lx = haskey(kv, "Lx") ? parse(Float64, kv["Lx"]) : qt.Lx
+            seam = haskey(kv, "seam") ? parse_sym(kv["seam"]) : qt.seam
+            return CartesianBox(Lx; seam=seam)
+        elseif kind == "AffineBox"
+            A = (parse(Float64, kv["A11"]), parse(Float64, kv["A12"]),
+                 parse(Float64, kv["A21"]), parse(Float64, kv["A22"]))
+            b = (parse(Float64, kv["b1"]), parse(Float64, kv["b2"]))
+            return AffineBox(A, b, parse(Float64, kv["Lx"]))
+        elseif kind == "CurvedBox"
+            return CurvedBox(parse(Float64, kv["a"]), parse(Float64, kv["Lx"]))
+        elseif kind == "PolarAnnulus"
+            R0 = parse(Float64, kv["R0"]); R1 = parse(Float64, kv["R1"])
+            Phi = parse(Float64, kv["Phi"])
+            seam = haskey(kv, "seam") ? parse_sym(kv["seam"]) : qt.seam
+            return PolarAnnulus(R0, R1, Phi; seam=seam)
+        elseif kind == "AxisymmetricShell"
+            return AxisymmetricShell(parse(Float64, kv["R0"]), parse(Float64, kv["R1"]);
+                                     phi_min=parse(Float64, kv["phi_min"]),
+                                     phi_max=parse(Float64, kv["phi_max"]))
+        end
+    catch
+    end
+    return CartesianBox(qt)
 end
