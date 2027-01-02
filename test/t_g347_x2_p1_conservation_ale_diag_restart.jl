@@ -425,10 +425,10 @@ using QuaST
         @test isapprox(last_h[3], Nut_p; rtol=1.0e-12)
         @test isapprox(last_h[4], Nub_p; rtol=1.0e-12)
         @test isapprox(last_h[6], Ta_p; rtol=1.0e-12)
-        # Verify pre-ALE mesh diagnostics are bounded & finite (no out-of-domain closure blowup)
+        # Verify 2-mesh ALE energy closure & exact residual (`V6-P1-19` / `V6-P2-12`)
         @test isfinite(last_h[9]) && last_h[9] >= 0.0
-        @test abs(last_h[13]) < 10.0  # closure (was 4.00 / resid_A 14.50 on out-of-domain eta!)
-        @test isfinite(last_h[end]) && abs(last_h[end]) < 5.0
+        @test abs(last_h[13]) < 0.2     # closure ~ -0.050 (was 4.00 before V5/V6 fixes)
+        @test isfinite(last_h[end]) && abs(last_h[end]) < 1.0e-2 # resid_A ~ -1.90e-4 (was 14.50!)
 
         # --- V5-P1-16 & V5-P1-17: heat_budget & exact_residual closure ---
         qt_hb = Quadtree(0; Lx=1.0, cells_x=3, cells_y=3)
@@ -465,7 +465,19 @@ using QuaST
                                                  heating_scale=hs_c)
             rhs_exact = sum((1.0 / dt_hb) .* (M * (th1 .- th_hb)) .+ (C * th1) .- F)
             @test isapprox(exr.rhs, rhs_exact; rtol=1.0e-12, atol=1.0e-13)
+            # Global pointwise residual R_over_A stays O(h^2) bounded (catches missing
+            # weak-base wall flux `V6-P0-10` where R_over_A blew up to +4.0 on FreeSurfaceBox).
+            @test abs(exr.R_over_A) < 1.0
         end
+        # Exact steady zero-perturbation FreeSurfaceBox H=4.0 closure (`V6-P0-10` / `V6-P2-12`)
+        g_hb_flat = FreeSurfaceBox(1.0, collect(range(0.0, 1.0; length=13)), zeros(13))
+        sq_hbf = make_semquad(qt_hb, 2; geom=g_hb_flat)
+        pr_hbf = Params(Ra=1.0e3, H=4.0, bc=:free)
+        z_hbf = zeros(sq_hbf.N)
+        exr_hbf = semquad_exact_residual(sq_hbf, qt_hb, pr_hbf, z_hbf, z_hbf, z_hbf,
+                                         z_hbf, z_hbf, 0.02, 0.02, true, nothing;
+                                         advection=:skew)
+        @test abs(exr_hbf.R_over_A) < 1.0e-12
 
         # --- V5-P1-18: FreeSurfaceBox 5-step continuous vs step-3 checkpoint restart ---
         mktempdir() do tmpdir

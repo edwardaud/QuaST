@@ -487,6 +487,9 @@ function solve_semquad_composition_ev(sq::SemQuad, qt::Quadtree,
         throw(ArgumentError("advection must be :galerkin, :skew, or :conservative (got :$advection)"))
     isfinite(dt) && dt > 0.0 ||
         throw(ArgumentError("dt must be finite and > 0 (got $dt)"))
+    if !firststep && !(isfinite(dt_prev) && dt_prev > 0.0)
+        throw(ArgumentError("solve_semquad_composition_ev: BDF2 with firststep=false requires finite dt_prev > 0 (got $dt_prev)"))
+    end
     isfinite(kappa) && kappa >= 0.0 ||
         throw(ArgumentError("kappa must be finite and >= 0 (got $kappa)"))
     assemble_threads >= 1 ||

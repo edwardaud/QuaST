@@ -233,23 +233,33 @@ function _ep_parse_rel!(p::_ExprParser)::Int32
     end
     _ep_next!(p)
     rhs = _ep_parse_add!(p)
-    op = k == _TK_LT ? _OP_LT : (k == _TK_LE ? _OP_LE : (k == _TK_GT ? _OP_GT : _OP_GE))
-    acc = _ep_push!(p, op, lhs, rhs)
-    prev_rhs = rhs
-    # Desugar chained mathematical comparisons (`a < x < b` -> `(a < x) && (x < b)`).
+    op1 = k == _TK_LT ? _OP_LT : (k == _TK_LE ? _OP_LE : (k == _TK_GT ? _OP_GT : _OP_GE))
+    k2 = _ep_peek(p).kind
+    if !(k2 == _TK_LT || k2 == _TK_LE || k2 == _TK_GT || k2 == _TK_GE)
+        return _ep_push!(p, op1, lhs, rhs)
+    end
+    # Linearize chained comparisons (`e0 < e1 < e2 ...`) into an allocation-free
+    # linked chain (`_OP_CHAIN_HEAD` -> `_OP_CHAIN_STEP`) so every shared operand
+    # is evaluated at most once in O(N) time instead of O(2^d) DAG expansion (`V6-P2-09`).
+    exprs = Int32[lhs, rhs]
+    ops = UInt8[op1]
     while true
-        k2 = _ep_peek(p).kind
-        if k2 == _TK_LT || k2 == _TK_LE || k2 == _TK_GT || k2 == _TK_GE
+        kn = _ep_peek(p).kind
+        if kn == _TK_LT || kn == _TK_LE || kn == _TK_GT || kn == _TK_GE
             _ep_next!(p)
-            rhs2 = _ep_parse_add!(p)
-            op2 = k2 == _TK_LT ? _OP_LT : (k2 == _TK_LE ? _OP_LE : (k2 == _TK_GT ? _OP_GT : _OP_GE))
-            cmp2 = _ep_push!(p, op2, prev_rhs, rhs2)
-            acc = _ep_push!(p, _OP_AND, acc, cmp2)
-            prev_rhs = rhs2
+            push!(exprs, _ep_parse_add!(p))
+            push!(ops, kn == _TK_LT ? _OP_LT :
+                       (kn == _TK_LE ? _OP_LE : (kn == _TK_GT ? _OP_GT : _OP_GE)))
         else
-            return acc
+            break
         end
     end
+    m = length(exprs)
+    next_idx = _ep_push!(p, _OP_CHAIN_STEP, exprs[m], Int32(0), Int32(0))
+    for i in (m - 1):-1:2
+        next_idx = _ep_push!(p, _OP_CHAIN_STEP, exprs[i], next_idx, Int32(ops[i]))
+    end
+    return _ep_push!(p, _OP_CHAIN_HEAD, exprs[1], next_idx, Int32(ops[1]))
 end
 
 function _ep_parse_add!(p::_ExprParser)::Int32

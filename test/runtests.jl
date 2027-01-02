@@ -392,4 +392,6 @@ using QuaST
     include("t_g349_y1_p0_safety_mg_rheology_budget.jl")
     # Campaign Y, Stage Y2: All 21 Round-6 P1 fixes — AMR/transfer/indicator, Newton gauge/thick-shell/dual-open/two-phase, tracers/entrainment/ThermoTable/EV/DG-ALE, volatile/Wolfe/adjoint, diagnostics/TOML/checkpoint (G350)
     include("t_g350_y2_p1_amr_solver_transport_adjoint_io.jl")
+    # Campaign Y, Stage Y3: All 12 Round-6 P2 fixes — transfer order, thick-shell depth, FluvialPelagic, Poisson/SemDGP/BDF2 guards, atomic checkpoints, linear chained MathExpr, heat_budget.u_grad_theta, nusselt_audit & docs (G351)
+    include("t_g351_y3_p2_contracts_hygiene_docs.jl")
 end

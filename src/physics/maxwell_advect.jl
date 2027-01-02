@@ -162,6 +162,9 @@ function solve_semquad_maxwell_advect(sq::SemQuad, qt::Quadtree,
 
     # Fast exit when all stress components are identically zero.
     use_bdf2 = (scheme === :bdf2) && !firststep && has_nm1
+    if use_bdf2 && !(isfinite(dt_prev) && dt_prev > 0.0)
+        throw(ArgumentError("solve_semquad_maxwell_advect: BDF2 with firststep=false requires finite dt_prev > 0 (got $dt_prev)"))
+    end
     if all(iszero, txx_n) && all(iszero, tyy_n) && all(iszero, txy_n) &&
        (!use_bdf2 || (all(iszero, txx_nm1) && all(iszero, tyy_nm1) && all(iszero, txy_nm1)))
         return copy(txx_n), copy(tyy_n), copy(txy_n)

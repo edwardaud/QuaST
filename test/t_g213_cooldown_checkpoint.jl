@@ -309,16 +309,20 @@ cycle_row(d) = (d.refined, d.coarsened, d.merged, d.recirc)
         # The pre-change semantics on the REPAIRED fixture: an old in-loop
         # checkpoint (no cooldown datasets, `dt_prev` from the previous step)
         # loads an empty cooldown and resumes on the legacy path.
-        # Re-anchored in Campaign W Stage W3 (2026-12-29) after fixing V4-P1-10
-        # (`coarsen_plan.jl` mirror-pair deduplication and joint `maxe`/`qsum`
-        # ordering under `symmetry=:x`); the superseded Campaign V Stage V1
-        # pin (after V3-P1-21) was row (14,0,0,0), 502 leaves, N=2325, hash
-        # `"e78c3ce864ddb9d9"` (2026-12-27); the earlier pre-V3-P1-21 pin was
-        # `"6a380e31ee4c07f6"` (2026-11-25), and the pre-2026-11-25 pin was row
-        # (46,46,46,0), 640 leaves, N=2853, hash `a579666395604f77`.
+        # Re-anchored in Campaign Y Stage Y3 (2027-01-02) after fixing V6-P1-01
+        # (`amr_pass.jl` post-refinement `protect_cap` / inherited `eta_cap`)
+        # and V6-P1-05 (`transfer.jl` `:nodal` transfer enforcing `zero_walls`
+        # and `qt_new` C^0 hanging-node constraints); row (12,0,0,0), 502 leaves,
+        # and N=2327 are unchanged.  The superseded Campaign W Stage W3 pin
+        # (2026-12-29, after V4-P1-10) was `"640826e2f4ec00b5"`; the earlier
+        # Campaign V Stage V1 pin (after V3-P1-21) was row (14,0,0,0), 502
+        # leaves, N=2325, hash `"e78c3ce864ddb9d9"` (2026-12-27); the earlier
+        # pre-V3-P1-21 pin was `"6a380e31ee4c07f6"` (2026-11-25), and the
+        # pre-2026-11-25 pin was row (46,46,46,0), 640 leaves, N=2853, hash
+        # `a579666395604f77`.
         @test got[].row == (12, 0, 0, 0)
         @test got[].leaves == 502
         @test got[].N == 2327
-        @test fnv(reinterpret(UInt8, b.theta)) == "640826e2f4ec00b5"
+        @test fnv(reinterpret(UInt8, b.theta)) == "fea4158351be829b"
     end
 end

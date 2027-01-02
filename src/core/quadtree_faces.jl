@@ -54,28 +54,31 @@ function face_pairs(qt::Quadtree)
             elseif a[1] == b[1] && !(a < b)
                 continue
             end
-            hA = leaf_h(qt, a[1]); hB = leaf_h(qt, b[1])
-            xa = a[2] * hA; ya = a[3] * hA
-            xb = b[2] * hB; yb = b[3] * hB
+            hxA = leaf_hx(qt, a[1]); hyA = leaf_hy(qt, a[1])
+            hxB = leaf_hx(qt, b[1]); hyB = leaf_hy(qt, b[1])
+            xa = a[2] * hxA; ya = a[3] * hyA
+            xb = b[2] * hxB; yb = b[3] * hyB
             dd = :none
             # the fine interval must be contained in the coarse face interval
-            yin = yb >= ya - 1e-12 && yb + hB <= ya + hA + 1e-12
-            xin = xb >= xa - 1e-12 && xb + hB <= xa + hA + 1e-12
-            if abs(xb - (xa + hA)) < 1e-12 && yin
+            yin = yb >= ya - 1e-12 && yb + hyB <= ya + hyA + 1e-12
+            xin = xb >= xa - 1e-12 && xb + hxB <= xa + hxA + 1e-12
+            if abs(xb - (xa + hxA)) < 1e-12 && yin
                 dd = :xplus
-            elseif abs(xa - (xb + hB)) < 1e-12 && yin
+            elseif abs(xa - (xb + hxB)) < 1e-12 && yin
                 dd = :xminus
-            elseif abs(yb - (ya + hA)) < 1e-12 && xin
+            elseif abs(yb - (ya + hyA)) < 1e-12 && xin
                 dd = :yplus
-            elseif abs(ya - (yb + hB)) < 1e-12 && xin
+            elseif abs(ya - (yb + hyB)) < 1e-12 && xin
                 dd = :yminus
             end
             dd === :none && continue
-            off = dd in (:xplus, :xminus) ? yb : xb
+            is_x = (dd === :xplus || dd === :xminus)
+            off = is_x ? yb : xb
+            flen = is_x ? hyB : hxB
             key = (a[1], a[2], a[3], b[1], b[2], b[3], dd === :xplus ? 1 : dd === :xminus ? 2 : dd === :yplus ? 3 : 4)
             key in seen && continue
             push!(seen, key)
-            push!(out, (leafL=a, leafR=b, dir=dd, offset=off, len=hB))
+            push!(out, (leafL=a, leafR=b, dir=dd, offset=off, len=flen))
         end
     end
     qt.faces.pairs = out

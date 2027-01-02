@@ -139,7 +139,7 @@ function wall_rows_table(sq, qt, theta, r, wall::Symbol)
     return (x=xs, q_pt=qp, q_cbf=qc, w=ws)
 end
 
-"""The same integral of the P2 wall derivative on a 4-point Gauss rule (`exact`)."""
+"""The same integral of the P2 wall-normal derivative on a 6-point Gauss rule (`exact`)."""
 function wall_flux_gauss(sq, theta, wall::Symbol)
     n = sq.p + 1
     gx, gw = gauss_rule(6)
@@ -150,15 +150,31 @@ function wall_flux_gauss(sq, theta, wall::Symbol)
         ids = sq.elem[lf]
         row = wall === :top ? n : 1
         for (xq, wq) in zip(gx, gw)
-            # 1-D Lagrange derivative at the wall node, evaluated at xq
+            # Wall-normal derivative d(theta)/d(eta) at the wall row, interpolated in xi at xq
             d = 0.0
             for i in 1:n
-                d += lagrange_deriv(sq.xi, i, xq) * theta[ids[(row - 1) * n + i]]
+                li = lagrange_val(sq.xi, i, xq)
+                dy = 0.0
+                for j in 1:n
+                    dy += sq.D[row, j] * theta[ids[(j - 1) * n + i]]
+                end
+                d += li * dy
             end
             s += 0.5 * hx * wq * d * (2.0 / h)
         end
     end
     return s
+end
+
+"Value of the 1-D Lagrange basis `i` (nodes `xi`) at `x`."
+function lagrange_val(xi::Vector{Float64}, i::Int, x::Float64)
+    n = length(xi)
+    p = 1.0
+    for k in 1:n
+        k == i && continue
+        p *= (x - xi[k]) / (xi[i] - xi[k])
+    end
+    return p
 end
 
 "6-point Gauss-Legendre rule on [-1,1] (positive weights)."

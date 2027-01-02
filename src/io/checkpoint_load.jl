@@ -45,6 +45,10 @@ function load_semquad_state(path::AbstractString)
         nl = size(L, 2)
         nl > 0 || throw(ArgumentError("checkpoint $path has an empty leaf list"))
         leaves = [(Int(L[1, k]), Int(L[2, k]), Int(L[3, k])) for k in 1:nl]
+        for lf in leaves
+            (lf[1] >= 0 && lf[2] >= 0 && lf[3] >= 0) ||
+                throw(ArgumentError("checkpoint $path contains negative leaf entry $lf"))
+        end
         maxleaf = Int(maximum(L[1, :]))
         # Old checkpoints (before maxlevel was stored) fall back to the deepest
         # leaf, which was the source of a silent "cannot refine any deeper" bug.
@@ -279,8 +283,18 @@ function load_semquad_state(path::AbstractString)
                             fs_h_res
             fs_bot_v = fs_bot === nothing ? zeros(Float64, length(fs_xs)) :
                        collect(Float64, fs_bot)
-            fs_prev_bot_ok = fs_prev_bot === nothing || length(fs_prev_bot) == length(fs_xs)
-            fs_prev_bot_v = (fs_prev_bot === nothing || !fs_prev_bot_ok) ?
+            if fs_prev_top !== nothing && length(fs_prev_top) != length(fs_xs)
+                throw(ArgumentError("checkpoint $path has mismatched `fs_prev_top_h` length " *
+                                    "($(length(fs_prev_top)) != $(length(fs_xs)))"))
+            end
+            if fs_prev_bot !== nothing
+                fs_prev_top !== nothing ||
+                    throw(ArgumentError("checkpoint $path has `fs_prev_bot_h` without `fs_prev_top_h`"))
+                length(fs_prev_bot) == length(fs_xs) ||
+                    throw(ArgumentError("checkpoint $path has mismatched `fs_prev_bot_h` length " *
+                                        "($(length(fs_prev_bot)) != $(length(fs_xs)))"))
+            end
+            fs_prev_bot_v = fs_prev_bot === nothing ?
                             zeros(Float64, length(fs_xs)) :
                             collect(Float64, fs_prev_bot)
             if fs_kind == "FreeSurfaceAnnulus"
@@ -302,7 +316,7 @@ function load_semquad_state(path::AbstractString)
                                                   ale_smoothing=fs_ale_sm,
                                                   ale_stiff_wall=fs_ale_sw,
                                                   nr_h=fs_h_res)
-                if fs_prev_top !== nothing && length(fs_prev_top) == length(fs_xs) && fs_prev_bot_ok
+                if fs_prev_top !== nothing
                     free_surface_prev = FreeSurfaceAnnulus(fs_R0, fs_R1, fs_Phi,
                                                            collect(Float64, fs_xs),
                                                            collect(Float64, fs_prev_top);
@@ -327,7 +341,7 @@ function load_semquad_state(path::AbstractString)
                                               ale_smoothing=fs_ale_sm,
                                               ale_stiff_wall=fs_ale_sw,
                                               ny_h=fs_h_res)
-                if fs_prev_top !== nothing && length(fs_prev_top) == length(fs_xs) && fs_prev_bot_ok
+                if fs_prev_top !== nothing
                     free_surface_prev = FreeSurfaceBox(qt.Lx, collect(Float64, fs_xs),
                                                        collect(Float64, fs_prev_top);
                                                        bot_h=fs_prev_bot_v, seam=fs_seam,
@@ -412,6 +426,8 @@ function load_semquad_state(path::AbstractString)
                     throw(ArgumentError("checkpoint $path has malformed `comp_ev_prev` dataset"))
                 comp_ev_prev = Vector{Float64}[collect(Float64, @view evp_raw[:, m]) for m in 1:ncomp_ev]
             end
+        elseif haskey(f, "comp_ev_prev")
+            throw(ArgumentError("checkpoint $path has `comp_ev_prev` without `comp_ev`"))
         end
         (qt = qt,
          theta = theta,

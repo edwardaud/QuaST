@@ -286,7 +286,7 @@ function _transfer_semquad_box(old::SemQuad, uold::Vector{Float64},
     p = new.p
     n = p + 1
     fd = make_fedata(p, p + 2)
-    fd_o = old.p == p ? fd : make_fedata(old.p, old.p + 2)
+    fd_o = old.p == p ? fd : make_fedata(old.p, old.p + 2; nq=max(old.p, p) + 2)
     rule_new = gll_rule_cached(p)
     same_base = (old.nx0 == new.nx0 && old.ny0 == new.ny0)
     max_old_l = isempty(old.leaves) ? 0 : maximum(lf -> lf[1], old.leaves)
@@ -385,7 +385,7 @@ function _transfer_semquad_mapped(g::AbstractGeometry, old::SemQuad,
     n = p + 1
     nv = n * n
     fd = make_fedata(p, p + 2)
-    fd_o = old.p == p ? fd : make_fedata(old.p, old.p + 2)
+    fd_o = old.p == p ? fd : make_fedata(old.p, old.p + 2; nq=max(old.p, p) + 2)
     rule_new = gll_rule_cached(p)
     same_base = (old.nx0 == new.nx0 && old.ny0 == new.ny0)
     max_old_l = isempty(old.leaves) ? 0 : maximum(lf -> lf[1], old.leaves)

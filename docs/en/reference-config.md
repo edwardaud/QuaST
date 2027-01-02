@@ -44,7 +44,8 @@ All fields are passed as keywords to `Params(...)`. Formulas for each physics pa
 | `weak_f`, `weak_eps_ref`, `weak_heal_time`, `weak_mode` | `1.0`, `0.0`, `Inf`, `:rate` | Strain-weakening residual factor, reference plastic strain, healing time, `:rate`/`:linear`. |
 | `shear_modulus`, `maxwell_corotation`, `maxwell_vep`, `maxwell_corot_load` | `0.0`, `:linear`, `:split`, `false` | Elastic modulus `G`, `:linear` vs `:exact` co-rotation, `:split` vs `:return_mapping` VEP, co-rotated elastic load. |
 | `grain_m`, `grain_p`, `grain_k`, `grain_E`, `grain_V`, `grain_recryst`, `grain_min`, `grain_max`, `grain_d0` | `0`, `3`, `0`, `0`, `0`, `0`, `1e-3`, `1e2`, `1.0` | Paleowattmeter grain-size evolution and diffusion-creep sensitivity `(d / d0)^m`. |
-| `eta_custom`, `supg`, `div_penalty` | `nothing`, `0.0`, `0.0` | Stored legacy fields not read by the solver. |
+| `eta_custom` | `nothing` | Custom viscosity closure `(x, y, T, ed, p)` consumed by the discrete adjoint (`eta_law = :custom`); not read by the forward `Params` viscosity dispatch. |
+| `supg`, `div_penalty` | `0.0`, `0.0` | Stored legacy fields not read by the solver. |
 
 ### Boundary conditions on `Params`
 

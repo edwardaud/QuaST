@@ -35,11 +35,11 @@ The full suite:
 julia --project=. --threads=8 test/runtests.jl
 ```
 
-The suite has 267 gate files. Its canonical record — the latest recorded totals,
+The suite has 270 gate files. Its canonical record — the latest recorded totals,
 date, wall time, thread count, the two documented `broken` entries and the
 untracked log path — is [test/README.md](test/README.md); link that page rather
 than keeping a second record. Quoted from it, the last recorded full-suite run
-reported 155 305 passed, 0 failed and 2 broken. Any failure is a regression.
+reported 155 580 passed, 0 failed and 2 broken. Any failure is a regression.
 
 The documentation and API checks:
 
@@ -63,7 +63,7 @@ repository out with different line endings.
 
 CI does not run on every push: `.github/workflows/gates.yml` is manual dispatch
 only. Start it from the Actions tab, or with `gh workflow run gates`. The full
-suite takes about 143 minutes at eight threads on the recording machine (see
+suite takes about 133 minutes at eight threads on the recording machine (see
 [test/README.md](test/README.md)).
 
 ## House rules

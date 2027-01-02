@@ -514,7 +514,7 @@ end
                 r = g.R0 + d * S
                 h = height(g, x, y)
                 @test abs(h - d * S) <= 1e-14 * max(d, 1.0)
-                @test abs(depth(g, x, y) - (1.0 - h)) <= 1e-15
+                @test abs(depth(g, x, y) - (d - h)) <= 1e-15
                 gh = grad_height(g, x, y)
                 @test max(abs(gh[1] - x / r), abs(gh[2] - y / r)) <= 1e-15
                 @test abs(hypot(gh...) - 1.0) <= 1e-15   # |grad h| = 1

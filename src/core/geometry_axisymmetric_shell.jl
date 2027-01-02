@@ -179,7 +179,7 @@ end
 
 @inline height(g::AxisymmetricShell, x::Float64, y::Float64) = hypot(x, y) - g.R0
 @inline _geom_height_span(g::AxisymmetricShell) = g.R1 - g.R0
-@inline depth(g::AxisymmetricShell, x::Float64, y::Float64) = 1.0 - height(g, x, y)
+@inline depth(g::AxisymmetricShell, x::Float64, y::Float64) = _geom_height_span(g) - height(g, x, y)
 @inline function grad_height(g::AxisymmetricShell, x::Float64, y::Float64)
     r = hypot(x, y)
     return (x / r, y / r)

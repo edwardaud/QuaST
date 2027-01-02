@@ -328,7 +328,7 @@ end
     return hypot(x, y) - g.R0
 end
 @inline _geom_height_span(g::PolarAnnulus) = g.R1 - g.R0
-@inline depth(g::PolarAnnulus, x::Float64, y::Float64) = 1.0 - height(g, x, y)
+@inline depth(g::PolarAnnulus, x::Float64, y::Float64) = _geom_height_span(g) - height(g, x, y)
 @inline function grad_height(g::PolarAnnulus, x::Float64, y::Float64)
     r = hypot(x, y)
     return (x / r, y / r)                # e_r

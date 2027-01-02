@@ -309,26 +309,40 @@ function _apply_surface_process(sp::FluvialPelagicProcess,
             if abs(sp.n_sp - 1.0) <= 1.0e-14
                 h_inc[i] = (hi + C * h_base) / (1.0 + C)
             else
-                # Safeguarded Newton on strictly monotone g(d) = d + C*d^n - d0 = 0
+                # Safeguarded Newton-bisection on strictly monotone
+                # g(d) = d + C * d^n - d0 = 0 on d in [0, d0] (`V6-P2-03`).
                 d0 = hi - h_base
                 lo = 0.0
                 hi_b = d0
-                d = d0 / (1.0 + C * d0^(sp.n_sp - 1.0))
+                n_sp = sp.n_sp
+                # Asymptotically sharp initial guess for both weak (C*d0^(n-1) << 1)
+                # and stiff nonlinear (C*d0^(n-1) >> 1, including n_sp < 1) regimes.
+                C_d0 = C * d0^(n_sp - 1.0)
+                d = C_d0 > 1.0 ? min(d0, (d0 / C)^(1.0 / n_sp)) : (d0 / (1.0 + C_d0))
                 d = clamp(d, 0.0, d0)
-                for _ in 1:16
-                    dn = d^sp.n_sp
+                tol_f = 1.0e-13 * max(1.0, d0)
+                tol_d = 1.0e-14 * max(1.0, d0)
+                prev_width = hi_b - lo
+                for iter in 1:64
+                    dn = d^n_sp
                     fval = d + C * dn - d0
-                    abs(fval) <= 1.0e-13 * max(1.0, d0) && break
+                    (abs(fval) <= tol_f || (hi_b - lo) <= tol_d) && break
                     if fval < 0.0
                         lo = d
                     else
                         hi_b = d
                     end
-                    df = 1.0 + C * sp.n_sp * (d > 0.0 ? d^(sp.n_sp - 1.0) : 0.0)
-                    d_new = df > 0.0 ? (d - fval / df) : 0.5 * (lo + hi_b)
-                    if d_new <= lo || d_new >= hi_b
+                    width = hi_b - lo
+                    if iter > 2 && width > 0.75 * prev_width
                         d_new = 0.5 * (lo + hi_b)
+                    else
+                        df = d > 0.0 ? (1.0 + C * n_sp * d^(n_sp - 1.0)) : Inf
+                        d_new = (isfinite(df) && df > 0.0) ? (d - fval / df) : 0.5 * (lo + hi_b)
+                        if !(lo < d_new < hi_b)
+                            d_new = 0.5 * (lo + hi_b)
+                        end
                     end
+                    prev_width = width
                     d = d_new
                 end
                 h_inc[i] = h_base + d

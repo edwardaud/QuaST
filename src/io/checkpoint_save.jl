@@ -155,6 +155,68 @@ function save_semquad_state(path::AbstractString, qt::Quadtree,
             throw(ArgumentError("$name field has " *
                                 "$(length(val)) entries, the state has $ntheta"))
     end
+    # Validate and materialize every optional payload BEFORE touching the target
+    # path so an invalid argument can never truncate an existing checkpoint (`V6-P2-08`).
+    if free_surface_prev !== nothing
+        free_surface !== nothing ||
+            throw(ArgumentError("checkpoint free_surface_prev requires free_surface !== nothing"))
+        typeof(free_surface_prev) === typeof(free_surface) ||
+            throw(ArgumentError("checkpoint free_surface_prev type $(typeof(free_surface_prev)) " *
+                                "!= free_surface type $(typeof(free_surface))"))
+        length(free_surface_prev.top_h) == length(free_surface.top_h) &&
+        length(free_surface_prev.bot_h) == length(free_surface.bot_h) ||
+            throw(ArgumentError("checkpoint free_surface_prev length mismatch with free_surface"))
+    end
+    dg_arr = nothing; dg_names = nothing; dg_bounds = nothing
+    if dg_fields !== nothing && !isempty(dg_fields)
+        ncomp_dg = length(dg_fields)
+        nv_dg = (p + 1) * (p + 1)
+        dg_arr_l = Array{Float64,3}(undef, nv_dg, nl, ncomp_dg)
+        dg_names_l = Vector{String}(undef, ncomp_dg)
+        dg_bounds_l = Matrix{Float64}(undef, 2, ncomp_dg)
+        for (m, df) in enumerate(dg_fields)
+            df.p == p ||
+                throw(ArgumentError("DGField[$m] degree ($(df.p)) != checkpoint p ($p)"))
+            size(df.vals, 1) == nv_dg && size(df.vals, 2) == nl ||
+                throw(ArgumentError("DGField[$m] size $(size(df.vals)) != ($nv_dg, $nl)"))
+            for (li, lf) in enumerate(leaves)
+                haskey(df.leaf_index, lf) ||
+                    throw(ArgumentError("DGField[$m] is missing tree leaf $lf"))
+                oi = df.leaf_index[lf]
+                @inbounds for k in 1:nv_dg
+                    dg_arr_l[k, li, m] = df.vals[k, oi]
+                end
+            end
+            dg_names_l[m] = df.name
+            dg_bounds_l[1, m] = df.bounds[1]
+            dg_bounds_l[2, m] = df.bounds[2]
+        end
+        dg_arr = dg_arr_l; dg_names = dg_names_l; dg_bounds = dg_bounds_l
+    end
+    ev_mat = nothing; evp_mat = nothing
+    if comp_ev !== nothing && !isempty(comp_ev)
+        ncomp_ev = length(comp_ev)
+        ev_mat_l = Matrix{Float64}(undef, ntheta, ncomp_ev)
+        for (m, v) in enumerate(comp_ev)
+            length(v) == ntheta ||
+                throw(ArgumentError("comp_ev[$m] length ($(length(v))) != theta ($ntheta)"))
+            ev_mat_l[:, m] = v
+        end
+        ev_mat = ev_mat_l
+        if comp_ev_prev !== nothing
+            length(comp_ev_prev) == ncomp_ev ||
+                throw(ArgumentError("comp_ev_prev has $(length(comp_ev_prev)) fields, comp_ev has $ncomp_ev"))
+            evp_mat_l = Matrix{Float64}(undef, ntheta, ncomp_ev)
+            for (m, v) in enumerate(comp_ev_prev)
+                length(v) == ntheta ||
+                    throw(ArgumentError("comp_ev_prev[$m] length ($(length(v))) != theta ($ntheta)"))
+                evp_mat_l[:, m] = v
+            end
+            evp_mat = evp_mat_l
+        end
+    elseif comp_ev_prev !== nothing && !isempty(comp_ev_prev)
+        throw(ArgumentError("checkpoint comp_ev_prev requires non-empty comp_ev"))
+    end
     L = Matrix{Int32}(undef, 3, nl)
     for (k, lf) in enumerate(leaves)
         L[1, k] = Int32(lf[1]); L[2, k] = Int32(lf[2]); L[3, k] = Int32(lf[3])
@@ -163,7 +225,11 @@ function save_semquad_state(path::AbstractString, qt::Quadtree,
     # get the directory created, not an HDF5 error halfway through a run.
     md = dirname(abspath(path))
     isdir(md) || mkpath(md)
-    h5open(path, "w") do f
+    # Atomic sibling write + rename so any I/O or HDF5 error leaves an existing
+    # checkpoint untouched (`V6-P2-08`).
+    tmp_path = path * ".tmp." * string(getpid()) * "." * string(time_ns())
+    try
+    h5open(tmp_path, "w") do f
         f["leaves"] = L
         f["theta"] = collect(Float64, theta)
         f["theta_prev"] = collect(Float64, theta_prev)
@@ -219,49 +285,14 @@ function save_semquad_state(path::AbstractString, qt::Quadtree,
                 f["fs_prev_bot_h"] = collect(Float64, free_surface_prev.bot_h)
             end
         end
-        if dg_fields !== nothing && !isempty(dg_fields)
-            ncomp_dg = length(dg_fields)
-            nv_dg = (p + 1) * (p + 1)
-            dg_arr = Array{Float64,3}(undef, nv_dg, nl, ncomp_dg)
-            dg_names = Vector{String}(undef, ncomp_dg)
-            dg_bounds = Matrix{Float64}(undef, 2, ncomp_dg)
-            for (m, df) in enumerate(dg_fields)
-                df.p == p ||
-                    throw(ArgumentError("DGField[$m] degree ($(df.p)) != checkpoint p ($p)"))
-                size(df.vals, 1) == nv_dg && size(df.vals, 2) == nl ||
-                    throw(ArgumentError("DGField[$m] size $(size(df.vals)) != ($nv_dg, $nl)"))
-                for (li, lf) in enumerate(leaves)
-                    oi = df.leaf_index[lf]
-                    @inbounds for k in 1:nv_dg
-                        dg_arr[k, li, m] = df.vals[k, oi]
-                    end
-                end
-                dg_names[m] = df.name
-                dg_bounds[1, m] = df.bounds[1]
-                dg_bounds[2, m] = df.bounds[2]
-            end
+        if dg_arr !== nothing
             f["dg_vals"] = dg_arr
             f["dg_names"] = dg_names
             f["dg_bounds"] = dg_bounds
         end
-        if comp_ev !== nothing && !isempty(comp_ev)
-            ncomp_ev = length(comp_ev)
-            ev_mat = Matrix{Float64}(undef, ntheta, ncomp_ev)
-            for (m, v) in enumerate(comp_ev)
-                length(v) == ntheta ||
-                    throw(ArgumentError("comp_ev[$m] length ($(length(v))) != theta ($ntheta)"))
-                ev_mat[:, m] = v
-            end
+        if ev_mat !== nothing
             f["comp_ev"] = ev_mat
-            if comp_ev_prev !== nothing && length(comp_ev_prev) == ncomp_ev
-                evp_mat = Matrix{Float64}(undef, ntheta, ncomp_ev)
-                for (m, v) in enumerate(comp_ev_prev)
-                    length(v) == ntheta ||
-                        throw(ArgumentError("comp_ev_prev[$m] length ($(length(v))) != theta ($ntheta)"))
-                    evp_mat[:, m] = v
-                end
-                f["comp_ev_prev"] = evp_mat
-            end
+            evp_mat !== nothing && (f["comp_ev_prev"] = evp_mat)
         end
         if cooldown !== nothing
             # Optional `:balanced` hysteresis state (empty dict -> no dataset).
@@ -348,6 +379,11 @@ function save_semquad_state(path::AbstractString, qt::Quadtree,
                                             for (k, v) in sort(collect(config), by=first)],
                                            "\n")
         end
+    end
+    mv(tmp_path, path; force=true)
+    catch
+        isfile(tmp_path) && rm(tmp_path; force=true)
+        rethrow()
     end
     return path
 end

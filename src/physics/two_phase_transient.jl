@@ -349,6 +349,8 @@ function _tp_time_step_solve(sq::SemQuad, qt::Quadtree,
         A = (1.0 / dt) * M_next + L
         rhs = (1.0 / dt) * (M * y_n)
     else
+        (isfinite(dt_prev) && dt_prev > 0.0) ||
+            throw(ArgumentError("_tp_time_step_solve: BDF2 with firststep=false requires finite dt_prev > 0 (got $dt_prev)"))
         w = dt / dt_prev
         a = (2.0 * w + 1.0) / (1.0 + w)
         b = 1.0 + w
@@ -541,6 +543,8 @@ function solve_semquad_porosity_step(sq::SemQuad, qt::Quadtree,
         K_next = _assemble_semquad_ev_stiffness(sq_next, nu_ev; kappa=kapf)
         K_eff = scheme === :cn ? (0.5 * (K_cur + K_next)) : K_next
         if use_bdf2_tp
+            (isfinite(dt_prev) && dt_prev > 0.0) ||
+                throw(ArgumentError("solve_semquad_porosity_step: BDF2 with firststep=false requires finite dt_prev > 0 (got $dt_prev)"))
             w_b = dt / dt_prev
             a_bdf = (2.0 * w_b + 1.0) / (1.0 + w_b)
             c_bdf = w_b * w_b / (1.0 + w_b)
@@ -691,6 +695,8 @@ function solve_semquad_volatile_step(sq::SemQuad, qt::Quadtree,
         K_next = _assemble_semquad_ev_stiffness(sq_next, nu_ev; kappa=kapf)
         K_eff = scheme === :cn ? (0.5 * (K_cur + K_next)) : K_next
         if use_bdf2_v
+            (isfinite(dt_prev) && dt_prev > 0.0) ||
+                throw(ArgumentError("solve_semquad_volatile_step: BDF2 with firststep=false requires finite dt_prev > 0 (got $dt_prev)"))
             w_b = dt / dt_prev
             a_bdf = (2.0 * w_b + 1.0) / (1.0 + w_b)
             c_bdf = w_b * w_b / (1.0 + w_b)

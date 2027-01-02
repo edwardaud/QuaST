@@ -66,6 +66,8 @@ const _OP_MOD        = UInt8(46)
 const _OP_STEP       = UInt8(47)
 const _OP_CLAMP      = UInt8(48)
 const _OP_SMOOTHSTEP = UInt8(49)
+const _OP_CHAIN_HEAD = UInt8(50)
+const _OP_CHAIN_STEP = UInt8(51)
 
 struct _ExprNode
     op::UInt8
@@ -222,6 +224,28 @@ function _eval_node(nodes::Vector{_ExprNode}, idx::Int32,
         return _eval_node(nodes, nd.a, x, y, t) > _eval_node(nodes, nd.b, x, y, t) ? 1.0 : 0.0
     elseif op == _OP_GE
         return _eval_node(nodes, nd.a, x, y, t) >= _eval_node(nodes, nd.b, x, y, t) ? 1.0 : 0.0
+    elseif op == _OP_CHAIN_HEAD
+        prev = _eval_node(nodes, nd.a, x, y, t)
+        cmp_op = UInt8(nd.c)
+        step_idx = nd.b
+        while step_idx != Int32(0)
+            @inbounds st = nodes[step_idx]
+            cur = _eval_node(nodes, st.a, x, y, t)
+            ok = if cmp_op == _OP_LT
+                prev < cur
+            elseif cmp_op == _OP_LE
+                prev <= cur
+            elseif cmp_op == _OP_GT
+                prev > cur
+            else
+                prev >= cur
+            end
+            ok || return 0.0
+            prev = cur
+            cmp_op = UInt8(st.c)
+            step_idx = st.b
+        end
+        return 1.0
     elseif op == _OP_EQ
         return _eval_node(nodes, nd.a, x, y, t) == _eval_node(nodes, nd.b, x, y, t) ? 1.0 : 0.0
     elseif op == _OP_NE

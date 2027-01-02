@@ -299,7 +299,7 @@ function semquad_amr_passes!(ss::SemStokes, qt::Quadtree,
                     end
                 end
                 if dmax_top + dmax_bot > 0.0
-                    target = 10.0 * maximum(values(eta))
+                    target = max(10.0 * maximum(values(eta)), 1.0)
                     for (ds_side, dm) in ((ds_bot, dmax_bot), (ds_top, dmax_top))
                         dm > 0.0 || continue
                         for (lf, d) in ds_side
@@ -326,7 +326,7 @@ function semquad_amr_passes!(ss::SemStokes, qt::Quadtree,
                     end
                 end
                 if dmax_top + dmax_bot > 0.0
-                    target = 10.0 * maximum(values(eta))
+                    target = max(10.0 * maximum(values(eta)), 1.0)
                     for (ds_side, dm) in ((ds_bot, dmax_bot), (ds_top, dmax_top))
                         dm > 0.0 || continue
                         for (lf, d) in ds_side
@@ -373,7 +373,7 @@ function semquad_amr_passes!(ss::SemStokes, qt::Quadtree,
                         end
                     end
                     if hotspot_min_level > 0
-                        target = 10.0 * maximum(values(eta))
+                        target = max(10.0 * maximum(values(eta)), 1.0)
                         for lf in qt.leaves
                             lf[1] < hotspot_min_level || continue
                             lf in protect && continue
@@ -422,7 +422,7 @@ function semquad_amr_passes!(ss::SemStokes, qt::Quadtree,
                         end
                     end
                     if hotspot_min_level > 0
-                        target = 10.0 * maximum(values(eta))
+                        target = max(10.0 * maximum(values(eta)), 1.0)
                         for lf in qt.leaves
                             lf[1] < hotspot_min_level || continue
                             lf in protect && continue

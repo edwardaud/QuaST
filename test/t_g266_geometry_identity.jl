@@ -548,11 +548,12 @@ end
             @test all(((h.leafL, h.leafR, h.dir) == (l.leafL, l.leafR, l.dir)
                        for (h, l) in zip(hist, logi)))
             @test face_pairs(qt, CartesianBox(qt)) == hist
-            if qt.nx0 == 1 && qt.ny0 == 1
+            if qt.nx0 == 1 && qt.ny0 == 1 && qt.Lx == 1.0
                 @test hist == logi
             else
-                # multi-root: the historical offset/len are physical, the
-                # logical ones are (S,T); the box map relates them exactly
+                # multi-root or stretched single-root (`V6-P2-05`): the historical
+                # offset/len are physical, the logical ones are (S,T); the box map
+                # relates them exactly via `scale = xface ? 1.0 : qt.Lx`.
                 nbad = 0
                 for (h, l) in zip(hist, logi)
                     xface = h.dir === :xplus || h.dir === :xminus

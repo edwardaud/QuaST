@@ -2,6 +2,9 @@
 """Assemble the SIPG/Nitsche Poisson operator on the quadtree SEM mesh."""
 function assemble_semquad_poisson(sq::SemQuad, qt::Quadtree, f::Function, uD::Function;
                                   kappa::Float64=1.0, sigma_C::Float64=50.0)
+    (sq.geom isa CartesianBox && sq.geom.seam === :none) ||
+        throw(ArgumentError("assemble_semquad_poisson only supports bounded " *
+                            "CartesianBox geometries (got $(geometry_name(sq.geom)))"))
     p = sq.p
     n = p + 1
     N = sq.N

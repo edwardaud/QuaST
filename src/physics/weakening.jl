@@ -134,6 +134,8 @@ function semquad_weakening_parts(sq::SemQuad, sp::Union{SemQuad,SemDGP}, qt::Qua
         cb = 1.0 / dt
         cc = 0.0
     else
+        (isfinite(dt_prev) && dt_prev > 0.0) ||
+            throw(ArgumentError("semquad_weakening_parts: BDF2 with firststep=false requires finite dt_prev > 0 (got $dt_prev)"))
         w = dt / dt_prev
         a = (2.0 * w + 1.0) / (1.0 + w)
         b = 1.0 + w

@@ -190,6 +190,8 @@ function solve_semquad_energy(sq::SemQuad, qt::Quadtree, pr::Params,
         cb = 1.0 / dt
         cc = 0.0
     else
+        (isfinite(dt_prev) && dt_prev > 0.0) ||
+            throw(ArgumentError("solve_semquad_energy: BDF2 with firststep=false requires finite dt_prev > 0 (got $dt_prev)"))
         w = dt / dt_prev
         a = (2.0 * w + 1.0) / (1.0 + w)
         b = 1.0 + w
@@ -306,6 +308,8 @@ function _solve_semquad_energy_ale_two_mesh(
     if use_be
         a_bdf = 1.0; b_bdf = 1.0; c_bdf = 0.0
     else
+        (isfinite(dt_prev) && dt_prev > 0.0) ||
+            throw(ArgumentError("solve_semquad_energy: BDF2 with firststep=false requires finite dt_prev > 0 (got $dt_prev)"))
         w = dt / dt_prev
         a_bdf = (2.0 * w + 1.0) / (1.0 + w)
         b_bdf = 1.0 + w

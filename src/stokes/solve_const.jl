@@ -15,6 +15,9 @@ function solve_semquad_stokes(ss::SemStokes, qt::Quadtree,
         throw(ArgumentError("solve_semquad_stokes is the bounded-box-only " *
                             "reference-matrix path; a mapped or periodic " *
                             "geometry needs solve_semquad_stokes_var"))
+    ss.sp isa SemQuad ||
+        throw(ArgumentError("solve_semquad_stokes requires continuous SemQuad " *
+                            "pressure (use solve_semquad_stokes_var for SemDGP)"))
     linear in (:direct, :schur_cg) ||
         throw(ArgumentError("linear must be :direct or :schur_cg"))
     schur_precond in (:none, :mass) ||
@@ -252,6 +255,9 @@ function semstokes_eval(ss::SemStokes, u::Vector{Float64}, pv::Vector{Float64},
         throw(ArgumentError("semstokes_eval is the box-only physical-point " *
                             "search; use the geometry-aware evaluation of " *
                             "core/eval.jl for a mapped geometry"))
+    ss.sp isa SemQuad ||
+        throw(ArgumentError("semstokes_eval requires continuous SemQuad pressure " *
+                            "(got $(typeof(ss.sp)); use semquad_eval_pressure for SemDGP)"))
     nu = ss.su.N
     n = ss.p + 1
     rule = gll_rule(ss.p)

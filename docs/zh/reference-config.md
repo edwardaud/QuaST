@@ -44,7 +44,8 @@
 | `weak_f`、`weak_eps_ref`、`weak_heal_time`、`weak_mode` | `1.0`、`0.0`、`Inf`、`:rate` | 应变弱化残余系数、参考塑性应变、愈合时间及累积模式（`:rate` / `:linear`）。 |
 | `shear_modulus`、`maxwell_corotation`、`maxwell_vep`、`maxwell_corot_load` | `0.0`、`:linear`、`:split`、`false` | 剪切模量 `G`、`:linear`/`:exact` 共转、`:split`/`:return_mapping` VEP、弹性载荷共转开关。 |
 | `grain_m`、`grain_p`、`grain_k`、`grain_E`、`grain_V`、`grain_recryst`、`grain_min`、`grain_max`、`grain_d0` | `0`、`3`、`0`、`0`、`0`、`0`、`1e-3`、`1e2`、`1.0` | 古瓦特计（paleowattmeter）晶粒尺寸演化与扩散蠕变敏感指数 `(d / d0)^m`。 |
-| `eta_custom`、`supg`、`div_penalty` | `nothing`、`0.0`、`0.0` | 保留占位字段，当前求解路径不读取。 |
+| `eta_custom` | `nothing` | 自定义黏度闭包 `(x, y, T, ed, p)`，由离散伴随（`eta_law = :custom`）读取；前向 `Params` 黏度分派路径不直接读取。 |
+| `supg`、`div_penalty` | `0.0`、`0.0` | 保留占位字段，当前求解路径不读取。 |
 
 ### `Params` 边界条件约定
 

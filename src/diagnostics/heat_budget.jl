@@ -244,7 +244,7 @@ function semquad_heat_budget(sq::SemQuad, qt::Quadtree, pr::Params,
             if need_u
                 base_adv += w * uzq * semquad_base_gradient(pr, y)
             end
-            use_lat && (u_grad_theta += w * ugrad)
+            use_lat && (u_grad_theta += w * ugrad_th)
         end
     end
     # Wall fluxes: Dirichlet (:fixed) walls use the same one-sided GLL derivative
@@ -529,7 +529,7 @@ function _semquad_heat_budget_mapped(g::AbstractGeometry, sq::SemQuad,
             if need_u
                 base_adv += w * ugh * semquad_base_gradient(pr, g, x, y)
             end
-            use_lat && (u_grad_theta += w * ugrad)
+            use_lat && (u_grad_theta += w * ugrad_th)
         end
     end
     # Wall fluxes with the mapped outward normal, in the box's "positive upward"
