@@ -6,6 +6,23 @@
 # returns the three force components the variable-viscosity assembly loads.
 #
 
+@inline function _maxwell_alpha(e::Float64, Gdt::Float64)
+    (isnan(e) || isnan(Gdt)) && return NaN
+    if e >= 0.0 && Gdt >= 0.0
+        if isinf(Gdt)
+            return isinf(e) ? NaN : 0.0
+        elseif e <= Gdt
+            Gdt == 0.0 && return NaN
+            r = e / Gdt
+            return r / (1.0 + r)
+        else
+            r = Gdt / e
+            return 1.0 / (1.0 + r)
+        end
+    end
+    return e / (e + Gdt)
+end
+
 """
     maxwell_force_stress(txx, tyy, txy, eta, dt, G)
 
@@ -85,7 +102,7 @@ function maxwell_force_stress(txx::Vector{Float64}, tyy::Vector{Float64},
     Gdt = G * dt
     if wxy === nothing
         @inbounds for i in 1:n
-            a = eta[i] / (eta[i] + Gdt)
+            a = _maxwell_alpha(eta[i], Gdt)
             sx[i] = a * txx[i]
             sy[i] = a * tyy[i]
             sz[i] = a * txy[i]
@@ -93,7 +110,7 @@ function maxwell_force_stress(txx::Vector{Float64}, tyy::Vector{Float64},
     else
         use_exact = corotation === :exact
         @inbounds for i in 1:n
-            a = eta[i] / (eta[i] + Gdt)
+            a = _maxwell_alpha(eta[i], Gdt)
             rxx, ryy, rxy = use_exact ?
                 maxwell_stress_corotate_exact(txx[i], tyy[i], txy[i], wxy[i], dt) :
                 maxwell_stress_corotate(txx[i], tyy[i], txy[i], wxy[i], dt)
@@ -130,8 +147,10 @@ function maxwell_force_stress(txx::Vector{Float64}, tyy::Vector{Float64},
     use_exact = corotation === :exact
     @inbounds for i in 1:n
         Gi = G[i]
-        if Gi > 0.0
-            a = eta[i] / (eta[i] + Gi * dt)
+        if isnan(Gi)
+            sx[i] = NaN; sy[i] = NaN; sz[i] = NaN
+        elseif Gi > 0.0
+            a = _maxwell_alpha(eta[i], Gi * dt)
             if wxy === nothing
                 sx[i] = a * txx[i]
                 sy[i] = a * tyy[i]

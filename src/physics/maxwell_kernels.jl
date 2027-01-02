@@ -35,7 +35,27 @@ are gated by G244.
 """
 function maxwell_stress_step(tau_old::Float64, edot::Float64, dt::Float64,
                              eta::Float64, G::Float64)
-    (G <= 0.0 || !isfinite(G)) && return tau_old
+    (isnan(tau_old) || isnan(edot) || isnan(dt) || isnan(eta) || isnan(G)) && return NaN
+    G <= 0.0 && return tau_old
+    dt == 0.0 && return tau_old
+    Gdt = G * dt
+    if isinf(G) || isinf(Gdt)
+        return isfinite(eta) ? (2.0 * eta * edot) : NaN
+    end
+    if eta >= 0.0 && Gdt > 0.0
+        if eta <= Gdt
+            r = eta / Gdt
+            inv_1pr = 1.0 / (1.0 + r)
+            a = r * inv_1pr
+            eta_eff = eta * inv_1pr
+        else
+            r = Gdt / eta
+            inv_1pr = 1.0 / (1.0 + r)
+            a = inv_1pr
+            eta_eff = Gdt * inv_1pr
+        end
+        return a * tau_old + (abs(eta_eff) > 1.0 ? (2.0 * edot) * eta_eff : (2.0 * eta_eff) * edot)
+    end
     tau_M = eta / G
     return (tau_old + 2.0 * G * edot * dt) / (1.0 + dt / tau_M)
 end

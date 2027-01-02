@@ -1,16 +1,45 @@
+const _AnnularNuGeom = Union{PolarAnnulus,AxisymmetricShell,FreeSurfaceAnnulus}
+
 @noinline function _w5_cmb_mean_flux(g::AbstractGeometry, pr::Params,
                                      sq::SemQuad, theta::Vector{Float64},
                                      Nub::Float64)::Float64
-    if !(g isa CartesianBox)
-        if isfinite(Nub)
-            return Nub * semquad_base_wall_refs(pr, g)[1]
+    if g isa _AnnularNuGeom
+        bot_ref = semquad_base_wall_refs(pr, g)[1]
+        if isfinite(Nub) && bot_ref > 0.0
+            return Nub * bot_ref
         end
         sideb = nu_wall_sides(g)[1]
         kf = pr.k_fun === nothing ? ((x, y) -> 1.0) : pr.k_fun
         sb, wb = _semquad_wall_flux_k(g, sq, theta, sideb, pr, kf)
         return sb / wb
     end
+    if !(g isa CartesianBox) && !isfinite(Nub)
+        sideb = nu_wall_sides(g)[1]
+        kf = pr.k_fun === nothing ? ((x, y) -> 1.0) : pr.k_fun
+        sb, wb = _semquad_wall_flux_k(g, sq, theta, sideb, pr, kf)
+        return sb / wb
+    end
     return Nub
+end
+
+# Resolve the nodal porosity field for `KatzMeltingModel.alpha_melt` viscosity
+# weakening without indexing `st.comp_fields[0]` when Eulerian Katz melting is
+# paired with `TwoPhaseModel` (+ optional `comp_ev_fields`/`dg_fields`), and
+# without double-applying melt weakening when `TwoPhaseModel.alpha_melt > 0`
+# already weakens viscosity on the same Eulerian `st.porosity` field (`V6-P0-09`).
+@inline function _driver_melt_phi_for_eta(cfg::_SimConfig, st::_SimLoopState,
+                                          tp_alpha_loc::Float64=0.0)
+    cfg.melt_active || return nothing
+    (cfg.melt_model::KatzMeltingModel).alpha_melt > 0.0 || return nothing
+    if st.melt_idx_phi > 0 && st.comp_fields !== nothing
+        return st.comp_fields[st.melt_idx_phi]
+    end
+    if st.porosity !== nothing && tp_alpha_loc <= 0.0
+        return (cfg.maxpic > 1 && st.porosity_iter !== nothing) ?
+               (0.5 .* (st.porosity .+ st.porosity_iter)) :
+               (st.porosity::Vector{Float64})
+    end
+    return nothing
 end
 
 @noinline function _w5_preview_melting(

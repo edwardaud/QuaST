@@ -432,14 +432,15 @@ function _semquad_adj_energy_u_T(sq::SemQuad, pr::Params,
                     fx_u += (c_adv_m * wq) * dTb_dh * ghx
                     fz_u += (c_adv_m * wq) * dTb_dh * ghy
                 end
-                # Latent advective source: F_lat = -sum Li Gamma_z * ugh -> -F_lat adds +lat_z_coef * ugh
+                # Latent advective source: F_lat = -rho * sum Li Gamma_z * ugh -> -F_lat adds +rho * lat_z_coef * ugh (`V6-P0-05`)
                 if lat_z_coef != 0.0
+                    clat_z = rho * lat_z_coef * wq * w
                     if is_box
-                        fz_u += (lat_z_coef * wq * w)
+                        fz_u += clat_z
                     else
                         ghx, ghy = grad_height(g, x, y)
-                        fx_u += (lat_z_coef * wq * w) * ghx
-                        fz_u += (lat_z_coef * wq * w) * ghy
+                        fx_u += clat_z * ghx
+                        fz_u += clat_z * ghy
                     end
                 end
                 # Adiabatic heating: F_ad = -Di * rho_ad * Tq * ugh -> -F_ad adds +Di * rho_ad * Tq * ugh

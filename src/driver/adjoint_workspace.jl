@@ -381,12 +381,13 @@ function _build_adj_energy_u_table(g::G, sq::SemQuad, pr::Params,
                         bz_q += c_adv_q * dTb_dh * ghy
                     end
                     if lat_z_coef != 0.0
+                        clat_z = rho * lat_z_coef * w
                         if is_box
-                            bz_q += lat_z_coef * w
+                            bz_q += clat_z
                         else
                             ghx, ghy = grad_height(g, x, y)
-                            bx_q += (lat_z_coef * w) * ghx
-                            bz_q += (lat_z_coef * w) * ghy
+                            bx_q += clat_z * ghx
+                            bz_q += clat_z * ghy
                         end
                     end
                     if do_adiab

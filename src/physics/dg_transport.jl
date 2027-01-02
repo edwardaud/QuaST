@@ -456,6 +456,14 @@ function advance_dg_field!(dg::DGField, sq::SemQuad, qt::Quadtree,
         throw(ArgumentError("advance_dg_field!: dt must be finite and >= 0 (got $dt)"))
     isfinite(cfl) && cfl > 0.0 ||
         throw(ArgumentError("advance_dg_field!: cfl must be positive (got $cfl)"))
+    dg.p == sq.p && dg.n == sq.p + 1 ||
+        throw(ArgumentError("advance_dg_field!: dg degree (p=$(dg.p), n=$(dg.n)) != sq degree (p=$(sq.p))"))
+    dg.leaves == sq.leaves ||
+        throw(ArgumentError("advance_dg_field!: dg leaves do not match sq leaves"))
+    size(dg.vals) == (dg.n * dg.n, length(sq.leaves)) ||
+        throw(ArgumentError("advance_dg_field!: dg.vals size $(size(dg.vals)) != ($(dg.n * dg.n), $(length(sq.leaves)))"))
+    (length(qt.leaves) == length(sq.leaves) && all(lf -> haskey(dg.leaf_index, lf), qt.leaves)) ||
+        throw(ArgumentError("advance_dg_field!: qt leaves do not match sq leaves"))
     length(ux) == sq.N && length(uz) == sq.N ||
         throw(ArgumentError("advance_dg_field!: velocity lengths ($(length(ux)), $(length(uz))) != sq.N ($(sq.N))"))
     dt == 0.0 && return dg

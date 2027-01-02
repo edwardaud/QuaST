@@ -30,10 +30,11 @@ such a state by design (`src/diagnostics/nusselt.jl`); this predicate lets the
 driver decide *before* the refusal whether the run's history can carry the pair
 at all.  Diagnostic only: no arithmetic result of the solve reads it.
 """
-@inline function _nu_pair_defined(::CartesianBox, ::Params)
+@inline function _nu_pair_defined(::AbstractGeometry, ::Params)
     return true
 end
-@inline function _nu_pair_defined(geom::AbstractGeometry, pr::Params)
+@inline function _nu_pair_defined(geom::Union{PolarAnnulus,AxisymmetricShell,FreeSurfaceAnnulus},
+                                  pr::Params)
     bot_ref, top_ref = semquad_base_wall_refs(pr, geom)
     return bot_ref > 0.0 && top_ref > 0.0
 end
@@ -168,10 +169,15 @@ function _step_diagnostics(sq::SemQuad, qt::Quadtree, pr::Params,
                                   dissipation_fun=diss_for_energy,
                                   t=t, heating_scale=hs)
         Aphys = total_measure(g_u, sq_u)
-        base_curv = (pr_u.refstate === nothing &&
-                     (g_u isa PolarAnnulus || g_u isa AxisymmetricShell)) ? 0.0 :
-                    _semquad_base_curvature_integral(g_u, sq_u, pr_u)
-        closure_nolatent = (lbm.base_adv - lbm.flux - base_curv) / Aphys
+        weak_base_m = (pr_u.k_fun !== nothing) || _geom_weak_base(g_u)
+        if weak_base_m
+            closure_nolatent = (lbm.base_adv - lbm.flux - lbm.heating) / Aphys
+        else
+            base_curv = (pr_u.refstate === nothing &&
+                         (g_u isa PolarAnnulus || g_u isa AxisymmetricShell)) ? 0.0 :
+                        _semquad_base_curvature_integral(g_u, sq_u, pr_u)
+            closure_nolatent = (lbm.base_adv - lbm.flux - base_curv) / Aphys
+        end
         closure = closure_nolatent
         lgd = lbm.latent_dgdt
         lgd === nothing || (closure += (lgd::Float64) / Aphys)

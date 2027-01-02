@@ -188,6 +188,7 @@ function _semquad_assemble_energy_block!(buf::SemQuadEnergyBuf,
                     lat_cp += Li * phase_dgamma_dT(pt, y, Tl)
                     lat_src -= Li * phase_dgamma_dz(pt, y, Tl) * uzq
                 end
+                lat_src *= rho
                 # ASPECT's guard (`advection.cc`): density*c_P + latent_heat_LHS
                 # must stay non-negative.  Here cp = rho = 1, so the apparent
                 # capacity is 1 + lat_cp; below zero the energy equation turns

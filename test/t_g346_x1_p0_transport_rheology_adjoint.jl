@@ -528,16 +528,22 @@ using QuaST
     # =========================================================================
     @testset "G346 (h) V5-P0-08 VEP NaN propagation & Inf*0 tensile cutoff" begin
         @test isnan(vep_stress_invariant(NaN, 0.0, 0.0))
-        tr_nan = vep_trial_stress(0.5, -0.5, 0.1, 0.0, 0.0, 0.0, Inf, 0.0, 1.0)
-        @test isinf(tr_nan.tau_xx) && isnan(tr_nan.tau_II)
+        tr_inf = vep_trial_stress(0.5, -0.5, 0.1, 0.0, 0.0, 0.0, Inf, 0.0, 1.0)
+        @test isinf(tr_inf.tau_xx) && isinf(tr_inf.tau_II)
         tr_nan0 = vep_trial_stress(0.0, 0.0, 0.0, 0.5, -0.5, 0.1, Inf, 0.0, 1.0)
         @test isnan(tr_nan0.tau_xx) && isnan(tr_nan0.tau_II)
         rm_nan = vep_return_map(0.0, 0.0, 0.0, 0.5, -0.5, 0.1, Inf, 0.0, 1.0, 1.0)
         @test isnan(rm_nan.eta_vep) && isnan(rm_nan.tau_II_tr) && isnan(rm_nan.tau_xx)
         rm_ty_nan = vep_return_map(0.5, -0.5, 0.1, 0.0, 0.0, 0.0, 1.0, 10.0, 0.1, NaN)
         @test isnan(rm_ty_nan.eta_vep) && isnan(rm_ty_nan.tau_xx)
-        d_nan = vep_dissipation(0.5, -0.5, 0.1, 0.0, 0.0, 0.0, Inf, 0.0, 1.0, 1.0)
-        @test isnan(d_nan.phi_irr) && isnan(d_nan.tau_II)
+        d_nan0 = vep_dissipation(0.0, 0.0, 0.0, 0.5, -0.5, 0.1, Inf, 0.0, 1.0, 1.0)
+        @test isnan(d_nan0.phi_irr) && isnan(d_nan0.tau_II)
+        d_ty_nan = vep_dissipation(0.5, -0.5, 0.1, 0.0, 0.0, 0.0, 1.0, 10.0, 0.1, NaN)
+        @test isnan(d_ty_nan.phi_irr) && isnan(d_ty_nan.tau_II)
+        # Finite rigid-plastic limit (`V6-P0-03`): eta_v = Inf, G = 0, tau_y = 1.0
+        d_rp = vep_dissipation(0.5, -0.5, 0.1, 0.0, 0.0, 0.0, Inf, 0.0, 1.0, 1.0)
+        @test d_rp.yielding && abs(d_rp.tau_II - 1.0) < 1.0e-14 &&
+              d_rp.phi_visc == 0.0 && abs(d_rp.phi_irr - 2.0 * sqrt(0.26)) < 1.0e-14
 
         # yield_c = Inf, yield_tensile = 1.0, weak_f = 0.0, chi = 1.0, p = 0.5 -> (0.5, :tensile)
         pr_t = Params(; Ra=1.0, yield_c=Inf, yield_phi=0.0, yield_tensile=1.0,

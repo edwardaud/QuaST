@@ -957,27 +957,20 @@ function semquad_step_jvp(ctx, theta::Vector{Float64}, ufull::Vector{Float64},
                              Cdl * theta - Fdl)
     end
     if ctx.weak
-        # Strain weakening: the chi block is appended
-        # after [u; p; theta].  `d r_S/d chi = -Cu' Kchi Cfree_W` is exact;
-        # `d r_W/d chi = Cfree_W' A chi` is exact; `d r_W/du` is the advection
-        # of chi by the velocity perturbation (the yielding indicator of the
-        # source is lagged, which is the only inexact term).
+        # Strain weakening: the chi block is appended after [u; p; theta].
+        # `d r_S/d chi = -Cu' Kchi Cfree_W` is exact; `d r_W/d chi = Cfree_W' A dchi`
+        # is exact; `d r_W/du` combines advection `C(du, du_mesh)*chi` and the
+        # yielding source derivative `d(M_g s_chi)/du` on both fixed and ALE
+        # meshes (`V6-P0-07`).
         nw = ctx.nw
         xw = x[(nf + nfp + ctx.nt + 1):end]
         dchi = dchi_jvp
         ctx.Kchi_red === nothing || (yS = yS .- ctx.Kchi_red * xw)
         yW = if ale_hooks === nothing
-            yW0 = ctx.partsW.Cfree' * (ctx.partsW.A * dchi) +
-                  semquad_weakening_jvp(ctx.partsW, sq, ctx.qt, pr, du_e[1:N],
-                                        du_e[(N + 1):(2N)], ctx.chi;
-                                        advection=advection)
-            if weak_active(pr) && hasproperty(ctx, :pfull) && ctx.pfull !== nothing
-                dMg = _semquad_weakening_mg_jvp(
-                    sq, ctx.sp, pr, theta, u_e, du_e, ctx.pfull, ctx.chi;
-                    grain_d=(hasproperty(ctx, :grain_d) ? ctx.grain_d : nothing))
-                yW0 = yW0 .+ (ctx.partsW.Cfree' * dMg)
-            end
-            yW0
+            ctx.partsW.Cfree' * (ctx.partsW.A * dchi) +
+            semquad_weakening_jvp(ctx.partsW, sq, ctx.qt, pr, du_e[1:N],
+                                  du_e[(N + 1):(2N)], ctx.chi;
+                                  advection=advection)
         else
             dux_mw, duz_mw = _eval_ale_vel_lin(ale_hooks, u_e[1:N],
                                                u_e[(N + 1):(2N)],
@@ -987,6 +980,12 @@ function semquad_step_jvp(ctx, theta::Vector{Float64}, ufull::Vector{Float64},
                                   du_e[(N + 1):(2N)], ctx.chi;
                                   advection=advection,
                                   dux_mesh=dux_mw, duz_mesh=duz_mw)
+        end
+        if weak_active(pr) && hasproperty(ctx, :pfull) && ctx.pfull !== nothing
+            dMg = _semquad_weakening_mg_jvp(
+                sq, ctx.sp, pr, theta, u_e, du_e, ctx.pfull, ctx.chi;
+                grain_d=(hasproperty(ctx, :grain_d) ? ctx.grain_d : nothing))
+            yW = yW .+ (ctx.partsW.Cfree' * dMg)
         end
         return vcat(yS, yC, yE, yW)
     end

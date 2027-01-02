@@ -424,3 +424,102 @@ function _semquad_dense_operator!(A::Matrix{Float64}, op::AbstractSemQuadKOp,
     return A
 end
 
+"""
+    _semquad_sparse_operator(op, Cu, etav) -> SparseMatrixCSC{Float64,Int}
+
+Assemble the sparse reduced velocity operator `Cu' * K * Cu` directly from a
+level's matrix-free operator `op` and quadrature-point viscosity vector `etav`
+using `_semquad_leaf_stiffness!`.  Used by the matrix-free MG coarsest solve
+when `geo.coarse_direct` is active or `size(Cu, 2) > _MG_DENSE_COARSE_MAX_DOFS`,
+avoiding both `O(nf^2)` dense materialisation (`V6-P0-02`) and redundant
+`solve_semquad_stokes_var` assembly/validation.
+"""
+function _semquad_sparse_operator(op::T,
+                                  Cu::SparseMatrixCSC{Float64,Int},
+                                  etav::AbstractVector{Float64})::SparseMatrixCSC{Float64,Int} where {T<:AbstractSemQuadKOp}
+    n = op.n
+    nv = n * n
+    m = 2 * nv
+    N = op.N
+    N2 = 2 * N
+    nf = size(Cu, 2)
+    ids = op.ids
+    Kloc = zeros(Float64, m, m)
+    gx = zeros(Float64, nv)
+    gz = zeros(Float64, nv)
+    # Fast path when `Cu` is a pure unit column selector (conforming box):
+    # assemble directly into reduced `(nf x nf)` without `Kfull` or `Cu' K Cu`.
+    unit_sel = (nnz(Cu) == nf)
+    full_to_red = unit_sel ? zeros(Int, N2) : Int[]
+    if unit_sel
+        rv = rowvals(Cu)
+        nz = nonzeros(Cu)
+        @inbounds for col in 1:nf
+            rng = nzrange(Cu, col)
+            if length(rng) != 1
+                unit_sel = false
+                break
+            end
+            idx = first(rng)
+            r = rv[idx]
+            if nz[idx] != 1.0 || full_to_red[r] != 0
+                unit_sel = false
+                break
+            end
+            full_to_red[r] = col
+        end
+    end
+    if unit_sel
+        est = op.nleaf * m * m
+        I = Int[]; J = Int[]; V = Float64[]
+        sizehint!(I, est); sizehint!(J, est); sizehint!(V, est)
+        loc_r = Vector{Int}(undef, m)
+        @inbounds for li in 1:op.nleaf
+            _semquad_leaf_stiffness!(Kloc, op, etav, li, gx, gz)
+            for a in 1:nv
+                g = ids[a, li]
+                loc_r[a] = full_to_red[g]
+                loc_r[nv + a] = full_to_red[N + g]
+            end
+            for b in 1:m
+                rb = loc_r[b]
+                rb == 0 && continue
+                for a in 1:m
+                    ra = loc_r[a]
+                    ra == 0 && continue
+                    v = Kloc[a, b]
+                    (a == b || v != 0.0) || continue
+                    push!(I, ra); push!(J, rb); push!(V, v)
+                end
+            end
+        end
+        return SparseMatrixCSC{Float64,Int}(sparse(I, J, V, nf, nf))
+    end
+    # General path (hanging nodes, mapped free-slip wall rotations, periodic seams)
+    ntrip = op.nleaf * m * m
+    I = Vector{Int}(undef, ntrip)
+    J = Vector{Int}(undef, ntrip)
+    V = Vector{Float64}(undef, ntrip)
+    loc_g = Vector{Int}(undef, m)
+    pos = 0
+    @inbounds for li in 1:op.nleaf
+        _semquad_leaf_stiffness!(Kloc, op, etav, li, gx, gz)
+        for a in 1:nv
+            g = ids[a, li]
+            loc_g[a] = g
+            loc_g[nv + a] = N + g
+        end
+        for b in 1:m
+            gb = loc_g[b]
+            for a in 1:m
+                pos += 1
+                I[pos] = loc_g[a]
+                J[pos] = gb
+                V[pos] = Kloc[a, b]
+            end
+        end
+    end
+    Kfull = sparse(I, J, V, N2, N2)
+    return SparseMatrixCSC{Float64,Int}(sparse(Cu' * Kfull * Cu))
+end
+

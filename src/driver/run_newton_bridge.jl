@@ -42,10 +42,8 @@
     local ve_elastic::Any = nothing
     cur_g_n_base = fs_geom_ref === nothing ? geom : fs_geom_ref[]
     chi_frozen_n = cfg.weak ? nothing : st.chi
-    has_melt_n = cfg.melt_active && (cfg.melt_model::KatzMeltingModel).alpha_melt > 0.0 &&
-                 comp_fields !== nothing
-    melt_m_n = has_melt_n ? (cfg.melt_model::KatzMeltingModel) : nothing
-    melt_phi_n = has_melt_n ? comp_fields[st.melt_idx_phi] : nothing
+    melt_phi_n = _driver_melt_phi_for_eta(cfg, st)
+    melt_m_n = melt_phi_n !== nothing ? (cfg.melt_model::KatzMeltingModel) : nothing
     has_prev_tau_n = txx !== nothing && !(all(iszero, txx) && all(iszero, tyy) && all(iszero, txy))
     if vep_rm_active
         G_vep_n = G_fun_n !== nothing ? G_fun_n : pr_step.shear_modulus
@@ -442,8 +440,8 @@ end
     end
     has_mul = pr_step.eta_multiplier !== nothing
     has_ceta = st.comp_eta_active && st.comp_fields !== nothing
-    has_melt_eta = cfg.melt_active && (cfg.melt_model::KatzMeltingModel).alpha_melt > 0.0 &&
-                   st.comp_fields !== nothing
+    phi_mlt_n = _driver_melt_phi_for_eta(cfg, st)
+    has_melt_eta = phi_mlt_n !== nothing
     has_ref = pr_step.eta_ref != 1.0
     if has_mul || has_ceta || has_melt_eta || has_ref
         mulf = pr_step.eta_multiplier
@@ -451,7 +449,7 @@ end
         ldc = st.log_deta_C_vec
         inv_ref = 1.0 / pr_step.eta_ref
         mm_mlt_n = has_melt_eta ? cfg.melt_model::KatzMeltingModel : nothing
-        phi_mlt_n = has_melt_eta ? st.comp_fields[st.melt_idx_phi] : nothing
+        phi_mlt_v = has_melt_eta ? (phi_mlt_n::Vector{Float64}) : nothing
         scale_fn = (x, y) -> begin
             s = inv_ref
             mulf === nothing || (s *= mulf(x, y))
@@ -464,7 +462,7 @@ end
                 s *= exp(exponent)
             end
             if mm_mlt_n !== nothing
-                s *= eta_melt_factor(mm_mlt_n, _semquad_eval_at(sq, phi_mlt_n, x, y, lvs))
+                s *= eta_melt_factor(mm_mlt_n, _semquad_eval_at(sq, phi_mlt_v::Vector{Float64}, x, y, lvs))
             end
             s
         end

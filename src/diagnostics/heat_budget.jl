@@ -83,6 +83,7 @@ function semquad_heat_budget(sq::SemQuad, qt::Quadtree, pr::Params,
     per_phase = pr.latent_mode === :per_phase
     lcoef = use_lat ? semquad_latent_coefficients(pr, phases) : Float64[]
     H_base_box = pr.refstate === nothing ? pr.H : 0.0
+    weak_base = pr.k_fun !== nothing
     var_H = pr.H_fun !== nothing
     H_takes_t = var_H && applicable(pr.H_fun, 0.0, 0.0, 0.0)
     theta_int = 0.0
@@ -182,9 +183,15 @@ function semquad_heat_budget(sq::SemQuad, qt::Quadtree, pr::Params,
                     latent_adv += w * gt_ug
                 end
             end
-            # Align all three heating-source branches with `energy_kernel_box.jl` (`V5-P1-16`):
-            # `H_fun`, `refstate + H`, and `heating_scale != 1`, plus independent `rho_heating`.
-            if var_H
+            # Align heating-source branches with `energy_kernel_box.jl` (`V5-P1-16`, `V6-P0-10`):
+            # under `weak_base = (pr.k_fun !== nothing)`, `assemble_semquad_energy`
+            # integrates `+H_eff` directly (no `-H_base` subtraction).
+            if weak_base
+                H_eff = var_H ? (H_takes_t ? (pr.H_fun::Function)(x, y, tf) :
+                                 (pr.H_fun::Function)(x, y))::Float64 :
+                        pr.H * hs
+                heating += w * H_eff
+            elseif var_H
                 Hv = (H_takes_t ? (pr.H_fun::Function)(x, y, tf) :
                       (pr.H_fun::Function)(x, y))::Float64
                 heating += w * (Hv - H_base_box)
@@ -231,35 +238,103 @@ function semquad_heat_budget(sq::SemQuad, qt::Quadtree, pr::Params,
             use_lat && (u_grad_theta += w * ugrad)
         end
     end
-    # wall fluxes, the same one-sided GLL derivative rule as semquad_nu_walls
-    st = 0.0; sb = 0.0
-    for lf in sq.leaves
-        h = leaf_hy(sq, lf[1])
-        hx = leaf_hx(sq, lf[1])
-        y0 = lf[3] * h
-        ids = sq.elem[lf]
-        if y0 + h >= 1.0 - 1.0e-14
-            for i in 1:n
-                d = 0.0
-                for j in 1:n
-                    d += sq.D[n, j] * theta[ids[(j - 1) * n + i]]
+    # Wall fluxes: Dirichlet (:fixed) walls use the same one-sided GLL derivative
+    # rule as `semquad_nu_walls` (weighted by `k_fun` and including `dTbar/dy`
+    # when `weak_base = (pr.k_fun !== nothing)`).  Neumann (:flux) and Robin
+    # (:robin) walls use `_semquad_thermal_wall_flux`; fixed side walls
+    # (`side_thermal === :fixed`) add their outward conduction flux (`V6-P0-10`).
+    kf = pr.k_fun
+    k_T = weak_base && applicable(kf, 0.0, 0.0, 0.0)
+    top_fixed = pr.top_thermal === :fixed
+    bot_fixed = pr.bot_thermal === :fixed
+    side_fixed = pr.side_thermal === :fixed && sq.geom.seam !== :periodic_x
+    st = 0.0; sb = 0.0; s_sides = 0.0
+    if top_fixed || bot_fixed || side_fixed
+        for lf in sq.leaves
+            h = leaf_hy(sq, lf[1])
+            hx = leaf_hx(sq, lf[1])
+            x0 = lf[2] * hx
+            y0 = lf[3] * h
+            ids = sq.elem[lf]
+            if top_fixed && y0 + h >= 1.0 - 1.0e-14
+                for i in 1:n
+                    d = 0.0
+                    for j in 1:n
+                        d += sq.D[n, j] * theta[ids[(j - 1) * n + i]]
+                    end
+                    if weak_base
+                        xw = x0 + 0.5 * (sq.xi[i] + 1.0) * hx
+                        Tw = semquad_base_T(pr, 1.0) + theta[ids[(n - 1) * n + i]]
+                        kq = (k_T ? (kf::Function)(xw, 1.0, Tw) : (kf::Function)(xw, 1.0))::Float64
+                        st += 0.5 * hx * sq.w[i] * kq * (semquad_base_gradient(pr, 1.0) + d * (2.0 / h))
+                    else
+                        st += 0.5 * hx * sq.w[i] * d * (2.0 / h)
+                    end
                 end
-                st += 0.5 * hx * sq.w[i] * d * (2.0 / h)
             end
-        end
-        if y0 <= 1.0e-14
-            for i in 1:n
-                d = 0.0
-                for j in 1:n
-                    d += sq.D[1, j] * theta[ids[(j - 1) * n + i]]
+            if bot_fixed && y0 <= 1.0e-14
+                for i in 1:n
+                    d = 0.0
+                    for j in 1:n
+                        d += sq.D[1, j] * theta[ids[(j - 1) * n + i]]
+                    end
+                    if weak_base
+                        xw = x0 + 0.5 * (sq.xi[i] + 1.0) * hx
+                        Tw = semquad_base_T(pr, 0.0) + theta[ids[i]]
+                        kq = (k_T ? (kf::Function)(xw, 0.0, Tw) : (kf::Function)(xw, 0.0))::Float64
+                        sb += 0.5 * hx * sq.w[i] * kq * (semquad_base_gradient(pr, 0.0) + d * (2.0 / h))
+                    else
+                        sb += 0.5 * hx * sq.w[i] * d * (2.0 / h)
+                    end
                 end
-                sb += 0.5 * hx * sq.w[i] * d * (2.0 / h)
+            end
+            if side_fixed
+                if x0 + hx >= sq.Lx - 1.0e-14
+                    for j in 1:n
+                        d = 0.0
+                        for i in 1:n
+                            d += sq.D[n, i] * theta[ids[(j - 1) * n + i]]
+                        end
+                        if weak_base
+                            yw = y0 + 0.5 * (sq.xi[j] + 1.0) * h
+                            Tw = semquad_base_T(pr, yw) + theta[ids[(j - 1) * n + n]]
+                            kq = (k_T ? (kf::Function)(sq.Lx, yw, Tw) : (kf::Function)(sq.Lx, yw))::Float64
+                            s_sides += 0.5 * h * sq.w[j] * kq * (d * (2.0 / hx))
+                        else
+                            s_sides += 0.5 * h * sq.w[j] * d * (2.0 / hx)
+                        end
+                    end
+                end
+                if x0 <= 1.0e-14
+                    for j in 1:n
+                        d = 0.0
+                        for i in 1:n
+                            d += sq.D[1, i] * theta[ids[(j - 1) * n + i]]
+                        end
+                        if weak_base
+                            yw = y0 + 0.5 * (sq.xi[j] + 1.0) * h
+                            Tw = semquad_base_T(pr, yw) + theta[ids[(j - 1) * n + 1]]
+                            kq = (k_T ? (kf::Function)(0.0, yw, Tw) : (kf::Function)(0.0, yw))::Float64
+                            s_sides -= 0.5 * h * sq.w[j] * kq * (d * (2.0 / hx))
+                        else
+                            s_sides -= 0.5 * h * sq.w[j] * d * (2.0 / hx)
+                        end
+                    end
+                end
             end
         end
     end
+    if !top_fixed
+        st = _semquad_thermal_wall_flux(sq, pr, theta, :top; var_k=weak_base)
+    end
+    if !bot_fixed
+        raw_bot = _semquad_thermal_wall_flux(sq, pr, theta, :bottom; var_k=weak_base)
+        sb = weak_base ? -raw_bot : raw_bot
+    end
+    flux_tot = side_fixed ? (st - sb + s_sides) : (st - sb)
     return (theta_int=theta_int, latent_int=latent_int,
             enthalpy=theta_int + latent_int,
-            flux_top=st, flux_bot=sb, flux=st - sb,
+            flux_top=st, flux_bot=sb, flux=flux_tot,
             heating=heating, base_adv=base_adv,
             latent_src=(use_lat ? (latent_bal ? latent_src : nothing) : 0.0),
             latent_adv=(use_lat ? (latent_bal ? latent_adv : nothing) : 0.0),
@@ -285,6 +360,7 @@ function _semquad_heat_budget_mapped(g::AbstractGeometry, sq::SemQuad,
     per_phase = pr.latent_mode === :per_phase
     lcoef = use_lat ? semquad_latent_coefficients(pr, phases) : Float64[]
     H_base_m = pr.refstate === nothing ? pr.H : 0.0
+    weak_base = (pr.k_fun !== nothing) || _geom_weak_base(g)
     var_H = pr.H_fun !== nothing
     H_takes_t = var_H && applicable(pr.H_fun, 0.0, 0.0, 0.0)
     theta_int = 0.0
@@ -384,8 +460,13 @@ function _semquad_heat_budget_mapped(g::AbstractGeometry, sq::SemQuad,
                     latent_adv += w * gt_ug
                 end
             end
-            # Align all three heating-source branches with `energy_kernel_mapped.jl` (`V5-P1-16`).
-            if var_H
+            # Align heating-source branches with `energy_kernel_mapped.jl` (`V5-P1-16`, `V6-P0-10`).
+            if weak_base
+                H_eff = var_H ? (H_takes_t ? (pr.H_fun::Function)(x, y, t) :
+                                 (pr.H_fun::Function)(x, y))::Float64 :
+                        pr.H * heating_scale
+                heating += w * H_eff
+            elseif var_H
                 Hv = (H_takes_t ? (pr.H_fun::Function)(x, y, t) :
                       (pr.H_fun::Function)(x, y))::Float64
                 heating += w * (Hv - H_base_m)
@@ -438,15 +519,41 @@ function _semquad_heat_budget_mapped(g::AbstractGeometry, sq::SemQuad,
         end
     end
     # Wall fluxes with the mapped outward normal, in the box's "positive upward"
-    # convention: `flux_top = int dtheta/dn_top`, `flux_bot = -int dtheta/dn_bot`.
+    # convention (`flux_top = int_top q_n dS`, `flux_bot = -int_bot q_n dS`,
+    # where `q_n = k dT/dn` under `weak_base` and `dtheta/dn` otherwise; `V6-P0-10`).
     sideb, sidet = nu_wall_sides(g)
-    f_top, _ = _semquad_wall_flux(g, sq, theta, sidet)
-    f_bot, _ = _semquad_wall_flux(g, sq, theta, sideb)
-    st = f_top
-    sb = -f_bot
+    kf = pr.k_fun === nothing ? ((x, y) -> 1.0) : pr.k_fun
+    st = if pr.top_thermal === :fixed
+        weak_base ? _semquad_wall_flux_k(g, sq, theta, sidet, pr, kf)[1] :
+                    _semquad_wall_flux(g, sq, theta, sidet)[1]
+    else
+        _semquad_thermal_wall_flux(sq, pr, theta, :top; var_k=weak_base)
+    end
+    sb = if pr.bot_thermal === :fixed
+        f_bot = weak_base ? _semquad_wall_flux_k(g, sq, theta, sideb, pr, kf)[1] :
+                            _semquad_wall_flux(g, sq, theta, sideb)[1]
+        -f_bot
+    else
+        raw_bot = _semquad_thermal_wall_flux(sq, pr, theta, :bottom; var_k=weak_base)
+        weak_base ? -raw_bot : raw_bot
+    end
+    side_fixed = pr.side_thermal === :fixed && !_geom_periodic(g)
+    s_sides = 0.0
+    if side_fixed
+        sidel, sider = (sideb === :xminus || sidet === :xminus) ?
+                       (:yminus, :yplus) : (:xminus, :xplus)
+        if weak_base
+            s_sides = _semquad_wall_flux_k(g, sq, theta, sidel, pr, kf)[1] +
+                      _semquad_wall_flux_k(g, sq, theta, sider, pr, kf)[1]
+        else
+            s_sides = _semquad_wall_flux(g, sq, theta, sidel)[1] +
+                      _semquad_wall_flux(g, sq, theta, sider)[1]
+        end
+    end
+    flux_tot = side_fixed ? (st - sb + s_sides) : (st - sb)
     return (theta_int=theta_int, latent_int=latent_int,
             enthalpy=theta_int + latent_int,
-            flux_top=st, flux_bot=sb, flux=st - sb,
+            flux_top=st, flux_bot=sb, flux=flux_tot,
             heating=heating, base_adv=base_adv,
             latent_src=(use_lat ? (latent_bal ? latent_src : nothing) : 0.0),
             latent_adv=(use_lat ? (latent_bal ? latent_adv : nothing) : 0.0),

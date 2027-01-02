@@ -175,7 +175,7 @@ function assemble_semquad_energy_latent_jvp(sq::SemQuad, qt::Quadtree,
             dTb_dz = semquad_base_gradient(pr, y)
             base_term = uz_adv * dTb_dz + (ale_div_u ? adv_div_w * div_eff * Tb : 0.0)
             for k in 1:nv
-                F[ids[k]] += (-(cdir * gzT) * uzq - (cdir * gTT) * rho * base_term) * w * phi[k]
+                F[ids[k]] += (-(cdir * gzT) * rho * uzq - (cdir * gTT) * rho * base_term) * w * phi[k]
             end
             for l in 1:nv
                 pl = phi[l]
@@ -395,7 +395,7 @@ function assemble_semquad_energy_latent_jvp(g::AbstractGeometry, sq::SemQuad,
                 (ale_div_u ? adv_div_w * div_eff * Tb : 0.0)
             end
             for k in 1:nv
-                F[ids[k]] += (-(cdir * gzT) * ugh - (cdir * gTT) * rho * base_adv_q) * w * phi[k]
+                F[ids[k]] += (-(cdir * gzT) * rho * ugh - (cdir * gTT) * rho * base_adv_q) * w * phi[k]
             end
             for l in 1:nv
                 pl = phi[l]

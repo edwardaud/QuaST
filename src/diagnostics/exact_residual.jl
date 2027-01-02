@@ -43,7 +43,8 @@ function _semquad_weighted_base_advection_integral(
     need_rho_T = pr.rho_heating || pr.rho_cp
     has_xm = ux_mesh !== nothing
     has_zm = uz_mesh !== nothing
-    total = 0.0
+    total_base = 0.0
+    total_lat = 0.0
     for lf in sq.leaves
         ids = sq.elem[lf]
         lm = is_box ? nothing : leaf_metric(g, sq, lf, fd)
@@ -83,10 +84,14 @@ function _semquad_weighted_base_advection_integral(
                 (rho_ref === nothing ? 1.0 : Float64(rho_ref(h)))
             end
             lat_cp = 0.0
+            lat_z_u = 0.0
             if use_lat
                 Tl = Tb + thl_q
+                ugh = is_box ? uzq : upward_velocity(g, x, y, uxq, uzq)
                 @inbounds for i in eachindex(phases)
-                    lat_cp += lcoef[i] * phase_dgamma_dT(phases[i], h, Tl)
+                    Li = lcoef[i]
+                    lat_cp += Li * phase_dgamma_dT(phases[i], h, Tl)
+                    lat_z_u += Li * phase_dgamma_dz(phases[i], h, Tl) * ugh
                 end
             end
             u_dot_gT = if is_box
@@ -95,10 +100,11 @@ function _semquad_weighted_base_advection_integral(
                 ghx, ghy = grad_height(g, x, y)
                 (ux_adv * ghx + uz_adv * ghy) * semquad_base_gradient(pr, g, x, y)
             end
-            total += w * ((1.0 + lat_cp) * rho) * u_dot_gT
+            total_base += w * ((1.0 + lat_cp) * rho) * u_dot_gT
+            use_lat && (total_lat += w * (rho * lat_z_u))
         end
     end
-    return total
+    return (total_base, total_lat)
 end
 
 """
@@ -198,8 +204,10 @@ function semquad_exact_residual(sq::SemQuad, qt::Quadtree, pr::Params,
     g = sq.geom
     weak_base = (pr.k_fun !== nothing) || _geom_weak_base(g)
     # `assemble_semquad_energy` evaluates `rho_heating`, `heating_adiabatic`,
-    # `H_fun`, `refstate + H`, and `H_half_life` decay at `theta_n` (`V5-P1-17`).
+    # `H_fun`, `weak_base + H`, `refstate + H`, and `H_half_life` decay at
+    # `theta_n` (`V5-P1-17`, `V6-P0-10`).
     need_heat = pr.rho_heating || pr.H_fun !== nothing ||
+                (weak_base && pr.H != 0.0) ||
                 (pr.refstate !== nothing && pr.H != 0.0) ||
                 (hs != 1.0 && pr.H != 0.0) ||
                 (pr.Di > 0.0 && (pr.heating_adiabatic || pr.heating_dissipation))
@@ -211,33 +219,17 @@ function semquad_exact_residual(sq::SemQuad, qt::Quadtree, pr::Params,
     else
         0.0
     end
-    # On `weak_base` geometries (`FreeSurfaceBox`, `FreeSurfaceAnnulus`, or
-    # `k_fun !== nothing`), `assemble_semquad_energy` adds `+H_eff` directly
-    # (without subtracting `H_base` and without `_mapped_base_curvature`, because
-    # `lap(Tbar)` is integrated by parts into `-grad(phi).grad(Tbar)`, whose sum
-    # over all basis functions is zero).
-    if weak_base && pr.refstate === nothing && pr.H != 0.0
-        heating_int += pr.H * total_measure(g, sq)
-    end
     use_lat = semquad_latent_active(pr, phases)
     th_lat_use = latent_theta === nothing ? theta_n : latent_theta
     need_w_ibase = pr.rho_heating || pr.rho_cp || rho_ref !== nothing ||
                    use_lat || ux_mesh !== nothing || uz_mesh !== nothing
-    Ibase = need_w_ibase ?
-            _semquad_weighted_base_advection_integral(
-                sq, pr, ux, uz, theta_n, th_lat_use, phases, rho_ref,
-                ux_mesh, uz_mesh) :
-            semquad_base_advection_integral(sq, qt, pr, ux, uz)
-    latent_src = if !use_lat
-        0.0
-    elseif th_lat_use === theta
-        bud.latent_src === nothing ? 0.0 : bud.latent_src
+    if need_w_ibase
+        Ibase, latent_src = _semquad_weighted_base_advection_integral(
+            sq, pr, ux, uz, theta_n, th_lat_use, phases, rho_ref,
+            ux_mesh, uz_mesh)
     else
-        ls_v = semquad_heat_budget(sq, qt, pr, th_lat_use; phases=phases,
-                                   ux=ux, uz=uz, eta_fun=eta_fun,
-                                   dissipation_fun=dissipation_fun,
-                                   t=tf, heating_scale=hs).latent_src
-        ls_v === nothing ? 0.0 : ls_v
+        Ibase = semquad_base_advection_integral(sq, qt, pr, ux, uz)
+        latent_src = 0.0
     end
     rhs = dHdt + sumC + Ibase + latent_src - heating_int
     # A non-weak-base mapped geometry's assembled source carries the physical

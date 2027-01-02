@@ -285,6 +285,12 @@ operator path is threaded (the sparse `A[k]` path keeps its serial `mul!`); a
 request larger than `Threads.nthreads()` is clamped with a warning, and a
 single-threaded process warns once and stays serial.
 """
+# Maximum coarsest-level reduced DOF count for dense `_semquad_dense_operator!`
+# materialisation (512 -> 2.0 MB dense A1, preserving dense `Cholesky` on all
+# standard AMR base meshes up to 5x2 p=4 `n1=318` and all bitwise pins, while
+# routing larger level-0 / fine-base meshes to O(n1) sparse assembly; V6-P0-02).
+const _MG_DENSE_COARSE_MAX_DOFS = 512
+
 function make_semquad_mg(ss::SemStokes, qt::Quadtree, p::Int, bc::Symbol,
                          deviatoric::Bool, eta_fun::Function,
                          Kred::Union{Nothing,AbstractMatrix}; cycles::Int=1,
@@ -309,7 +315,8 @@ function make_semquad_mg(ss::SemStokes, qt::Quadtree, p::Int, bc::Symbol,
                          K_extra_red::Union{Nothing,SparseMatrixCSC{Float64,Int}}=nothing,
                          allow_x_gauge::Bool=true,
                          allow_rot_gauge::Bool=true,
-                         allow_y_free::Bool=false)
+                         allow_y_free::Bool=false,
+                         allow_all_open::Bool=false)
     smoother in (:jacobi, :sgs, :vanka) ||
         throw(ArgumentError("MG smoother must be :jacobi, :sgs or :vanka"))
     coarse_operator in (:rediscretize, :galerkin) ||
@@ -422,21 +429,14 @@ function make_semquad_mg(ss::SemStokes, qt::Quadtree, p::Int, bc::Symbol,
             push!(D, dk)
         end
         Kextra_store = Kextra_all
-        if geo.coarse_direct
-            # Stage-1 (b) cut: the coarsest level is a real coarse mesh, not the
-            # base leaves, so materialising a dense operator would cost O(nf^2)
-            # applies; assemble that level's sparse rediscretised operator and
-            # factorise it instead.
-            asm1 = solve_semquad_stokes_var(geo.sss[1], geo.qts[1], eta_fun,
-                                            (x, y) -> 0.0, (x, y) -> 0.0,
-                                            (x, y) -> 0.0, (x, y) -> 0.0;
-                                            bc=bc, wall_bc=wall_bc,
-                                            deviatoric=deviatoric,
-                                            allow_x_gauge=allow_x_gauge,
-                                            allow_rot_gauge=allow_rot_gauge,
-                                            allow_y_free=allow_y_free,
-                                            assemble_only=true)
-            A1 = SparseMatrixCSC{Float64,Int}(sparse(asm1.Kred))
+        n1 = geo.nfs[1]
+        if geo.coarse_direct || n1 > _MG_DENSE_COARSE_MAX_DOFS
+            # Coarsest level is either cut early (`geo.coarse_direct`) or too
+            # large for O(n1^2) dense materialisation (`V6-P0-02`): assemble
+            # `Cu[1]' * K_1 * Cu[1]` sparsely from the already-built matrix-free
+            # level operator `mfops[1]` and `mfetas[1].scalar`.
+            A1 = _semquad_sparse_operator(mfops[1]::AnySemQuadKOp, geo.Cus[1],
+                                          (mfetas[1]::SemQuadEtaLane).scalar)
             isempty(Kextra_all) || (A1 = SparseMatrixCSC{Float64,Int}(sparse(A1 + Kextra_all[1])))
             ke1_nonsym = !isempty(Kextra_all) &&
                          norm(Kextra_all[1] - transpose(Kextra_all[1]), Inf) >
@@ -452,7 +452,6 @@ function make_semquad_mg(ss::SemStokes, qt::Quadtree, p::Int, bc::Symbol,
                     throw(ArgumentError("coarsest matrix-free velocity operator is not SPD"))
             end
         else
-            n1 = geo.nfs[1]
             A1 = Matrix{Float64}(undef, n1, n1)
             _semquad_dense_operator!(A1, mfops[1]::AnySemQuadKOp, geo.Cus[1],
                                      mfetas[1]::SemQuadEtaLane,
@@ -484,6 +483,7 @@ function make_semquad_mg(ss::SemStokes, qt::Quadtree, p::Int, bc::Symbol,
                                                            A[k + 1] * geo.Ps[k]))
             end
         else
+            eff_all_open = allow_all_open || (allow_y_free && !isempty(Kextra_all))
             for k in 1:L
                 asm = solve_semquad_stokes_var(geo.sss[k], geo.qts[k], eta_fun,
                                                (x, y) -> 0.0, (x, y) -> 0.0,
@@ -493,6 +493,7 @@ function make_semquad_mg(ss::SemStokes, qt::Quadtree, p::Int, bc::Symbol,
                                                allow_x_gauge=allow_x_gauge,
                                                allow_rot_gauge=allow_rot_gauge,
                                                allow_y_free=allow_y_free,
+                                               allow_all_open=eff_all_open,
                                                assemble_only=true)
                 Ak = SparseMatrixCSC{Float64,Int}(sparse(asm.Kred))
                 isempty(Kextra_all) || (Ak = SparseMatrixCSC{Float64,Int}(sparse(Ak + Kextra_all[k])))

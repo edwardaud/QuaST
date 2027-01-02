@@ -431,7 +431,8 @@ function semquad_step_newton(ss::SemStokes, qt::Quadtree, pr::Params,
                                       K_extra_red=c.sys.K_extra_red,
                                       allow_x_gauge=c.sys.allow_x_gauge,
                                       allow_rot_gauge=c.sys.allow_rot_gauge,
-                                      allow_y_free=c.sys.allow_y_free)
+                                      allow_y_free=c.sys.allow_y_free,
+                                      allow_all_open=c.sys.allow_all_open)
             nonsym_tag = _pressure_nonsym_tag(c.sys.Bc, c.sys.Bm, Pcm, ss.sp)
             Fp_mg, pscale_mg = semquad_mg_pressure_precond(
                 ss, Cu, Cp, Bs, Bt, nothing, c.eta_fun;

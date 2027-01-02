@@ -388,4 +388,6 @@ using QuaST
     include("t_g347_x2_p1_conservation_ale_diag_restart.jl")
     # Campaign X, Stage X3: All 14 P2 contracts, AMR/GLL/strain/Poisson/MaterialSpec, VTK/PVD/CLI, TOML/expr/seismic/context & docs (G348)
     include("t_g348_x3_p2_contracts_cli_hygiene.jl")
+    # Campaign Y, Stage Y1: All 10 Round-6 P0 fixes — DG-ALE guards, MG coarsest sparse, extreme VEP/Tosi, latent*rho, solitary wave, ALE weak JVP, CMB flux, Eulerian melting, energy budget/residual (G349)
+    include("t_g349_y1_p0_safety_mg_rheology_budget.jl")
 end

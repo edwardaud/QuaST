@@ -273,6 +273,7 @@ function _semquad_adj_energy_thn_T(sq::SemQuad, pr::Params,
             end
 
             lat_cp = 0.0
+            lat_z = 0.0
             dlat_cp_dT = 0.0
             dlat_z_dT = 0.0
             if lat_active
@@ -280,6 +281,7 @@ function _semquad_adj_energy_thn_T(sq::SemQuad, pr::Params,
                 for i in eachindex(phases)
                     Li = lcoef[i]; pt = phases[i]
                     lat_cp += Li * phase_dgamma_dT(pt, h, Tl)
+                    lat_z += Li * phase_dgamma_dz(pt, h, Tl)
                     if !latent_implicit
                         dlat_cp_dT += Li * (phase_dgamma_dT(pt, h, Tq + hT) -
                                             phase_dgamma_dT(pt, h, Tq - hT)) * inv_2hT
@@ -316,8 +318,11 @@ function _semquad_adj_energy_thn_T(sq::SemQuad, pr::Params,
                 drho_dT != 0.0 && (dL_dT += drho_dT * (1.0 + lat_cp) * L_tot)
                 dlat_cp_dT != 0.0 && (dL_dT += dlat_cp_dT * rho * L_tot)
             end
+            if drho_dT != 0.0 && lat_z != 0.0
+                dL_dT += drho_dT * lat_z * ugh * wq
+            end
             if dlat_z_dT != 0.0
-                dL_dT += dlat_z_dT * ugh * wq
+                dL_dT += rho * dlat_z_dT * ugh * wq
             end
             if pr.rho_heating
                 dL_dT += pr.H * heating_scale * wq
@@ -850,7 +855,8 @@ end
                                   K_extra_red=ke_red_T,
                                   allow_x_gauge=ctx.sys.allow_x_gauge,
                                   allow_rot_gauge=ctx.sys.allow_rot_gauge,
-                                  allow_y_free=ctx.sys.allow_y_free)
+                                  allow_y_free=ctx.sys.allow_y_free,
+                                  allow_all_open=ctx.sys.allow_all_open)
         Pcm_adj = pr.compress_p ? compress_block_fun(ss, qt, pr) : nothing
         base_ntag = _pressure_nonsym_tag(ctx.sys.Bc, ctx.sys.Bm, Pcm_adj, ss.sp)
         nonsym_tag = sym_B ? base_ntag : hash((:adjoint_T, base_ntag))

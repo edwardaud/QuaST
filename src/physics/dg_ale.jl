@@ -501,18 +501,39 @@ function _advance_dg_field_ale!(dg::DGField, sq_old::SemQuad, sq_new::SemQuad,
                                 rho_fun::Union{Nothing,Function}=nothing,
                                 rho_fun_new::Union{Nothing,Function}=nothing,
                                 nthreads::Int=1)
+    isfinite(dt) && dt > 0.0 ||
+        throw(ArgumentError("advance_dg_field!: dt must be finite and > 0 (got $dt)"))
+    isfinite(cfl) && cfl > 0.0 ||
+        throw(ArgumentError("advance_dg_field!: cfl must be positive (got $cfl)"))
     # Treat identical Eulerian density reference `rho_fun_new === rho_fun` as
     # `nothing` so Eulerian `(w . grad rho) * dt` GCL holds identically (`V5-P1-23`).
     rho_fun_new === rho_fun && (rho_fun_new = nothing)
     g0 = sq_old.geom
     g1 = sq_new.geom
+    (g0 isa AxisymmetricShell) == (g1 isa AxisymmetricShell) ||
+        throw(ArgumentError("advance_dg_field!: sq_old and sq_new geometry axisymmetry mismatch"))
     is_axisym = g0 isa AxisymmetricShell
     p = dg.p
     n = dg.n
     nv = n * n
     nl = length(dg.leaves)
-    length(sq_new.leaves) == nl ||
-        throw(ArgumentError("advance_dg_field!: sq_new leaf count ($(length(sq_new.leaves))) != sq leaf count ($nl)"))
+    (p == sq_old.p && n == sq_old.p + 1) ||
+        throw(ArgumentError("advance_dg_field!: dg degree (p=$p, n=$n) != sq_old degree (p=$(sq_old.p))"))
+    dg.leaves == sq_old.leaves ||
+        throw(ArgumentError("advance_dg_field!: dg leaves do not match sq_old leaves"))
+    size(dg.vals) == (nv, nl) ||
+        throw(ArgumentError("advance_dg_field!: dg.vals size $(size(dg.vals)) != ($nv, $nl)"))
+    (sq_new.N == sq_old.N && sq_new.p == sq_old.p &&
+     sq_new.nx0 == sq_old.nx0 && sq_new.ny0 == sq_old.ny0 &&
+     sq_new.leaves == sq_old.leaves) ||
+        throw(ArgumentError("advance_dg_field!: sq_new topology (N=$(sq_new.N), p=$(sq_new.p), " *
+                            "nx0=$(sq_new.nx0), ny0=$(sq_new.ny0), leaves=$(length(sq_new.leaves))) " *
+                            "!= sq_old topology (N=$(sq_old.N), p=$(sq_old.p), " *
+                            "nx0=$(sq_old.nx0), ny0=$(sq_old.ny0), leaves=$nl)"))
+    (length(ux) == sq_old.N && length(uz) == sq_old.N) ||
+        throw(ArgumentError("advance_dg_field!: velocity lengths ($(length(ux)), $(length(uz))) != sq_old.N ($(sq_old.N))"))
+    (length(qt.leaves) == nl && all(lf -> haskey(dg.leaf_index, lf), qt.leaves)) ||
+        throw(ArgumentError("advance_dg_field!: qt leaves do not match sq_old leaves"))
 
     # Estimate max relative velocity `(u - w)` for CFL substepping
     inv_dt = 1.0 / dt

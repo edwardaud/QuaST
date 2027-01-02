@@ -92,6 +92,7 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
                                   allow_x_gauge::Bool=true,
                                   allow_rot_gauge::Bool=true,
                                   allow_y_free::Bool=false,
+                                  allow_all_open::Bool=false,
                                   return_system::Bool=false,
                                   assemble_only::Union{Bool,Symbol}=false)
     isfinite(t) || throw(ArgumentError("t must be finite, got $t"))
@@ -111,6 +112,9 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
     mg_threads = mg_threads_i
     eff_allow_y_free = _semquad_eff_allow_y_free(K_extra, ss.su.N, allow_y_free)
     eff_allow_x_free = _semquad_eff_allow_x_free(K_extra, ss.su.N, false)
+    eff_allow_all_open = allow_all_open ||
+                         (eff_allow_y_free && _geom_periodic_x(ss.su.geom)) ||
+                         (eff_allow_y_free && eff_allow_x_free && _geom_periodic_y(ss.su.geom))
     resolved_wall_bc, coarsen_factor = _validate_stokes_var_args(
         ss, bc, wall_bc, wall_u, wall_un, wall_t, wall_tn,
         stokes_scaling, geo_u, geo_coef, dp_u, dp_pfield, dp_coef,
@@ -124,8 +128,7 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
         mg_smoothing, mg_pre, mg_post, mg_omega, mg_operator,
         mg_vel_solver, mg_vel_tol, mg_vel_maxit, mg_restart, mg_maxit,
         mg_threads, mg_diag, mass_form, schur_precond, assemble_threads;
-        allow_all_open=((eff_allow_y_free && _geom_periodic_x(ss.su.geom)) ||
-                        (eff_allow_y_free && eff_allow_x_free && _geom_periodic_y(ss.su.geom))))
+        allow_all_open=eff_allow_all_open)
     # S6: resolve `linear=:auto` **before** the assembly, so an MG decision
     # never pays for or stores the sparse velocity operator.  The decision uses
     # only O(1) node counts and the fixed 33x33-grid eta sample (measured cost);
@@ -569,7 +572,8 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
                 mfpar=mfpar, gauge=wd.gauge, gauge_dof=wd.gauge_dof,
                 allow_x_gauge=eff_allow_x_gauge,
                 allow_rot_gauge=eff_allow_rot_gauge,
-                allow_y_free=eff_allow_y_free)
+                allow_y_free=eff_allow_y_free,
+                allow_all_open=eff_allow_all_open)
     end
     nit = 0
     # Every solve resets the direct-path shift record, so it describes this
@@ -597,7 +601,7 @@ function _solve_semquad_stokes_var_core(ss::SemStokes, qt::Quadtree,
             K_extra_red, mg_tol, mg_maxit, mg_restart, mg_vel_solver,
             mg_vel_tol, mg_vel_maxit, eff_allow_x_gauge,
             eff_allow_rot_gauge, eff_allow_y_free, ctx;
-            K_mg_fine=K_mg_fine)
+            K_mg_fine=K_mg_fine, allow_all_open=eff_allow_all_open)
     elseif linear === :lagged
         ufree, pfree, nit = _solve_stokes_var_lagged(
             Kred, Bs, Bt, fr, gr, qt, geom, ss.su.p, bc, sp isa SemDGP,

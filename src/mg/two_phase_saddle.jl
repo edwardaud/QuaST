@@ -227,7 +227,8 @@ end
                          K_extra_red=sys.K_extra_red,
                          allow_x_gauge=sys.allow_x_gauge,
                          allow_rot_gauge=sys.allow_rot_gauge,
-                         allow_y_free=sys.allow_y_free)
+                         allow_y_free=sys.allow_y_free,
+                         allow_all_open=sys.allow_all_open)
 
     b3 = vcat(fr, rhs_f, rhs_c)
     sol3, nit, _, cgiters = semquad_mg_two_phase_saddle_solve(

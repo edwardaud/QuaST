@@ -212,15 +212,14 @@ end
                    (0.5 .* (st.porosity .+ st.porosity_iter)) : (st.porosity::Vector{Float64})) :
                   nothing
     if cfg.vep_rm_active
-        has_melt_v = cfg.melt_active && (cfg.melt_model::KatzMeltingModel).alpha_melt > 0.0 &&
-                     st.comp_fields !== nothing
+        melt_phi_v = _driver_melt_phi_for_eta(cfg, st, tp_alpha_loc)
         eta_visc = _vep_pure_viscous_fn(sq, pr_loc, cur_geom, th, ux, uz,
                                         cfg.material_model, st.comp_fields,
                                         cfg.mm_nmat, st.grain_d,
                                         st.comp_eta_active, st.log_deta_C_vec,
                                         leaves;
-                                        melt_model=has_melt_v ? cfg.melt_model : nothing,
-                                        melt_phi=has_melt_v ? st.comp_fields[st.melt_idx_phi] : nothing,
+                                        melt_model=melt_phi_v !== nothing ? cfg.melt_model : nothing,
+                                        melt_phi=melt_phi_v,
                                         tp_alpha_melt=tp_alpha_loc,
                                         tp_phi=tp_phi_flow)
         st.eta_base_probe = eta_visc
@@ -401,13 +400,13 @@ end
                 base_ceta(x, y) * exp(exponent)
             end
         end
-        has_melt_eta = cfg.melt_active && (cfg.melt_model::KatzMeltingModel).alpha_melt > 0.0 &&
-                       st.comp_fields !== nothing
+        phi_mlt = _driver_melt_phi_for_eta(cfg, st, tp_alpha_loc)
+        has_melt_eta = phi_mlt !== nothing
         if has_melt_eta
             base_meta = eta_fun
             mm_mlt = cfg.melt_model::KatzMeltingModel
-            phi_mlt = st.comp_fields[st.melt_idx_phi]
-            eta_fun = (x, y) -> base_meta(x, y) * eta_melt_factor(mm_mlt, _semquad_eval_at(sq, phi_mlt, x, y, leaves))
+            phi_mlt_v = phi_mlt::Vector{Float64}
+            eta_fun = (x, y) -> base_meta(x, y) * eta_melt_factor(mm_mlt, _semquad_eval_at(sq, phi_mlt_v, x, y, leaves))
         end
         has_tp_melt_eta = tp_phi_flow !== nothing
         if has_tp_melt_eta

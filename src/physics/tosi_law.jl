@@ -64,6 +64,14 @@ function TosiLaw(; etaT::Real=1.0e5, etaZ::Real=10.0, eta_star::Real=1.0e-3,
             z_is_depth)
 end
 
+@inline function _tosi_harmonic2(a::Float64, b::Float64)
+    (isnan(a) || isnan(b)) && return NaN
+    (a == 0.0 || b == 0.0) && return 0.0
+    isinf(a) && return (isinf(b) ? Inf : 2.0 * b)
+    isinf(b) && return 2.0 * a
+    return a <= b ? (2.0 * a) / (1.0 + a / b) : (2.0 * b) / (1.0 + b / a)
+end
+
 """
     semquad_eta_tosi(T, eps_II, y, t::TosiLaw) -> (eta_nd, eta_abs)
 
@@ -74,6 +82,7 @@ clamp).  `eps_II == 0` returns `eta_init`.
 """
 @inline function semquad_eta_tosi(T::Float64, eps_II::Float64, y::Float64,
                                   t::TosiLaw)
+    (isnan(T) || isnan(eps_II) || isnan(y)) && return NaN, NaN
     z = t.z_is_depth ? (1.0 - y) : y
     gamma_T = log(t.etaT)
     gamma_z = log(t.etaZ)
@@ -87,9 +96,10 @@ clamp).  `eps_II == 0` returns `eta_init`.
         return eta / t.eta0, eta
     end
     eps_II <= 0.0 && return t.eta_init / t.eta0, t.eta_init
-    # sqrt(edot:edot) = sqrt(2) * eps_II
-    eta_pl = t.eta_star + t.sigma_y / (sqrt(2.0) * eps_II)
-    eta = 2.0 / (1.0 / eta_lin + 1.0 / eta_pl)
+    # sqrt(edot:edot) = sqrt(2) * eps_II (overflow-safe division order)
+    eta_yield = t.sigma_y == 0.0 ? 0.0 : (t.sigma_y / eps_II) / sqrt(2.0)
+    eta_pl = t.eta_star + eta_yield
+    eta = _tosi_harmonic2(eta_lin, eta_pl)
     eta = clamp(eta, t.eta_min, t.eta_max)
     return eta / t.eta0, eta
 end
@@ -113,6 +123,7 @@ no pressure term.
 """
 @inline function semquad_deta_tosi(T::Float64, eps_II::Float64, y::Float64,
                                    t::TosiLaw)
+    (isnan(T) || isnan(eps_II) || isnan(y)) && return NaN, NaN
     z = t.z_is_depth ? (1.0 - y) : y
     gamma_T = log(t.etaT)
     gamma_z = log(t.etaZ)
@@ -125,11 +136,50 @@ no pressure term.
         return 0.0, (-gamma_T * eta_lin) / t.eta0
     end
     eps_II <= 0.0 && return 0.0, 0.0
-    eta_pl = t.eta_star + t.sigma_y / (sqrt(2.0) * eps_II)
-    eta = 2.0 / (1.0 / eta_lin + 1.0 / eta_pl)
+    eta_yield = t.sigma_y == 0.0 ? 0.0 : (t.sigma_y / eps_II) / sqrt(2.0)
+    eta_pl = t.eta_star + eta_yield
+    eta = _tosi_harmonic2(eta_lin, eta_pl)
     (eta <= t.eta_min || eta >= t.eta_max) && return 0.0, 0.0
-    deta_deps = -(eta * eta) / (2.0 * eta_pl * eta_pl) *
-                (t.sigma_y / (sqrt(2.0) * eps_II * eps_II))
-    deta_dT = -gamma_T * (eta * eta) / (2.0 * eta_lin)
+    # Singularity- and overflow-free exact analytic derivatives (`V6-P0-04`):
+    #   deta/dT   = -gamma_T * eta * (eta_pl / (eta_lin + eta_pl))
+    #   deta/deps = -2*sqrt(2) * eta_lin^2 * sigma_y / (sigma_y + sqrt(2)*(eta_lin + eta_star)*eps_II)^2
+    w_pl = if isinf(eta_lin)
+        0.0
+    elseif isinf(eta_pl)
+        1.0
+    elseif eta_lin <= eta_pl
+        1.0 / (1.0 + eta_lin / eta_pl)
+    else
+        r = eta_pl / eta_lin
+        r / (1.0 + r)
+    end
+    deta_dT = -gamma_T * eta * w_pl
+    m_le = max(eta_lin, t.eta_star)
+    deta_deps = if t.sigma_y == 0.0 || isinf(eps_II)
+        0.0
+    elseif isinf(eta_lin)
+        -(sqrt(2.0) * (t.sigma_y / eps_II)) / eps_II
+    elseif eta_yield >= m_le
+        u = isfinite(eta_yield) ?
+            (eta_lin / eta_yield + t.eta_star / eta_yield) :
+            sqrt(2.0) * ((eps_II * eta_lin) / t.sigma_y + (eps_II * t.eta_star) / t.sigma_y)
+        inv_1pu = 1.0 / (1.0 + u)
+        (-2.0 * sqrt(2.0)) * (inv_1pu * inv_1pu) * (eta_lin / t.sigma_y) * eta_lin
+    else
+        w0 = eta_lin <= t.eta_star ?
+             ((eta_lin / t.eta_star) / (1.0 + eta_lin / t.eta_star)) :
+             (1.0 / (1.0 + t.eta_star / eta_lin))
+        v = (eta_yield / m_le) / (1.0 + min(eta_lin, t.eta_star) / m_le)
+        q = w0 / (1.0 + v)
+        s_over_e = t.sigma_y / eps_II
+        se2 = s_over_e / eps_II
+        if isfinite(se2) && q >= 1.0e-150
+            -sqrt(2.0) * (q * q) * se2
+        elseif isfinite(se2)
+            -sqrt(2.0) * ((q * se2) * q)
+        else
+            -sqrt(2.0) * ((q / eps_II) * (q * s_over_e))
+        end
+    end
     return deta_deps / t.eta0, deta_dT / t.eta0
 end

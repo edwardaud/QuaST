@@ -155,7 +155,7 @@ function _semquad_adj_latent_implicit_T(sq::SemQuad, pr::Params,
             else
                 ugh * semquad_base_gradient(pr, g, x, y)
             end
-            c = w * sc * (rho * gTT * (L_time_adv + wq * base_adv_q) + gzT * ugh * wq)
+            c = w * sc * rho * (gTT * (L_time_adv + wq * base_adv_q) + gzT * ugh * wq)
             @inbounds for k in 1:nv
                 out[ids[k]] += c * phi[k]
             end
@@ -935,7 +935,7 @@ function _semquad_weakening_mg_jvp(sq::SemQuad, sp::Union{SemQuad,SemDGP},
             dr = use_gd ? clamp(gdq, pr.grain_min, pr.grain_max) * inv_d0 : 1.0
             eta_v = pr.eta_law === :composite ?
                     _composite_raw_eta(Tq, ed, h, pr; d_ratio=dr) :
-                    eta_at(Tq, h, pr)[1]
+                    (pr.eta_soft > 0.0 ? _eta_raw_at(Tq, h, pr) : eta_at(Tq, h, pr)[1])
             tau_y = semquad_yield_stress(pq, h, chiq, pr)
             eta_pl = tau_y / (2.0 * max(ed, pr.yield_eps_min))
             eta_pl < eta_v || continue
@@ -1432,36 +1432,38 @@ end
         g_a_ve += g_exx * rxx + g_eyy * ryy + g_exy * rxy
         g_rxx += g_exx * a_ve; g_ryy += g_eyy * a_ve; g_rxy += g_exy * a_ve
     else
-        ed_sum = eta_ve + eta_damper
-        denom = ed_sum * tII
-        beta = (eta_ve * ty + eta_damper * tII) / denom
-        eta_raw = beta * eta_ve
+        w_v, w_d, eta_harm = _vep_damper_weights(eta_ve, eta_damper)
+        r_y = ty / tII
+        beta = w_v * r_y + w_d
+        eta_pl = (tII >= 1.0 && eta_ve >= ty) ? ((eta_ve / tII) * ty) : (r_y * eta_ve)
+        eta_raw = w_v * eta_pl + eta_harm
         unclipped = (eta_raw > eta_min) && (eta_raw < eta_max) && (eta_raw > 0.0)
+        n_xx = tr.tau_xx / tII; n_yy = tr.tau_yy / tII; n_xy = tr.tau_xy / tII
+        gb_over_tII = (g_txx * n_xx + g_tyy * n_yy + g_txy * n_xy)
         if unclipped
-            g_beta += g_eta_vep * eta_ve
+            gb_over_tII += g_eta_vep * (eta_ve / tII)
             g_eta_ve += g_eta_vep * beta
         end
-        g_beta += g_txx * tr.tau_xx + g_tyy * tr.tau_yy + g_txy * tr.tau_xy
         g_tr_xx += g_txx * beta; g_tr_yy += g_tyy * beta; g_tr_xy += g_txy * beta
         el_dot_r = g_exx * rxx + g_eyy * ryy + g_exy * rxy
-        g_beta += el_dot_r * a_ve
+        gb_over_tII += el_dot_r * (a_ve / tII)
         g_a_ve += el_dot_r * beta
         el_fac = beta * a_ve
         g_rxx += g_exx * el_fac; g_ryy += g_eyy * el_fac; g_rxy += g_exy * el_fac
-        # beta = (eta_ve * ty + eta_damper * tII) / ((eta_ve + eta_damper) * tII)
-        #      = (eta_ve / (eta_ve + eta_damper)) * (ty / tII) + eta_damper / (eta_ve + eta_damper)
-        inv_es = 1.0 / ed_sum
-        g_ty += g_beta * (eta_ve * inv_es / tII)
-        g_tII += g_beta * (-eta_ve * ty * inv_es / (tII * tII))
-        g_eta_ve += g_beta * (eta_damper * (ty - tII) * inv_es * inv_es / tII)
+        # beta = w_v * (ty / tII) + w_d, factored by `1 / tII` to prevent overflow (`V6-P0-03`).
+        g_ty += gb_over_tII * w_v
+        g_tII += -gb_over_tII * w_v * r_y
+        if w_d != 0.0
+            inv_es = eta_ve >= eta_damper ? (w_v / eta_ve) : (w_d / eta_damper)
+            g_eta_ve += gb_over_tII * w_d * (r_y - 1.0) * (tII * inv_es)
+        end
     end
 
     if g_tII != 0.0 && tII > 0.0
-        inv_tII = 1.0 / tII
-        # tII = sqrt(tr_xx^2 + tr_yy^2 + tr_xx*tr_yy + tr_xy^2)
-        g_tr_xx += g_tII * (tr.tau_xx + 0.5 * tr.tau_yy) * inv_tII
-        g_tr_yy += g_tII * (tr.tau_yy + 0.5 * tr.tau_xx) * inv_tII
-        g_tr_xy += g_tII * tr.tau_xy * inv_tII
+        n_xx = tr.tau_xx / tII; n_yy = tr.tau_yy / tII; n_xy = tr.tau_xy / tII
+        g_tr_xx += g_tII * (n_xx + 0.5 * n_yy)
+        g_tr_yy += g_tII * (n_yy + 0.5 * n_xx)
+        g_tr_xy += g_tII * n_xy
     end
 
     # tr_ij = 2 * eta_ve * eh_ij + a_ve * r_ij
@@ -1477,11 +1479,9 @@ end
     g_eta_v = 0.0
     if G > 0.0 && isfinite(G)
         Gdt = G * dt
-        inv_s = 1.0 / (eta_v + Gdt)
-        inv_s2 = inv_s * inv_s
-        # eta_ve = eta_v * Gdt / (eta_v + Gdt) => d(eta_ve)/d(eta_v) = (Gdt / (eta_v + Gdt))^2
-        # a_ve   = eta_v / (eta_v + Gdt)       => d(a_ve)/d(eta_v)   = Gdt / (eta_v + Gdt)^2
-        g_eta_v = g_eta_ve * (Gdt * Gdt * inv_s2) + g_a_ve * (Gdt * inv_s2)
+        s_g = 1.0 - a_ve
+        da_dev = eta_v <= Gdt ? ((s_g * s_g) / Gdt) : ((s_g * a_ve) / eta_v)
+        g_eta_v = g_eta_ve * (s_g * s_g) + g_a_ve * da_dev
     else
         g_eta_v = g_eta_ve
     end
@@ -1503,21 +1503,21 @@ end
                         eta_v, G, dt, tau_y;
                         eta_damper=eta_damper, eta_min=-Inf, eta_max=Inf)
     txx1 = rm.tau_xx; tyy1 = rm.tau_yy; txy1 = rm.tau_xy
-    tII_sq = txx1 * txx1 + tyy1 * tyy1 + txx1 * tyy1 + txy1 * txy1
-    tII = tII_sq > 0.0 ? sqrt(tII_sq) : 0.0
+    tII = vep_stress_invariant(txx1, tyy1, txy1)
     inv_ev = (eta_v > 0.0 && isfinite(eta_v)) ? (1.0 / eta_v) : 0.0
 
-    # phi_visc = tII_sq / eta_v
+    # phi_visc = (tII / eta_v) * tII
     # phi_pl   = 2 * tII * edot_pl, edot_pl = (tII_tr - ty) / (2 * (eta_ve + eta_damper))
-    g_tII_1 = g_phi_irr * (2.0 * tII * inv_ev + 2.0 * rm.edot_pl)
-    g_eta_v_direct = g_phi_irr * (-tII_sq * inv_ev * inv_ev)
+    tII_over_ev = (eta_v > 0.0 && isfinite(eta_v)) ? (tII / eta_v) : 0.0
+    g_tII_1 = g_phi_irr * (2.0 * tII_over_ev + 2.0 * rm.edot_pl)
+    g_eta_v_direct = g_phi_irr * (-(tII_over_ev * tII_over_ev))
 
     g_txx = 0.0; g_tyy = 0.0; g_txy = 0.0
     if g_tII_1 != 0.0 && tII > 0.0
-        inv_t = 1.0 / tII
-        g_txx = g_tII_1 * (txx1 + 0.5 * tyy1) * inv_t
-        g_tyy = g_tII_1 * (tyy1 + 0.5 * txx1) * inv_t
-        g_txy = g_tII_1 * txy1 * inv_t
+        n1_xx = txx1 / tII; n1_yy = tyy1 / tII; n1_xy = txy1 / tII
+        g_txx = g_tII_1 * (n1_xx + 0.5 * n1_yy)
+        g_tyy = g_tII_1 * (n1_yy + 0.5 * n1_xx)
+        g_txy = g_tII_1 * n1_xy
     end
 
     vjp = _vep_return_map_vjp(eh_xx, eh_yy, eh_xy, rxx, ryy, rxy,
@@ -1532,20 +1532,21 @@ end
     if rm.yielding
         tr = vep_trial_stress(eh_xx, eh_yy, eh_xy, rxx, ryy, rxy, eta_v, G, dt)
         eta_ve = tr.eta_ve; a_ve = tr.a_ve; tII_tr = tr.tau_II
-        ed_sum = eta_ve + eta_damper
+        w_v, w_d, _ = _vep_damper_weights(eta_ve, eta_damper)
+        inv_es = eta_ve >= eta_damper ? (w_v / eta_ve) : (w_d / eta_damper)
         g_epl = g_phi_irr * (2.0 * tII)
-        inv_2es = 0.5 / ed_sum
+        inv_2es = 0.5 * inv_es
         g_tII_tr = g_epl * inv_2es
         g_ty_pl = -g_epl * inv_2es
-        g_eta_ve_pl = -g_epl * rm.edot_pl / ed_sum
+        g_eta_ve_pl = -g_epl * rm.edot_pl * inv_es
         if tau_y > 0.0
             g_tau_y += g_ty_pl
         end
-        if tII_tr > 0.0
-            inv_ttr = 1.0 / tII_tr
-            gtr_xx = g_tII_tr * (tr.tau_xx + 0.5 * tr.tau_yy) * inv_ttr
-            gtr_yy = g_tII_tr * (tr.tau_yy + 0.5 * tr.tau_xx) * inv_ttr
-            gtr_xy = g_tII_tr * tr.tau_xy * inv_ttr
+        if tII_tr > 0.0 && isfinite(tII_tr)
+            ntr_xx = tr.tau_xx / tII_tr; ntr_yy = tr.tau_yy / tII_tr; ntr_xy = tr.tau_xy / tII_tr
+            gtr_xx = g_tII_tr * (ntr_xx + 0.5 * ntr_yy)
+            gtr_yy = g_tII_tr * (ntr_yy + 0.5 * ntr_xx)
+            gtr_xy = g_tII_tr * ntr_xy
             g_eh_xx += 2.0 * eta_ve * gtr_xx
             g_eh_yy += 2.0 * eta_ve * gtr_yy
             g_eh_xy += 2.0 * eta_ve * gtr_xy
@@ -1556,8 +1557,9 @@ end
             g_rxy += a_ve * gtr_xy
             if G > 0.0 && isfinite(G)
                 Gdt = G * dt
-                inv_s2 = 1.0 / ((eta_v + Gdt) * (eta_v + Gdt))
-                g_eta_v += g_eta_ve_pl * (Gdt * Gdt * inv_s2) + g_a_ve_pl * (Gdt * inv_s2)
+                s_g = 1.0 - a_ve
+                da_dev = eta_v <= Gdt ? ((s_g * s_g) / Gdt) : ((s_g * a_ve) / eta_v)
+                g_eta_v += g_eta_ve_pl * (s_g * s_g) + g_a_ve_pl * da_dev
             else
                 g_eta_v += g_eta_ve_pl
             end
@@ -1926,17 +1928,12 @@ function semquad_maxwell_vep_step_factories(ss::SemStokes, qt::Quadtree, pr::Par
                 xf = Float64(x); yf = Float64(y)
                 em = Float64(ef_m(xf, yf))
                 Gq = _G_at(xf, yf)
-                (Gq > 0.0 && isfinite(Gq)) ? (1.0 / (1.0 / em + 1.0 / (Gq * dt))) : em
+                (Gq > 0.0 && isfinite(Gq)) ? _ve_eff_eta(em, Gq * dt) : em
             end
             @inline function _dfac(xf::Float64, yf::Float64)::Float64
                 em = Float64(ef_m(xf, yf))
                 Gq = _G_at(xf, yf)
-                if Gq > 0.0 && isfinite(Gq)
-                    Gdt = Gq * dt
-                    r = Gdt / (em + Gdt)
-                    return r * r
-                end
-                return 1.0
+                return (Gq > 0.0 && isfinite(Gq)) ? _ve_soften_r2(em, Gq * dt) : 1.0
             end
             dT_eff = (x, y) -> begin
                 xf = Float64(x); yf = Float64(y)
@@ -2124,9 +2121,9 @@ function semquad_maxwell_vep_step_factories(ss::SemStokes, qt::Quadtree, pr::Par
                 Gi > 0.0 || continue
                 Gdt = Gi * dt
                 em = mat_n.eta_m[i]
-                inv_s = 1.0 / (em + Gdt)
-                a = em * inv_s
-                da_dem = Gdt * inv_s * inv_s
+                a = _maxwell_alpha(em, Gdt)
+                s_g = 1.0 - a
+                da_dem = (em <= Gdt) ? ((s_g * s_g) / Gdt) : (isfinite(em) ? ((s_g * a) / em) : 0.0)
                 rxx, ryy, rxy = corot_load ?
                     (use_exact ? maxwell_stress_corotate_exact(txx_s[i], tyy_s[i], txy_s[i], (wxy::Vector{Float64})[i], dt) :
                                  maxwell_stress_corotate(txx_s[i], tyy_s[i], txy_s[i], (wxy::Vector{Float64})[i], dt)) :
@@ -2778,13 +2775,7 @@ function semquad_maxwell_vep_step_factories(ss::SemStokes, qt::Quadtree, pr::Par
                 em = Float64(ef_m(x, y))
                 Gq = _G_at(x, y)
                 d_eff = if !vep_rm
-                    if Gq > 0.0 && isfinite(Gq)
-                        Gdt = Gq * dt
-                        r = Gdt / (em + Gdt)
-                        r * r
-                    else
-                        1.0
-                    end
+                    (Gq > 0.0 && isfinite(Gq)) ? _ve_soften_r2(em, Gq * dt) : 1.0
                 else
                     wxy = 0.5 * (uxz - uzx)
                     tr_u = uxx + uzz + ephi_u

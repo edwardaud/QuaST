@@ -567,16 +567,15 @@ end
                     st.eta_for_energy = nrs.eta_fun
                     if cfg.stress
                         if cfg.vep_rm_active
-                            has_melt_ep = cfg.melt_active && (cfg.melt_model::KatzMeltingModel).alpha_melt > 0.0 &&
-                                          st.comp_fields !== nothing
+                            melt_phi_ep = _driver_melt_phi_for_eta(cfg, st)
                             st.eta_base_probe = _vep_pure_viscous_fn(
                                 st.sq, st.pr_step, cur_g,
                                 theta_iter, st.ux, st.uz,
                                 cfg.material_model, st.comp_fields, cfg.mm_nmat,
                                 st.grain_d, st.comp_eta_active, st.log_deta_C_vec,
                                 lvs_n;
-                                melt_model=has_melt_ep ? cfg.melt_model : nothing,
-                                melt_phi=has_melt_ep ? st.comp_fields[st.melt_idx_phi] : nothing)
+                                melt_model=melt_phi_ep !== nothing ? cfg.melt_model : nothing,
+                                melt_phi=melt_phi_ep)
                         else
                             st.eta_base_probe = mk_eta_law(theta_iter,
                                                            vcat(st.ux, st.uz),

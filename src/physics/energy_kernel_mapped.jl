@@ -198,6 +198,7 @@ function _semquad_assemble_energy_block_mapped!(buf::SemQuadEnergyBuf,
                     lat_cp += Li * phase_dgamma_dT(pt, h, Tl)
                     lat_src -= Li * phase_dgamma_dz(pt, h, Tl) * ugh
                 end
+                lat_src *= rho
                 if 1.0 + lat_cp < 0.0
                     throw(ArgumentError("latent heat: the apparent heat capacity " *
                                         "1 + sum_i latent_i*dGamma_i/dT = " *

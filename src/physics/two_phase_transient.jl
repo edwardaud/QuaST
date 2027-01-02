@@ -762,40 +762,55 @@ function solitary_wave_profile(y::Real, t::Real;
     z_abs <= 1.0e-15 && return p0 * Af
     pref = sqrt(0.5 * (2.0 * Af + 1.0))
     am1 = Af - 1.0
-    inv_sq = 1.0 / sqrt(am1)
-    # Asymptotic tail: |zeta| -> pref * (2*sqrt(am1) + inv_sq * ln(4*am1 / (f - 1)))
-    if z_abs > 38.0 * pref * inv_sq
+    sq = sqrt(am1)
+    inv_sq = 1.0 / sq
+    target = 0.5 * z_abs / pref
+    # Exact hyperbolic parameterization u = tanh(v), v = atanh(u) in (0, Inf):
+    #   f(v) = 1 + (A - 1) * sech^2(v),
+    #   G(v) = sq * tanh(v) + v / sq - target = 0  (strictly increasing, concave).
+    # For target >= sq + v_cut / sq we have v* > v_cut = 20 + 0.5*max(0, ln(A-1)),
+    # giving (A - 1) * sech^2(v*) <= 4*exp(-40) < 2e-17 -> 0-ULP seamless return p0.
+    v_cut = 20.0 + 0.5 * max(0.0, log(am1))
+    if target >= sq + v_cut * inv_sq
         return p0
     end
-    # Exact monotonic function g(f) = |zeta(f)| - z_abs, decreasing on (1, A]
-    # Parameterize u = sqrt((A - f) / (A - 1)) in (0, 1):
-    #   f = A - (A - 1) * u^2 = 1 + (A - 1) * (1 - u^2)
-    #   |zeta(u)| = 2 * pref * (sqrt(A - 1) * u + atanh(u) / sqrt(A - 1))
-    # Strictly increasing in u in [0, 1)!
-    sq = sqrt(am1)
-    target = 0.5 * z_abs / pref
-    lo = 0.0
-    hi = 1.0 - 1.0e-15
-    # Asymptotic initial guess for u in (0, 1)
-    u = tanh(clamp(target * sq, 0.0, 18.0))
-    u = clamp(u, 1.0e-12, hi)
+    # Exact global bracket: tanh(v) < min(1, v) => v_lo < v* < v_hi.
+    t_minus_sq = target - sq
+    lo = max(sq * t_minus_sq, target / (sq + inv_sq))
+    hi = sq * target
+    v = lo
     for _ in 1:60
-        gu = sq * u + atanh(u) * inv_sq - target
-        if gu < 0.0
-            lo = u
+        em2 = exp(-2.0 * v)
+        op = 1.0 + em2
+        sech2 = (4.0 * em2) / (op * op)
+        gv = v < 1.0 ?
+             (sq * tanh(v) + v * inv_sq - target) :
+             ((v * inv_sq - t_minus_sq) - sq * (2.0 * em2 / op))
+        if gv < 0.0
+            lo = v
         else
-            hi = u
+            hi = v
         end
-        abs(gu) < 1.0e-14 && break
-        dgu = sq + inv_sq / (1.0 - u * u)
-        unew = u - gu / dgu
-        if !(lo < unew < hi)
-            unew = 0.5 * (lo + hi)
+        dgv = sq * sech2 + inv_sq
+        dv = gv / dgv
+        vnew = v - dv
+        if !(lo < vnew < hi)
+            vnew = 0.5 * (lo + hi)
         end
-        abs(unew - u) < 1.0e-15 && (u = unew; break)
-        u = unew
+        if abs(vnew - v) <= 1.0e-15 * max(1.0, vnew) || (hi - lo) <= 1.0e-15 * max(1.0, vnew)
+            v = vnew
+            break
+        end
+        v = vnew
     end
-    f_val = 1.0 + am1 * (1.0 - u * u)
+    f_val = if v < 0.5
+        tv = tanh(v)
+        Af - am1 * (tv * tv)
+    else
+        em2 = exp(-2.0 * v)
+        op = 1.0 + em2
+        1.0 + am1 * ((4.0 * em2) / (op * op))
+    end
     return p0 * f_val
 end
 
